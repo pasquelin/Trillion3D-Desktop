@@ -134,7 +134,7 @@ impl<T: Send> BlockOutput<T> {
 
     /// Its capacity.
     pub fn capacity(&self) -> u32 {
-        u32::try_from(self.cases.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.cases.len())
     }
 
     /// The bytes its cases hold, each alone on its line: what its owner counts its memory by.
@@ -228,7 +228,7 @@ impl<T: Send> BlockOutput<T> {
             .take(cases)
             .enumerate()
             .map(|(block, case)| BlockCase {
-                block: u32::try_from(block).unwrap_or(u32::MAX),
+                block: t3dd_base::noise::saturated_u32(block),
                 written: case.written.load(Ordering::Relaxed),
                 value: case.value.try_borrow().ok(),
             })

@@ -288,7 +288,7 @@ impl SurfaceTable {
 
     /// Its records, `gpu.surface.max`.
     pub(crate) fn capacity(&self) -> u32 {
-        u32::try_from(self.records.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.records.len())
     }
 
     /// The path `gpu.surface.final_copy` asks now.

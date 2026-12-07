@@ -3,7 +3,7 @@
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
-use t3dd_base::noise::{real, whole_of, whole_rounded_up};
+use t3dd_base::noise::{real, saturated_u32_of, whole_of, whole_rounded_up};
 
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
@@ -35,12 +35,12 @@ pub struct WorkerRules {
 /// tolerance: the floor of the service is raised to one worker after it, and the frame
 /// workers are held to one at least.
 fn share_rounded_up(count: u32, share: f64) -> u32 {
-    u32::try_from(whole_rounded_up(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
+    saturated_u32_of(whole_rounded_up(real(u64::from(count)) * share))
 }
 
 /// `count` times `share`, rounded down.
 fn share_rounded_down(count: u32, share: f64) -> u32 {
-    u32::try_from(whole_of(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
+    saturated_u32_of(whole_of(real(u64::from(count)) * share))
 }
 
 /// What the rule gives on a topology.
@@ -282,7 +282,7 @@ fn cores_in(topology: &CpuTopology, units: &UnitSet) -> u32 {
         .collect();
     cores.sort_unstable();
     cores.dedup();
-    u32::try_from(cores.len()).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(cores.len())
 }
 
 /// Gives `left` more workers, one at a time, to the domain where `(count + 1) / weight` is

@@ -346,12 +346,7 @@ impl Draws {
 
     /// The next number (xorshift64).
     pub fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
+        t3dd_base::test_support::scattered(&mut self.0)
     }
 
     /// A number below `bound`.

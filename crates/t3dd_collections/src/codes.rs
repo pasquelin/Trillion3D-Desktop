@@ -1,18 +1,11 @@
 //! The error codes of the domain `name`, owned by this crate.
 
-use t3dd_base::ErrorCode;
-
-t3dd_base::error_code!(
+t3dd_base::error_codes! {
     /// A text longer than `name.max_bytes` was offered as a name: refused, never cut.
-    pub NAME_TOO_LONG = "name.too_long"
-);
-t3dd_base::error_code!(
+    pub NAME_TOO_LONG = "name.too_long";
     /// Every 32-bit name number already names a text.
-    pub NAME_TABLE_FULL = "name.table_full"
-);
-
-/// Every code that this crate declares.
-pub static ALL: &[&ErrorCode] = &[&NAME_TOO_LONG, &NAME_TABLE_FULL];
+    pub NAME_TABLE_FULL = "name.table_full";
+}
 
 #[cfg(test)]
 mod tests {

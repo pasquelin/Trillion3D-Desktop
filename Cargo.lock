@@ -2032,6 +2032,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "p1-simulation"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_engine",
+ "t3dd_frame",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_module",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+]
+
+[[package]]
 name = "p2-image-d-essai"
 version = "0.0.0"
 dependencies = [
@@ -2044,6 +2063,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_gpu",
  "t3dd_gpu_module",
+ "t3dd_journal",
  "t3dd_metal_bridge",
  "t3dd_module",
  "t3dd_settings",
@@ -2959,6 +2979,7 @@ dependencies = [
  "bumpalo",
  "crossbeam-queue",
  "foldhash",
+ "getrandom 0.4.3",
  "hashbrown",
  "loom",
  "rtrb",
@@ -3098,6 +3119,7 @@ dependencies = [
  "t3dd_frame",
  "t3dd_journal",
  "t3dd_math",
+ "t3dd_module",
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
@@ -3125,6 +3147,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_frame",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_profiling",
@@ -3160,6 +3183,7 @@ dependencies = [
  "t3dd_command",
  "t3dd_ecs",
  "t3dd_frame",
+ "t3dd_gpu",
  "t3dd_journal",
  "t3dd_module",
  "t3dd_reflect",
@@ -3260,7 +3284,6 @@ name = "t3dd_link"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
- "getrandom 0.4.3",
  "mio",
  "nix",
  "serde_json",
@@ -3268,6 +3291,7 @@ dependencies = [
  "sysctl",
  "t3dd_alloc",
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
  "t3dd_journal",
@@ -3349,6 +3373,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_journal",
+ "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
@@ -3518,6 +3543,7 @@ dependencies = [
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_tasks",
  "t3dd_topology",
 ]
 
@@ -3530,7 +3556,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "rustix 1.1.6",
- "sysctl",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_math",
 ]

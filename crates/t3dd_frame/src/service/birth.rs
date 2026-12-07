@@ -161,24 +161,8 @@ fn complete(
     costs: Option<PropagationCosts>,
     copies: t3dd_settings::PublishedCopies,
 ) -> Result<(TrackGraphs, TrackBoundary), FrameError> {
-    // The lines of its files their sets refused: no answer takes them, the journal says them,
-    // each fault on its own line.
-    for (path, refused) in copies.refused() {
-        let mut said = |at: t3dd_settings::FilePosition, message: &str| {
-            t3dd_journal::journal!(
-                warn,
-                "setting",
-                "{}: {}:{}:{}: {}",
-                refused.code.as_str(),
-                &**path,
-                at.line,
-                at.column,
-                message
-            );
-        };
-        said(refused.at, &refused.message);
-        refused.write_further(&mut said);
-    }
+    // The lines of its files their sets refused: the journal says them.
+    copies.journal_refused();
     world
         .install_settings(copies)
         .map_err(|error| errors::of_world(&error))?;
@@ -279,6 +263,13 @@ pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) -> bool {
         );
     }
     false
+}
+
+/// Takes back from `world` the costs of the propagation it was given: its propagation goes in
+/// series again. A world that does not keep its hierarchy has none to take back: nothing said.
+/// Whether it took them back.
+pub(crate) fn clear_costs(world: &mut World) -> bool {
+    world.clear_propagation_costs().is_ok()
 }
 
 /// The errors of a birth, built off the frame.

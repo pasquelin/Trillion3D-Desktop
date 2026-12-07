@@ -1,11 +1,26 @@
 //! What the tests of this crate and of the crates that lend a world to commands share, and nothing
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
-//! tests, each written once.
+//! tests, each written once; the host of the tests, one service lot and the gate of the commands
+//! of a module (amendment 50 point 2 (a) and (d), amendment 51), each written once.
 
 use core::any::{Any, TypeId};
+use core::num::NonZeroU32;
+use core::time::Duration;
+use std::sync::Arc;
+use std::time::Instant;
+
+use t3dd_base::{EngineError, HostKind, HostProfile, SessionSeed, TickIndex};
+use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
+use crate::settings::bounds;
+use crate::{
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
+    Capabilities, Envelope, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
+    MAIN_TRACK, PlayLimits, PlayerTable, Registry, ShippedOutput, Status, TrackCommands,
+    apply_global_writes, apply_surface_writes,
+};
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
 /// the type answers.
@@ -95,6 +110,238 @@ impl<T: Any + Send + Sync> WorldAccess for OneResource<T> {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+}
+
+impl HostFacts {
+    /// The host the registries of the commands of the tests serve (docs/design/commandes.md
+    /// amendment 50 point 2 (a)): a game in development, without capability, whose caller may
+    /// wait, playing `TEST_STEPS_PER_SECOND`; a test that needs another host changes its fields
+    /// (`HostFacts { kind: HostKind::Tool, ..HostFacts::for_tests() }`).
+    pub fn for_tests() -> Self {
+        Self {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(TEST_SEED),
+            steps_per_second: TEST_STEPS_PER_SECOND,
+            project_fingerprint: TEST_FINGERPRINT,
+        }
+    }
+}
+
+/// Fixed (structure): the seed of the session of the host of the tests.
+const TEST_SEED: u64 = 0xa1;
+/// Fixed (structure): the fingerprint of the project of the host of the tests.
+const TEST_FINGERPRINT: u64 = 0x7e57;
+/// Fixed (structure): the steps a second the host of the tests plays, a cadence of the tests
+/// written once (it does not copy the default of `frame.sim.rate_hz`, which lives elsewhere).
+const TEST_STEPS_PER_SECOND: u32 = 120;
+
+/// Fixed (structure): the nanoseconds of a second, from which the step of the main track of the
+/// tests is counted.
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+/// Fixed (structure): the service lots `CommandGate::answer` plays at most for one call before
+/// it says the call unanswered.
+const ANSWER_LOTS: u32 = 4;
+
+/// One service lot of the tests, as the host runs it: the boundary of the main track, then node
+/// S2 on the world the test lends. The boundary reads a world of its own: its table of reads and
+/// a table of players with one local player; the history keeps the least its settings admit.
+pub struct TestServiceLot {
+    main: TrackCommands,
+    boundary: ResourceList,
+    history: HistoryStore,
+    global: GlobalCommands,
+    limits: PlayLimits,
+    step_ns: u64,
+    tick: u64,
+}
+
+impl TestServiceLot {
+    /// The service lot of `registry`, its main track playing the steps a second of its host: the
+    /// main track and node S2 opened.
+    pub fn open(registry: &Registry) -> Result<Self, String> {
+        let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
+        let limits = PlayLimits::with_rules(rate);
+        let main = registry
+            .open_track(MAIN_TRACK, &limits)
+            .map_err(|error| format!("the main track opens: {error:?}"))?;
+        let mut players = PlayerTable::new(&limits)
+            .map_err(|error| format!("the table of the players: {error:?}"))?;
+        players.add(true).ok_or("a local player")?;
+        Ok(Self {
+            boundary: ResourceList::new(vec![
+                Box::new(BoundaryReads::new(&main)),
+                Box::new(players),
+            ]),
+            main,
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: bounds::HISTORY_MAX_STEPS_LEAST,
+                max_bytes: bounds::HISTORY_MAX_BYTES_LEAST,
+            }),
+            global: registry.open_global().ok_or("the state of node S2 opens")?,
+            limits,
+            step_ns: NANOS_PER_SECOND / u64::from(rate.get()),
+            tick: 0,
+        })
+    }
+
+    /// The step the next lot plays.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// The duration of a step of the main track, in nanoseconds.
+    pub fn step_ns(&self) -> u64 {
+        self.step_ns
+    }
+
+    /// One lot: the boundary of the main track, then node S2 on `lent`; the calls each applied.
+    pub fn run(&mut self, registry: &Registry, lent: &mut dyn WorldAccess) -> (u32, u32) {
+        let boundary = apply_surface_writes(
+            registry,
+            BoundaryInput {
+                world: &mut self.boundary,
+                steps: &mut self.history,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: BoundaryBudget::with_defaults(self.step_ns),
+                play_limits: self.limits,
+                commands: &mut self.main,
+                hook: None,
+            },
+        );
+        let global = apply_global_writes(
+            registry,
+            self.global
+                .input(lent, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        (boundary.applied, global.applied)
+    }
+}
+
+/// The gate of the commands of a module in the tests (docs/design/commandes.md amendment 50
+/// point 2 (d)): a person who may call every class, whose calls service lots run on the world
+/// the test lends.
+pub struct CommandGate {
+    registry: Arc<Registry>,
+    lot: TestServiceLot,
+    source: CallSource,
+}
+
+impl CommandGate {
+    /// The gate of `registry`, its main track playing the steps a second of its host.
+    pub fn open(registry: &Arc<Registry>) -> Result<Self, String> {
+        let mut source = CallSource::interface(1);
+        source.set_grants(Grants::interface().grant_all());
+        Ok(Self {
+            registry: Arc::clone(registry),
+            lot: TestServiceLot::open(registry)?,
+            source,
+        })
+    }
+
+    /// Calls `request`; its answer, once a service lot on `lent` puts it out, at most
+    /// `ANSWER_LOTS` lots.
+    pub fn answer(
+        &mut self,
+        lent: &mut dyn WorldAccess,
+        request: CallRequest<'_>,
+    ) -> Result<Box<Envelope>, String> {
+        let name = request.name;
+        let invocation = match self.registry.call(&mut self.source, request) {
+            CallTicket::Ready(envelope) => return Ok(envelope),
+            CallTicket::Queued(invocation) => invocation,
+        };
+        for _ in 0..ANSWER_LOTS {
+            self.lot.run(&self.registry, lent);
+            while let Some(envelope) = self.registry.take_outbound() {
+                if envelope.invocation == invocation {
+                    return Ok(envelope);
+                }
+            }
+        }
+        Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
+    }
+
+    /// The result of `name` called with `args`, read as `T`.
+    pub fn result<T: Reflect + Clone>(
+        &mut self,
+        lent: &mut dyn WorldAccess,
+        name: &str,
+        args: &str,
+    ) -> Result<T, String> {
+        let envelope = self.answer(lent, CallRequest::json(name, args))?;
+        result_of(name, &envelope)
+    }
+
+    /// The result of `name` called with `args`, read as `T`: a command whose job runs on the
+    /// scheduler, answered `pending` first, then by its end, which node S2 puts out at a later
+    /// lot; at most `wait`.
+    pub fn job_result<T: Reflect + Clone>(
+        &mut self,
+        lent: &mut dyn WorldAccess,
+        name: &str,
+        args: &str,
+        wait: Duration,
+    ) -> Result<T, String> {
+        let mut envelope = self.answer(lent, CallRequest::json(name, args))?;
+        let start = Instant::now();
+        while envelope.status == Status::Pending {
+            if start.elapsed() > wait {
+                return Err(format!("{name}: its job never ended"));
+            }
+            std::thread::yield_now();
+            self.lot.run(&self.registry, lent);
+            while let Some(out) = self.registry.take_outbound() {
+                if out.invocation == envelope.invocation {
+                    envelope = out;
+                }
+            }
+        }
+        result_of(name, &envelope)
+    }
+
+    /// The refusal of `name` called with `args`.
+    pub fn refused(
+        &mut self,
+        lent: &mut dyn WorldAccess,
+        name: &str,
+        args: &str,
+    ) -> Result<EngineError, String> {
+        self.answer(lent, CallRequest::json(name, args))?
+            .error
+            .map(|error| error.0)
+            .ok_or_else(|| format!("{name} is refused"))
+    }
+
+    /// The code `name` called with `args` is refused with.
+    pub fn refusal(
+        &mut self,
+        lent: &mut dyn WorldAccess,
+        name: &str,
+        args: &str,
+    ) -> Result<String, String> {
+        self.refused(lent, name, args)
+            .map(|error| error.code.as_str().to_owned())
+    }
+}
+
+/// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not
+/// done.
+fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<T, String> {
+    if envelope.status != Status::Done {
+        return Err(format!("{name}: {:?}", envelope.error));
+    }
+    envelope
+        .result_as::<T>()
+        .cloned()
+        .ok_or_else(|| format!("{name} answers its result"))
 }
 
 #[cfg(test)]

@@ -47,11 +47,6 @@ pub const MAX_WARNINGS_SETTING: BuildSetting = build_setting!(
 /// allocates nothing. A warning past it is dropped and counted (`warnings_dropped`).
 pub const WARNINGS_MAX: usize = MAX_WARNINGS_SETTING.value_usize();
 
-/// Fixed (format): the code of a call whose link to the host broke (docs/design/commandes.md
-/// §3.5.3), owned by the module `link`, not by this crate (`codes::ALL` holds its own): written
-/// here, where the envelope of that refusal is made, the module living above this crate.
-const LINK_INTERRUPTED: ErrorCode = ErrorCode::declare("link.interrupted");
-
 /// What became of a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Status {
@@ -351,7 +346,7 @@ impl Envelope {
         );
         envelope.fail(
             CommandError::new(
-                LINK_INTERRUPTED,
+                crate::codes::LINK_INTERRUPTED,
                 t3dd_base::message!(
                     "the link to the host broke before this call was answered: call again with the same key of request"
                 ),

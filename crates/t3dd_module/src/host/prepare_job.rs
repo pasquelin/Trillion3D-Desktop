@@ -17,6 +17,7 @@
 //! the context, never the cell.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::thread::Thread;
 
@@ -54,13 +55,36 @@ pub(crate) struct Outcome {
 pub(crate) struct Outcomes {
     /// The outcomes not taken yet.
     pub(crate) results: BoundedQueue<Outcome>,
-    /// The thread that waits for the preparations of the start, woken at each outcome.
+    /// The thread that waits for the preparations of the start, set once at the launch and
+    /// never emptied: woken by an outcome only while `launching` says so.
     pub(crate) waiter: OnceLock<Thread>,
+    /// Whether the launch waits for its preparations: raised as it begins, before its thread is
+    /// set, lowered at each of its ends. Out of it, an outcome wakes only the conductor, by the
+    /// board, never its thread a second time.
+    pub(crate) launching: AtomicBool,
     /// The board, told that node S3 has work.
     pub(crate) board: Arc<ModuleBoard>,
     /// What each module present shares with its preparations for the life of the host, at its
     /// place: made when the host is born.
     pub(crate) shelves: Box<[ModuleShelf]>,
+}
+
+/// The launch waiting for its preparations: raises `Outcomes::launching` when made, lowers it
+/// when dropped, at whatever end of the launch.
+pub(crate) struct Launching(Arc<Outcomes>);
+
+impl Launching {
+    /// The launch begins: an outcome wakes its thread from now on.
+    pub(crate) fn begin(outcomes: Arc<Outcomes>) -> Self {
+        outcomes.launching.store(true, Ordering::SeqCst);
+        Self(outcomes)
+    }
+}
+
+impl Drop for Launching {
+    fn drop(&mut self) {
+        self.0.launching.store(false, Ordering::SeqCst);
+    }
 }
 
 /// What one module present shares with its preparations for the life of the host.
@@ -116,8 +140,9 @@ impl Outcomes {
         drop_caught(&self.board.counts, self.name_at(place), kept);
     }
 
-    /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes
-    /// before the wake, so the pass or the start it wakes sees the outcome.
+    /// Gives `outcome` of the module `name`, then wakes whoever waits: the board, always, and
+    /// the thread of the launch while it waits for its preparations. The push comes before the
+    /// wake, so the pass or the start it wakes sees the outcome.
     fn give(&self, name: ModuleName, outcome: Outcome) {
         // One place per module present, one preparation at most in flight per module: the
         // queue is never full. Were it so, the outcome is said and dropped, and the module
@@ -133,7 +158,9 @@ impl Outcomes {
             );
         }
         self.board.wake();
-        if let Some(waiter) = self.waiter.get() {
+        if self.launching.load(Ordering::SeqCst)
+            && let Some(waiter) = self.waiter.get()
+        {
             waiter.unpark();
         }
     }

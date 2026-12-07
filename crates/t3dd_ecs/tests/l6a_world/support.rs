@@ -137,7 +137,7 @@ pub fn wrap(
             entities.iter().zip(positions).zip(speeds).enumerate()
         {
             if position.x >= LIMIT {
-                deferred.at_row(u32::try_from(row).unwrap_or(u32::MAX));
+                deferred.at_row(t3dd_base::noise::saturated_u32(row));
                 deferred.destroy(*entity);
                 deferred.create(&mut ReflectedValues(&[
                     (

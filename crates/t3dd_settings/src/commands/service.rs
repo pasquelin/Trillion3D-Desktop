@@ -30,9 +30,7 @@ use crate::registry::types::{
     ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{
-    NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into,
-};
+use crate::registry::{ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into};
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -922,7 +920,7 @@ impl SettingsService {
 
     /// `setting.user_save_delay_ms`, in nanoseconds.
     fn save_delay(&self) -> u64 {
-        u64::from(self.file_settings().user_save_delay_ms).saturating_mul(NS_PER_MS)
+        t3dd_base::NanoDuration::from_millis(u64::from(self.file_settings().user_save_delay_ms)).0
     }
 
     /// The settings of the files as the registry runs them; their defaults when the facade
@@ -979,9 +977,9 @@ pub fn invocation_of(word: u64) -> InvocationId {
         return InvocationId::NONE;
     }
     InvocationId {
-        source: t3dd_command::SourceId::live(
-            u32::try_from(word >> CALL_SOURCE_SHIFT).unwrap_or(u32::MAX),
-        ),
+        source: t3dd_command::SourceId::live(t3dd_base::noise::saturated_u32_of(
+            word >> CALL_SOURCE_SHIFT,
+        )),
         seq: u32::try_from(word & u64::from(u32::MAX)).unwrap_or_default(),
     }
 }

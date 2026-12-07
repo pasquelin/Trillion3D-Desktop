@@ -9,6 +9,7 @@
 //! The change of stage itself (the reset of the arenas by stage) is measured by the programs
 //! `l2_no_allocation` and `l3_no_allocation`.
 
+mod bound;
 mod l4_common;
 mod poll;
 mod workers;

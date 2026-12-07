@@ -378,28 +378,20 @@ const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
     len
 }
 
-/// Copies `text` into `out` from `at`; where it ends.
-const fn append(out: &mut [u8], at: usize, text: &str) -> usize {
-    let (_, rest) = out.split_at_mut(at);
-    let (into, _) = rest.split_at_mut(text.len());
-    into.copy_from_slice(text.as_bytes());
-    at + text.len()
-}
-
 /// The refusal of `capability`, which takes `values`, by the names the reflection gives them:
 /// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
 const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
     let mut out = [0; N];
-    let mut end = append(&mut out, 0, PATH_FORCE_SETTING);
-    end = append(&mut out, end, REFUSAL_KEY_DOT);
-    end = append(&mut out, end, capability);
-    end = append(&mut out, end, REFUSAL_TAKES);
+    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_SETTING);
+    end = t3dd_base::put_text(&mut out, end, REFUSAL_KEY_DOT);
+    end = t3dd_base::put_text(&mut out, end, capability);
+    end = t3dd_base::put_text(&mut out, end, REFUSAL_TAKES);
     let mut at = 0;
     while at < values.len() {
         if at > 0 {
-            end = append(&mut out, end, REFUSAL_SEPARATOR);
+            end = t3dd_base::put_text(&mut out, end, REFUSAL_SEPARATOR);
         }
-        end = append(&mut out, end, values[at].as_str());
+        end = t3dd_base::put_text(&mut out, end, values[at].as_str());
         at += 1;
     }
     out

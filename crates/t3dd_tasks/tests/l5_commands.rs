@@ -28,16 +28,24 @@ use t3dd_tasks::{
     task_codes,
 };
 use t3dd_topology::{
-    AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
-    TopologyDescription, TopologyFact,
+    AbsentFact, CpuTopology, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel,
+    ThreadClass, TopologyDescription, TopologyFact,
 };
 
 use l5_calls::{call, call_from, result, source};
 use l5_common::bound::{LIMIT, within};
-use l5_common::{given, one_level, quiet, registry, start};
+use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
+
+/// The topology of `description`.
+fn given(description: TopologyDescription) -> CpuTopology {
+    match CpuTopology::from_description(&description) {
+        Ok(topology) => topology,
+        Err(error) => panic!("a test topology: {error}"),
+    }
+}
 
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.
@@ -1094,7 +1102,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         assert!(blocks.last_batches >= 1, "{blocks:?}");
         assert_eq!((whole.plan_blocks, whole.plan_rows), (0, None));
         // The time of each node, an exclusive one too: at least what it slept.
-        let least = u64::try_from(NODE_TAKES.as_nanos()).unwrap_or(u64::MAX);
+        let least = NanoDuration::from_duration(NODE_TAKES).0;
         assert!(
             blocks.last_run_ns.is_some_and(|took| took >= least),
             "{blocks:?}"

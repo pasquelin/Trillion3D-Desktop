@@ -61,12 +61,21 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 pub struct Project {
     /// The folder of the test.
     pub root: PathBuf,
+    /// The name of the folder of the project, under the folder of the test.
+    name: &'static str,
 }
 
 impl Project {
     /// A project whose file of settings holds `project_toml`, when given.
     pub fn new(project_toml: Option<&str>) -> Self {
+        Self::named("project", project_toml)
+    }
+
+    /// A project whose folder is named `name`, its file of settings holding `project_toml`
+    /// when given: the name the registry of commands says.
+    pub fn named(name: &'static str, project_toml: Option<&str>) -> Self {
         let project = Self {
+            name,
             root: std::env::temp_dir().join(format!(
                 "t3dd-engine-{}-{}",
                 std::process::id(),
@@ -93,7 +102,7 @@ impl Project {
 
     /// The folder of the project.
     pub fn folder(&self) -> PathBuf {
-        self.root.join("project")
+        self.root.join(self.name)
     }
 
     /// The folder of configuration of the user, given as a fact: the root `user`.

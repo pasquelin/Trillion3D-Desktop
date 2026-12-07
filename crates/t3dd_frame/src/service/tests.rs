@@ -79,13 +79,13 @@ fn counted_service_of(
     (before, after): (&mut AroundLot<'_>, &mut AroundLot<'_>),
 ) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
-    let commands = Arc::new(test_commands());
+    let commands = Arc::new(test_commands(None));
     let (Some(global_record), Some(global)) =
         (commands.open_global_record(), commands.open_global())
     else {
         return Err("the global record and the state of node S2 open".into());
     };
-    let bound = ServiceTemplate::main(Arc::clone(&commands), test.0.clock()).bound(&test.0)?;
+    let bound = ServiceTemplate::main(Arc::clone(&commands)).bound(&test.0)?;
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::from_raw(0),

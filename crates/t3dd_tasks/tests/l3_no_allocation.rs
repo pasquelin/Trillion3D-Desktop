@@ -6,6 +6,7 @@
 //! t3dd_alloc sees every allocation of the process; the tests of this program take turns, so
 //! that a window never sees another test.
 
+mod bound;
 mod l3_common;
 
 use core::ops::Range;
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use l3_common::{
-    Excl, Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
+    Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
     one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
@@ -178,11 +179,7 @@ fn see(version: u64) {
 /// A graph of the track: its first node, `systems` parallel nodes that check no other lot
 /// is in flight, its final node.
 fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
-    let mut nodes = vec![NodeSpec::new(
-        "opens",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(opens)))),
-    )];
+    let mut nodes = vec![excl("opens", opens)];
     for _ in 0..systems {
         nodes.push(par("system", 16, |_, _| {
             if IN_FLIGHT.load(Ordering::Acquire) != 1 {
@@ -190,11 +187,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
             }
         }));
     }
-    let mut end = NodeSpec::new(
-        "closes",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(closes)))),
-    );
+    let mut end = excl("closes", closes);
     end.origin = origin;
     nodes.push(end);
     GraphSpec::new("test", nodes)
@@ -205,10 +198,7 @@ struct Draw(u64);
 
 impl Draw {
     fn next(&mut self, most: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % most + 1
+        t3dd_base::test_support::scattered(&mut self.0) % most + 1
     }
 }
 

@@ -2229,7 +2229,7 @@ mod tests {
         let room = rules.stack.capacity();
         let request = |module: usize| {
             SwitchRequest {
-                module: u32::try_from(module).unwrap_or(u32::MAX),
+                module: t3dd_base::noise::saturated_u32(module),
                 kind: SwitchKind::Enable,
                 admin: true,
             }

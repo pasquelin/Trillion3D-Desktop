@@ -29,6 +29,14 @@ impl ContentHash {
         hasher.finish()
     }
 
+    /// Its first eight bytes as a word, little-endian: how a name travels in the words of an
+    /// event.
+    pub fn head_word(&self) -> u64 {
+        let mut head = [0_u8; size_of::<u64>()];
+        head.copy_from_slice(&self.0[..size_of::<u64>()]);
+        u64::from_le_bytes(head)
+    }
+
     /// Writes the text form: 64 lowercase hexadecimal digits.
     pub fn write_text(&self, out: &mut [u8; CONTENT_HASH_TEXT_BYTES]) {
         write_hex(&self.0, out);

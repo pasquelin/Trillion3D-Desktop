@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_collections"
-description = "Engine containers: hash maps, interned names, queues and rings, small containers and content hashes."
+description = "Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, and the stable order of a graph of indices."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -40,6 +40,13 @@ rtrb = { workspace = true }
 boxcar = { workspace = true }
 arrayvec = { workspace = true }
 blake3 = { workspace = true }
+
+# The random bytes of the system, for the secrets (`fill_system_bytes`, docs/design/core.md
+# amendment 36 point 1): on the targets whose source `getrandom` reads without an option of
+# ours, and on no other, so that a build never breaks on a target it does not know (a
+# console, the web); there a secret is refused. The seeds take the standard library's keys.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows", target_vendor = "apple"))'.dependencies]
+getrandom = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the queues, rings and small containers allocate nothing; explores

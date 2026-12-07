@@ -1,5 +1,5 @@
 //! The engine's containers: hash tables, interned names, queues and rings between threads,
-//! small containers, sets of bits and content hashes.
+//! small containers, sets of bits, content hashes, and the stable order of a graph of indices.
 //!
 //! Work package P1. Design: `docs/design/core.md`.
 //!
@@ -16,9 +16,11 @@
 mod bit_set;
 pub mod codes;
 mod content_hash;
+mod entropy;
 mod hash;
 mod inline_vec;
 mod names;
+mod order;
 mod queue;
 mod rank_stock;
 pub mod rules;
@@ -28,15 +30,17 @@ mod spsc;
 
 pub use bit_set::{BitSet, Ones};
 pub use content_hash::{CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher};
+pub use entropy::{NoEntropy, draw_system_bits, drawn_bits, fill_system_bytes};
 pub use hash::{
     FastHash, FastMap, FastSet, SeededHash, SeededHasher, SeededMap, SeededSet,
-    hash_seed_installed, install_hash_seed,
+    hash_seed_installed, install_hash_seed, unseeded_tables,
 };
 pub use inline_vec::InlineVec;
 pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
     name_status, name_text,
 };
+pub use order::{OnCycle, stable_order};
 pub use queue::BoundedQueue;
 pub use rank_stock::RankStock;
 pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};

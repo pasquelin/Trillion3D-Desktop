@@ -134,6 +134,9 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
+    /// What tells the facade a rereading is asked, so that a host at rest serves it: set once
+    /// by the host (`Scheduler::set_reread_waker`).
+    reread_waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
@@ -177,6 +180,7 @@ impl TaskSignals {
             }),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
+            reread_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
             spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
@@ -274,7 +278,7 @@ impl TaskSignals {
         self.raise(
             Signal::WorkerPanicked,
             pair_word(
-                u32::try_from(place).unwrap_or(u32::MAX),
+                t3dd_base::noise::saturated_u32(place),
                 panic_kind(family, source),
             ),
         );
@@ -326,8 +330,8 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
-    let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
+    let family = t3dd_base::noise::saturated_u32(family.index());
+    let origin = t3dd_base::noise::saturated_u32(source.index());
     (family << u16::BITS) | origin
 }
 
@@ -338,10 +342,7 @@ pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
 
 /// The first eight bytes of the hash of `text`: how a name travels in an event.
 pub(crate) fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
+    ContentHash::of(text.as_bytes()).head_word()
 }
 
 /// Two numbers of 32 bits in one word: `high` above `low`.
@@ -351,8 +352,8 @@ pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
 
 /// The two numbers of `word`, `(high, low)`.
 pub(crate) fn word_pair(word: u64) -> (u32, u32) {
-    let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
+    let low = t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX));
+    let high = t3dd_base::noise::saturated_u32_of(word >> u32::BITS);
     (high, low)
 }
 
@@ -381,9 +382,9 @@ pub(crate) fn node_word(slot: u32, version: u64, node: u32) -> u64 {
 
 /// The slot, the low bits of the version and the node of `word`.
 pub(crate) fn word_node(word: u64) -> (u32, u64, u32) {
-    let slot = u32::try_from(word >> (RANK_BITS + VERSION_BITS)).unwrap_or(u32::MAX);
+    let slot = t3dd_base::noise::saturated_u32_of(word >> (RANK_BITS + VERSION_BITS));
     let node =
-        u32::try_from((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1)).unwrap_or(u32::MAX);
+        t3dd_base::noise::saturated_u32_of((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1));
     (slot, version_bits(word), node)
 }
 
@@ -398,15 +399,24 @@ impl Scheduler {
             .reread_asked
             .swap(false, Ordering::AcqRel)
     }
+
+    /// Gives what tells the facade a rereading is asked: called by `task.topology.reread`
+    /// after the request is posed, on the caller's thread, it asks the facade a service point,
+    /// which takes the request. Once per scheduler: whether it was taken. Without it, the
+    /// request waits for the next service point.
+    pub fn set_reread_waker(&self, waker: Box<dyn Fn() + Send + Sync>) -> bool {
+        self.shared.signals.reread_waker.set(waker).is_ok()
+    }
 }
 
-/// Asks a rereading of the topology, which the facade serves at its service point.
+/// Asks a rereading of the topology, which the facade serves at its service point, then tells
+/// the facade.
 pub(crate) fn ask_reread(scheduler: &Scheduler) {
-    scheduler
-        .shared
-        .signals
-        .reread_asked
-        .store(true, Ordering::Release);
+    let signals = &scheduler.shared.signals;
+    signals.reread_asked.store(true, Ordering::Release);
+    if let Some(waker) = signals.reread_waker.get() {
+        waker();
+    }
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------
@@ -1455,6 +1465,7 @@ fn kind_name(kind: ThreadKind) -> String {
         ThreadKind::Dedicated(DedicatedRole::Peripheral { clock: true }) => {
             "dedicated:peripheral_clock".to_owned()
         }
+        ThreadKind::Timekeeper => "timekeeper".to_owned(),
     }
 }
 
@@ -1762,7 +1773,7 @@ pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
             slot: slot_text(slot),
             name: body.name.to_owned(),
             version: state.version.load(Ordering::Acquire),
-            nodes: u32::try_from(body.nodes.len()).unwrap_or(u32::MAX),
+            nodes: t3dd_base::noise::saturated_u32(body.nodes.len()),
             run_in_flight: state.run.busy.load(Ordering::Acquire),
         });
     });

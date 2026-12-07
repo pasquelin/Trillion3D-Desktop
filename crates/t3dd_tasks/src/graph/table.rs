@@ -411,6 +411,10 @@ pub(crate) struct GraphRuntime {
     /// Tests only: the task of retirement is held now, a body out of the list.
     #[cfg(test)]
     held_put_back: AtomicBool,
+    /// Tests only: while this is set, no task of retirement is posted: the bodies retired stay
+    /// in the list for the stop.
+    #[cfg(test)]
+    hold_retirement: AtomicBool,
 }
 
 /// The segment and the place within it of slot `index`, for a first segment of `initial`,
@@ -482,6 +486,8 @@ impl GraphRuntime {
             hold_put_back: AtomicBool::new(false),
             #[cfg(test)]
             held_put_back: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_retirement: AtomicBool::new(false),
         };
         let _ = runtime.segments[0].set(Self::make_segment(0, initial));
         runtime
@@ -775,7 +781,7 @@ impl GraphRuntime {
     /// Reserves a place in the list of the retired bodies: whether one was free — never more
     /// than its size, `task.graphs.limit` at start, taken at once.
     fn reserve_retirement(&self) -> bool {
-        let places = u32::try_from(self.retired.capacity()).unwrap_or(u32::MAX);
+        let places = t3dd_base::noise::saturated_u32(self.retired.capacity());
         self.retired_taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < places).then_some(taken + 1)
@@ -803,6 +809,10 @@ impl GraphRuntime {
     /// (`raise_posted`), and wakes a participant from `start`: never refused — a full shelf
     /// keeps it in its list of resumes — and never a slot of the reserve.
     fn post_retirement(&self, shared: &Shared, start: usize) {
+        #[cfg(test)]
+        if self.hold_retirement.load(Ordering::Acquire) {
+            return;
+        }
         crate::job::post_background(
             shared,
             Shelf::Band(Band::Service),
@@ -911,6 +921,54 @@ impl GraphRuntime {
             .map(|announced| announced.load(Ordering::Acquire))
     }
 
+    /// Whether the stop counts the worker of service at `place`, whose mark of rest is
+    /// `resting`, as gone: at rest and its cache clean of every installation
+    /// (`rest::gone_at_rest`).
+    pub(crate) fn gone_at_rest(&self, place: usize, resting: &AtomicBool) -> bool {
+        self.announced.get(place).is_some_and(|announced| {
+            crate::participant::gone_at_rest::<Hardware>(resting, announced, &self.install_epoch)
+        })
+    }
+
+    /// The stop that waited frees, on its own thread, the bodies retired that no participant
+    /// still in place holds (amendment 36 point 1 (a)): the frame workers gone, the workers of
+    /// service at rest clean of every installation or gone, the attached threads detached. By
+    /// the same function as the task of retirement; a body some participant still holds — a
+    /// worker the wait did not see leave — stays for it.
+    pub(crate) fn free_retired_at_stop(&self, shared: &Shared) {
+        let _left = self.free_clean(shared);
+    }
+
+    /// Frees each body retired every occupied participant has said its cache is clean of, the
+    /// others put back: whether the list is empty after.
+    fn free_clean(&self, shared: &Shared) -> bool {
+        let clean = shared
+            .slots
+            .iter()
+            .zip(self.announced.iter())
+            .filter(|(slot, _)| slot.occupant() != Occupant::Free)
+            .map(|(_, announced)| announced.load(Ordering::Acquire))
+            .min()
+            .unwrap_or(u64::MAX);
+        for _ in 0..self.retired.len() {
+            let Some(retired) = self.retired.pop() else {
+                break;
+            };
+            if retired.epoch <= clean {
+                // Every cache is clean of it: this is the last reference, here; its place is
+                // free again.
+                drop(retired.body);
+                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                #[cfg(test)]
+                crate::participant::hold_at_point(&self.hold_put_back, &self.held_put_back);
+                // Put back in the place it just left, still reserved for it: never refused.
+                let _kept = self.retired.push(retired);
+            }
+        }
+        self.retired.is_empty()
+    }
+
     /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
     /// has said its cache is clean of; the others wait for the next rest. A body is out of the
     /// list while it is looked at, and a participant that announces its cache clean then finds
@@ -930,31 +988,7 @@ impl GraphRuntime {
         // lowering acquires what was written.
         lower_posted::<Hardware>(&self.retire_posted);
         loop {
-            let clean = shared
-                .slots
-                .iter()
-                .zip(self.announced.iter())
-                .filter(|(slot, _)| slot.occupant() != Occupant::Free)
-                .map(|(_, announced)| announced.load(Ordering::Acquire))
-                .min()
-                .unwrap_or(u64::MAX);
-            for _ in 0..self.retired.len() {
-                let Some(retired) = self.retired.pop() else {
-                    break;
-                };
-                if retired.epoch <= clean {
-                    // Every cache is clean of it: this is the last reference, here, in a task of
-                    // service; its place is free again.
-                    drop(retired.body);
-                    self.retired_taken.fetch_sub(1, Ordering::AcqRel);
-                } else {
-                    #[cfg(test)]
-                    crate::participant::hold_at_point(&self.hold_put_back, &self.held_put_back);
-                    // Put back in the place it just left, still reserved for it: never refused.
-                    let _kept = self.retired.push(retired);
-                }
-            }
-            if self.retired.is_empty() {
+            if self.free_clean(shared) {
                 return;
             }
             // A participant asleep since before the replacement may still hold a body in its
@@ -1437,6 +1471,157 @@ mod tests {
         assert!(
             graphs.retired.is_empty(),
             "every cache is clean and the body retired is never freed"
+        );
+    }
+
+    /// An exclusive node that finishes and notes its drop.
+    struct Sentinel(std::sync::Arc<core::sync::atomic::AtomicBool>);
+
+    impl ExclusiveTask for Sentinel {
+        fn run(
+            &self,
+            _: &TaskContext<'_>,
+            _: &mut dyn RunInput,
+        ) -> Result<ExclusiveOutcome, TaskFault> {
+            Ok(ExclusiveOutcome::Finish)
+        }
+    }
+
+    impl Drop for Sentinel {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// A slot of `scheduler` holding a graph of one `Sentinel`, installed: the slot, and the flag
+    /// its drop raises.
+    fn sentinel_installed(
+        scheduler: &Scheduler,
+    ) -> (GraphSlot, std::sync::Arc<core::sync::atomic::AtomicBool>) {
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        let dropped = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
+                "sentinel",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
+            )],
+        )) else {
+            panic!("not compiled");
+        };
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        assert!(scheduler.install_graph(slot, bound).is_ok());
+        (slot, dropped)
+    }
+
+    /// A body replaced, its task of retirement posted and never run (no worker): the stop that
+    /// waits — the threads of the system, which let the caller wait — frees it on its own
+    /// thread, before it returns, the scheduler still held (`ordonnanceur.md` amendment 36
+    /// point 1 (e)).
+    #[test]
+    fn stop_here_frees_the_retired_graphs_on_its_thread() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) =
+            Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
+        else {
+            panic!("no scheduler");
+        };
+        let (slot, dropped) = sentinel_installed(&scheduler);
+        install_finishes(&scheduler, slot);
+        let graphs = &scheduler.shared.graphs;
+        assert_eq!(graphs.retired.len(), 1, "the body replaced is retired");
+        assert!(!dropped.load(Ordering::Acquire));
+        let _report = scheduler.stop_here();
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the stop freed the body retired, on its thread"
+        );
+        assert!(graphs.retired.is_empty());
+    }
+
+    /// A worker of service ran a node of a graph — the only worker, the frame helped by the
+    /// service — and sleeps; the graph is replaced, its task of retirement held back: the worker
+    /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
+    /// until it gives its place back, its cache emptied, then frees the body on its own thread
+    /// (`ordonnanceur.md` amendment 36 point 1 (e)). The thread of the timekeeper, behind the
+    /// installation too, is waited for until it gave its place back (amendment 38): the body is
+    /// freed whenever that thread leaves.
+    #[test]
+    fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.service_helps_frame = crate::participant::Choice::On;
+        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) =
+            Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
+        else {
+            panic!("no scheduler");
+        };
+        let (slot, dropped) = sentinel_installed(&scheduler);
+        let graphs = &scheduler.shared.graphs;
+        let runs = || graphs.cache_misses.load(Ordering::Acquire);
+        {
+            let mut launcher = match scheduler.attach_current_thread(
+                AttachedRole::Participant("test.launcher"),
+                CoreOccupancy::Sleeping,
+            ) {
+                Ok(launcher) => launcher,
+                Err(error) => panic!("not attached: {error}"),
+            };
+            let before = runs();
+            // Launched, never pumped here: the worker of service runs the node.
+            assert!(
+                launcher
+                    .run_graph(slot, Band::Frame, VersionBase(0))
+                    .is_ok()
+            );
+            assert!(
+                until(|| runs() > before),
+                "the worker of service ran the node"
+            );
+            // Detached: its cache emptied, its place given back.
+        }
+        let worker = scheduler
+            .shared
+            .slots
+            .iter()
+            .position(|slot| slot.occupant() == crate::participant::Occupant::ServiceWorker);
+        let Some(worker) = worker else {
+            panic!("a worker of service");
+        };
+        assert!(
+            until(|| scheduler.shared.slots[worker]
+                .state
+                .resting
+                .load(Ordering::Acquire)),
+            "the worker of service sleeps"
+        );
+        graphs.hold_retirement.store(true, Ordering::Release);
+        install_finishes(&scheduler, slot);
+        assert_eq!(graphs.retired.len(), 1, "the body replaced is retired");
+        assert!(
+            !dropped.load(Ordering::Acquire),
+            "the worker holds the body"
+        );
+        let _report = scheduler.stop_here();
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the stop waited for the worker behind, then freed the body on its thread"
         );
     }
 

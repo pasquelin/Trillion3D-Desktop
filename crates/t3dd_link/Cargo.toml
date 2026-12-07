@@ -35,20 +35,21 @@ switch-scope = "admin"
 # The form B of the entry point (docs/design/commandes.md §3.1.1, §10): one thread and its
 # loop of `mio`, the peer and the buffers of a socket through `nix` on the systems of Unix,
 # the buffers through `socket2` on Windows, their ceiling read through `sysctl` on the
-# systems of Apple, the token drawn by `getrandom`; the wire `t3dd.link.v1` read and written with `serde_json`. The settings
-# `link.*` are declared here, by the derivation of `t3dd_settings`, without the files of the
-# author, which the host that inscribes the set chooses. The module follows the contract of
-# `t3dd_module`, and starts its thread through the scheduler (`t3dd_tasks`).
+# systems of Apple, the token drawn from the source of the system through `t3dd_collections`
+# (`fill_system_bytes`); the wire `t3dd.link.v1` read and written with `serde_json`. The
+# settings `link.*` are declared here, by the derivation of `t3dd_settings`, without the files
+# of the author, which the host that inscribes the set chooses. The module follows the
+# contract of `t3dd_module`, and starts its thread through the scheduler (`t3dd_tasks`).
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings", default-features = false }
 t3dd_tasks = { path = "../t3dd_tasks" }
-getrandom = { workspace = true }
 mio = { workspace = true }
 serde_json = { workspace = true }
 
@@ -65,11 +66,14 @@ socket2 = { workspace = true }
 # on a scheduler started on a machine given rather than read; the count of the allocations of
 # one thread, for the test that proves a change of the settings allocates nothing.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The test aids of the journal: the sinks of a read (`test_support`).
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
-t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 allocation-counter = { workspace = true }
 

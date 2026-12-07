@@ -264,15 +264,17 @@ pub struct EcsChunkSettings {
 /// The fewest rows of a chunk stay at or under the most (REG-6): the rule of the rows would
 /// otherwise keep the fewest without a word.
 fn chunk_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let fewest = set.read(EcsChunkSettings::MIN_ROWS.field).as_unsigned();
-    let most = set.read(EcsChunkSettings::MAX_ROWS.field).as_unsigned();
-    match (fewest, most) {
-        (Some(fewest), Some(most)) if fewest > most => Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            EcsChunkSettings::MIN_ROWS.field,
+            EcsChunkSettings::MAX_ROWS.field,
+        ),
+        CombinationError {
             settings: &[MAX_ROWS, MIN_ROWS],
             reason: "the fewest rows of a chunk stay at or under the most",
-        }),
-        _ => Ok(()),
-    }
+        },
+    )
 }
 
 /// The settings of the domain `ecs.entity`: the table of the entities.
@@ -387,19 +389,17 @@ pub struct EcsLogSettings {
 
 /// The cap of the rule of the bound of the log stays at or above its floor (REG-6).
 fn log_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let floor = set
-        .read(EcsLogSettings::DERIVED_FLOOR_BYTES.field)
-        .as_unsigned();
-    let cap = set
-        .read(EcsLogSettings::DERIVED_CAP_BYTES.field)
-        .as_unsigned();
-    match (floor, cap) {
-        (Some(floor), Some(cap)) if cap < floor => Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            EcsLogSettings::DERIVED_FLOOR_BYTES.field,
+            EcsLogSettings::DERIVED_CAP_BYTES.field,
+        ),
+        CombinationError {
             settings: &[DERIVED_CAP, DERIVED_FLOOR],
             reason: "the cap of the rule of the bound of the log stays at or above its floor",
-        }),
-        _ => Ok(()),
-    }
+        },
+    )
 }
 
 /// The settings of the domain `ecs.archetype`: the archetypes.

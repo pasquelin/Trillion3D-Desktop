@@ -400,6 +400,21 @@ pub struct CombinationError {
     pub reason: &'static str,
 }
 
+impl CombinationError {
+    /// The check of a set whose whole number at `low` stays at or under its whole number at
+    /// `high`: `refused` when it is above; accepted when either field holds no whole number.
+    pub fn unless_at_most(
+        set: &dyn SettingSetValue,
+        (low, high): (FieldIndex, FieldIndex),
+        refused: Self,
+    ) -> Result<(), Self> {
+        match (set.read(low).as_unsigned(), set.read(high).as_unsigned()) {
+            (Some(low), Some(high)) if low > high => Err(refused),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl fmt::Display for CombinationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.reason, self.settings.join(", "))

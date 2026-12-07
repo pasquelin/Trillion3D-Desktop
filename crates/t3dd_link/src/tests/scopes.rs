@@ -7,57 +7,22 @@
 //! global calls on that service, as a service lot does.
 
 use serde_json::{Value, json};
-use t3dd_base::{Nanos, TickIndex};
-use t3dd_command::test_support::OneResource;
-use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, GlobalCommands, HistoryBounds, HistoryStore,
-    PlayLimits, TrackCommands,
-};
+use t3dd_base::Nanos;
+use t3dd_command::test_support::TestServiceLot;
 use t3dd_settings::commands::SettingsCatalog;
 
 use super::module::{Hosted, world_reading_link};
 use super::*;
 
-/// Fixed (structure): the nanoseconds of a second, from which the step of the main track is
-/// counted.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-
-/// Fixed (structure): the steps of the history the main track of the tests keeps, and their
-/// bytes: far more than the tests record.
-const HISTORY: HistoryBounds = HistoryBounds {
-    max_steps: 100,
-    max_bytes: 1 << 20,
-};
-
 /// The service lot of the host of the tests: the boundary of the main track hands node S2 the
 /// global calls, which it applies on the settings service of the host; the host then closes the
 /// pass and tells the module of its settings changed, as node S3 does.
-struct ServiceLot {
-    main: TrackCommands,
-    /// What the boundary of the main track reads: its table of reads.
-    boundary: OneResource<BoundaryReads>,
-    history: HistoryStore,
-    global: GlobalCommands,
-    limits: PlayLimits,
-    step_ns: u64,
-    tick: u64,
-}
+struct ServiceLot(TestServiceLot);
 
 impl ServiceLot {
     /// The service lot of `registry`: its main track and node S2 opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn Error>> {
-        let rate = host().steps_per_second;
-        let limits = PlayLimits::with_rules(core::num::NonZeroU32::new(rate).ok_or("a rate")?);
-        let main = registry.open_track(MAIN_TRACK, &limits)?;
-        Ok(Self {
-            boundary: OneResource(BoundaryReads::new(&main)),
-            main,
-            history: HistoryStore::new(HISTORY),
-            global: registry.open_global().ok_or("the state of node S2 opens")?,
-            limits,
-            step_ns: NANOS_PER_SECOND / u64::from(rate),
-            tick: 0,
-        })
+        Ok(Self(TestServiceLot::open(registry)?))
     }
 
     /// One service lot of `hosted`: the calls the boundary of the main track and node S2
@@ -65,37 +30,11 @@ impl ServiceLot {
     fn run(&mut self, hosted: &mut Hosted) -> (u32, u32) {
         let registry = Arc::clone(&hosted.commands);
         let service = &mut hosted.settings.0;
-        service.begin_lot(Nanos(self.tick.saturating_mul(self.step_ns)), &registry);
+        let now = self.0.tick().saturating_mul(self.0.step_ns());
+        service.begin_lot(Nanos(now), &registry);
         service.apply_waiting();
-        let boundary = t3dd_command::apply_surface_writes(
-            &registry,
-            BoundaryInput {
-                world: &mut self.boundary,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(self.step_ns),
-                play_limits: self.limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        let global = t3dd_command::apply_global_writes(
-            &registry,
-            self.global.input(
-                &mut hosted.settings,
-                &mut self.history,
-                TickIndex(self.tick),
-                None,
-                None,
-            ),
-        );
-        self.tick += 1;
-        (
-            boundary.applied + global.applied,
-            hosted.close_pass().settings_told,
-        )
+        let (boundary, global) = self.0.run(&registry, &mut hosted.settings);
+        (boundary + global, hosted.close_pass().settings_told)
     }
 
     /// Service lots of `hosted` until `calls` more are applied: the sets of settings the module

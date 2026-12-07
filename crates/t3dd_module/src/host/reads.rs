@@ -86,12 +86,12 @@ impl FactReads {
         reads.get_mut(start..end).unwrap_or_default()
     }
 
-    /// Whether the facts of the registry moved since the last comparison, and a module reads
-    /// one: two comparisons. Notes the generation as seen.
-    pub(crate) fn moved(&mut self, generation: u64) -> bool {
-        let moved = generation != self.generation && !self.reads.is_empty();
+    /// Whether the facts of the registry moved since the last comparison, and whether a module
+    /// reads one: two comparisons. Notes the generation as seen.
+    pub(crate) fn moved(&mut self, generation: u64) -> (bool, bool) {
+        let moved = generation != self.generation;
         self.generation = generation;
-        moved
+        (moved, moved && !self.reads.is_empty())
     }
 
     /// Takes what the module at `place` reads as seen in `facts`: what its preparation

@@ -293,7 +293,7 @@ impl ValueVisitor for HashVisitor<'_, '_> {
         match self.references {
             References::ByHandle => {
                 self.tag(Tag::Entity);
-                self.word(u64::from(value.index()) | (u64::from(value.generation().get()) << 32));
+                self.word(value.to_word());
             }
             References::ByIdentity(cells) => self.named(&identity_of(cells, handle)),
         }

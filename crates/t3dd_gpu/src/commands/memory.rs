@@ -966,7 +966,7 @@ pub(crate) fn memory_status_of(
         upload: UploadResult {
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
-            refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
+            refused: t3dd_base::noise::saturated_u32_of(ring.refused()),
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
             switch_refused: ring.switch_refused(),
@@ -975,7 +975,7 @@ pub(crate) fn memory_status_of(
             background_refused: ring.background_refused(),
         },
         readback: ReadbackResult {
-            rings_releasing: u32::try_from(device.rings_releasing()).unwrap_or(u32::MAX),
+            rings_releasing: t3dd_base::noise::saturated_u32(device.rings_releasing()),
             refused_full: device.readback_refused_full(),
         },
         awaiting_residency: device.awaiting_residency(),

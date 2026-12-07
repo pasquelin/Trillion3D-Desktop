@@ -31,7 +31,7 @@ use crate::settings::surface::FinalCopyChoice;
 use crate::surface::table::SurfaceSnapshot;
 use crate::surface::table::{AcquireBound, RecordId, RecordShape, SurfaceTable};
 use crate::tape::format::EXTENT_AXES;
-use crate::watch::image_thread;
+use crate::watch::wait_refused_thread;
 
 pub use times::{DisplayLinkControl, PresentTicket};
 
@@ -75,8 +75,8 @@ impl SurfaceMarks {
             let marked = word.swap(0, Ordering::SeqCst);
             if marked != 0 {
                 backend.abandon(ChainImage {
-                    case: u32::try_from(case).unwrap_or(u32::MAX),
-                    generation: u32::try_from(marked - 1).unwrap_or(u32::MAX),
+                    case: t3dd_base::noise::saturated_u32(case),
+                    generation: t3dd_base::noise::saturated_u32_of(marked - 1),
                 });
             }
         }
@@ -429,13 +429,14 @@ impl GpuSurface {
     /// # Errors
     ///
     /// Before any call of the realization, nothing taken: `gpu.wait_in_frame` on a thread of the
-    /// image; `gpu.wrong_device` for another device than its own. What the realization refused.
+    /// image or the conductor's; `gpu.wrong_device` for another device than its own. What the
+    /// realization refused.
     pub fn acquire(
         &mut self,
         device: &GpuDevice,
         timeout: NanoDuration,
     ) -> Result<Option<SurfaceImage>, GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         self.check_device(device)?;
@@ -548,10 +549,11 @@ impl GpuSurface {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image, before any call of the realization;
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before any call of the
+    /// realization;
     /// `gpu.path_blocked` where the API has none.
     pub fn wait_frame_latency(&mut self, timeout: NanoDuration) -> Result<bool, GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         self.backend.wait_frame_latency(&self.target, timeout)

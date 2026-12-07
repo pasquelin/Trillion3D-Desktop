@@ -6,48 +6,24 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 
 /// The codes of the domain `journal`, owned by this crate: a closed list, and `ALL` holds it.
 pub mod codes {
-    use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The journal already has its clock: given once, or started by a first record.
-        pub CLOCK_ALREADY_SET = "journal.clock_already_set"
-    );
-    t3dd_base::error_code!(
+        pub CLOCK_ALREADY_SET = "journal.clock_already_set";
         /// The waker of the idle loop is held already, by the host that runs: one host runs at
         /// a time in a process.
-        pub IDLE_WAKER_ALREADY_SET = "journal.idle_waker_already_set"
-    );
-    t3dd_base::error_code!(
+        pub IDLE_WAKER_ALREADY_SET = "journal.idle_waker_already_set";
         /// The journal already has the observer of its records: it is given once.
-        pub OBSERVER_ALREADY_SET = "journal.observer_already_set"
-    );
-    t3dd_base::error_code!(
+        pub OBSERVER_ALREADY_SET = "journal.observer_already_set";
         /// The thread cannot hold a ring: it is ending, its local storage is gone.
-        pub THREAD_WITHOUT_RING = "journal.thread_without_ring"
-    );
-    t3dd_base::error_code!(
+        pub THREAD_WITHOUT_RING = "journal.thread_without_ring";
         /// The channels were frozen already: their list is given once, at the freeze.
-        pub CHANNELS_ALREADY_FROZEN = "journal.channels_already_frozen"
-    );
-    t3dd_base::error_code!(
+        pub CHANNELS_ALREADY_FROZEN = "journal.channels_already_frozen";
         /// Two declarations name the same channel.
-        pub CHANNEL_DECLARED_TWICE = "journal.channel_declared_twice"
-    );
-    t3dd_base::error_code!(
+        pub CHANNEL_DECLARED_TWICE = "journal.channel_declared_twice";
         /// No channel of that name was declared, or the channels are not frozen yet.
-        pub CHANNEL_UNKNOWN = "journal.channel_unknown"
-    );
-
-    /// Every code of the domain `journal`.
-    pub static ALL: &[&ErrorCode] = &[
-        &CLOCK_ALREADY_SET,
-        &IDLE_WAKER_ALREADY_SET,
-        &OBSERVER_ALREADY_SET,
-        &THREAD_WITHOUT_RING,
-        &CHANNELS_ALREADY_FROZEN,
-        &CHANNEL_DECLARED_TWICE,
-        &CHANNEL_UNKNOWN,
-    ];
+        pub CHANNEL_UNKNOWN = "journal.channel_unknown";
+    }
 }
 
 /// The errors of the journal. Each gives its stable code and carries only fixed-size

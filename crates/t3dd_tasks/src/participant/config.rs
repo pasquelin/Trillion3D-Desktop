@@ -177,10 +177,10 @@ impl ThrottleConfig {
     /// shows it.
     pub fn probe_age_limit(&self) -> NanoDuration {
         self.max_probe_age.unwrap_or_else(|| {
-            NanoDuration(
-                probe_age_rule_ms(self.interval.0 / NS_PER_MS, self.max_probe_age_intervals)
-                    .saturating_mul(NS_PER_MS),
-            )
+            NanoDuration::from_millis(probe_age_rule_ms(
+                self.interval.0 / NS_PER_MS,
+                self.max_probe_age_intervals,
+            ))
         })
     }
 }
@@ -228,6 +228,9 @@ pub struct SchedulerConfig {
     pub frame_class: ThreadClass,
     /// `task.conductor_class`: the conductor and the attached threads that participate.
     pub conductor_class: ThreadClass,
+    /// `task.timekeeper_class`: the thread of the timekeeper, made with the first worker of
+    /// service at the class in force then, and taking a change in play at its next wake.
+    pub timekeeper_class: ThreadClass,
     /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
     /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
     pub service_class: Option<ThreadClass>,

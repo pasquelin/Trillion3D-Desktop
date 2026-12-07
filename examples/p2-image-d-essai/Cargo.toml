@@ -29,6 +29,8 @@ t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["reference-backend"] }
 # The module `gpu`, with the reference backend.
 t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["reference-backend"] }
+# The clock the journal keeps: one origin for the scheduler, the host and the registry.
+t3dd_journal = { path = "../../crates/t3dd_journal" }
 # The host of the modules: declared, prepared, installed, served, stopped.
 t3dd_module = { path = "../../crates/t3dd_module" }
 # The copies of the settings a preparation reads.

@@ -5,6 +5,7 @@
 //! the person running the tests is read or written. The hosts share the globals of the foundation:
 //! the tests run one at a time, and never two hosts live together.
 
+mod calls;
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
+use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
@@ -28,6 +29,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
+use self::calls::{envelope_json, person};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
@@ -43,13 +45,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// A source of calls of a person at the interface.
-fn person() -> CallSource {
-    let mut source = CallSource::interface(u32::MAX);
-    source.set_grants(Grants::interface().grant_all());
-    source
 }
 
 /// Calls `name` with `args` on `host` as a person, running lots until it is answered.
@@ -73,16 +68,9 @@ fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
     }
 }
 
-/// The envelope `envelope`, as JSON.
+/// The envelope `envelope` of `host`, as JSON.
 fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => panic!("the envelope is JSON: {error}"),
-    }
+    envelope_json(host.commands(), envelope)
 }
 
 /// The value of `name` as `setting.get` answers it, and its position.
@@ -342,7 +330,7 @@ fn file_value_out_of_bounds_reported_with_its_range() {
 }
 
 #[test]
-fn socle_settings_take_effect_at_the_next_lot() {
+fn foundation_settings_take_effect_at_the_next_lot() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
@@ -1047,10 +1035,8 @@ fn registry_ends_on_facade_thread() {
     assert!(report.registry_ended_here, "{report:?}");
     // The scheduler stopped, held by nobody; the only workers it did not wait for are workers
     // of service at rest, which leave on their own: every worker of frame has left.
-    let left = report.workers_left;
-    assert!(left.is_some(), "the scheduler stopped: {report:?}");
     assert!(
-        left.is_some_and(|left| left <= service_workers),
+        report.workers_left <= service_workers,
         "only workers of service at rest are left: {report:?}, {service_workers} of service"
     );
 }
@@ -1067,7 +1053,10 @@ static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
 /// lives — held by a task of service under way, as a command of `task.*` holds it while it
 /// runs —: the task lets the handle go once it reads the stop written (a post refused by
 /// `task.stopping`); the stop says the workers left, of service at rest only; the scheduler then
-/// falls, with the registry on the thread of the host.
+/// falls, with the registry on the thread of the host. What the stop waited for is read when it
+/// returns: the task saw the stop written and ended. A stop that stops the scheduler only when
+/// no other handle holds it (`Arc::try_unwrap`) stops nothing here, and returns while the task
+/// still looks: neither holds.
 #[test]
 fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     let _alone = alone();
@@ -1116,9 +1105,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(
-        report
-            .workers_left
-            .is_some_and(|left| left <= service_workers),
+        report.workers_left <= service_workers,
         "only workers of service at rest are left: {report:?}, {service_workers} of service"
     );
     assert!(
@@ -1597,7 +1584,7 @@ fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32)
     )));
     let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
     let page = match host.settings().facts().get("memory.page_bytes") {
-        FactValue::Unsigned(page) => u32::try_from(*page).unwrap_or(u32::MAX),
+        FactValue::Unsigned(page) => t3dd_base::noise::saturated_u32_of(*page),
         other => panic!("the page is a fact: {other:?}"),
     };
     use t3dd_engine::settings::memory as m;
@@ -1636,9 +1623,9 @@ fn memory_rules_follow_each_of_their_factors() {
     };
     // Pages past the floor and past the default on the page read: a rule that forgot them
     // would give another size.
-    let pages = u32::try_from(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
-        .unwrap_or(u32::MAX)
-        .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
+    let pages =
+        t3dd_base::noise::saturated_u32_of(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
+            .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
     let (sets, page) = memory_with(&format!("\"memory.block.direct_min_pages\" = {pages}"));
     let written = direct((page, pages), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES);
     assert_ne!(

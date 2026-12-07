@@ -9,51 +9,27 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::Instant;
 
 use t3dd_base::{ModuleName, NanoDuration};
-use t3dd_collections::BoundedQueue;
+use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, ExclusiveOutcome,
-    ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, PortId,
-    RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
+    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
+    GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, RunWait, Scheduler,
+    SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, ThreadProvider, VersionBase,
+    WorkPlan,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`; failed
-/// on that thread, it fails with the same message.
+/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
+    crate::bound::within_limit(LIMIT, body)
 }
 
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
 
 /// The settings of a test with `frame` workers of frame and one of service, the probe off,
 /// small stacks so that hundreds of workers fit.
@@ -73,34 +49,14 @@ pub fn config(frame: u32) -> SchedulerConfig {
     config
 }
 
-/// What a run gave back.
-pub struct Back {
-    pub input: Box<dyn RunInput>,
-    pub report: RunReport,
-    pub outcome: RunOutcome,
-}
-
-/// A port of end that keeps what comes back, in a queue of fixed size.
-pub struct Keep {
-    back: BoundedQueue<Back>,
-}
-
-impl CompletionPort for Keep {
-    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
-        let _ = self.back.push(Back {
-            input,
-            report: *report,
-            outcome,
-        });
-    }
-}
+pub use t3dd_tasks::test_support::{Back, KeptRuns};
 
 /// The conductor of a test: the scheduler, an attached participant, a registered port.
 pub struct Harness {
     pub scheduler: Scheduler,
     pub me: AttachedThread,
     pub port: PortId,
-    keep: Arc<Keep>,
+    keep: Arc<KeptRuns>,
 }
 
 impl Harness {
@@ -129,9 +85,7 @@ impl Harness {
             Ok(me) => me,
             Err(error) => panic!("the test thread was not attached: {error}"),
         };
-        let keep = Arc::new(Keep {
-            back: BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3)),
-        });
+        let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));
         let port = match scheduler.register_port(keep.clone()) {
             Ok(port) => port,
             Err(error) => panic!("no port: {error}"),
@@ -193,7 +147,7 @@ impl Harness {
         }
         // The port is called right after the ticket ends, on the worker that ended the run.
         loop {
-            if let Some(back) = self.keep.back.pop() {
+            if let Some(back) = self.keep.take() {
                 return back;
             }
             assert!(self.me.pump(NanoDuration(10_000)).is_ok());
@@ -257,22 +211,6 @@ impl FrameTask for Par {
     }
 }
 
-/// What an exclusive node of a closure runs.
-pub type RunWhole = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync;
-
-/// An exclusive node of a closure.
-pub struct Excl(pub Box<RunWhole>);
-
-impl ExclusiveTask for Excl {
-    fn run(
-        &self,
-        ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        Ok((self.0)(ctx, input))
-    }
-}
-
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
 
@@ -297,11 +235,7 @@ pub fn excl(
     name: &'static str,
     run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    )
+    exclusive_node(name, MODULE, move |ctx, input| Ok(run(ctx, input)))
 }
 
 /// The final node of a lot of steps: it counts the step, then arms the next one until the

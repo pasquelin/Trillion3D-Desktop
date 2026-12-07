@@ -51,10 +51,7 @@ fn invocation_of(cause: ChangeCause) -> u64 {
 
 /// The first eight bytes of the hash of `text`: how a name travels in an event.
 pub(crate) fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
+    ContentHash::of(text.as_bytes()).head_word()
 }
 
 /// The place of a module, as the first word of an event carries it.
@@ -656,7 +653,7 @@ mod set {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
             last_cause: entry.last_cause().to_owned(),
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            place: t3dd_base::noise::saturated_u32(place),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

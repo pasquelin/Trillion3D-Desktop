@@ -16,7 +16,8 @@ use t3dd_ecs::settings::EcsSettings;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
-    Address, Lookup, Position, SettingSetDecl, SettingsBuilder, SettingsError, SettingsRegistry,
+    Address, DeclaredKey, Lookup, Position, SettingSetDecl, SettingsBuilder, SettingsError,
+    SettingsRegistry,
 };
 use t3dd_tasks::{
     GraphTableSettings, TaskBackgroundSettings, TaskDedicatedClassSettings,
@@ -78,7 +79,7 @@ fn module_of(set: &'static SettingSetDecl) -> ModuleName {
 
 /// Inscribes `set` for `module`: a key that another set holds already stops the start, both
 /// sets named.
-fn inscribe(
+pub(crate) fn inscribe(
     builder: &mut SettingsBuilder,
     module: ModuleName,
     set: &'static SettingSetDecl,
@@ -103,11 +104,13 @@ fn inscribe(
 /// Inscribes every set of the host, in a fixed order: those of the registry of settings and of
 /// the scheduler first, as their crates declare them; the two of the facade; the world, the
 /// conductor; the sets the program passes (`host_sets`). The keys of `journal.level.*` are the
-/// channels of the journal known now; those of `frame.family.*.budget_permille`, the families
-/// of systems of the host, none yet.
+/// channels of the journal known now; those of `frame.family.*.budget_permille`, `families`,
+/// the families of systems of the modules of the host, each with its default (none for a host
+/// without a track), declared once, before the sets of the conductor that read them.
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
+    families: &[DeclaredKey],
 ) -> Result<(), EngineError> {
     for set in t3dd_settings::SETTING_SETS {
         inscribe(builder, SETTING_MODULE, set)?;
@@ -120,7 +123,7 @@ pub(crate) fn inscribe_every_set(
     for set in EcsSettings::SETS {
         inscribe(builder, ECS_MODULE, set)?;
     }
-    builder.declare_keys(t3dd_frame::FAMILY_KEYS, &[]);
+    builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
     for set in t3dd_frame::SETTING_SETS {
         inscribe(builder, FRAME_MODULE, set)?;
     }

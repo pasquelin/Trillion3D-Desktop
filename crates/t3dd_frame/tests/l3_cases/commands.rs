@@ -2,11 +2,10 @@
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
 //! the step and by the tests of the crate itself, which take this file by its path.
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
+use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
-    RegistryBuilder, ShippedOutput,
+    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -14,34 +13,29 @@ use t3dd_settings::{
     SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
 };
 
-/// The facts of the host of the tests.
-pub fn test_host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    }
-}
-
 /// The memory the process of the tests is allowed, from which the bound of the history of the
 /// registry of commands is derived.
 const TEST_MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
 
-/// The registry of commands of the tests: no command, the host of the tests.
-pub fn test_commands() -> Registry {
-    commands_of(&[], &[])
+/// The registry of commands of the tests: no command, the host of the tests, reading its
+/// deadlines on `clock` when given.
+pub fn test_commands(clock: Option<MonotonicClock>) -> Registry {
+    commands_on(clock, &[], &[])
 }
 
 /// The registry of commands of the tests with the modules `directory` and the commands of
-/// `sets`, the host of the tests.
-pub fn commands_of(directory: &'static [KnownModule], sets: &[&'static CommandSet]) -> Registry {
+/// `sets`, the host of the tests, reading its deadlines on `clock` when given
+/// (`RegistryBuilder::with_clock`), as the facade gives it the clock of its host.
+pub fn commands_on(
+    clock: Option<MonotonicClock>,
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
-    let mut builder = RegistryBuilder::new(directory, &settings, test_host());
+    let mut builder = RegistryBuilder::new(directory, &settings, HostFacts::for_tests());
+    if let Some(clock) = clock {
+        builder.with_clock(clock);
+    }
     for set in sets {
         if let Err(error) = builder.add_set(set) {
             panic!("the commands of the tests: {error}");

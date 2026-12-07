@@ -718,6 +718,17 @@ impl<'f> FactView<'f> {
         }
     }
 
+    /// The folder `folder` under the folder the text fact `name` gives, as a text setting;
+    /// empty where the system gives no such folder, or where the path is not text.
+    pub fn folder_under(&self, name: &str, folder: &str) -> SettingValue {
+        let path = self
+            .text(name)
+            .map(|base| std::path::PathBuf::from(base).join(folder))
+            .and_then(|path| path.to_str().map(str::to_owned))
+            .unwrap_or_default();
+        SettingValue::Text(path.into_boxed_str())
+    }
+
     /// The fact `name` as levels of cores; none when absent.
     pub fn levels(&self, name: &str) -> &'f [CpuLevel] {
         match self.fact(name) {

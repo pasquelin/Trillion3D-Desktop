@@ -67,11 +67,11 @@ fn header(canvas: &Canvas) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::test_kit::canvas as sized_canvas;
 
     #[test]
     fn the_header_says_the_size_and_the_order() {
-        let mut canvas = Canvas::with_capacity(6);
-        canvas.resize(3, 2);
+        let canvas = sized_canvas(3, 2);
         let Ok(bytes) = header(&canvas) else {
             panic!("a small image has a header");
         };

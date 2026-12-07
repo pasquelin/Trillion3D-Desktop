@@ -100,12 +100,13 @@ fn two_tracks_of(
     other_main: bool,
 ) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(test_commands());
-    let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
+    let main_service = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3.main", &[core(&SECOND)], false, service);
     let other_service = if other_main {
-        ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock())
+        ServiceTemplate::main(Arc::clone(&registry))
     } else {
         ServiceTemplate::track()
     };
@@ -286,7 +287,9 @@ fn default_main_track_is_the_first_main_one() {
         let service = service_graph(&rig, ServiceTemplate::track());
         let (first, _) = add_served_track(&mut rig, "l3.first", &[core(&SECOND)], false, service);
         assert_eq!(rig.conductor.main_track(), None);
-        let main_service = ServiceTemplate::main(Arc::new(test_commands()), rig.scheduler.clock());
+        // The registry on the clock of the scheduler, as the facade builds it.
+        let main_service =
+            ServiceTemplate::main(Arc::new(test_commands(Some(rig.scheduler.clock()))));
         let service = service_graph(&rig, main_service);
         let (second, _) = add_served_track(&mut rig, "l3.second", &[core(&SECOND)], false, service);
         assert_ne!(first, second);

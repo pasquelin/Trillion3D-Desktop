@@ -31,6 +31,19 @@ const fn last_digit(value: u64) -> u8 {
     b'0' + (value % DECIMAL_BASE as u64) as u8
 }
 
+/// Copies `text` into `out` at `at`, and returns where it ends: the one writer of a text into a
+/// buffer of fixed size at a place, for a message built at compile time too.
+///
+/// # Panics
+///
+/// When `out` holds less than `at` plus the bytes of `text`.
+pub const fn put_text(out: &mut [u8], at: usize, text: &str) -> usize {
+    let (_, rest) = out.split_at_mut(at);
+    let (into, _) = rest.split_at_mut(text.len());
+    into.copy_from_slice(text.as_bytes());
+    at + text.len()
+}
+
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
@@ -205,10 +218,46 @@ pub fn write_signed_decimal(value: i64, out: &mut [u8]) -> usize {
     sign + write_unsigned_decimal(value.unsigned_abs(), &mut out[sign..])
 }
 
+/// Why a text is not a canonical unsigned decimal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DecimalRefusal {
+    /// Empty, a byte other than a digit, or a leading zero before another digit.
+    NotDigits,
+    /// Digits only, of a number past 64 bits.
+    Above,
+}
+
+/// The whole number of 64 bits `text` writes in canonical decimal (digits only, no sign, no
+/// blank, no leading zero but for `0` itself), and why it is refused: the reading in a
+/// constant, for `read_unsigned_decimal` and the build settings. `read_number` reads the same
+/// form, its leading zeros refused, into any width, out of a constant (a generic over the
+/// width cannot be constant), for the handles and the other text forms of the crate.
+pub(crate) const fn canonical_decimal(text: &str) -> Result<u64, DecimalRefusal> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || matches!(bytes, [b'0', _, ..]) {
+        return Err(DecimalRefusal::NotDigits);
+    }
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            return Err(DecimalRefusal::NotDigits);
+        }
+        at += 1;
+    }
+    // Digits only: the reading can fail only past 64 bits. Widening cast: exact.
+    match u64::from_str_radix(text, DECIMAL_BASE as u32) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(DecimalRefusal::Above),
+    }
+}
+
 /// Reads a canonical unsigned decimal: digits, no leading zero but for `0` itself, no
 /// sign, no blank. Each value has one text.
-pub fn read_unsigned_decimal(text: &str) -> Option<u64> {
-    read_number(text.as_bytes(), LeadingZeros::Refused)
+pub const fn read_unsigned_decimal(text: &str) -> Option<u64> {
+    match canonical_decimal(text) {
+        Ok(value) => Some(value),
+        Err(_) => None,
+    }
 }
 
 /// Reads a canonical signed decimal: as `read_unsigned_decimal`, with `-` before a value
@@ -228,9 +277,100 @@ pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Resu
     f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
 }
 
+/// A text of at most `N` bytes written on the stack, for a number or a short line shown or
+/// read: no allocation. A write past its room keeps the start of its text that fits, cut between
+/// two characters, and fails (`fmt::Error`).
+#[derive(Clone, Copy)]
+pub struct StackText<const N: usize> {
+    /// Its bytes.
+    bytes: [u8; N],
+    /// The bytes used.
+    len: usize,
+}
+
+impl<const N: usize> Default for StackText<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> StackText<N> {
+    /// An empty text.
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    /// `value` written whole: one longer than its room is cut at its end.
+    pub fn of(value: &dyn core::fmt::Display) -> Self {
+        use core::fmt::Write as _;
+        let mut text = Self::new();
+        // An error only cuts the text: what fitted is kept.
+        let _ = write!(text, "{value}");
+        text
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+impl<const N: usize> core::fmt::Debug for StackText<N> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+impl<const N: usize> core::fmt::Write for StackText<N> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let room = N - self.len;
+        // The longest start of `text` that fits, cut between two characters.
+        let fits = if text.len() <= room {
+            text.len()
+        } else {
+            (0..=room)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0)
+        };
+        let end = self.len + fits;
+        if let (Some(into), Some(from)) = (self.bytes.get_mut(self.len..end), text.get(..fits)) {
+            into.copy_from_slice(from.as_bytes());
+            self.len = end;
+        }
+        if fits == text.len() {
+            Ok(())
+        } else {
+            Err(core::fmt::Error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_text_keeps_the_start_that_fits_cut_between_two_characters() {
+        use core::fmt::Write as _;
+        // A text of several bytes per character past the room: the characters that fit are
+        // kept, the one cut is dropped whole, and the writing says it was cut.
+        let mut cut = StackText::<2>::new();
+        assert!(cut.write_str("a\u{2318}").is_err());
+        assert_eq!(cut.as_str(), "a");
+        // A text that fits exactly: kept whole, and the writing goes through; the room full,
+        // a further character is refused and the text stays.
+        let mut exact = StackText::<4>::new();
+        assert!(exact.write_str("a\u{2318}").is_ok());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        assert!(exact.write_str("b").is_err());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        // Written whole through `of`: cut at its end the same way.
+        assert_eq!(StackText::<3>::of(&"\u{2318}\u{2318}").as_str(), "\u{2318}");
+    }
 
     #[test]
     fn decimal_written_and_read_back() {
@@ -302,6 +442,22 @@ mod tests {
         for refused in ["", "-1", "007", "18446744073709551616"] {
             assert_eq!(read_unsigned_decimal(refused), None, "{refused}");
         }
+        // The one reading says why: not digits, or digits past 64 bits.
+        for not_digits in ["", "+1", "01", " 1", "1a", "-0"] {
+            assert_eq!(
+                canonical_decimal(not_digits),
+                Err(DecimalRefusal::NotDigits),
+                "{not_digits}"
+            );
+        }
+        assert_eq!(
+            canonical_decimal("18446744073709551616"),
+            Err(DecimalRefusal::Above)
+        );
+        assert_eq!(canonical_decimal("0"), Ok(0));
+        // In a constant too.
+        const READ: Option<u64> = read_unsigned_decimal("42");
+        assert_eq!(READ, Some(42));
     }
 
     /// Every byte written as its two lowercase digits, the high one first, then read back by

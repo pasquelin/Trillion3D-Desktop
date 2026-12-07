@@ -32,7 +32,10 @@ pub enum ClockMode {
 }
 
 /// How long a step lasts: `frame.sim.step_mode`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.step_mode_choice")]
 pub enum StepMode {
     /// Every step lasts the nominal step of the rate; a replay records only commands and
     /// inputs.
@@ -427,7 +430,7 @@ impl TrackClock {
             plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
             backlog = 1;
         }
-        plan.ticks = u32::try_from(backlog).unwrap_or(u32::MAX).min(most);
+        plan.ticks = t3dd_base::noise::saturated_u32_of(backlog).min(most);
         plan
     }
 

@@ -111,24 +111,14 @@ impl LateChoice {
 
 // ----- the rules ---------------------------------------------------------------------------
 
-/// A folder under the folder of data of the user; empty where the system gives none.
-fn under_data_dir(view: &FactView<'_>, folder: &str) -> SettingValue {
-    let path = view
-        .text(USER_DATA_DIR)
-        .map(|data| PathBuf::from(data).join(folder))
-        .and_then(|path| path.to_str().map(str::to_owned))
-        .unwrap_or_default();
-    SettingValue::Text(path.into_boxed_str())
-}
-
 /// `persist.backup_dir`: `t3dd/backup` under the folder of data of the user.
 fn backup_dir(view: &FactView<'_>) -> SettingValue {
-    under_data_dir(view, d::BACKUP_SUBDIR)
+    view.folder_under(USER_DATA_DIR, d::BACKUP_SUBDIR)
 }
 
 /// `job.checkpoint_dir`: `t3dd/jobs` under the folder of data of the user.
 fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
-    under_data_dir(view, d::CHECKPOINT_SUBDIR)
+    view.folder_under(USER_DATA_DIR, d::CHECKPOINT_SUBDIR)
 }
 
 /// `history.max_total_bytes`: its share of the memory allowed to the process.
@@ -239,17 +229,17 @@ pub struct CommandSettings {
 
 /// The page of a list is at most its greatest page.
 fn command_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let limit = set.read(CommandSettings::LIST_LIMIT.field).as_unsigned();
-    let most = set
-        .read(CommandSettings::LIST_LIMIT_MAX.field)
-        .as_unsigned();
-    match (limit, most) {
-        (Some(limit), Some(most)) if limit > most => Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            CommandSettings::LIST_LIMIT.field,
+            CommandSettings::LIST_LIMIT_MAX.field,
+        ),
+        CombinationError {
             settings: &["command.list_limit", "command.list_limit_max"],
             reason: "the page of a list is at most its greatest page",
-        }),
-        _ => Ok(()),
-    }
+        },
+    )
 }
 
 /// The settings `command.search.*`: the search of the catalogue.
@@ -502,15 +492,17 @@ pub struct EventSettings {
 
 /// The events of a read are at most its greatest read.
 fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let limit = set.read(EventSettings::READ_LIMIT.field).as_unsigned();
-    let most = set.read(EventSettings::READ_LIMIT_MAX.field).as_unsigned();
-    match (limit, most) {
-        (Some(limit), Some(most)) if limit > most => Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            EventSettings::READ_LIMIT.field,
+            EventSettings::READ_LIMIT_MAX.field,
+        ),
+        CombinationError {
             settings: &["event.read_limit", "event.read_limit_max"],
             reason: "the events of a read are at most its greatest read",
-        }),
-        _ => Ok(()),
-    }
+        },
+    )
 }
 
 /// The settings `session.*`: the record of the calls.

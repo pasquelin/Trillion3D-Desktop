@@ -23,7 +23,6 @@ use crate::tape::cut::{AccessMask, Layout, StageMask};
 use crate::tape::format::{
     ColorAttachment, EXTENT_AXES, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
-use crate::watch::nanos_of;
 
 /// Fixed (format): the side of the surfaces and outputs of the cases, in pixels.
 const SIDE: u32 = 8;
@@ -106,7 +105,7 @@ fn output(
 fn acquired(stage: &Stage<'_>, surface: &mut GpuSurface) -> Result<SurfaceImage, CaseFailure> {
     let left = stage.deadline.saturating_duration_since(Instant::now());
     surface
-        .acquire(stage.device, NanoDuration(nanos_of(left)))
+        .acquire(stage.device, NanoDuration::from_duration(left))
         .map_err(|error| CaseFailure::refused("an image is acquired", error))?
         .ok_or(CaseFailure::because("an image is free"))
 }

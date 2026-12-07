@@ -9,26 +9,22 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
+use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
     DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
-    LoadAction, MemoryKind, NativeEncodeTask, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SubmitTask, SyncCut,
-    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    WaitOutcome,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
+    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
-use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
-};
-use t3dd_topology::CpuTopology;
+use t3dd_topology::test_support::one_level_machine;
 
 use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
@@ -124,11 +120,6 @@ pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
         .realization()
         .downcast_ref()
         .unwrap_or_else(|| panic!("the realization is Metal"))
-}
-
-/// `duration` as the deadline of a wait of the realization.
-fn nanos(duration: Duration) -> NanoDuration {
-    NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
@@ -249,77 +240,13 @@ fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
     }
 }
 
-/// A scheduler of one worker of frame, whose service never helps the frame, running the graph of
-/// an image of one device: its encoding, then its submission.
-pub(crate) struct Images {
-    me: AttachedThread,
-    slot: GraphSlot,
-    // Dropped last: the thread attached and the graph go before it.
-    _scheduler: Scheduler,
-}
+/// Fixed (structure): the cores of the machine the images of the tests run on.
+const IMAGE_CORES: u16 = 2;
 
-impl Images {
-    pub(crate) fn new(device: &Arc<GpuDevice>) -> Self {
-        let topology =
-            CpuTopology::given_one_level(2).unwrap_or_else(|error| panic!("a topology: {error}"));
-        let config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            max_participants: Count::Set(2),
-            service_helps_frame: Choice::Off,
-            stack_bytes_frame: 256 << 10,
-            stack_bytes_service: 256 << 10,
-            arena_initial_bytes: Some(64 << 10),
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
-            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("attached: {error}"));
-        let module = ModuleName("gpu");
-        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-        let nodes = vec![
-            NodeSpec::new(
-                "encode",
-                module,
-                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-            ),
-            NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
-        ];
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
-        let compiled = scheduler
-            .compile_graph(GraphSpec::new("image", nodes))
-            .unwrap_or_else(|error| panic!("compiled: {error}"));
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("the graph of an image is bound");
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("installed: {}", refused.error);
-        }
-        Self {
-            me,
-            slot,
-            _scheduler: scheduler,
-        }
-    }
-
-    /// Runs the graph of one image, to its end.
-    pub(crate) fn run(&mut self) {
-        let ticket = self
-            .me
-            .run_graph(self.slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("a run: {error}"));
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("a wait: {error}"),
-            }
-        }
-    }
+/// The graph of the images of `device` on one worker of frame: its encoding, then its
+/// submission.
+pub(crate) fn images(device: &Arc<GpuDevice>) -> TestImages {
+    TestImages::new(device, &one_level_machine(IMAGE_CORES), 1, true)
 }
 
 /// A render pass on `role` of `device` on `colors`, with nothing in it.
@@ -688,7 +615,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     let texel = TextureFormat::Depth32Float.texel_bytes();
     let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
     let depth = card.texture(TextureFormat::Depth32Float, usage);
-    let step = u32::try_from((u64::from(side) + 1) * texel).unwrap_or(u32::MAX);
+    let step = t3dd_base::noise::saturated_u32_of((u64::from(side) + 1) * texel);
     let bytes = u64::from(step) * u64::from(EXTENT[1]);
     let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let rows = card
@@ -1722,7 +1649,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
         queue,
         value: value + 1_000,
     }];
-    let short = nanos(SHORT_DEADLINE);
+    let short = NanoDuration::from_duration(SHORT_DEADLINE);
     let (late, took) = loop {
         let start = Instant::now();
         let outcome = metal.wait_any(&never, short);
@@ -1744,7 +1671,7 @@ fn posed_from_another_thread(
     armed: &[NativeWait],
     pose: &(dyn Fn() + Sync),
 ) -> (WaitOutcome, Option<Duration>) {
-    let long = nanos(CUT_DEADLINE);
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
     let ended = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             let outcome = metal.wait_any(armed, long);
@@ -1794,7 +1721,7 @@ fn a_cut_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let long = nanos(CUT_DEADLINE);
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
     metal.cut_wait();
     let started = Instant::now();
     for _ in 0..2 {
@@ -1825,7 +1752,7 @@ fn a_wake_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let short = nanos(SHORT_DEADLINE);
+    let short = NanoDuration::from_duration(SHORT_DEADLINE);
     metal.wake_wait();
     assert_eq!(metal.wait_any(&armed, short), WaitOutcome::Woken);
     let started = Instant::now();
@@ -1874,7 +1801,7 @@ fn metal_watch_wakes_on_first_queue() {
         },
     ];
     let watch = &metal.watch;
-    let deadline = nanos(PATIENCE);
+    let deadline = NanoDuration::from_duration(PATIENCE);
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -1963,7 +1890,7 @@ fn a_late_feedback_never_spins_the_watcher() {
             watch.turns.store(0, Ordering::Relaxed);
             started.wait();
             let outcome = loop {
-                let outcome = metal.wait_any(&armed, nanos(hang));
+                let outcome = metal.wait_any(&armed, NanoDuration::from_duration(hang));
                 if outcome != WaitOutcome::Woken {
                     break outcome;
                 }
@@ -2162,14 +2089,14 @@ fn a_cut_owed_orders_the_next_image() {
         serve_until(&device, "the objects become resident", || {
             device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
         });
-        let mut images = Images::new(&device);
+        let mut images = images(&device);
         let head_cuts = || {
             metal(&device)
                 .batches()
                 .head_cuts
                 .load(std::sync::atomic::Ordering::Relaxed)
         };
-        let run = |images: &mut Images, tape: CommandTape| {
+        let run = |images: &mut TestImages, tape: CommandTape| {
             assert_eq!(device.claim_image_cases(0), Ok(()));
             let mut lent = device.new_image_tapes();
             assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
@@ -2233,7 +2160,7 @@ struct Folded {
     source: TextureId,
     /// A small texture the tape that waits copies first.
     small: TextureId,
-    images: Images,
+    images: TestImages,
 }
 
 impl Folded {
@@ -2276,7 +2203,7 @@ impl Folded {
                 .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
                 && ring.is_ready(&device)
         });
-        let images = Images::new(&device);
+        let images = images(&device);
         Some(Self {
             device,
             ring,

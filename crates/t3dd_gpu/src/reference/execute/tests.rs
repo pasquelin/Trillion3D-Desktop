@@ -7,7 +7,7 @@ use crate::binding::{ViewDesc, ViewResource};
 use crate::conformance::whole;
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
-use crate::encode::tests::{Images, at_the_case_floor, kept_back, lend_all};
+use crate::encode::tests::{at_the_case_floor, images, kept_back, lend_all};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -130,7 +130,7 @@ fn the_reference_wait_any_times_out_only_at_its_deadline() {
     }];
     // A wake given beforehand: a wake without cause of the sleep that follows.
     thread::current().unpark();
-    let timeout = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let timeout = NanoDuration::from_duration(DEADLINE);
     let started = Instant::now();
     assert_eq!(reference.wait_any(&armed, timeout), WaitOutcome::TimedOut);
     assert!(
@@ -146,7 +146,7 @@ fn a_value_reached_wakes_the_wait() {
     let reference = reference(&device);
     let value = reference.simulate_submission(MAIN);
     let armed = [NativeWait { queue: MAIN, value }];
-    let patience = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
+    let patience = NanoDuration::from_duration(PATIENCE);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
@@ -178,7 +178,7 @@ fn a_cut_wait_returns_at_once() {
         queue: MAIN,
         value: never,
     }];
-    let timeout = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let timeout = NanoDuration::from_duration(CUT_DEADLINE);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
@@ -215,8 +215,8 @@ fn a_woken_wait_returns_once_and_is_not_final() {
         queue: MAIN,
         value: never,
     }];
-    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
-    let short = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
+    let short = NanoDuration::from_duration(DEADLINE);
     // A wake posed while no wait is in progress is kept: the next wait returns at once, once.
     reference.wake_wait();
     let started = Instant::now();
@@ -519,7 +519,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         }
         held.push(batch);
     };
-    let taken = u32::try_from(held.len()).unwrap_or(u32::MAX);
+    let taken = t3dd_base::noise::saturated_u32(held.len());
     assert!(taken > 1, "a case per image in flight");
     assert!(
         matches!(
@@ -1285,7 +1285,7 @@ fn a_stale_kept_form_goes_through_retirement() {
 fn stale_at_the_plan_in_an_image() {
     let device = Arc::new(device(&DeviceOptions::default()));
     let reference = reference(&device);
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (x, y, z) = (
         buffer(&device, 16),
         buffer(&device, 16),
@@ -1746,15 +1746,7 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-/// The next number of `state`, a shift register of 64 bits.
-fn next_drawn(state: &mut u64) -> u64 {
-    let mut value = *state;
-    value ^= value << 13;
-    value ^= value >> 7;
-    value ^= value << 17;
-    *state = value;
-    value
-}
+use t3dd_base::test_support::scattered as next_drawn;
 
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.
@@ -2162,7 +2154,7 @@ fn the_reference_refuses_what_its_profile_refuses() {
                 offset,
                 bytes: STEPPED_ROWS_BYTES - offset,
             },
-            row_bytes: u32::try_from(row_bytes).unwrap_or(u32::MAX),
+            row_bytes: t3dd_base::noise::saturated_u32_of(row_bytes),
         };
         let place = TextureRegion::corner(texture);
         let copies = [
@@ -2270,7 +2262,7 @@ fn a_read_back_row_follows_the_row_pitch() {
         pass.copy_texture(&TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range: whole(rows, 2 * PITCH),
-                row_bytes: u32::try_from(PITCH).unwrap_or(u32::MAX),
+                row_bytes: t3dd_base::noise::saturated_u32_of(PITCH),
             },
             to: TextureRegion::corner(texture),
             extent: [3, 2],

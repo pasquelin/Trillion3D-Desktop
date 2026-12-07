@@ -11,7 +11,7 @@
 
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
+use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
 /// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds; below,
 /// it would spare a few tens of bytes of stack, and a deep path would cost its depth squared.
@@ -126,14 +126,7 @@ pub struct SceneIndexSettings {
 impl SceneIndexSettings {
     /// The folders the index lists, in their order.
     pub fn root_paths(&self) -> Vec<&str> {
-        self.roots
-            .values()
-            .iter()
-            .filter_map(|value| match value {
-                SettingValue::Text(text) => Some(&**text),
-                _ => None,
-            })
-            .collect()
+        self.roots.texts()
     }
 }
 

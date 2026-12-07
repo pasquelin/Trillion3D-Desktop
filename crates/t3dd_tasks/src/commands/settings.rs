@@ -13,7 +13,7 @@
 use core::ops::RangeInclusive;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
-use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
+use t3dd_base::{HostKind, KIB, MIB, NanoDuration};
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
 use t3dd_settings::fact_names::{
@@ -65,7 +65,7 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
                 cores_max: max,
                 threads_per_core: 1,
                 cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
-                l1d_bytes: u32::try_from(level.l1d_bytes).unwrap_or(u32::MAX),
+                l1d_bytes: t3dd_base::noise::saturated_u32_of(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
             }
         })
@@ -208,7 +208,7 @@ fn levels_in_use(view: &FactView<'_>) -> u32 {
         .iter()
         .filter(|level| level.units_in_use() > 0)
         .count();
-    u32::try_from(used).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(used)
 }
 
 /// The participants the process may ever have: the most units of every level.
@@ -351,11 +351,28 @@ fn reserve_of(
     }
 }
 
-/// The participants the reserves count: `task.max_participants` resolved and
-/// `task.attached_participants_max`, the count of the scheduler (amendment 26 point 20 (b)).
-/// The registry and the scheduler read it here.
+/// Fixed (structure): the places of participant kept for the thread of the timekeeper, out of
+/// the count of `task.attached_participants_max` (amendment 38): one thread, one place.
+pub(crate) const TIMEKEEPER_PLACES: u32 = 1;
+
+/// Fixed (structure): the places of participant kept for the conductor's thread, out of the
+/// count of `task.attached_participants_max`, so that a conductor without a worker of a family
+/// always finds one to play what has no worker (`frame.md` amendment 34): one conductor per
+/// scheduler, one place.
+pub(crate) const CONDUCTOR_PLAYER_PLACES: u32 = 1;
+
+/// The places of participant kept out of the count of `task.attached_participants_max`: the
+/// conductor's player, then the timekeeper.
+pub const KEPT_PLACES: u32 = CONDUCTOR_PLAYER_PLACES + TIMEKEEPER_PLACES;
+
+/// The participants the reserves count: `task.max_participants` resolved,
+/// `task.attached_participants_max` and the places kept (the conductor's player, the
+/// timekeeper), the count of the scheduler (amendment 26 point 20 (b)). The registry and the
+/// scheduler read it here.
 pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 {
-    max_participants.saturating_add(attached)
+    max_participants
+        .saturating_add(attached)
+        .saturating_add(KEPT_PLACES)
 }
 
 /// The participants a rule of a reserve reads besides its own settings.
@@ -928,7 +945,9 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
 
-    /// The attached threads that may take part: the facade, a tool, two tests side by side.
+    /// The attached threads that may take part: the facade, a tool, two tests side by side. The
+    /// thread of the timekeeper and the conductor, when it plays what has no worker, each have a
+    /// place of their own, out of this count.
     #[reflect(range(0..=64), unit = "count(threads)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: the attached threads come from the engine, not from the hardware",
@@ -1018,6 +1037,15 @@ pub struct TaskSettings {
               origin = "reasoning: one request to the system per role",
               sources = "project", writer = author)]
     pub conductor_class: FrameClass,
+
+    /// The class of the thread of the timekeeper, which sleeps until the deadline of the timers
+    /// and fires what is due. The thread is made with the first worker of service (at the start
+    /// of the host, or when a first one is added), at the class in force then; a change in play
+    /// is taken at its next wake.
+    #[setting(default = DedicatedClass::Standard, machine = none,
+              origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it",
+              sources = "project", writer = author)]
+    pub timekeeper_class: DedicatedClass,
 
     /// The cap of the spinning before sleep, a fraction of the period of the image aimed at.
     #[reflect(range(0.0..=0.0625), unit = "ratio")]
@@ -1374,7 +1402,8 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, and the attached threads. What names a place in a word holds it.
+/// past them, the attached threads and the two places kept (`KEPT_PLACES`): that of the
+/// conductor's player and that of the timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1386,7 +1415,7 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     } else {
         frame + service
     };
-    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + KEPT_PLACES as u64
 };
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
@@ -2185,14 +2214,14 @@ fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     reread_interval_valid(
         set.read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
             .as_unsigned()
-            .map(|ms| ms.saturating_mul(NS_PER_MS)),
+            .map(|ms| NanoDuration::from_millis(ms).0),
     )
 }
 
 /// The interval of rereading, in nanoseconds, compared without rounding: 0, or at least
 /// `REREAD_INTERVAL_LEAST_MS`.
 pub(crate) fn reread_interval_valid(interval_ns: Option<u64>) -> Result<(), CombinationError> {
-    let least = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS);
+    let least = NanoDuration::from_millis(REREAD_INTERVAL_LEAST_MS).0;
     if interval_ns.is_some_and(|ns| ns != 0 && ns < least) {
         return Err(CombinationError {
             settings: &[REREAD_INTERVAL],
@@ -2339,7 +2368,7 @@ fn bytes(value: u64) -> usize {
 
 /// A setting in milliseconds, as a duration.
 fn millis(value: u32) -> NanoDuration {
-    NanoDuration(u64::from(value).saturating_mul(NS_PER_MS))
+    NanoDuration::from_millis(u64::from(value))
 }
 
 /// What the scheduler runs with that is no setting of this crate (§9): the arena of each
@@ -2435,6 +2464,7 @@ impl TaskSettingSets {
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
+            timekeeper_class: task.timekeeper_class.class(),
             // The class the registry resolved, authored or not.
             service_class: Some(task.service_class.class()),
             dedicated_class: self.dedicated_class.link.class(),
@@ -2957,7 +2987,7 @@ mod tests {
     /// gives the range it admits, its number read from the bound.
     #[test]
     fn the_refusal_of_an_interval_gives_its_range() {
-        let shorter = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS) - 1;
+        let shorter = NanoDuration::from_millis(REREAD_INTERVAL_LEAST_MS).0 - 1;
         let Err(refused) = reread_interval_valid(Some(shorter)) else {
             panic!("a shorter interval is refused");
         };

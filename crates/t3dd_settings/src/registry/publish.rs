@@ -75,7 +75,7 @@ impl TrackDelta {
         value: SettingValue,
     ) {
         self.entries.push(DeltaEntry {
-            set_rank: u32::try_from(set_rank).unwrap_or(u32::MAX),
+            set_rank: t3dd_base::noise::saturated_u32(set_rank),
             set,
             field,
             key,
@@ -267,6 +267,36 @@ impl PublishedCopies {
         &self.refused
     }
 
+    /// Writes each refusal of the birth to the journal, each fault on its own line, at its
+    /// place in its file: no answer takes them, the journal says them. The one writing of
+    /// these refusals, which each owner that installs copies born of a file calls before it
+    /// keeps them.
+    pub fn journal_refused(&self) {
+        for (path, refused) in &self.refused {
+            let mut said = |at: crate::source::FilePosition, message: &str| {
+                t3dd_journal::journal!(
+                    warn,
+                    "setting",
+                    "{}: {}:{}:{}: {}",
+                    refused.code.as_str(),
+                    &**path,
+                    at.line,
+                    at.column,
+                    message
+                );
+            };
+            said(refused.at, &refused.message);
+            refused.write_further(&mut said);
+        }
+    }
+
+    /// Forgets the refusals of the birth, their room given back: what an owner that keeps the
+    /// copies past their reading does once it has read them (a world, which keeps its copies
+    /// to its end).
+    pub fn forget_refused(&mut self) {
+        self.refused = Vec::new();
+    }
+
     /// Takes the refusals of a birth, those `refused` holds from `from` on.
     pub(crate) fn take_refused(
         &mut self,
@@ -298,17 +328,56 @@ impl PublishedCopies {
         self.sets.iter().flatten().map(|copy| &**copy)
     }
 
-    /// Takes the copies, to insert them as the resources of a world: indexed by the rank of
-    /// their set in the registry, the rank `TrackDelta::set_rank` gives, so that the world
-    /// applies its buffers at step 1c by that rank, without a search. A set the context does
-    /// not receive is `None`.
+    /// Takes the copies, indexed by the rank of their set in the registry, the rank
+    /// `TrackDelta::set_rank` gives, for an owner that ranges them itself (`reglages.md` §4); a
+    /// set the context does not receive is `None`. A world keeps the whole `PublishedCopies`
+    /// instead, and applies its buffers at step 1c through `apply_run`.
     pub fn into_sets(self) -> Vec<Option<Box<dyn SettingSetValue>>> {
         self.sets
     }
 
+    /// The count of the places of the copies: one per rank, up to the last set received.
+    pub fn places(&self) -> usize {
+        self.sets.len()
+    }
+
     /// The rank of the copy of `set`: one read of the table, never a walk of the copies.
-    fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
+    pub fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
         self.ranks.get(&set.address()).copied()
+    }
+
+    /// The copy of `set` and its fields the buffers applied since the last `clear_changed`
+    /// changed: one read of the table.
+    pub fn get_with_changed(
+        &self,
+        set: &'static SettingSetDecl,
+    ) -> Option<(&dyn SettingSetValue, &FieldBits)> {
+        let at = self.rank_of(set)?;
+        Some((self.sets.get(at)?.as_deref()?, self.changed.get(at)?))
+    }
+
+    /// Applies the `run`-th set of `delta` to its copy and marks its changed fields, the
+    /// fields written before a refusal included; the rank of the set and its declaration, or
+    /// the refusal; `None` when no copy holds that set. Without allocation: the room of the
+    /// sets changed was reserved as the copies were placed.
+    pub fn apply_run(
+        &mut self,
+        delta: &mut TrackDelta,
+        run: usize,
+    ) -> Option<(usize, Result<&'static SettingSetDecl, KindMismatch>)> {
+        let at = delta.set_rank(run)?;
+        let (Some(Some(copy)), Some(changed)) = (self.sets.get_mut(at), self.changed.get_mut(at))
+        else {
+            return None;
+        };
+        let was_clear = changed.is_clear();
+        let applied = delta.apply_set(run, &mut **copy, changed);
+        // A set marked for the first time since the last clearing.
+        if was_clear && !changed.is_clear() {
+            self.touched.push(at);
+        }
+        let decl = copy.decl();
+        Some((at, applied.map(|()| decl)))
     }
 
     /// The copy of `set`.
@@ -324,9 +393,9 @@ impl PublishedCopies {
     }
 
     /// Clears the changed fields of the sets a buffer changed since the last call, and only
-    /// those: done by an owner that keeps these copies itself, an output stage at the start of
-    /// each image, before the buffers of its mailbox (a world keeps its own copies, and their
-    /// own marks). Nothing when nothing changed, whatever the count of sets.
+    /// those: done by the owner that keeps these copies, an output stage at the start of each
+    /// image before the buffers of its mailbox, a world at step 1c before the buffer of its
+    /// version. Nothing when nothing changed, whatever the count of sets.
     pub fn clear_changed(&mut self) {
         for at in self.touched.drain(..) {
             if let Some(changed) = self.changed.get_mut(at) {
@@ -341,25 +410,13 @@ impl SettingsPublisher for PublishedCopies {
     /// resources at step 1c.
     fn apply_delta(&mut self, delta: &mut TrackDelta) {
         for run in 0..delta.set_count() {
-            // The rank of the set: its copy, directly.
-            let Some(at) = delta.set_rank(run) else {
-                continue;
-            };
-            let (Some(Some(copy)), Some(changed)) =
-                (self.sets.get_mut(at), self.changed.get_mut(at))
-            else {
-                continue;
-            };
             // A kind that does not fit cannot come from the registry, which wrote the value
             // from this very set; the entry then stays in the buffer, unapplied.
-            let was_clear = changed.is_clear();
-            let applied = delta.apply_set(run, &mut **copy, changed);
-            debug_assert!(applied.is_ok(), "a published value fits its copy");
-            // A set marked for the first time since the last clearing: the room was reserved
-            // as its copy was placed, so the push never allocates.
-            if was_clear && !changed.is_clear() {
-                self.touched.push(at);
-            }
+            let applied = self.apply_run(delta, run);
+            debug_assert!(
+                applied.is_none_or(|(_, written)| written.is_ok()),
+                "a published value fits its copy"
+            );
         }
     }
 }

@@ -97,9 +97,9 @@ impl ReferenceTrial {
                 .take(),
             epochs_held: epochs_held.map(|(hold, set)| EpochHold {
                 held: NanoDuration(
-                    hold.held.0.saturating_add(
-                        u64::try_from(set.elapsed().as_nanos()).unwrap_or(u64::MAX),
-                    ),
+                    hold.held
+                        .0
+                        .saturating_add(NanoDuration::from_duration(set.elapsed()).0),
                 ),
                 ..hold
             }),

@@ -179,7 +179,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
         pass.copy_texture(&TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range,
-                row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
+                row_bytes: t3dd_base::noise::saturated_u32_of(pitch),
             },
             to: TextureRegion::corner(from),
             extent: TEXTURE_EXTENT,
@@ -335,7 +335,7 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
         pass.copy_texture(&TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range,
-                row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
+                row_bytes: t3dd_base::noise::saturated_u32_of(pitch),
             },
             to: TextureRegion::corner(texture),
             extent: NARROW_EXTENT,
@@ -391,7 +391,7 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     };
     let rows_of = |buffer, bytes| BufferTexels {
         range: whole(buffer, bytes),
-        row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
+        row_bytes: t3dd_base::noise::saturated_u32_of(pitch),
     };
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[layout(texture, Layout::Undefined, Layout::CopyDestination)]);
@@ -463,7 +463,7 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     let rows = stage.copy_buffer(rows_bytes)?;
     let texels = pattern(row * u64::from(height));
     let sent = spaced(&texels, row, pitch, u64::from(height))?;
-    let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
+    let row_bytes = t3dd_base::noise::saturated_u32_of(pitch);
     let empty_rows = BufferTexels {
         range: whole(rows, rows_bytes),
         row_bytes,
@@ -592,7 +592,7 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * texel;
     let pitch = texel_rows_step(stage, row, texel);
-    let row_bytes = u32::try_from(pitch).unwrap_or(u32::MAX);
+    let row_bytes = t3dd_base::noise::saturated_u32_of(pitch);
     let from_step = least_common_multiple(widen_limit(limits.texture_to_buffer_align_bytes), texel);
     let to_step = least_common_multiple(widen_limit(limits.buffer_to_texture_align_bytes), texel);
     let rows_bytes = u64::from(height) * pitch;
@@ -649,7 +649,7 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     stage.reach(QueueRole::Main, value)?;
     let from_divides = from_step == texel;
     let to_divides = to_step == texel;
-    let tight = u32::try_from(row).unwrap_or(u32::MAX);
+    let tight = t3dd_base::noise::saturated_u32_of(row);
     let rows_divide =
         u64::from(tight).is_multiple_of(widen_limit(limits.copy_row_pitch_align_bytes));
     let rows_in = |buffer: BufferId, offset: u64, row_bytes: u32| BufferTexels {

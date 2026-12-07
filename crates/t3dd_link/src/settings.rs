@@ -270,12 +270,7 @@ const SOCKET_BUFFER_HOLE: &str =
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
 fn socket_dir(view: &FactView<'_>) -> SettingValue {
-    let path = view
-        .text(USER_RUNTIME_DIR)
-        .map(|run| PathBuf::from(run).join(ENGINE_SUBDIR))
-        .and_then(|path| path.to_str().map(str::to_owned))
-        .unwrap_or_default();
-    SettingValue::Text(path.into_boxed_str())
+    view.folder_under(USER_RUNTIME_DIR, ENGINE_SUBDIR)
 }
 
 /// The check of the set (REG-6): a size of buffer is 0, or at least the least.

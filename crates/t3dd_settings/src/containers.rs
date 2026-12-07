@@ -47,6 +47,19 @@ impl<T> SettingList<T> {
     }
 }
 
+impl SettingList<String> {
+    /// The texts of the list, in their order.
+    pub fn texts(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|value| match value {
+                SettingValue::Text(text) => Some(&**text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 impl<T: SettingType> SettingList<T> {
     /// The list of `items`, its room exactly their count.
     pub fn of(items: &[T]) -> Self {

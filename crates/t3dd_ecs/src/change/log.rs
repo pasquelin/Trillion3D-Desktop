@@ -432,7 +432,7 @@ impl StructureLog {
         let Some(last) = self.segments.back_mut() else {
             return;
         };
-        let node = u32::try_from(version.saturating_sub(last.base)).unwrap_or(u32::MAX);
+        let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
         last.len = last.len.saturating_add(records.len());
         self.records
             .extend(records.iter().map(|record| record.at_node(node)));
@@ -809,7 +809,7 @@ mod tests {
     fn numbered(count: usize, from: usize) -> Vec<StructureRecord> {
         (from..from + count)
             .map(|position| {
-                let index = u32::try_from(position).unwrap_or(u32::MAX);
+                let index = t3dd_base::noise::saturated_u32(position);
                 record_of(EntityHandle::from_raw(RawHandle::new(
                     index,
                     NonZeroU32::MIN,

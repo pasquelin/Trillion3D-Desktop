@@ -16,16 +16,14 @@ mod rest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use t3dd_base::{
-    HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
-};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
-    Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status, codes as command_codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope, Grants,
+    HostFacts, Registry, RegistryBuilder, Status, codes as command_codes,
 };
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
@@ -118,24 +116,10 @@ impl Drop for LetGo {
     }
 }
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x6c36),
-        steps_per_second: 120,
-        project_fingerprint: 0x6c36,
-    }
-}
-
 /// A registry with the commands `frame.*`, and the board published when given.
 fn registry(reader: Option<StatusReader>) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
     if let Err(error) = builder.add_set(&FRAME_SET) {
         panic!("the set of the domain `frame` is taken: {error}");
     }

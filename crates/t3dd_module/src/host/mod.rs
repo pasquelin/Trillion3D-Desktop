@@ -98,6 +98,12 @@ pub trait CoreSettingsSink: Send {
     /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
     /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
+
+    /// The facts of `registry` moved (their generation changed): called by node S3 before the
+    /// modules are told, even when no module reads a fact. Nothing by default.
+    fn facts_moved(&mut self, registry: &SettingsRegistry) {
+        let _ = registry;
+    }
 }
 
 /// Where a module is in its steps.
@@ -461,6 +467,7 @@ impl ModuleHost {
         let outcomes = Arc::new(Outcomes {
             results: BoundedQueue::new(capacity),
             waiter: OnceLock::new(),
+            launching: core::sync::atomic::AtomicBool::new(false),
             board: Arc::clone(&board),
             shelves: modules.iter().map(shelf_of).collect(),
         });
@@ -502,7 +509,7 @@ impl ModuleHost {
             heads,
             left_by_acts: LeftOver::default(),
             torn_by_acts: 0,
-            grace: waiting::millis(u64::from(grace)),
+            grace: NanoDuration::from_millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
             settings_owed: false,
@@ -698,7 +705,7 @@ impl ModuleHost {
             entry.note_cause(cause);
         }
         let change = ModuleChange {
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            place: t3dd_base::noise::saturated_u32(place),
             state,
             cause,
             at: self.clock.now(),
@@ -1084,12 +1091,8 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{
-        EngineError, HostKind, HostProfile, HostSet, ModuleName, NanoDuration, SessionSeed,
-    };
-    use t3dd_command::{
-        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
-    };
+    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NanoDuration};
+    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
@@ -1110,24 +1113,25 @@ mod test_kit {
         }
     }
 
-    /// The facts of the host of the tests.
-    pub(super) fn host_facts() -> HostFacts {
-        HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        }
-    }
-
     /// A frozen registry of the commands, without a command.
     pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+        Ok(RegistryBuilder::new(&[], &settings, HostFacts::for_tests()).freeze()?)
+    }
+
+    /// An empty world, on a machine given rather than read.
+    pub(super) fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        Ok(t3dd_ecs::World::new(&types, &rules)?)
     }
 
     /// A module of the tests that declares what `declare` gives and is never prepared: its

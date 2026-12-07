@@ -158,7 +158,7 @@ pub(crate) fn site_of(rank: u32) -> Option<&'static JournalSite> {
 
 /// How many channels the service met: a channel met later has a greater rank.
 pub(crate) fn channels_met() -> u32 {
-    u32::try_from(CHANNEL_NAMES.count()).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(CHANNEL_NAMES.count())
 }
 
 /// The rank of the channel `name` among those the service met; `None` when no record of it
@@ -294,7 +294,7 @@ impl ServiceState {
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
             } else if ring.ended {
-                entry.release(u32::try_from(ring.consumer.capacity()).unwrap_or(u32::MAX));
+                entry.release(t3dd_base::noise::saturated_u32(ring.consumer.capacity()));
                 *slot = None;
                 report.rings_released += 1;
             }
@@ -306,7 +306,9 @@ impl ServiceState {
         report
     }
 
-    /// Takes the receiving end of each ring registered since the last drain.
+    /// Takes the receiving end of each ring registered since the last drain, and keeps room in
+    /// the heap of the heads for one head per ring: a drain where many rings hold records grows
+    /// nothing, only a ring new to the drain may.
     fn adopt_new_rings(&mut self) {
         for (at, entry) in RINGS.iter() {
             if self.rings.len() <= at {
@@ -323,6 +325,8 @@ impl ServiceState {
                 });
             }
         }
+        // Cleared at each drain, the heap holds at most one head per ring.
+        self.heads.reserve(self.rings.len());
     }
 
     /// Opens, changes or closes the file when the request changed.
@@ -378,9 +382,9 @@ impl Output<'_> {
                 let channel = record.site.channel();
                 let channel_rank = match channel_rank_of(channel) {
                     Some(rank) => rank,
-                    None => u32::try_from(CHANNEL_NAMES.push(channel) + 1).unwrap_or(u32::MAX),
+                    None => t3dd_base::noise::saturated_u32(CHANNEL_NAMES.push(channel) + 1),
                 };
-                let rank = u32::try_from(SITES.push(record.site) + 1).unwrap_or(u32::MAX);
+                let rank = t3dd_base::noise::saturated_u32(SITES.push(record.site) + 1);
                 record.site.set_ranks(rank, channel_rank);
                 rank
             }

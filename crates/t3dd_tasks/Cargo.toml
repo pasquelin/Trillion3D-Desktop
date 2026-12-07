@@ -40,6 +40,12 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd
 # that program installs; it installs no allocator. Builds on every system.
 [features]
 allocation-probe = ["t3dd_alloc/counting"]
+# The aids the tests share (`WAKE_CALIBRATION_THREADS`: the two threads of the calibration of the
+# start, which a provider that counts the threads of the scheduler leaves aside; `test_support`:
+# the scheduler of the tests). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md).
+test-support = []
 
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
@@ -68,7 +74,11 @@ rustix = { workspace = true }
 # allocation of the process (the hot paths allocate nothing), the allocations of one thread,
 # and the interleavings of the queue of a participant explored by the model checker.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+t3dd_tasks = { path = ".", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 

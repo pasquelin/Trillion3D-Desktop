@@ -22,12 +22,12 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
-use super::prepare_job::{Outcome, PrepareJob};
+use super::prepare_job::{Launching, Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
-use super::waiting::{Waiting, micros, millis, sweep};
+use super::waiting::{Waiting, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
 use crate::commands::{ChangeSaid, name_head};
@@ -230,7 +230,10 @@ impl ModuleHost {
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
         self.opener = Some(opener.clone());
-        // Whoever waits is woken by each outcome; a host prepares once at its start.
+        // This thread is woken by each outcome while the launch lasts; a host prepares once at
+        // its start. The flag goes up before the thread is set and before any preparation is
+        // posted, and down at each end of the launch, an early end on an error included.
+        let _launching = Launching::begin(Arc::clone(&self.outcomes));
         let _ = self.outcomes.waiter.set(std::thread::current());
         let wanted = self.with_requirements(initially_on);
         let generation = if wanted.contains(&true) {
@@ -477,6 +480,7 @@ impl ModuleHost {
             settings.is_some() && self.board.counts.settings_missed.load(Ordering::Acquire);
         let mut sets_changed = missed;
         let mut facts_moved = false;
+        let mut generation_moved = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -484,7 +488,8 @@ impl ModuleHost {
                 self.ranks.extend_from_slice(ranks);
                 sets_changed = true;
             }
-            facts_moved = self.reads.moved(service.registry().facts_generation());
+            (generation_moved, facts_moved) =
+                self.reads.moved(service.registry().facts_generation());
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
@@ -504,6 +509,12 @@ impl ModuleHost {
             self.wait_due = None;
         }
         let had_work = had_work || look_due;
+        // The core is told the facts moved, before the modules and whether a module reads one.
+        if generation_moved
+            && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
+        {
+            sink.facts_moved(service.registry());
+        }
         if !(had_work || sets_changed || facts_moved || threads_wait || due_passed) {
             return report;
         }
@@ -1825,9 +1836,9 @@ impl ModuleHost {
     /// `module.start_wait_look_us` from `values`, the set of the settings of the host.
     fn take_grace(&mut self, values: &dyn t3dd_settings::SettingSetValue) {
         if let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values) {
-            self.grace = millis(u64::from(own.thread_stop_grace_ms));
-            self.min_gap = own.service_min_gap_us.map(micros);
-            self.wait_look = own.start_wait_look_us.map(micros);
+            self.grace = NanoDuration::from_millis(u64::from(own.thread_stop_grace_ms));
+            self.min_gap = own.service_min_gap_us.map(NanoDuration::from_micros);
+            self.wait_look = own.start_wait_look_us.map(NanoDuration::from_micros);
         }
     }
 
@@ -1846,7 +1857,7 @@ impl ModuleHost {
         if let Some(key) = module.stop_wait_key
             && let Some(SettingValue::Unsigned(ms)) = registry.effective(key, Address::Common)
         {
-            module.stop_wait = millis(*ms);
+            module.stop_wait = NanoDuration::from_millis(*ms);
         }
     }
 
@@ -2147,7 +2158,7 @@ impl ModuleHost {
     /// Says in `module.status` how many threads of stopped modules are still watched.
     fn count_waiting(&self) {
         self.board.counts.waiting_threads.store(
-            u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
+            t3dd_base::noise::saturated_u32(self.waiting.len()),
             Ordering::Release,
         );
     }
@@ -2648,5 +2659,92 @@ mod tests {
         assert_eq!(next_life(last - 1), Some(last));
         assert_eq!(next_life(last), None);
         assert_eq!(next_life(u32::MAX), None);
+    }
+
+    /// The facts the core sink is told moved: node S3 calls `facts_moved` once when the facts
+    /// of the registry moved, never when they did not (`core.md` amendment 30 point 2 (f)).
+    #[test]
+    fn facts_moved_reaches_the_core_sink() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use t3dd_base::{HostKind, HostProfile, ModuleName};
+        use t3dd_settings::{FactSet, FactValue, SettingsEntry};
+
+        use crate::host::test_kit::{empty_commands, host_values, test_world};
+
+        /// Counts the calls of `facts_moved`.
+        struct Counted(Arc<AtomicU32>);
+
+        impl crate::host::CoreSettingsSink for Counted {
+            fn sets_changed(
+                &mut self,
+                _sets: &[usize],
+                _registry: &t3dd_settings::SettingsRegistry,
+            ) {
+            }
+
+            fn facts_moved(&mut self, _registry: &t3dd_settings::SettingsRegistry) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let commands = empty_commands()?;
+        let mut builder =
+            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys("modules", &[]);
+        builder.add_set(
+            ModuleName("module"),
+            crate::settings::ModuleStateSettings::DECL,
+        )?;
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        let mut service = t3dd_settings::commands::SettingsService::new(
+            registry,
+            compiler,
+            t3dd_command::CallSource::interface(1).id(),
+        );
+        let mut host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let moved = Arc::new(AtomicU32::new(0));
+        host.set_core_settings(Box::new(Counted(Arc::clone(&moved))));
+        let mut world = test_world()?;
+        let mut serve =
+            |host: &mut crate::host::ModuleHost,
+             service: &mut t3dd_settings::commands::SettingsService| {
+                let mut ctx = crate::contract::ServiceContext {
+                    track: t3dd_base::TrackId::from_raw(0),
+                    world: &mut world,
+                };
+                host.serve(
+                    &mut ctx,
+                    crate::host::ServeLent {
+                        settings: Some(service),
+                        budget: None,
+                    },
+                );
+            };
+        serve(&mut host, &mut service);
+        let first = moved.load(Ordering::Relaxed);
+        serve(&mut host, &mut service);
+        assert_eq!(
+            moved.load(Ordering::Relaxed),
+            first,
+            "no fact moved: not told"
+        );
+        let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+        service.apply(1, SettingsEntry::Facts(facts));
+        service.close_pass(&commands);
+        serve(&mut host, &mut service);
+        assert_eq!(
+            moved.load(Ordering::Relaxed),
+            first + 1,
+            "a fact moved: told once"
+        );
+        Ok(())
     }
 }

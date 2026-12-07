@@ -32,8 +32,9 @@ const TRIM_NODE: &str = "frame.service.trim";
 const END_NODE: &str = "frame.service.end";
 
 /// What the service lot of the main track reaches besides its input: the registry of the
-/// commands the settings service begins and closes its passes with, and the clock of the
-/// engine.
+/// commands the settings service begins and closes its passes with, and its clock
+/// (`Registry::clock`), on which node S1 dates the budget of the lot, node S2 gives its end to the
+/// global pass, which compares on the same clock, and the hook measures its pauses.
 struct MainService {
     commands: Arc<Registry>,
     clock: MonotonicClock,
@@ -74,9 +75,11 @@ impl ServiceTemplate {
     }
 
     /// The graph of service of the main track, whose lot carries the settings service and the
-    /// hook of the service lot: `commands` is the registry of the commands, `clock` the
-    /// engine's.
-    pub fn main(commands: Arc<Registry>, clock: MonotonicClock) -> Self {
+    /// hook of the service lot: `commands` is the registry of the commands, whose clock the lot
+    /// reads (`Registry::clock`): one clock for nodes S1, S2 and the global pass, by
+    /// construction.
+    pub fn main(commands: Arc<Registry>) -> Self {
+        let clock = commands.clock();
         Self {
             main: Some(MainService { commands, clock }),
             added: Vec::new(),

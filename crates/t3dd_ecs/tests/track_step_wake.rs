@@ -79,7 +79,7 @@ fn skipped_over(mut wake: WakeAt<'_>) {
     SKIPPED_RUNS.fetch_add(1, Ordering::Relaxed);
     SKIPPED_LAST.store(now.0, Ordering::Relaxed);
     if now == TickIndex(0) {
-        wake.after(u32::try_from(SKIPPED).unwrap_or(u32::MAX));
+        wake.after(t3dd_base::noise::saturated_u32_of(SKIPPED));
     }
 }
 
@@ -114,7 +114,7 @@ static ASKED_NS: AtomicU64 = AtomicU64::new(0);
 #[system(module = "track_step", always)]
 fn by_steps(mut wake: WakeAt<'_>) {
     let steps = ASKED_STEPS.load(Ordering::Relaxed);
-    wake.after(u32::try_from(steps).unwrap_or(u32::MAX));
+    wake.after(t3dd_base::noise::saturated_u32_of(steps));
 }
 
 /// At each run, asks to be called back `ASKED_NS` nanoseconds of simulated time on.

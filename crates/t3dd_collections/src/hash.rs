@@ -3,9 +3,12 @@
 //! Two hashes, each where it is the better one. Where the engine chooses its keys (handles,
 //! names, identifiers), `FastHash`, the fastest measured on lookups, without a seed. Where
 //! another chooses them (the texts of a request, the names read from a project or a scene
-//! file, the table of interned names), `SeededHash`, whose seed comes from the system's
-//! entropy, drawn once by the facade at start: keys chosen to collide cannot then be
-//! prepared in advance. A table facing an attacker who can try and time requests over the
+//! file, the table of interned names), `SeededHash`, whose seed is drawn once by the facade at
+//! start (`drawn_bits`): from the system's entropy where the standard library has a source of
+//! it, so that keys chosen to collide cannot then be prepared in advance; on a target where it
+//! has none (the web), the seed is the same from run to run of a build, and that protection
+//! does not hold until the host of the web export gives the engine the entropy of the
+//! browser (work package P8b). A table facing an attacker who can try and time requests over the
 //! network takes the standard library's `RandomState`, which resists that too, at a higher
 //! cost; those tables live off the frame.
 //!
@@ -45,6 +48,10 @@ static INSTALLED_SEED: OnceLock<InstalledSeed> = OnceLock::new();
 /// per-table seed.
 static SEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
 
+/// Counts the seeded tables created while no seed was installed: each took the hash's own
+/// seed, less protected, which the facade says once (`unseeded_tables`).
+static UNSEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
+
 /// Fixed (math): the step between the per-table seeds of two tables created one after the
 /// other: the odd constant closest to 2^64 divided by the golden ratio, so that the steps
 /// never repeat before 2^64 tables. An invariant of the derivation, not a behaviour.
@@ -59,15 +66,21 @@ struct InstalledSeed {
 }
 
 /// Installs the seed of the seeded tables: once, by the facade, at the first step of the
-/// start, from the system's entropy, before any module declares anything. The first call
-/// wins; a later one changes nothing, so that two tables of the process never disagree on
-/// their secret. A seeded table created before it (a test, a tool without the facade) takes
-/// the hash's own seed, drawn from the addresses of the process.
-pub fn install_hash_seed(seed: u64) {
-    let _first_call_wins = INSTALLED_SEED.set(InstalledSeed {
-        shared: SharedSeed::from_u64(seed),
-        first_table: seed.rotate_left(TABLE_SEED_ROTATION),
-    });
+/// start, from `drawn_bits` (the system's entropy where the standard library has a source of
+/// it; on the web, a seed the same from run to run of a build until the host of the web
+/// export gives the entropy of the browser, P8b), before any module declares
+/// anything. The first call wins and gets `true`; a later one changes nothing and gets
+/// `false`, so that two tables of the process never disagree on their secret, and only the
+/// host whose call put the seed reads `unseeded_tables`. A seeded table created before it (a
+/// test, a tool without the facade) takes the hash's own seed, drawn from the addresses of
+/// the process, and is counted.
+pub fn install_hash_seed(seed: u64) -> bool {
+    INSTALLED_SEED
+        .set(InstalledSeed {
+            shared: SharedSeed::from_u64(seed),
+            first_table: seed.rotate_left(TABLE_SEED_ROTATION),
+        })
+        .is_ok()
 }
 
 /// Fixed (structure): rotation of the installed seed into the first per-table seed, half
@@ -78,6 +91,13 @@ const TABLE_SEED_ROTATION: u32 = u64::BITS / 2;
 /// Whether `install_hash_seed` was called.
 pub fn hash_seed_installed() -> bool {
     INSTALLED_SEED.get().is_some()
+}
+
+/// How many seeded tables were created while no seed was installed: each took the hash's own
+/// seed, less protected against keys chosen to collide.
+pub fn unseeded_tables() -> u64 {
+    // Relaxed: a count read once, at the start, after the tables it counts were made.
+    UNSEEDED_TABLES.load(Ordering::Relaxed)
 }
 
 /// The hash of the tables whose keys come from outside the process: `foldhash` with the
@@ -100,7 +120,11 @@ impl SeededHash {
                     .wrapping_add(rank.wrapping_mul(TABLE_SEED_STEP));
                 SeedableRandomState::with_seed(per_table, &installed.shared)
             }
-            None => SeedableRandomState::random(),
+            None => {
+                // Relaxed: a count, read alone.
+                UNSEEDED_TABLES.fetch_add(1, Ordering::Relaxed);
+                SeedableRandomState::random()
+            }
         };
         Self { state }
     }

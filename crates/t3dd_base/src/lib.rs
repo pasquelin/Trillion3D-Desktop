@@ -30,8 +30,9 @@ mod module;
 pub mod noise;
 mod panic_text;
 mod rate;
-#[cfg(test)]
-mod test_support;
+// The aids the tests share.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod text;
 mod time;
 mod timecode;
@@ -47,7 +48,7 @@ pub use build_setting::{
     BUILD_VALUE_LEAST, BUILD_VALUE_MOST, BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault,
     BuildSettingMessage, BuildSettingRefusal,
 };
-pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
+pub use error::{BaseError, CodeList, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
     EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange,
     ExtensionApiVersion, ExtensionTrust,
@@ -61,15 +62,16 @@ pub use id::{
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
-    is_name_segment, same_text,
+    is_name_segment, name_distance, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
-pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, ShippedOutput};
 pub use panic_text::panic_text;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
-    DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, hex_digit_value, read_signed_decimal,
-    read_unsigned_decimal, write_hex, write_signed_decimal, write_unsigned_decimal,
+    DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, StackText, hex_digit_value, put_text,
+    read_signed_decimal, read_unsigned_decimal, write_hex, write_signed_decimal,
+    write_unsigned_decimal,
 };
 pub use time::{
     FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,
@@ -77,6 +79,7 @@ pub use time::{
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use units::{
     GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_SECOND,
+    processing_units_seen,
 };
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

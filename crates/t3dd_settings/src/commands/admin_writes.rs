@@ -336,10 +336,8 @@ fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, SessionSeed};
-    use t3dd_command::{
-        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
-    };
+    use t3dd_base::{HostKind, HostProfile};
+    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::*;
     use crate::SettingsBuilder;
@@ -356,17 +354,7 @@ mod tests {
             Err(error) => panic!("the settings freeze: {error}"),
         };
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let facts = HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0xad),
-            steps_per_second: 60,
-            project_fingerprint: 0xad,
-        };
-        let mut commands = RegistryBuilder::new(&[], &settings, facts);
+        let mut commands = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
         if catalogue {
             let catalog = SettingsCatalog::freeze(&registry);
             assert!(commands.publish(Box::new(catalog)).is_ok());

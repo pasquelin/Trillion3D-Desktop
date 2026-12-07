@@ -13,9 +13,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{
-    IdSource, NS_PER_MS, NS_PER_SECOND, NanoDuration, Nanos, PlayerId, TickIndex, TrackId,
-};
+use t3dd_base::{IdSource, NS_PER_MS, NS_PER_SECOND, Nanos, PlayerId, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -79,7 +77,7 @@ impl BoundaryReads {
 
     /// The number of reads ranged for node 2 and not yet played: what its plan reads.
     pub fn pending_len(&self) -> u32 {
-        u32::try_from(self.pending.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.pending.len())
     }
 }
 
@@ -160,9 +158,9 @@ impl PublishedGestures {
             // The place reads empty before any of its words changes.
             core::sync::atomic::fence(Ordering::Release);
             slot[1].store(
-                gesture.document.map_or(NO_WORD, |document| {
-                    crate::events::handle_word(document.raw())
-                }),
+                gesture
+                    .document
+                    .map_or(NO_WORD, |document| document.raw().to_word()),
                 Ordering::Relaxed,
             );
             slot[2].store(gesture.source.to_word(), Ordering::Relaxed);
@@ -192,8 +190,11 @@ impl PublishedGestures {
             core::sync::atomic::fence(Ordering::Acquire);
             (slot[0].load(Ordering::Relaxed) == id).then(|| GestureView {
                 id: GestureId(id),
-                document: (document != NO_WORD)
-                    .then(|| DocumentId::from_raw(crate::events::raw_of_word(document))),
+                document: if document == NO_WORD {
+                    None
+                } else {
+                    t3dd_base::RawHandle::from_word(document).map(DocumentId::from_raw)
+                },
                 source: SourceId::from_word(source),
                 opened_ns,
                 command: u32::try_from(command).ok().map(CommandId),
@@ -728,7 +729,7 @@ impl Registry {
         // its sleepers, which the heap of its life before took away; a track born finds those
         // asleep on it before its birth. One read of each place, off a frame.
         let mut sleepers = SleepHeap::new(self.jobs.places());
-        for place in 0..u32::try_from(self.jobs.places().get()).unwrap_or(u32::MAX) {
+        for place in 0..t3dd_base::noise::saturated_u32(self.jobs.places().get()) {
             if let Some(due) = self.sleep_of(place, track) {
                 sleepers.set(place, due);
             }
@@ -1001,7 +1002,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
         {
             commands.deferred.push_front(envelope);
-            report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
+            report.deferred_by_budget = t3dd_base::noise::saturated_u32(commands.deferred.len());
             // A call left over several boundaries is counted once.
             let mut newly = 0_u64;
             for left in &mut commands.deferred {
@@ -1876,7 +1877,7 @@ pub fn play_boundary_reads(
         for begun in 0..wanted {
             if registry.clock.now() >= deadline {
                 // The reads not begun stay in the table, in their order, for the next step.
-                let pending = u32::try_from(reads.pending.len()).unwrap_or(u32::MAX);
+                let pending = t3dd_base::noise::saturated_u32(reads.pending.len());
                 report.left = pending.min(wanted - begun);
                 break;
             }
@@ -1996,7 +1997,7 @@ impl Registry {
         for recorded in &trimmed {
             self.history_trimmed(track, tick, crate::ids::InvocationId::NONE, recorded);
         }
-        u32::try_from(trimmed.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(trimmed.len())
     }
 }
 
@@ -2017,12 +2018,12 @@ pub struct GlobalInput<'w> {
     /// entry per call applied, its rank counted in the pass; none at
     /// `session.calls_capacity` 0, which records nothing.
     pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// What remains of the budget of the lot when the pass begins; `None`: no limit. The pass
-    /// counts it from its first element begun, on the registry's clock; a pass where nothing
-    /// begins, or without a budget, reads no clock. The first element of a pass always begins,
-    /// the budget spent or not, so that each pass moves on; what is not begun by its end after
-    /// it stays for the next pass, in its order, nothing lost.
-    pub budget: Option<NanoDuration>,
+    /// The instant the budget of the lot ends, on the registry's clock (`Registry::clock`);
+    /// `None`: no limit. The first element of a pass always begins, the budget spent or not,
+    /// so that each pass moves on, without a read of the clock; each of the others reads it
+    /// once before it begins. What is not begun by the end stays for the next pass, in its
+    /// order, nothing lost.
+    pub budget: Option<Nanos>,
 }
 
 /// What node S2 holds of its own from one pass to the next: the table of the envelopes a
@@ -2057,7 +2058,7 @@ impl GlobalCommands {
         steps: &'w mut dyn StepSink,
         tick: TickIndex,
         record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-        budget: Option<NanoDuration>,
+        budget: Option<Nanos>,
     ) -> GlobalInput<'w> {
         GlobalInput {
             lent,
@@ -2331,9 +2332,9 @@ struct LeftAtHead {
 enum PassBudget {
     /// No limit: no clock is read.
     Unlimited,
-    /// What remains of the budget of the lot, no element begun yet: counted from the first.
-    NotBegun(NanoDuration),
-    /// The end of the budget, counted from the first element begun.
+    /// The end of the budget, no element begun yet: the first begins without a read.
+    NotBegun(Nanos),
+    /// The end of the budget, an element begun: each other reads the clock.
     Until(Nanos),
 }
 
@@ -2414,19 +2415,15 @@ impl<'w> ServicePass<'w> {
 
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
-    /// so that each pass moves on, and the others while the budget of the lot lasts. The end of
-    /// the budget is read from the first element begun: a pass where nothing begins, or a pass
-    /// without a budget, reads no clock.
+    /// so that each pass moves on, and the others while the budget of the lot lasts. The first
+    /// reads no clock, nor a pass without a budget; each other reads it once.
     fn may_begin(&mut self) -> bool {
         if !self.has_room() {
             return false;
         }
         match self.budget {
             PassBudget::Unlimited => {}
-            PassBudget::NotBegun(budget) => {
-                let end = self.registry.clock.now().0.saturating_add(budget.0);
-                self.budget = PassBudget::Until(Nanos(end));
-            }
+            PassBudget::NotBegun(end) => self.budget = PassBudget::Until(end),
             PassBudget::Until(end) => {
                 if self.registry.clock.now() >= end {
                     self.refused_by_room = false;
@@ -2595,8 +2592,8 @@ impl<'w> ServicePass<'w> {
                 .deferred_by_room
                 .fetch_add(newly_room, Ordering::Relaxed);
         }
-        self.report.deferred_by_budget = u32::try_from(budget_now).unwrap_or(u32::MAX);
-        self.report.deferred_by_room = u32::try_from(room_now).unwrap_or(u32::MAX);
+        self.report.deferred_by_budget = t3dd_base::noise::saturated_u32(budget_now);
+        self.report.deferred_by_room = t3dd_base::noise::saturated_u32(room_now);
     }
 
     /// A call done at this pass goes out: `command.applied` says its rank at S2, then the
@@ -3352,7 +3349,7 @@ mod tests {
             let groups = AtomicU64::new(0);
             for _ in 0..20_000 {
                 let id = groups.load(Ordering::Relaxed) + 1;
-                let source = SourceId::live(u32::try_from(id).unwrap_or(u32::MAX));
+                let source = SourceId::live(t3dd_base::noise::saturated_u32_of(id));
                 let opened = table.open(
                     None,
                     source,

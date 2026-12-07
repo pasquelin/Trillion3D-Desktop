@@ -18,7 +18,6 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
-use crate::registry::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -2499,7 +2498,7 @@ impl SettingsRegistry {
             .chain(self.contexts_of_scope(scope))
             .filter(|ctx| self.has_entry(key, *ctx, source))
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 
     fn read(
@@ -2582,7 +2581,7 @@ impl SettingsRegistry {
         // How many lists of a file of the session are still posed once checked: the first ones of
         // `prepared.session_lists`.
         let mut posed_lists = 0;
-        let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
+        let count = t3dd_base::noise::saturated_u32(prepared.changed.len());
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
@@ -3108,7 +3107,7 @@ impl SettingsRegistry {
         out: &mut VersionOut,
     ) -> FactsOutcome {
         let mut outcome = FactsOutcome::default();
-        let settle = u64::from(self.own.fact_settle_ms).saturating_mul(NS_PER_MS);
+        let settle = t3dd_base::NanoDuration::from_millis(u64::from(self.own.fact_settle_ms)).0;
         let mut any = false;
         // The names and values move out of the set given: nothing is copied.
         for (name, value) in facts.drain() {

@@ -1030,7 +1030,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
         path: String::from(&*origin.path),
         format: String::from(format),
         fingerprint: origin.content.to_string(),
-        entries: u32::try_from(entries).unwrap_or(u32::MAX),
+        entries: t3dd_base::noise::saturated_u32(entries),
     }
 }
 

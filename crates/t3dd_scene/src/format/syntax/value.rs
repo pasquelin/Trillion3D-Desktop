@@ -1067,7 +1067,7 @@ impl Iterator for Children<'_> {
 /// An offset or a count of the tree as 32 bits: the reader refuses a text of 4 GiB or more
 /// before building (`scene.file_too_large`), so nothing here reaches it.
 pub(crate) fn to_u32(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(value)
 }
 
 /// The items of `range` of `list`: nothing when the range falls outside it.

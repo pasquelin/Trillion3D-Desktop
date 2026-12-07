@@ -28,13 +28,13 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
 use std::time::Instant;
 
-use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
-    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError,
-    calling_thread,
+    CallingThread, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
+    TaskError, calling_thread, on_conductor_thread,
 };
 use t3dd_topology::ThreadClass;
 
@@ -82,13 +82,7 @@ const SETTLE_SLEEP: Duration = Duration::from_micros(100);
 /// The delay a setting of milliseconds held in `millis` says now.
 fn delay_of(millis: &AtomicU32) -> NanoDuration {
     // Relaxed: a value of a setting, read once per wait.
-    let millis = u64::from(millis.load(Ordering::Relaxed));
-    NanoDuration(millis.saturating_mul(NS_PER_MS))
-}
-
-/// `duration` in nanoseconds, `u64::MAX` past what they hold.
-pub(crate) fn nanos_of(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+    NanoDuration::from_millis(u64::from(millis.load(Ordering::Relaxed)))
 }
 
 /// A handle armed by `arm_wake`: woken once its value is reached on its queue.
@@ -325,7 +319,7 @@ impl WatchShared {
 
     /// `instant` in nanoseconds of the monotonic clock since `origin`, 0 before it.
     fn since_origin(&self, instant: Instant) -> u64 {
-        nanos_of(instant.saturating_duration_since(self.origin))
+        NanoDuration::from_duration(instant.saturating_duration_since(self.origin)).0
     }
 
     /// Publishes what the watcher is about to wait for: per native queue, the value of `armed`,
@@ -662,6 +656,15 @@ pub(crate) fn image_thread() -> Option<&'static str> {
     thread.holds_an_image().then(|| thread.name())
 }
 
+/// What the calling thread is to a blocking wait, read once by each call that waits for the
+/// card or the surface: `image_thread`, and on the conductor's thread `Some` too, whatever task
+/// it plays (`frame.md` amendment 34): a task of service it plays as its player submits as a
+/// worker of service does, but never sleeps on the thread the next image depends on. Reads
+/// only, no lock, no allocation.
+pub(crate) fn wait_refused_thread() -> Option<&'static str> {
+    image_thread().or_else(|| on_conductor_thread().then(|| CallingThread::Conductor.name()))
+}
+
 impl Drop for DeviceWatch {
     fn drop(&mut self) {
         let Some(thread) = self.thread.get() else {
@@ -954,13 +957,13 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.unknown_queue`;
-    /// `gpu.wait_not_submitted` for a value past the last submitted on its queue;
-    /// `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is taken;
-    /// `gpu.wait_timed_out` once the deadline passed without the value.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.unknown_queue`; `gpu.wait_not_submitted` for a value past the last submitted on its
+    /// queue; `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is
+    /// taken; `gpu.wait_timed_out` once the deadline passed without the value.
     pub fn wait_until(&self, point: TimelinePoint, timeout: NanoDuration) -> Result<(), GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         let shared = &*self.watch.shared;
@@ -1028,11 +1031,12 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.table_full` at once,
-    /// counted, naming `gpu.wait.max_waiters`, when the box of the threads that wait is full.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.table_full` at once, counted, naming `gpu.wait.max_waiters`, when the box of the
+    /// threads that wait is full.
     pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         let shared = &*self.watch.shared;
@@ -1360,7 +1364,7 @@ fn watch(
         if shared.boxes_hold_a_wait(room) || shared.armed_unawaited(&armed, &completed) {
             continue;
         }
-        let timeout = NanoDuration(nanos_of(until.saturating_duration_since(now)));
+        let timeout = NanoDuration::from_duration(until.saturating_duration_since(now));
         #[cfg(test)]
         shared.waits.fetch_add(1, Ordering::SeqCst);
         // A cut follows the stop and is final: the watcher ends. A wake is not: the watcher
@@ -1418,7 +1422,7 @@ fn serve_due(
     }
     if reached {
         // Relaxed: a value of a setting, read alone.
-        let stall = u64::from(shared.stall_ms.load(Ordering::Relaxed)).saturating_mul(NS_PER_MS);
+        let stall = NanoDuration::from_millis(u64::from(shared.stall_ms.load(Ordering::Relaxed))).0;
         let next = now_ns.saturating_add(stall);
         if due > next {
             due = shared
@@ -1724,10 +1728,6 @@ pub(crate) mod tests {
         device.watch.shared.tools.admitted.load(Ordering::SeqCst)
     }
 
-    fn nanos(duration: Duration) -> NanoDuration {
-        NanoDuration(nanos_of(duration))
-    }
-
     /// The code of a refusal, and its text.
     fn refusal<T>(result: Result<T, GpuError>) -> Option<(ErrorCode, String)> {
         result.err().map(|error| (error.code(), error.to_string()))
@@ -1743,8 +1743,8 @@ pub(crate) mod tests {
             value: 1,
         };
         [
-            refusal(device.wait_until(point, nanos(PAUSE))),
-            refusal(device.wait_service_point(nanos(PAUSE))),
+            refusal(device.wait_until(point, NanoDuration::from_duration(PAUSE))),
+            refusal(device.wait_service_point(NanoDuration::from_duration(PAUSE))),
         ]
     }
 
@@ -1800,7 +1800,10 @@ pub(crate) mod tests {
         let played = until(|| {
             // A refusal cannot come (this thread is in no task); it never ends the wait, which
             // then fails at its bound.
-            if participant.pump(nanos(PAUSE)).is_err() {
+            if participant
+                .pump(NanoDuration::from_duration(PAUSE))
+                .is_err()
+            {
                 return false;
             }
             if let Ok(mut held) = FRAME_READINGS.lock() {
@@ -1824,9 +1827,10 @@ pub(crate) mod tests {
         // On a thread of the standard library, a value reached returns at once.
         reach(&device, point);
         let on_plain = Arc::clone(&device);
-        let plain = thread::spawn(move || on_plain.wait_until(point, nanos(BOUND)))
-            .join()
-            .map_err(|_| "the thread of the standard library panicked")?;
+        let plain =
+            thread::spawn(move || on_plain.wait_until(point, NanoDuration::from_duration(BOUND)))
+                .join()
+                .map_err(|_| "the thread of the standard library panicked")?;
         assert_eq!(plain, Ok(()));
         drop(device);
         scheduler.stop();
@@ -1843,7 +1847,9 @@ pub(crate) mod tests {
                 .err(),
             device.begin_background_region().err(),
             device.after_queue_call(QueueRole::Main).err(),
-            device.wait_service_point(nanos(PAUSE)).err(),
+            device
+                .wait_service_point(NanoDuration::from_duration(PAUSE))
+                .err(),
         ]
         .map(|refused| refused.map(|error| error.code()))
     }
@@ -1885,6 +1891,92 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// What a task of service the conductor's thread plays as its player read: its work outside
+    /// an image, and the two waits.
+    type PlayedReading = ([Option<ErrorCode>; 4], Answers);
+
+    /// The device a task of service the conductor plays reads, and what it read.
+    static PLAYED_DEVICE: Mutex<Option<Arc<GpuDevice>>> = Mutex::new(None);
+    static PLAYED_READINGS: Mutex<Vec<PlayedReading>> = Mutex::new(Vec::new());
+
+    fn read_played_by_conductor(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        let device = PLAYED_DEVICE.lock().ok().and_then(|held| held.clone());
+        if let Some(device) = device
+            && let Ok(mut readings) = PLAYED_READINGS.lock()
+        {
+            readings.push((background_work(&device), both_waits(&device)));
+        }
+    }
+
+    static READ_PLAYED_BY_CONDUCTOR: TaskKind = TaskKind {
+        name: "gpu.test.read_played_by_conductor",
+        run: read_played_by_conductor,
+    };
+
+    /// On the conductor's thread, no blocking wait is ever granted, whatever task it plays: a
+    /// task of service it plays as its player while the service has no worker submits outside
+    /// an image as a worker of service does, but its waits are refused, naming the conductor
+    /// (`frame.md` amendment 34).
+    #[test]
+    fn a_task_of_service_the_conductor_plays_submits_but_never_waits() -> Outcome {
+        let topology = CpuTopology::given_one_level(4)?;
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(0),
+            max_participants: Count::Set(4),
+            service_helps_frame: Choice::Off,
+            stack_bytes_frame: 256 << 10,
+            stack_bytes_service: 256 << 10,
+            arena_initial_bytes: Some(64 << 10),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        // The background region opened: a lease passes outside the threads of the image.
+        let _ = device.serve_upload_ring(false);
+        *PLAYED_DEVICE.lock().map_err(|_| "poisoned")? = Some(Arc::clone(&device));
+        let conductor =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let mut player =
+            scheduler.attach_conductor_player("gpu.test.player", CoreOccupancy::Sleeping)?;
+        let to = player.id().ok_or("the player has no identity")?;
+        scheduler.spawn_fixed_to(
+            to,
+            &READ_PLAYED_BY_CONDUCTOR,
+            TaskPayload([0; 4]),
+            Band::Service,
+        )?;
+        let mut taken = Vec::new();
+        let played = until(|| {
+            if player.pump(NanoDuration::from_duration(PAUSE)).is_err() {
+                return false;
+            }
+            if let Ok(mut held) = PLAYED_READINGS.lock() {
+                taken.append(&mut held);
+            }
+            !taken.is_empty()
+        });
+        drop(player);
+        drop(conductor);
+        *PLAYED_DEVICE.lock().map_err(|_| "poisoned")? = None;
+        assert!(played, "the task of service did not run");
+        for (work, waits) in taken {
+            assert_eq!(
+                work,
+                [None, None, None, Some(codes::WAIT_IN_FRAME)],
+                "the work outside an image passes, the wait is refused"
+            );
+            for answer in waits {
+                let (code, text) = answer.ok_or("a wait passed on the conductor's thread")?;
+                assert_eq!(code, codes::WAIT_IN_FRAME);
+                assert!(text.contains("the conductor"), "{text} names the conductor");
+            }
+        }
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
     #[test]
     fn a_wait_until_times_out_only_at_its_deadline() -> Outcome {
         let scheduler = scheduler()?;
@@ -1895,7 +1987,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_until(point, nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_until(point, NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
@@ -1907,7 +2002,7 @@ pub(crate) mod tests {
         let later = submitted(&device);
         thread::current().unpark();
         let start = Instant::now();
-        let result = device.wait_until(later, nanos(SHORT));
+        let result = device.wait_until(later, NanoDuration::from_duration(SHORT));
         assert!(
             start.elapsed() >= SHORT,
             "{:?} before its deadline",
@@ -1923,12 +2018,13 @@ pub(crate) mod tests {
             ..later
         };
         assert_eq!(
-            refusal(device.wait_until(never, nanos(SHORT))).map(|(code, _)| code),
+            refusal(device.wait_until(never, NanoDuration::from_duration(SHORT)))
+                .map(|(code, _)| code),
             Some(codes::WAIT_NOT_SUBMITTED)
         );
         // A delay past `gpu.wait.max_ms` is refused, nothing waited for.
         let max_ms = WatchOptions::default().wait_max_ms()?;
-        let past = NanoDuration(u64::from(max_ms) * NS_PER_MS + 1);
+        let past = NanoDuration(NanoDuration::from_millis(u64::from(max_ms)).0 + 1);
         assert_eq!(
             refusal(device.wait_until(later, past)).map(|(code, _)| code),
             Some(codes::OUT_OF_BOUNDS)
@@ -1947,7 +2043,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_until(first, nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_until(first, NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         assert!(
@@ -1956,7 +2055,7 @@ pub(crate) mod tests {
         );
         // The only place is taken: a second wait is refused at once, counted.
         let start = Instant::now();
-        let second = device.wait_until(first, nanos(BOUND));
+        let second = device.wait_until(first, NanoDuration::from_duration(BOUND));
         assert!(start.elapsed() < BOUND / 2, "refused at once");
         let (code, text) = refusal(second).ok_or("the second wait was admitted")?;
         assert_eq!(code, codes::TABLE_FULL);
@@ -1987,7 +2086,8 @@ pub(crate) mod tests {
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
         let admitted_again = until(|| {
-            refusal(device.wait_until(third, nanos(PAUSE))).map(|(code, _)| code)
+            refusal(device.wait_until(third, NanoDuration::from_duration(PAUSE)))
+                .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
         assert!(admitted_again, "the place of the first wait is given back");
@@ -2011,11 +2111,13 @@ pub(crate) mod tests {
             value,
         };
         assert_eq!(
-            refusal(device.wait_until(lapsing, nanos(SHORT))).map(|(code, _)| code),
+            refusal(device.wait_until(lapsing, NanoDuration::from_duration(SHORT)))
+                .map(|(code, _)| code),
             Some(codes::WAIT_TIMED_OUT)
         );
         let given_back = until(|| {
-            refusal(device.wait_until(lapsing, nanos(PAUSE))).map(|(code, _)| code)
+            refusal(device.wait_until(lapsing, NanoDuration::from_duration(PAUSE)))
+                .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
         assert!(given_back, "the place of the lapsed wait is given back");
@@ -2031,7 +2133,7 @@ pub(crate) mod tests {
         let point = submitted(&device);
         let tool = {
             let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_until(point, nanos(BOUND)))
+            thread::spawn(move || device.wait_until(point, NanoDuration::from_duration(BOUND)))
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         // The watcher ends, cut, its value not reached: it wakes the tool and gives its place
@@ -2068,7 +2170,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_until(point, nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_until(point, NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         thread::sleep(SHORT);
@@ -2087,7 +2192,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_service_point(nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_service_point(NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         let services = || !device.watch.shared.tools.services.is_empty();
@@ -2099,7 +2207,10 @@ pub(crate) mod tests {
         // No service point: `false` at its deadline, never before.
         thread::current().unpark();
         let start = Instant::now();
-        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert_eq!(
+            device.wait_service_point(NanoDuration::from_duration(SHORT)),
+            Ok(false)
+        );
         assert!(
             start.elapsed() >= SHORT,
             "{:?} before its deadline",
@@ -2129,7 +2240,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_service_point(nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_service_point(NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         assert!(
@@ -2158,12 +2272,18 @@ pub(crate) mod tests {
     fn a_tool_wait_takes_one_place_of_the_box() {
         let device = device(&DeviceOptions::default());
         let tools = &device.watch.shared.tools;
-        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert_eq!(
+            device.wait_service_point(NanoDuration::from_duration(SHORT)),
+            Ok(false)
+        );
         assert_eq!(tools.services.len(), 1, "one place at the deadline");
         // The end empties the box and wakes this thread, which no longer waits: the wake stays.
         device.end_service_point();
         assert!(tools.services.is_empty());
-        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert_eq!(
+            device.wait_service_point(NanoDuration::from_duration(SHORT)),
+            Ok(false)
+        );
         assert_eq!(tools.services.len(), 1, "one place after a wake left");
     }
 
@@ -2216,7 +2336,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_service_point(nanos(SHORT)), start.elapsed())
+                (
+                    device.wait_service_point(NanoDuration::from_duration(SHORT)),
+                    start.elapsed(),
+                )
             })
         };
         assert!(
@@ -2238,11 +2361,11 @@ pub(crate) mod tests {
         let device = Arc::new(device_of_one_waiter());
         let tool = {
             let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_service_point(nanos(BOUND)))
+            thread::spawn(move || device.wait_service_point(NanoDuration::from_duration(BOUND)))
         };
         assert!(until(|| !device.watch.shared.tools.services.is_empty()));
         let start = Instant::now();
-        let refused = refusal(device.wait_service_point(nanos(BOUND)));
+        let refused = refusal(device.wait_service_point(NanoDuration::from_duration(BOUND)));
         assert!(start.elapsed() < BOUND / 2, "refused at once");
         let (code, text) = refused.ok_or("the full box refuses")?;
         assert_eq!(code, codes::TABLE_FULL);
@@ -2328,7 +2451,10 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (device.wait_until(first, nanos(BOUND)), start.elapsed())
+                (
+                    device.wait_until(first, NanoDuration::from_duration(BOUND)),
+                    start.elapsed(),
+                )
             })
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
@@ -2349,7 +2475,8 @@ pub(crate) mod tests {
             "the watcher waits for the highest again"
         );
         assert_eq!(
-            refusal(device.wait_until(held, nanos(SHORT))).map(|(code, _)| code),
+            refusal(device.wait_until(held, NanoDuration::from_duration(SHORT)))
+                .map(|(code, _)| code),
             Some(codes::WAIT_TIMED_OUT)
         );
         assert!(
@@ -2414,7 +2541,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         while start.elapsed() < hang * 3 && hangs() == 0 {
             device.backend_ref().wake_wait();
-            let _ = device.wait_until(never, nanos(PAUSE));
+            let _ = device.wait_until(never, NanoDuration::from_duration(PAUSE));
         }
         assert!(
             hangs() > 0,
@@ -2622,7 +2749,7 @@ pub(crate) mod tests {
         assert!(!shared.armed_unawaited(&armed, &completed), "nothing found");
         assert_eq!(
             calls.load(Ordering::SeqCst) - before,
-            u32::try_from(queues).unwrap_or(u32::MAX),
+            t3dd_base::noise::saturated_u32(queues),
             "once per queue and per turn"
         );
         Ok(())
@@ -2680,7 +2807,7 @@ pub(crate) mod tests {
         let began = Instant::now();
         reference(&device).hold_epochs(Some(EpochHold {
             epoch: 7,
-            held: nanos(Duration::from_millis(5)),
+            held: NanoDuration::from_duration(Duration::from_millis(5)),
             open_batches: 1,
             open_background: 0,
         }));

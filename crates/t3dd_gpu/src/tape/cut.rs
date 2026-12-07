@@ -464,7 +464,7 @@ fn queue_of(rank: u32) -> Option<QueueRole> {
 
 /// The queue `role` as a word.
 fn queue_word(role: QueueRole) -> u32 {
-    u32::try_from(role.rank()).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(role.rank())
 }
 
 /// Writes the words of `cut` into `sink`.
@@ -626,7 +626,7 @@ impl PassRecorder<'_> {
             }
             let (group, after) = rest.split_at(taken);
             rest = after;
-            let count = u32::try_from(group.len()).unwrap_or(u32::MAX);
+            let count = t3dd_base::noise::saturated_u32(group.len());
             self.command(Opcode::Cuts, words, |sink| {
                 sink.word(count);
                 for cut in group {

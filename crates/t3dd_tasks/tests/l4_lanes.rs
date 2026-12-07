@@ -4,6 +4,7 @@
 //! element overtakes, and the close of that run starts it again without a wake meanwhile; a
 //! full lane refuses; a closed lane drops what waits.
 
+mod bound;
 mod image_period;
 mod l4_common;
 mod l4_runs;

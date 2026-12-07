@@ -4131,7 +4131,7 @@ impl FileRows {
         for rank in 0..total {
             let place = if descending { total - 1 - rank } else { rank };
             if holds(&project.folders[place], filter) {
-                self.places.push(u32::try_from(place).unwrap_or(u32::MAX));
+                self.places.push(t3dd_base::noise::saturated_u32(place));
             }
         }
     }
@@ -4831,6 +4831,7 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_controls::widgets::test_kit::canvas as sized_canvas;
 
     /// While a world is being made, the thing the engine places waits, greyed by the rule its key
     /// and its row of a menu play by: a double click takes it no more, and its bubble says why,
@@ -5515,8 +5516,7 @@ mod tests {
     fn library_images() -> Vec<f64> {
         let scale = 2.0;
         let text = crate::test_kit::text(scale);
-        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(2880 * 1800);
-        canvas.resize(2880, 1800);
+        let mut canvas = sized_canvas(2880, 1800);
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(scale);
@@ -5573,10 +5573,7 @@ mod tests {
     impl FoldBench {
         fn new() -> Self {
             let scale = 2.0;
-            let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(
-                t3dd_controls::canvas::pixel_count(BENCH.0, BENCH.1),
-            );
-            canvas.resize(BENCH.0, BENCH.1);
+            let canvas = sized_canvas(BENCH.0, BENCH.1);
             let mut inputs = crate::ui::Inputs::new();
             inputs.look = crate::test_kit::look(scale);
             let (host, session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
@@ -5776,8 +5773,7 @@ mod tests {
     fn the_search_of_the_library_is_as_wide_as_the_search_of_a_bar_in_a_line_of_title() {
         let scale = 1.0;
         let text = crate::test_kit::text(scale);
-        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(1800 * 600);
-        canvas.resize(1800, 600);
+        let mut canvas = sized_canvas(1800, 600);
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(scale);
         let (wide, least) = inputs.look.header_search;

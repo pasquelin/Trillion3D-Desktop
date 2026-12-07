@@ -69,6 +69,33 @@ fn tasks_of_every_band_run_on_the_workers() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Fixed (test): how long the clock given runs before the scheduler starts on it.
+const BEFORE_THE_START: core::time::Duration = core::time::Duration::from_millis(20);
+
+/// A scheduler started on a clock reads it (`ordonnanceur.md` amendment 37 point 2): a clock
+/// started 20 ms before the start, `Scheduler::clock` at least 20 ms past its origin.
+#[test]
+fn a_scheduler_started_on_a_clock_reads_it() {
+    within(|| {
+        let clock = t3dd_base::MonotonicClock::start();
+        std::thread::sleep(BEFORE_THE_START);
+        let scheduler = Scheduler::start_on(
+            &quiet_config(),
+            &one_level(4),
+            Box::new(t3dd_tasks::NativeThreads),
+            clock,
+        )?;
+        let read = scheduler.clock().now().0;
+        assert!(
+            read >= NanoDuration::from_duration(BEFORE_THE_START).0,
+            "the scheduler reads the clock given: {read} ns"
+        );
+        let _report = scheduler.stop();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 #[test]
 fn blocking_tasks_stay_off_the_frame() {
     within(|| {

@@ -236,6 +236,31 @@ impl TaskEvents {
         events
     }
 
+    /// The panics the frontiers of the workers caught, read now, with the words of
+    /// `task.worker_panicked` for the last of them: `{place, family, origin, head of the
+    /// message, panics so far}`. The count and the word are read together: both read again
+    /// after the words, and all read again while either moved — a raise writes its word before
+    /// its count, so a word that moved under a count that did not is a panic raised meanwhile —
+    /// so that the words name the panic the count ends on, or, for a panic whose word is
+    /// written and whose count is not yet, that one, which the next read counts. The facade
+    /// compares the count with the one it read before: a panic under
+    /// `task.panic.on_system = stop` stops the engine. A few atomic reads, read again only once
+    /// per panic raised meanwhile.
+    pub fn worker_panics(&self, scheduler: &Scheduler) -> (u64, [u64; EVENT_PAYLOAD_WORDS]) {
+        let topic = StateTopic::Signal(Signal::WorkerPanicked);
+        let signals = &scheduler.shared.signals;
+        let mut read = signals.read(Signal::WorkerPanicked);
+        loop {
+            let words = state_words(scheduler, topic, read.0, read.1);
+            core::sync::atomic::fence(Ordering::Acquire);
+            let again = signals.read(Signal::WorkerPanicked);
+            if again == read {
+                return (read.0, words);
+            }
+            read = again;
+        }
+    }
+
     /// Emits what changed since the last call, and writes the stacks captured. The events
     /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
@@ -485,7 +510,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let version = scheduler
                 .shared
                 .graphs
-                .slot(u32::try_from(word).unwrap_or(u32::MAX))
+                .slot(t3dd_base::noise::saturated_u32_of(word))
                 .map_or((0, 0), |state| {
                     (
                         state.reservation.load(Ordering::Acquire),
@@ -525,7 +550,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{StateTopic, state_words};
+    use super::{STATE_TOPICS, StateTopic, TaskEvents, state_words};
     use crate::diagnostics::{PanicSource, Signal, name_head};
     use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError, given_machine};
 
@@ -560,6 +585,39 @@ mod tests {
             name_head("the first panic"),
             "the head of the message of another panic"
         );
+        Ok(())
+    }
+
+    /// The count of the panics and the words of the last are read together, now: a panic
+    /// caught since the last `observe` is counted with its own words, never the count of the
+    /// last look with the words of a later panic.
+    #[test]
+    fn worker_panics_reads_the_count_with_its_words() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        // As the last `observe` left it: nothing seen.
+        let events = TaskEvents {
+            topics: [None; STATE_TOPICS.len()],
+            primed: None,
+            priming_failed: None,
+            seen: [0; STATE_TOPICS.len()],
+            told_at: [None; STATE_TOPICS.len()],
+            stacks_seen: 0,
+        };
+        scheduler.shared.signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Application,
+            "a panic since the last look",
+        );
+        let (count, words) = events.worker_panics(&scheduler);
+        assert_eq!(count, 1, "the count read with the words");
+        assert_eq!(words[0], 1, "the place of the panic counted");
+        assert_eq!(words[3], name_head("a panic since the last look"));
         Ok(())
     }
 }

@@ -300,7 +300,7 @@ struct JobPlace {
     /// The generation cancelled, 0 for none: a cancel reaches that job only, never one that
     /// took the place again since (amendment 23 point 2).
     cancel: AtomicU64,
-    /// The job of a command it holds, by `job_code`; 0 for none.
+    /// The job of a command it holds, by `RawHandle::to_word`; 0 for none.
     command_job: AtomicU64,
     /// The place is in the list of the pauses (amendment 24 point 11): inscribed once at
     /// most, so that the list never outgrows the places.
@@ -706,7 +706,7 @@ impl JobTable {
     /// reads too) and `lanes` lanes: its values within the bounds of their declarations,
     /// which `Scheduler::start` checked first. Off the frame: at start.
     pub(crate) fn new(config: &JobConfig, participants: usize, reserved: u32, lanes: u32) -> Self {
-        let participants = u32::try_from(participants).unwrap_or(u32::MAX);
+        let participants = t3dd_base::noise::saturated_u32(participants);
         let stepped = match config.job_slots {
             Count::Auto => config
                 .job_slots_rule
@@ -805,12 +805,12 @@ impl JobTable {
 
     /// What the jobs did, for `task.status`.
     pub(crate) fn status(&self) -> JobStatus {
-        let total = u32::try_from(self.places.len()).unwrap_or(u32::MAX);
+        let total = t3dd_base::noise::saturated_u32(self.places.len());
         let free = self.free_command.len() + self.free_stepped.len();
         JobStatus {
             command_places: self.command_places,
             stepped_places: total - self.command_places,
-            in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
+            in_use: total.saturating_sub(t3dd_base::noise::saturated_u32(free)),
             paused: self.paused_now.load(Ordering::Acquire),
             background_paused: self.pause.load(Ordering::Acquire),
             paused_for_low_power: self.respect_energy.load(Ordering::Relaxed) && low_power(self),
@@ -1364,12 +1364,6 @@ fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, tell: 
     post_token(shared, place, generation, tell);
 }
 
-/// A job of a command, as a place keeps it: its slot and generation, never 0.
-fn job_code(id: JobId) -> u64 {
-    let raw = id.raw();
-    (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
-}
-
 /// The job of a command `id` was cancelled by its registry (amendment 23 point 3), which told
 /// the runner (`BackgroundRunner::cancelled`): paused for energy, it is queued again, so that
 /// its last step sees the cancel and gives its place back. One bounded walk of the places of
@@ -1377,7 +1371,7 @@ fn job_code(id: JobId) -> u64 {
 /// `job.cancel`), without a lock.
 fn command_job_cancelled(shared: &Shared, id: JobId) {
     let table = &shared.jobs;
-    let code = job_code(id);
+    let code = id.raw().to_word();
     for (place, held) in (0..table.command_places).zip(table.places.iter()) {
         let now = held.word.load(Ordering::Acquire);
         if phase_of(now) == FREE || held.command_job.load(Ordering::Acquire) != code {
@@ -1451,7 +1445,7 @@ impl BackgroundRunner for JobRunner {
             return Err(refuse(job, TaskError::JobTableFull));
         };
         held.command_job
-            .store(job_code(job.id()), Ordering::Release);
+            .store(job.id().raw().to_word(), Ordering::Release);
         let work = Work::Command {
             task: job,
             registry: Weak::clone(&self.registry),

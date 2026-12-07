@@ -45,7 +45,7 @@ pub(crate) fn one_level(
     page_bytes: u32,
     reason: &'static str,
 ) -> TopologyDescription {
-    let units = standard_count()
+    let units = t3dd_base::processing_units_seen()
         .and_then(|units| u16::try_from(units).ok())
         .unwrap_or(1);
     let mut description = TopologyDescription::of_levels(
@@ -202,14 +202,6 @@ pub(crate) fn describe_now(
 ) -> TopologyDescription {
     // The system names the levels itself: no ratio tells them apart.
     kernel_keys::read_description(line_bytes, page_bytes)
-}
-
-/// The count of units the standard library gives (`available_parallelism`: the mask and
-/// the quota under Linux), as a bound.
-fn standard_count() -> Option<u32> {
-    std::thread::available_parallelism()
-        .ok()
-        .and_then(|units| u32::try_from(units.get()).ok())
 }
 
 /// The topology under Linux and Android, read once, keeping nothing.

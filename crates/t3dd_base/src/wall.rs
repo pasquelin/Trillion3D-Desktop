@@ -557,7 +557,7 @@ impl WallClock {
             source: date_source::KIND,
             // A reading of the clock of the system, or in the browser of the source the
             // host gives, takes far less than four seconds.
-            uncertainty_ns: u32::try_from(after.saturating_since(before).0).unwrap_or(u32::MAX),
+            uncertainty_ns: crate::noise::saturated_u32_of(after.saturating_since(before).0),
             at: before,
         }
     }

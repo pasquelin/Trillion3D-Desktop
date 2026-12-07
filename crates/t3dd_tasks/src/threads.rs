@@ -85,6 +85,37 @@ impl ThreadProvider for NativeThreads {
     }
 }
 
+/// Tests only: the threads of the system, but never the thread of the timekeeper — the path
+/// where the provider refuses it, every keeper of time sleeping until its deadline itself.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WithoutTimekeeper;
+
+#[cfg(test)]
+impl ThreadProvider for WithoutTimekeeper {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        if name == crate::sleep::TIMEKEEPER_THREAD {
+            return Err(TaskError::ThreadSpawnFailed {
+                reason: "the tests refuse the thread of the timekeeper",
+            });
+        }
+        NativeThreads.spawn(name, stack_bytes, body)
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
+}
+
 /// No thread at all: the caller, attached as a participant, runs everything, and never
 /// blocks, since nobody else could end its wait.
 #[derive(Clone, Copy, Debug, Default)]
@@ -187,6 +218,9 @@ pub enum ThreadKind {
     Attached(AttachedRole),
     /// A dedicated thread, of a role.
     Dedicated(DedicatedRole),
+    /// The thread of the timekeeper, which sleeps until the deadline of the keeper of time and
+    /// fires what is due then.
+    Timekeeper,
 }
 
 /// Whether the class of a thread was taken.
@@ -436,7 +470,7 @@ impl ThreadRegistry {
                     .is_some_and(|owner| owner.module == module && owner.instance < before_instance)
             })
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 
     /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
@@ -476,7 +510,7 @@ impl ThreadRegistry {
             .flatten()
             .filter(|listed| test(&listed.record))
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 
     /// The threads listed that occupy a core during the frame (the fact

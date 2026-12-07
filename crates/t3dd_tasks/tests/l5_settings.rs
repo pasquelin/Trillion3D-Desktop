@@ -888,8 +888,8 @@ fn the_defaults_on_a_mute_machine_pass_the_checks() {
     );
     assert_eq!((frame, participants), (1, 2));
     let task = TaskSettings {
-        frame_workers: u32::try_from(frame).unwrap_or(u32::MAX),
-        max_participants: u32::try_from(participants).unwrap_or(u32::MAX),
+        frame_workers: t3dd_base::noise::saturated_u32_of(frame),
+        max_participants: t3dd_base::noise::saturated_u32_of(participants),
         ..TaskSettings::default()
     };
     assert!(check(TaskSettings::DECL, &task).is_ok());
@@ -960,11 +960,13 @@ fn a_derived_reserve_stays_within_its_range() {
     }
 }
 
-/// The participants the reserves of `registry` count: `task.max_participants` and
-/// `task.attached_participants_max`, as the scheduler counts them.
+/// The participants the reserves of `registry` count: `task.max_participants`,
+/// `task.attached_participants_max` and the places kept (the conductor's player, the
+/// timekeeper), as the scheduler counts them.
 fn reserved(registry: &SettingsRegistry) -> u64 {
     count_of(registry, "task.max_participants")
         + count_of(registry, "task.attached_participants_max")
+        + u64::from(t3dd_tasks::KEPT_PLACES)
 }
 
 /// Zone 2 T1 of the second review: a write of `task.max_participants` while the registry

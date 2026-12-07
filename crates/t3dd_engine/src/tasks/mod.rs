@@ -3,9 +3,11 @@
 //! host without a track has none); the threads of the system; the energy state, and the facts it
 //! gives back to the registry, written only when they change.
 
+pub(crate) mod upkeep;
+
 use std::sync::Arc;
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_settings::fact_names::{CPU_LEVEL_RATIO, CPU_THROTTLED};
 use t3dd_settings::{FactSet, FactValue, SettingsRegistry};
 use t3dd_tasks::{
@@ -39,12 +41,13 @@ pub fn scheduler_config(
     config
 }
 
-/// Starts the scheduler with the threads of the system.
+/// Starts the scheduler with the threads of the system, on `clock`, the clock of its host.
 pub fn start_scheduler(
     config: &SchedulerConfig,
     topology: &CpuTopology,
+    clock: MonotonicClock,
 ) -> Result<Arc<Scheduler>, EngineError> {
-    Scheduler::start_with(config, topology, Box::new(NativeThreads))
+    Scheduler::start_on(config, topology, Box::new(NativeThreads), clock)
         .map(Arc::new)
         .map_err(|refused| error::scheduler(&refused))
 }
@@ -144,12 +147,20 @@ impl EnergyFollower {
 
     /// Passes the state the facts give when it changed.
     pub fn follow(&mut self, scheduler: &Scheduler, facts: &FactSet) {
+        if let Some(state) = self.changed(facts) {
+            scheduler.set_energy_state(&state);
+        }
+    }
+
+    /// The state the facts give, when it changed since the last call: two reads of facts, no
+    /// allocation when nothing changed. Who calls it passes the state to the scheduler.
+    pub fn changed(&mut self, facts: &FactSet) -> Option<EnergyState> {
         let (low_power, thermal) = power_of(facts);
         if (low_power, thermal) == (self.low_power, self.thermal) {
-            return;
+            return None;
         }
-        scheduler.set_energy_state(&energy_of(facts, &self.read));
         self.low_power = low_power;
         self.thermal = thermal;
+        Some(energy_of(facts, &self.read))
     }
 }

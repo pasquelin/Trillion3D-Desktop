@@ -32,10 +32,11 @@ impl fmt::Display for NoRandom {
 impl std::error::Error for NoRandom {}
 
 impl SessionToken {
-    /// A token drawn from the random bytes of the system.
+    /// A token drawn from the random bytes of the system (`t3dd_collections::fill_system_bytes`);
+    /// refused where the system gives none: a token guessed would open the host.
     pub fn draw() -> Result<Self, NoRandom> {
         let mut bytes = [0_u8; TOKEN_BYTES];
-        getrandom::fill(&mut bytes).map_err(|_| NoRandom)?;
+        t3dd_collections::fill_system_bytes(&mut bytes).map_err(|_| NoRandom)?;
         Ok(Self::from_bytes(bytes))
     }
 

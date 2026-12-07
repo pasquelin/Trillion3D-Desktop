@@ -303,14 +303,8 @@ pub(crate) fn write_date_time(raw: &str, out: &mut String) {
 mod tests {
     use super::*;
 
-    /// A small generator of bits, the same on every machine.
     #[cfg(feature = "engine")]
-    fn next(state: &mut u64) -> u64 {
-        *state ^= *state << 13;
-        *state ^= *state >> 7;
-        *state ^= *state << 17;
-        *state
-    }
+    use t3dd_base::test_support::scattered as next;
 
     #[cfg(feature = "engine")]
     fn shaped(formatted: &str) -> String {
