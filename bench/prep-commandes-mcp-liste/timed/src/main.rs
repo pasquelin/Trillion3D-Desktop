@@ -34,8 +34,8 @@ fn run_mode() -> Result<(), String> {
         }
         "serve-stdio" | "serve-http" => {
             let mode = server::Mode::parse(args.text("mode")?)?;
-            let tools = catalog::catalogue(args.number("tools")?, args.number("seed")?);
-            let paging = (args.number("page-size")?, args.number("ttl-ms")?);
+            let tools = catalog::catalogue(args.value("tools")?, args.value("seed")?);
+            let paging = (args.value("page-size")?, args.value("ttl-ms")?);
             if args.mode() == "serve-stdio" {
                 server::serve_stdio(mode, tools, paging, args.text("stats")?)
             } else {

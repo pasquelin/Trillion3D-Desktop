@@ -131,9 +131,9 @@ fn run(args: &Args) -> Result<(), String> {
     let text =
         std::fs::read_to_string(workload_file).map_err(|e| format!("{workload_file}: {e}"))?;
     let workload = read_workload(&text)?;
-    let passes: u64 = args.number("passes")?;
-    let warmup: u64 = args.number("warmup")?;
-    let run: u64 = args.number("run")?;
+    let passes: u64 = args.value("passes")?;
+    let warmup: u64 = args.value("warmup")?;
+    let run: u64 = args.value("run")?;
     let index = Index::build(&workload.catalogue, workload.bm25)?;
     let mut order: Vec<&Plan> = workload.series.iter().collect();
     if run % 2 == 1 {

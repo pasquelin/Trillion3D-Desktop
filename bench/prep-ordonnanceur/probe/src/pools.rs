@@ -26,11 +26,11 @@
 //! The thread counts are said by what the machine has (`participants.rs`, DEC-148): a number,
 //! `fast` or `all`.
 
-use crate::args::Args;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary, to_u64};
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -988,19 +988,19 @@ fn candidate(
     })
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
+pub fn run(args: &Args) -> Result<Value, String> {
     // The counts as the machine says them (DEC-148): numbers, `fast`, `all`.
     let machine = Machine::read();
-    let asked: Vec<String> = args.list("threads")?;
+    let asked: Vec<String> = args.values("threads")?;
     let threads = machine.counts(&asked)?;
     let loads = args
-        .list::<String>("loads")?
+        .values::<String>("loads")?
         .iter()
         .map(|l| Load::named(l))
         .collect::<Result<Vec<_>, _>>()?;
-    let candidates: Vec<String> = args.list("candidates")?;
-    let ramp_asked: String = args.text("ramp-threads")?;
-    let ramp_threads = machine.count(&ramp_asked)?;
+    let candidates: Vec<String> = args.values("candidates")?;
+    let ramp_asked = args.text("ramp-threads")?;
+    let ramp_threads = machine.count(ramp_asked)?;
     let seed: u64 = args.value("seed")?;
     let shape = Shape {
         chunk_len: args.value("chunk-len")?,

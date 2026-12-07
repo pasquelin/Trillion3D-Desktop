@@ -36,76 +36,46 @@ mod serde_forms;
 mod trees;
 
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use bench_runner::arguments::Args;
 use bench_runner::timing::Protocol;
 
 /// The name of this program, as its messages on the standard error say it.
 const PROGRAM: &str = "prep-scene-formats-work";
 
-/// The arguments of a part, by name.
-struct Args(HashMap<String, String>);
-
-impl Args {
-    fn parse(words: impl Iterator<Item = String>) -> Result<Self, String> {
-        bench_runner::arguments::named_values(words).map(Args)
+/// The value of `--name`, a whole number of at least 1.
+fn positive(a: &Args, name: &str) -> Result<usize, String> {
+    match a.value(name)? {
+        0 => Err(format!("--{name} must be at least 1")),
+        n => Ok(n),
     }
+}
 
-    fn text(&self, name: &str) -> Result<&str, String> {
-        self.0
-            .get(name)
-            .map(String::as_str)
-            .ok_or(format!("--{name} is required"))
+/// The value of `--name`, whole numbers of at least 1 separated by commas, at least one.
+fn positives(a: &Args, name: &str) -> Result<Vec<usize>, String> {
+    let list: Vec<usize> = a.values(name)?;
+    if list.is_empty() || list.contains(&0) {
+        return Err(format!("--{name}: whole numbers of at least 1"));
     }
+    Ok(list)
+}
 
-    fn number<T: std::str::FromStr>(&self, name: &str) -> Result<T, String> {
-        bench_runner::arguments::read_value(name, self.text(name)?)
-    }
+/// The value of `--name`, a path.
+fn path(a: &Args, name: &str) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(a.text(name)?))
+}
 
-    fn positive(&self, name: &str) -> Result<usize, String> {
-        match self.number(name)? {
-            0 => Err(format!("--{name} must be at least 1")),
-            n => Ok(n),
-        }
-    }
-
-    fn list(&self, name: &str) -> Result<Vec<usize>, String> {
-        let text = self.text(name)?;
-        let list: Vec<usize> = text
-            .split(',')
-            .map(|s| s.trim().parse())
-            .collect::<Result<_, _>>()
-            .map_err(|_| format!("--{name}: cannot read '{text}'"))?;
-        if list.is_empty() || list.contains(&0) {
-            return Err(format!("--{name}: whole numbers of at least 1"));
-        }
-        Ok(list)
-    }
-
-    fn words(&self, name: &str) -> Result<Vec<String>, String> {
-        let text = self.text(name)?;
-        Ok(if text == "-" {
-            Vec::new()
-        } else {
-            text.split(',').map(|s| s.trim().to_owned()).collect()
-        })
-    }
-
-    fn path(&self, name: &str) -> Result<PathBuf, String> {
-        Ok(PathBuf::from(self.text(name)?))
-    }
-
-    fn protocol(&self) -> Result<Protocol, String> {
-        Ok(Protocol {
-            samples: self.positive("samples")?,
-            sample: Duration::from_millis(self.positive("sample-ms")? as u64),
-            warmup: Duration::from_millis(self.positive("warmup-ms")? as u64),
-            order_seed: self.number("order-seed")?,
-        })
-    }
+/// The protocol of a timed part: its samples, their length, the warm-up and the order.
+fn protocol(a: &Args) -> Result<Protocol, String> {
+    Ok(Protocol {
+        samples: positive(a, "samples")?,
+        sample: Duration::from_millis(positive(a, "sample-ms")? as u64),
+        warmup: Duration::from_millis(positive(a, "warmup-ms")? as u64),
+        order_seed: a.value("order-seed")?,
+    })
 }
 
 /// What this build was compiled for: proof of the build asked for.
@@ -158,60 +128,60 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
             println!("{}", compiled());
             return Ok(None);
         }
-        "generate" => generate(&a.path("dir")?, &a.list("sizes")?, a.number("seed")?)?,
+        "generate" => generate(&path(a, "dir")?, &positives(a, "sizes")?, a.value("seed")?)?,
         "read" => read::read(
-            &a.path("dir")?,
-            &a.list("sizes")?,
-            &a.words("cases")?,
-            &a.words("skip")?,
-            a.positive("chunk")?,
-            a.protocol()?,
+            &path(a, "dir")?,
+            &positives(a, "sizes")?,
+            &a.list("cases")?,
+            &a.list("skip")?,
+            positive(a, "chunk")?,
+            protocol(a)?,
         )?,
         "peak" => {
             let value = read::peak(
-                &a.path("dir")?,
-                a.positive("objects")?,
+                &path(a, "dir")?,
+                positive(a, "objects")?,
                 a.text("case")?,
-                a.positive("chunk")?,
+                positive(a, "chunk")?,
             )?;
             // On the output, not in a file: nothing written after the reading adds to its peak.
             println!("{}", json!({ "compiled": compiled(), "result": value }));
             return Ok(None);
         }
         "parallel" => parallel::parallel(
-            &a.path("dir")?,
-            a.positive("objects")?,
-            &a.list("chunks")?,
-            &a.list("threads")?,
-            a.protocol()?,
+            &path(a, "dir")?,
+            positive(a, "objects")?,
+            &positives(a, "chunks")?,
+            &positives(a, "threads")?,
+            protocol(a)?,
         )?,
         "floats" => floats::floats(
-            a.positive("timing-values")?,
-            a.positive("exact-values")?,
-            a.number("seed")?,
-            a.protocol()?,
+            positive(a, "timing-values")?,
+            positive(a, "exact-values")?,
+            a.value("seed")?,
+            protocol(a)?,
         )?,
         "write" => {
-            let scene = data::generate(a.positive("objects")?, a.number("seed")?);
-            floats::whole_file(&scene, a.protocol()?)?
+            let scene = data::generate(positive(a, "objects")?, a.value("seed")?);
+            floats::whole_file(&scene, protocol(a)?)?
         }
         "merge" => merge::merge(&merge::Params {
-            trials: a.positive("trials")?,
-            base_objects: a.positive("base-objects")?,
-            added: a.positive("added")?,
-            changed: a.positive("changed")?,
-            seed: a.number("seed")?,
-            scratch: a.path("scratch")?,
+            trials: positive(a, "trials")?,
+            base_objects: positive(a, "base-objects")?,
+            added: positive(a, "added")?,
+            changed: positive(a, "changed")?,
+            seed: a.value("seed")?,
+            scratch: path(a, "scratch")?,
             git: a.text("git")?.to_owned(),
-            threads: a.positive("threads")?,
+            threads: positive(a, "threads")?,
         })?,
         "durable" => durable::durable(
-            &a.path("dir")?,
-            &a.list("counts")?,
-            &a.list("sizes")?,
-            a.number("warmup-rounds")?,
-            a.positive("samples")?,
-            a.number("order-seed")?,
+            &path(a, "dir")?,
+            &positives(a, "counts")?,
+            &positives(a, "sizes")?,
+            a.value("warmup-rounds")?,
+            positive(a, "samples")?,
+            a.value("order-seed")?,
         )?,
         _ => {
             return Err(format!(
@@ -225,12 +195,12 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
 }
 
 fn main() -> ExitCode {
-    let mut words = std::env::args().skip(1);
-    let part = words.next().unwrap_or_default();
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let part = words.first().cloned().unwrap_or_default();
     let outcome = Args::parse(words).and_then(|a| {
-        let value = run(&part, &a)?;
+        let value = run(a.mode(), &a)?;
         if let Some(value) = value {
-            bench_runner::write_json(&a.path("output")?, &value)?;
+            bench_runner::write_json(&path(&a, "output")?, &value)?;
         }
         Ok(())
     });

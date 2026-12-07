@@ -15,11 +15,11 @@
 //! that it is running, not waking itself, when it wakes the other. The cases and the bursts
 //! run in an order drawn from the seed the bench's command gives.
 
-use crate::args::Args;
 use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, summary, summary_u64, to_u64};
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use bench_runner::quantile;
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
@@ -124,12 +124,12 @@ fn wait_from(since: Instant, asleep: Duration, spin_tail: Duration) {
     }
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let primitives: Vec<String> = args.list("primitives")?;
-    let pairs: Vec<String> = args.list("pairs")?;
-    let sleeps_us: Vec<u64> = args.list("sleeps-us")?;
-    let wakes: Vec<u64> = args.list("wakes")?;
-    let warmups: Vec<u64> = args.list("warmup-wakes")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let primitives: Vec<String> = args.values("primitives")?;
+    let pairs: Vec<String> = args.values("pairs")?;
+    let sleeps_us: Vec<u64> = args.values("sleeps-us")?;
+    let wakes: Vec<u64> = args.values("wakes")?;
+    let warmups: Vec<u64> = args.values("warmup-wakes")?;
     if sleeps_us.len() != wakes.len() || warmups.len() != wakes.len() {
         return Err("--sleeps-us, --wakes and --warmup-wakes must have as many items".into());
     }
@@ -137,7 +137,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         return Err("--warmup-wakes: at least one wake of warm-up each".into());
     }
     let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
-    let burst_sizes: Vec<usize> = args.list("burst-sizes")?;
+    let burst_sizes: Vec<usize> = args.values("burst-sizes")?;
     let burst_rounds: u64 = args.value("burst-rounds")?;
     let burst_sleep = Duration::from_micros(args.value("burst-sleep-us")?);
     let burst_warmup: u64 = args.value("burst-warmup-rounds")?;
@@ -419,7 +419,7 @@ fn burst(
 /// launch: the design calibrates once, at its start, in a fresh process; a second count in the
 /// same process would run warm, after the first. The bench's command launches one process per
 /// count of round trips of a start.
-pub fn calibrate(args: &mut Args) -> Result<Value, String> {
+pub fn calibrate(args: &Args) -> Result<Value, String> {
     let round_trips: u64 = args.value("round-trips")?;
     let spread_factor: f64 = args.value("spread-factor")?;
     let fallback_percentile: f64 = args.value("fallback-percentile")?;
@@ -553,7 +553,7 @@ pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + S
 }
 
 /// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
-pub fn burn(args: &mut Args) -> Result<Value, String> {
+pub fn burn(args: &Args) -> Result<Value, String> {
     let threads: usize = args.value("threads")?;
     let seconds: u64 = args.value("seconds")?;
     let until = Duration::from_secs(seconds);
@@ -636,8 +636,8 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        let (_, mut args) = Args::parse(&words)?;
-        let result = calibrate(&mut args)?;
+        let args = Args::parse(words)?;
+        let result = calibrate(&args)?;
         args.finish()?;
         Ok(result)
     }

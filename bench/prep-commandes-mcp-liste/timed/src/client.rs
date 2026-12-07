@@ -85,15 +85,15 @@ impl Plan {
                 r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{PROTOCOL}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
             ),
             transports: args.list("transports")?,
-            catalogues: args.numbers("tools")?,
+            catalogues: args.values("tools")?,
             kinds,
-            requests: args.number("requests")?,
-            warmup: args.number("warmup")?,
-            page_size: args.number::<u64>("page-size")?.max(1),
-            seed: args.number("seed")?,
-            ttl_ms: args.number("ttl-ms")?,
-            arguments_bytes: args.number("arguments-bytes")?,
-            run: args.number("run")?,
+            requests: args.value("requests")?,
+            warmup: args.value("warmup")?,
+            page_size: args.value::<u64>("page-size")?.max(1),
+            seed: args.value("seed")?,
+            ttl_ms: args.value("ttl-ms")?,
+            arguments_bytes: args.value("arguments-bytes")?,
+            run: args.value("run")?,
         })
     }
 

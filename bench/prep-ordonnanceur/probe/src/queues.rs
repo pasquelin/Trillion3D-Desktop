@@ -30,7 +30,6 @@
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
 
-use crate::args::Args;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
@@ -38,6 +37,7 @@ use crate::stats::{
     clock_summary, summary, to_u64,
 };
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -46,12 +46,12 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let sizes: Vec<u64> = args.list("sizes")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let sizes: Vec<u64> = args.values("sizes")?;
     let frames: u64 = args.value("frames")?;
     let warmup: u64 = args.value("warmup-frames")?;
     let stealers: usize = args.value("stealers")?;
-    let producers: Vec<usize> = args.list("producers")?;
+    let producers: Vec<usize> = args.values("producers")?;
     let consumers: usize = args.value("consumers")?;
     let items: u64 = args.value("items")?;
     let capacity: usize = args.value("capacity")?;

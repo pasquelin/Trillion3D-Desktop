@@ -14,9 +14,9 @@
 //! allocations per key. The values read are published too: E2 compares them with the low power
 //! mode on. Nothing here changes the low power mode or any setting of the system: it is read.
 
-use crate::args::Args;
 use crate::platform;
 use crate::stats::{allocations, summary};
+use bench_runner::arguments::Args;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -116,7 +116,7 @@ fn time(reads: usize, warmup: usize, batch: usize, read: &mut dyn FnMut() -> boo
     })
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
+pub fn run(args: &Args) -> Result<Value, String> {
     let reads: usize = args.value("reads")?;
     let warmup: usize = args.value("warmup-reads")?;
     let batch: usize = args.value("batch-reads")?;
