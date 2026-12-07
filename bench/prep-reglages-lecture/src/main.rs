@@ -288,7 +288,7 @@ impl Bench for PrepReading {
         // A cache line not read is refused here, before the lock and the build: nothing to wait
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
-        self.built.environment = bench_runner::level_build_environment_or_stop(
+        self.built.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());

@@ -10,6 +10,9 @@
 # registry do not exist before its code; these stand in for them, a departure from the demand,
 # and the bench also ranks the catalogue as written, without them.
 #
+# Added on 2026-12-07, the last 16 (engine.host.status to profiling.trace.trim, the ones the designs listed after
+# the first writing), by the same rule: from the cells of each command's rows alone, in English, opened by a verb.
+#
 # One a line: the command's name, a tab, its summary.
 command.list	List a page of the command index: name, summary, effect class, module, availability
 command.search	Search by a query; names ranked, with their summary
@@ -283,3 +286,19 @@ scene.projection.diff	List the authored fields that differ between a document an
 scene.projection.set	Apply a projected revision of a document to a world
 scene.document.list	List the documents of the project: identity, path, duplicates
 scene.document.check	Check the documents: duplicate identities, links that do not resolve, cycles
+engine.host.status	Get the state of the host without a track: service batches, sleeps, wakes, server, router
+frame.output.activity.list	List, per stage, whether it is idle and since when, and the holds each output holder keeps
+frame.output.activity.reset	Clear the holds of an output holder; the module takes one again if it still moves
+frame.rollback.replay	Rewind the track, then replay the abandoned branch; the branch played since is kept
+module.get_switch_outcome	Get the final answer of a module enable, disable or reopen request, by invocation
+module.status	Get the wanted and current generations, the last graph refusal, blocked modules and counts
+profiling.trace.run	Start a trace, replacing a kept one that was exported; returns its number and bytes reserved
+profiling.trace.stop	Stop the running trace; it stays kept; returns events kept, rewritten and lost
+profiling.trace.mark.add	Add a labelled mark to the running trace; returns its number, instant and frame
+profiling.trace.mark.list	List the marks of the kept trace: number, text, instant, frame
+profiling.trace.pause	Pause the running trace; returns the state, instant and frame
+profiling.trace.resume	Resume the paused trace; returns the state, instant and frame
+profiling.trace.status	Get the trace state: availability, state, bytes, events, lost, threads, exported or not
+profiling.trace.export	Export the trace, or the part between two marks, to a file; returns path, bytes, events
+profiling.trace.read	Read a trace, or an exported file, as a summary, frames or marks; runs as a job
+profiling.trace.trim	Give back the memory of the kept trace; discard keeps a copy of one not fully exported

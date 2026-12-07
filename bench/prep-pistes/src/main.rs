@@ -157,9 +157,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),
         None => args.extend(["--config".to_owned(), cpu.rustflags_config()]),
     }
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     args
 }
 
@@ -355,7 +353,7 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::level_build_environment_or_stop(
+        self.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());

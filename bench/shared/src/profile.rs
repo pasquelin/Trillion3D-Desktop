@@ -35,6 +35,14 @@ pub fn pinned_release_stripped() -> Vec<&'static str> {
         .collect()
 }
 
+/// `settings` as the arguments of a Cargo build: `--config` before each.
+pub fn config_args(settings: &[&str]) -> Vec<String> {
+    settings
+        .iter()
+        .flat_map(|setting| ["--config".to_owned(), (*setting).to_owned()])
+        .collect()
+}
+
 /// Fixed (structure): the fewest keys of a profile [`pinned_profile_mismatch`] checks: a table
 /// that writes fewer was not read as a profile; four is the least a release profile writes (opt-level, lto,
 /// codegen-units, panic), a shape of the manifest and not a threshold of a measure.
@@ -42,7 +50,7 @@ pub fn pinned_release_stripped() -> Vec<&'static str> {
 const LEAST_CHECKED: usize = 4;
 
 /// The lines `key = value` of the table `header` (`[profile.release]`) of `manifest`, comments
-/// left out, as written.
+/// left out, the spaces around `=` too, whether written or not.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
     manifest
@@ -53,8 +61,8 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|l| !l.is_empty())
-        .filter_map(|l| l.split_once(" = "))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect()
 }
 
@@ -108,9 +116,7 @@ pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(config_args(&PINNED_RELEASE));
     args
 }
 
@@ -196,6 +202,23 @@ mod tests {
         assert!(
             pinned_profile_mismatch(&other, "release", &PINNED_RELEASE)
                 .is_some_and(|w| w.starts_with("codegen-units"))
+        );
+        // A key written without spaces around `=` is read as well: pinned otherwise, named.
+        let tight = manifest.replace("lto = \"fat\"", "lto=\"fat\"");
+        assert_eq!(
+            profile_table(&tight, "[profile.release]")
+                .iter()
+                .find(|(k, _)| k == "lto"),
+            Some(&("lto".to_owned(), "\"fat\"".to_owned()))
+        );
+        let thin = [
+            &PINNED_RELEASE[..1],
+            &["profile.release.lto=\"thin\""],
+            &PINNED_RELEASE[2..],
+        ]
+        .concat();
+        assert!(
+            pinned_profile_mismatch(&tight, "release", &thin).is_some_and(|w| w.starts_with("lto"))
         );
         // Too few keys written to tell: refused.
         let short = "[profile.release]\nopt-level = 3\n";

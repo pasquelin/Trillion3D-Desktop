@@ -145,9 +145,7 @@ pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
-    for &setting in PINNED_PROFILE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(PINNED_PROFILE));
     args
 }
 

@@ -118,6 +118,7 @@ fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
         }
         Gap::FirstLower => "the ticks cost less beyond the noise",
         Gap::InTheNoise | Gap::BelowTheClock => "no gap told: the ticks cost no more",
+        Gap::NotMeasured => "not measured: a figure of the two is not a number",
     };
     let written = json!({
         "against": float.form,
@@ -161,6 +162,8 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
                         }
                         Gap::FirstLower => less += 1,
                         Gap::InTheNoise | Gap::BelowTheClock => none += 1,
+                        // Neither more nor less: a comparison not measured is counted nowhere.
+                        Gap::NotMeasured => {}
                     }
                     comparisons.push(c);
                 }

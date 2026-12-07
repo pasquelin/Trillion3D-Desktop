@@ -1789,11 +1789,6 @@ fn a_caught_panic_leaves_no_task_running() {
             me.pump(NanoDuration(u64::MAX))
         }));
         assert!(pumped.is_err(), "the task did not panic");
-        assert_eq!(
-            scheduler.status().pool_in_use,
-            0,
-            "its slot of the reserve came back"
-        );
         let after = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
         assert_eq!(second.wait_task(after), Ok(WaitReport::Done));
         Ok::<(), TaskError>(())

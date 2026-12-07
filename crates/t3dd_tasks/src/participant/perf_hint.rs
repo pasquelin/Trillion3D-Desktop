@@ -133,28 +133,24 @@ pub(crate) fn serve_perf_hint(shared: &Shared) {
     let mut held = SessionHeld {
         shared,
         session: Some(session),
-        returned: false,
     };
     if let Some(session) = held.session.as_mut() {
+        // Unwound by a panic of the sink, the thread is marked with its number, a panic of the
+        // application.
+        let call = crate::diagnostics::ApplicationCall::begin();
         serve_session(shared, session);
+        call.returned();
     }
-    held.returned = true;
 }
 
-/// The session taken out of its place by its owner, put back as it falls; unwound by a panic of
-/// the sink, it marks the thread with the number of that panic, a panic of the application.
+/// The session taken out of its place by its owner, put back as it falls.
 struct SessionHeld<'a> {
     shared: &'a Shared,
     session: Option<PerfHintSession>,
-    /// Whether the serving returned.
-    returned: bool,
 }
 
 impl Drop for SessionHeld<'_> {
     fn drop(&mut self) {
-        if !self.returned {
-            crate::diagnostics::mark_application_panic();
-        }
         if let Some(session) = self.session.take() {
             // The queue of one place was emptied by the take: there is room.
             let _ = self.shared.perf_hint.push(session);

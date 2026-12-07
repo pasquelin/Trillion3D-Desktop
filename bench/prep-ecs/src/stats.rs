@@ -563,12 +563,13 @@ fn gap(a: Stat, b: Stat) -> &'static str {
 
 /// The noise rule on two statistics, told by name: `names[0]` when `a` is faster beyond the
 /// noise, `names[1]` when `b` is, `names[2]` when the rule tells nothing (in the noise, or below
-/// the clock's resolution).
+/// the clock's resolution); the words of the rule when a figure is not measured.
 fn faster_of(a: Stat, b: Stat, names: [&'static str; 3]) -> &'static str {
     match gap_between(a, b) {
         Gap::FirstLower => names[0],
         Gap::SecondLower => names[1],
         Gap::InTheNoise | Gap::BelowTheClock => names[2],
+        Gap::NotMeasured => bench_runner::GAP_NOT_MEASURED,
     }
 }
 

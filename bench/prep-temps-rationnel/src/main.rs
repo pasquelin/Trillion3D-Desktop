@@ -167,7 +167,7 @@ impl Bench for PrepTime {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.built.environment = bench_runner::level_build_environment_or_stop(
+        self.built.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));

@@ -4827,14 +4827,19 @@ pub(crate) mod tests {
     /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
     /// interquartile range of the series) and one allowance alone: what the flat table makes at
     /// the opening, its places of 16 bytes written (a word and an empty object) and its arrays at
-    /// zero (`docs/design/gpu.md` amendment 33, DEC-306). The allowance is measured, in turn with
-    /// the openings: the median of twenty makings and closings of the table itself, of as many
-    /// places as it holds more at the defaults, its spread counted in the noise. Anything else
-    /// that follows the capacity still fails: the capacity is a reserve of names, never made. The
-    /// medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
-    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing: at the
-    /// chunks of the table before it was flat, every chunk of the table made at the opening;
-    /// flat, an array more that follows the capacity, written at the opening.
+    /// zero (`docs/design/gpu.md` amendment 33 line 6 (a), DEC-306). The allowance is measured, in
+    /// turn with the openings: the median of twenty makings and closings of the table itself, of
+    /// as many places as it holds more at the defaults, its spread counted in the noise. Anything
+    /// else that follows the capacity, out of the table, still fails: the capacity is a reserve of
+    /// names, never made. A cost added inside the table is excused here with it: openings made
+    /// one after another in one process pay for the arrays at zero too (measured in
+    /// `docs/design/gpu.md` amendment 35), so the allowance
+    /// cannot be its places alone; the measure of the layer (`t3dd_gpu_metal`,
+    /// `tests/opening_cost.rs`), each opening the first of a fresh process, excuses the places
+    /// alone and catches it. The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
+    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing: at the chunks of the table before it was flat, every
+    /// chunk of the table made at the opening; flat, an array more that follows the capacity,
+    /// written at the opening out of the table.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {
@@ -5159,7 +5164,15 @@ pub(crate) mod tests {
             assert!(device.completed(second) < after, "{api:?}");
             held.setSignaledValue(1);
             wait_done(&opened, second, after);
-            assert!(opened.device.completed(first) >= before.value);
+            // The order the GPU keeps is of the events: queue 1 ended after the value of queue 0
+            // was signalled. Under Metal 4, `completed` waits too for the feedback of queue 0's
+            // commit, which comes back on its own time: not part of the promise.
+            assert!(
+                opened.device.completed_parts(first).0 >= before.value,
+                "{api:?}"
+            );
+            // The feedback of queue 0's commit still comes back, on its own time.
+            wait_done(&opened, first, before.value);
             let spent_c = spent.pop().must();
             pool_c.recycle(spent_c).must();
             pool_b.recycle(spent.pop().must()).must();

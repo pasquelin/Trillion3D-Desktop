@@ -51,13 +51,6 @@ const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
 
-/// [`PINNED_RELEASE`] as the arguments of a Cargo build.
-fn pinned_profile_args() -> impl Iterator<Item = String> {
-    PINNED_RELEASE
-        .into_iter()
-        .flat_map(|setting| ["--config".to_owned(), setting.to_owned()])
-}
-
 /// Runs the Cargo build `args` in `folder`, its output kept in `log`; the seconds it took,
 /// from the start of Cargo to its end. `what` names the build in an error.
 fn cargo_build(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
@@ -268,7 +261,7 @@ fn probe_build_args() -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
     ];
-    args.extend(pinned_profile_args());
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     args
 }
 
@@ -1178,7 +1171,7 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        let recorded = bench_runner::level_build_environment_or_stop(
+        let recorded = bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?;
         let mut written = p.to_json();

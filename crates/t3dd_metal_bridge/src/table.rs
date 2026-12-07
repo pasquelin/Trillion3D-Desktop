@@ -293,11 +293,14 @@ impl<T> Place<T> {
 // A place is aligned on its size: it never straddles two lines of memory.
 const _: () = assert!(core::mem::align_of::<Place<()>>() == size_of::<Place<()>>());
 
-/// The time the tables of the native objects of this process took to be made and closed, since
-/// the last [`take_table_time`], in nanoseconds: what the measure of the opening of
-/// `t3dd_gpu_metal` subtracts from each opening, so that its allowance is the boundary's table
-/// alone, measured where it is made (`docs/design/gpu.md` amendment 33 line 6). Under the option
-/// `table-measure`, asked by the tests of other crates alone; written off the image only.
+/// The time the places of the tables of the native objects of this process took to be written and
+/// closed, since the last [`take_table_time`], in nanoseconds: what the measure of the opening of
+/// `t3dd_gpu_metal` subtracts from each opening, so that its allowance is the one part of the
+/// boundary's table that follows the capacity and is written, its places, measured where they are
+/// made (`docs/design/gpu.md` amendment 33 line 6). Its other arrays, asked of the allocator at
+/// zero, and its stock of ranks are not counted: a cost of theirs that follows the capacity still
+/// fails the measure. Under the option `table-measure`, asked by the tests of other crates alone;
+/// written off the image only.
 #[cfg(feature = "table-measure")]
 static TABLE_TIME_NS: AtomicU64 = AtomicU64::new(0);
 
@@ -308,9 +311,9 @@ fn count_table_time(began: std::time::Instant) {
     TABLE_TIME_NS.fetch_add(nanos, Ordering::Relaxed);
 }
 
-/// The time the tables of the native objects of this process took to be made and closed since
-/// the last call, and the count set back to zero: their making, the objects they still held let
-/// go and their arrays freed (the links of their stock of ranks freed just after, not counted).
+/// The time the places of the tables of the native objects of this process took to be written and
+/// closed since the last call, and the count set back to zero: the places written, the objects
+/// they still held let go and their array freed; nothing else of a table counted.
 /// Under the option `table-measure`, for the measure of the opening of `t3dd_gpu_metal` alone.
 #[cfg(feature = "table-measure")]
 pub fn take_table_time() -> std::time::Duration {
@@ -401,7 +404,10 @@ fn memory_refused(refused: ZeroedRefused) -> BridgeError {
 
 /// `capacity` free places, their memory asked without stopping the process when it is missing:
 /// a refusal is a memory missing (`gpu.processor_memory_refused`), as for the arrays at zero.
+/// Under the option `table-measure`, their time is counted ([`take_table_time`]).
 fn vacant_places<T>(capacity: usize) -> Result<Box<[Place<T>]>, BridgeError> {
+    #[cfg(feature = "table-measure")]
+    let began = std::time::Instant::now();
     let mut places = Vec::new();
     if places.try_reserve_exact(capacity).is_err() {
         let bytes =
@@ -409,7 +415,10 @@ fn vacant_places<T>(capacity: usize) -> Result<Box<[Place<T>]>, BridgeError> {
         return Err(BridgeError::ProcessorMemoryRefused { bytes });
     }
     places.extend((0..capacity).map(|_| Place::vacant()));
-    Ok(places.into_boxed_slice())
+    let places = places.into_boxed_slice();
+    #[cfg(feature = "table-measure")]
+    count_table_time(began);
+    Ok(places)
 }
 
 impl<T> NativeTable<T> {
@@ -419,16 +428,6 @@ impl<T> NativeTable<T> {
     /// rank can count (`gpu.invalid_description`), or if the memory of its places, of an array of
     /// words or of its stock of ranks is refused (`gpu.processor_memory_refused`).
     pub(crate) fn new(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
-        #[cfg(feature = "table-measure")]
-        let began = std::time::Instant::now();
-        let made = Self::make(epochs, capacity);
-        #[cfg(feature = "table-measure")]
-        count_table_time(began);
-        made
-    }
-
-    /// [`NativeTable::new`], its time not counted.
-    fn make(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
         let ranks = rank_of(capacity);
         if capacity == 0 || ranks == NO_RANK {
             return Err(BridgeError::InvalidDescription);
@@ -446,6 +445,16 @@ impl<T> NativeTable<T> {
             pending: AtomicU32::new(NO_RANK),
             exhausted: AtomicU64::new(0),
         })
+    }
+
+    /// The place of the slot of rank `rank`, if inside the table: one checked index into the
+    /// places, the look-up the read of a name makes (counted under the tests, so that a second
+    /// look-up on the way of a read is seen; nothing counted in a build of delivery).
+    #[inline]
+    fn place(&self, rank: u32) -> Option<&Place<T>> {
+        #[cfg(all(test, debug_assertions))]
+        tests::count_place_lookup();
+        self.places.get(index_of(rank))
     }
 
     /// The index of the slot of rank `rank`, if inside the table: one comparison with the
@@ -603,12 +612,7 @@ impl<T> NativeTable<T> {
         if guard.device() != self.device || slot.device != self.device.tag() {
             return Err(BridgeError::WrongDevice);
         }
-        #[cfg(all(test, debug_assertions))]
-        tests::count_place_lookup();
-        let place = self
-            .places
-            .get(index_of(slot.rank))
-            .ok_or(BridgeError::StaleHandle)?;
+        let place = self.place(slot.rank).ok_or(BridgeError::StaleHandle)?;
         let word = place.state.load(Ordering::SeqCst);
         check_live(word, slot.generation)?;
         Ok((place, word))
@@ -925,16 +929,15 @@ impl<T> NativeTable<T> {
             self.let_go(held);
         }
         self.retired_at[target].store(NOT_NOTED, Ordering::Relaxed);
+        let state = &self.places[target].state;
         match slot.generation.checked_add(1) {
             Some(next) => {
-                self.places[target]
-                    .state
-                    .store(word(next, Status::Vacant, false), Ordering::SeqCst);
+                state.store(word(next, Status::Vacant, false), Ordering::SeqCst);
                 // `Release` in the stock: the next taker, `Acquire`, sees the words above.
                 self.ranks.give_back(slot.rank);
             }
             None => {
-                self.places[target].state.store(
+                state.store(
                     word(slot.generation, Status::Exhausted, false),
                     Ordering::SeqCst,
                 );
@@ -957,15 +960,11 @@ impl<T> Drop for NativeTable<T> {
         for place in &self.places[..served] {
             drop(place.object.swap(None));
         }
-        // The arrays freed here, inside the time counted, rather than after this call.
+        // The places freed here, inside the time counted, rather than after this call; the other
+        // arrays after it, not counted.
         #[cfg(feature = "table-measure")]
         {
             drop(core::mem::take(&mut self.places));
-            drop(core::mem::take(&mut self.retired_at));
-            drop(core::mem::take(&mut self.step_points));
-            drop(core::mem::take(&mut self.dependants));
-            drop(core::mem::take(&mut self.holds));
-            drop(core::mem::take(&mut self.pending_next));
             count_table_time(began);
         }
     }
@@ -1010,11 +1009,12 @@ impl<T> Reservation<'_, T> {
     pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
         let table = self.table;
         let target = table.at(self.rank);
-        table.places[target].object.store(Some(object));
+        let place = &table.places[target];
+        place.object.store(Some(object));
         table.holds[target].store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
         // Ready at once unless it waits for the residency set (P180).
         let ready = if resident { 0 } else { READY_BIT };
-        table.places[target].state.store(
+        place.state.store(
             word(self.generation, Status::Live, two_steps) | ready,
             Ordering::Release,
         );
@@ -1382,7 +1382,8 @@ mod tests {
     }
 
     std::thread_local! {
-        /// The places of slots this thread looked up by their rank (`NativeTable::index`).
+        /// The places of slots this thread looked up by their rank (`NativeTable::place`,
+        /// `NativeTable::index`).
         static PLACE_LOOKUPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     }
 
@@ -1396,8 +1397,11 @@ mod tests {
     /// `the_table_reads_a_name_by_one_indexed_read` (`docs/design/gpu.md` amendment 26 line 4
     /// (e)): the read of a name in the image looks up the place of its slot once, by its rank,
     /// with no directory between: one indexed read into each array, none dependent on another.
-    /// Fault seen failing: a directory of chunks put back in front of the place (a second look-up
-    /// by the rank of the chunk), two look-ups per name.
+    /// The count is made by the look-up itself (`NativeTable::place`, and `NativeTable::index`,
+    /// the other way from a rank to its slot), so a read that finds its place twice is seen; a
+    /// directory hidden inside the one look-up is not, and is kept out by the layout of the table
+    /// (`places`, one flat array). Fault seen failing: the rank checked by `index` before the
+    /// place is taken, two look-ups per name.
     #[cfg(debug_assertions)]
     #[test]
     fn the_table_reads_a_name_by_one_indexed_read() {
@@ -1986,83 +1990,92 @@ mod tests {
         <NativeRead<'static, Probe> as AmbiguousIfClone<_>>::checked();
     }
 
-    /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
-    const NAME_READ_RUNS: usize = 20;
-    /// Fixed (test): the places of the table `the_time_of_reading_a_name` reads, the size of the
-    /// table of a device at the defaults of `gpu.objects.*` on the machine of measure (2 130 816
-    /// places, `opening_cost_follows_the_objects_made`): their places (34 MB) and their objects
-    /// pass the last level of cache of the machine several times over.
-    const NAME_READ_PLACES: usize = 2_130_816;
-    /// Fixed (test): the places left free to the thread that takes and gives back beside it.
-    const NAME_READ_FREE: usize = 1_024;
-    /// Fixed (test): the seed of the order of the names read (a xorshift of 64 bits).
-    const NAME_READ_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+    /// The measures of this module, each `#[ignore]` and run by hand, by its name: the step
+    /// `bridge-alloc` of `tools/check.sh`, which runs the ignored tests of the crate, skips every
+    /// test under a module named `by_hand`.
+    mod by_hand {
+        use std::sync::atomic::AtomicBool;
 
-    /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`
-    /// amendment 26 line 4 (e), amendment 33 line 7): a table of the default size, full but a few
-    /// places, every name made read once per run in an order without pattern (a permutation of
-    /// all of them, shuffled once), so that the reads meet the memory, not the cache; in an open
-    /// guard, the median of twenty runs, alone and with a thread that takes and gives back the
-    /// places left free. Said on the error output: a guard of the layout of the places (the word
-    /// and the object of a slot on one line), whose change shows here. Measured without debug
-    /// assertions, on a machine at rest, by hand:
-    /// `cargo test --profile bridge-alloc -p t3dd_metal_bridge --lib -- --ignored the_time_of_reading_a_name --nocapture`.
-    #[test]
-    #[ignore = "a measure, run by hand without debug assertions"]
-    fn the_time_of_reading_a_name() {
-        use std::time::{Duration, Instant};
+        use super::*;
 
-        let epochs = epochs(1, 8);
-        let table: TestTable = NativeTable::new(Arc::clone(&epochs), NAME_READ_PLACES).must();
-        prime_this_thread();
-        let mut names: Vec<NativeSlot> = (0..NAME_READ_PLACES - NAME_READ_FREE)
-            .map(|_| create(&table))
-            .collect();
-        // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
-        let mut seed = NAME_READ_SEED;
-        for last in (1..names.len()).rev() {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            let other = usize::try_from(seed % (last as u64 + 1)).must();
-            names.swap(last, other);
-        }
-        let run = || {
-            let guard = epochs.open(BatchKind::Frame);
-            let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
-                .map(|_| {
-                    let began = Instant::now();
-                    for &name in &names {
-                        let read = table.read(&guard, core::hint::black_box(name));
-                        core::hint::black_box(read.map(|object| object.packed).ok());
-                    }
-                    began.elapsed()
-                })
+        /// Fixed (test): the runs of `the_time_of_reading_a_name` whose median it says.
+        const NAME_READ_RUNS: usize = 20;
+        /// Fixed (test): the places of the table `the_time_of_reading_a_name` reads, the size of the
+        /// table of a device at the defaults of `gpu.objects.*` on the machine of measure (2 130 816
+        /// places, `opening_cost_follows_the_objects_made`): their places (34 MB) and their objects
+        /// pass the last level of cache of the machine several times over.
+        const NAME_READ_PLACES: usize = 2_130_816;
+        /// Fixed (test): the places left free to the thread that takes and gives back beside it.
+        const NAME_READ_FREE: usize = 1_024;
+        /// Fixed (test): the seed of the order of the names read (a xorshift of 64 bits).
+        const NAME_READ_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
+        /// The time of reading a name in the image (`NativeTable::read`, `docs/design/gpu.md`
+        /// amendment 26 line 4 (e), amendment 33 line 7): a table of the default size, full but a few
+        /// places, every name made read once per run in an order without pattern (a permutation of
+        /// all of them, shuffled once), so that the reads meet the memory, not the cache; in an open
+        /// guard, the median of twenty runs, alone and with a thread that takes and gives back the
+        /// places left free. Said on the error output: a guard of the layout of the places (the word
+        /// and the object of a slot on one line), whose change shows here. Measured without debug
+        /// assertions, on a machine at rest, by hand, by its name:
+        /// `cargo test --profile bridge-alloc -p t3dd_metal_bridge --lib -- --ignored by_hand::the_time_of_reading_a_name --nocapture`.
+        #[test]
+        #[ignore = "a measure, run by hand without debug assertions"]
+        fn the_time_of_reading_a_name() {
+            use std::time::{Duration, Instant};
+
+            let epochs = epochs(1, 8);
+            let table: TestTable = NativeTable::new(Arc::clone(&epochs), NAME_READ_PLACES).must();
+            prime_this_thread();
+            let mut names: Vec<NativeSlot> = (0..NAME_READ_PLACES - NAME_READ_FREE)
+                .map(|_| create(&table))
                 .collect();
-            times.sort_unstable();
-            let quartile = |part: usize| times[(NAME_READ_RUNS - 1) * part / 4];
-            (quartile(2), quartile(3).saturating_sub(quartile(1)))
-        };
-        let (alone, alone_range) = run();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (churned, churned_range) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !stop.load(Ordering::Relaxed) {
-                    if let Ok(reservation) = table.reserve(None) {
-                        drop(core::hint::black_box(reservation));
+            // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
+            let mut seed = NAME_READ_SEED;
+            for last in (1..names.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let other = usize::try_from(seed % (last as u64 + 1)).must();
+                names.swap(last, other);
+            }
+            let run = || {
+                let guard = epochs.open(BatchKind::Frame);
+                let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
+                    .map(|_| {
+                        let began = Instant::now();
+                        for &name in &names {
+                            let read = table.read(&guard, core::hint::black_box(name));
+                            core::hint::black_box(read.map(|object| object.packed).ok());
+                        }
+                        began.elapsed()
+                    })
+                    .collect();
+                times.sort_unstable();
+                let quartile = |part: usize| times[(NAME_READ_RUNS - 1) * part / 4];
+                (quartile(2), quartile(3).saturating_sub(quartile(1)))
+            };
+            let (alone, alone_range) = run();
+            let stop = AtomicBool::new(false);
+            let (churned, churned_range) = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Ok(reservation) = table.reserve(None) {
+                            drop(core::hint::black_box(reservation));
+                        }
                     }
-                }
+                });
+                // Raised when the runs end, or when one panics: the scope joins the thread either way.
+                let _stop = RaiseOnDrop(&stop);
+                run()
             });
-            let times = run();
-            stop.store(true, Ordering::Relaxed);
-            times
-        });
-        eprintln!(
-            "{} names read in an order without pattern, over {NAME_READ_PLACES} places: \
-             {alone:?} alone (range {alone_range:?}), {churned:?} beside a thread that takes and \
-             gives back (range {churned_range:?})",
-            names.len()
-        );
+            eprintln!(
+                "{} names read in an order without pattern, over {NAME_READ_PLACES} places: \
+                 {alone:?} alone (range {alone_range:?}), {churned:?} beside a thread that takes and \
+                 gives back (range {churned_range:?})",
+                names.len()
+            );
+        }
     }
 
     /// `a_primed_thread_reads_without_allocating` (invariant 5 (a)): on a new thread, primed, the

@@ -3,39 +3,16 @@
 //! (docs/design/ordonnanceur.md §3.24 « 1 bis »). A program of its own: the hook belongs to the
 //! whole process.
 
+mod journal_lines;
 mod l2_common;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_tasks::{Band, Count, Scheduler, TaskError, TaskTraits};
-
-/// The lines of the journal that hold `text`, once the records written so far are drained into
-/// its history.
-fn journal_lines(text: &str) -> usize {
-    struct Counting<'a> {
-        text: &'a str,
-        count: usize,
-    }
-
-    impl t3dd_journal::JournalSink for Counting<'_> {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            let mut message = String::new();
-            if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-                self.count += 1;
-            }
-        }
-
-        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-    }
-
-    let _ = t3dd_journal::drain();
-    let mut counting = Counting { text, count: 0 };
-    let _ = t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut counting);
-    counting.count
-}
 
 /// A hook set without chaining the one before: a panic of the application on a worker is not
 /// taken up — the worker gives its place back and leaves — and the journal says it once, with
@@ -68,7 +45,7 @@ fn a_replaced_panic_hook_takes_up_no_panic() {
             "a panic was taken up"
         );
         assert_eq!(scheduler.status().worker_panics_engine, 2);
-        assert_eq!(journal_lines("did not count"), 1);
+        assert_eq!(journal_lines(None, "did not count"), 1);
         drop(std::panic::take_hook());
         Ok::<(), TaskError>(())
     })
