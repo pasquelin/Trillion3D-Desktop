@@ -40,17 +40,18 @@ const FAR: NanoDuration = NanoDuration(3_600_000_000_000);
 
 /// What a module of the tests that holds dues counts and keeps: the calls of its `serve`, the
 /// dues it has left to give, the opener and the clock of its last preparation, and the last due
-/// it gave, plus one (0: none).
-struct DueSeen {
-    served: AtomicUsize,
+/// it gave, plus one (0: none). The witness of the tests of the dues of service, here and in
+/// those of a host at rest (`service_idle`).
+pub(super) struct DueSeen {
+    pub(super) served: AtomicUsize,
     dues_left: AtomicUsize,
-    opener: KeptOpener,
-    clock: Mutex<Option<MonotonicClock>>,
-    last_due: AtomicU64,
+    pub(super) opener: KeptOpener,
+    pub(super) clock: Mutex<Option<MonotonicClock>>,
+    pub(super) last_due: AtomicU64,
 }
 
 impl DueSeen {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             served: AtomicUsize::new(0),
             dues_left: AtomicUsize::new(0),
@@ -61,7 +62,7 @@ impl DueSeen {
     }
 
     /// The calls of its `serve` so far.
-    fn served(&self) -> usize {
+    pub(super) fn served(&self) -> usize {
         self.served.load(Ordering::Relaxed)
     }
 
@@ -71,7 +72,7 @@ impl DueSeen {
     }
 
     /// The last due its `serve` gave; `None` when it gave none.
-    fn last_due(&self) -> Option<Nanos> {
+    pub(super) fn last_due(&self) -> Option<Nanos> {
         self.last_due
             .load(Ordering::Relaxed)
             .checked_sub(1)

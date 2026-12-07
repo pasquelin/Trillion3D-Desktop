@@ -5,16 +5,17 @@
 //! again at a due of the host (`module.start_wait_look_us`), never by the word of demand at
 //! each pass. Each test has a fixed bound.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::common::{
-    KeptOpener, Outcome, TRACK, ask, closed, commands, grace_service, install_launch,
-    journal_lines_after, long_grace_ms, open_thread, prepared_host, present, result, said_host,
-    scheduler, serve, serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
+    Outcome, TRACK, ask, closed, commands, grace_service, install_launch, journal_lines_after,
+    long_grace_ms, open_thread, prepared_host, present, result, said_host, scheduler, serve,
+    serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
+use super::service_due::DueSeen;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
 use t3dd_module::commands::HostStatus;
@@ -31,41 +32,10 @@ const STEP: NanoDuration = NanoDuration(8_333_334);
 /// Fixed (structure): how long the test of a due passed serves its module.
 const SERVED_FOR: Duration = Duration::from_millis(200);
 
-/// What a module of the tests that gives dues counts: its services, the clock of its last
-/// preparation, and the due it gave last, plus one (0: none).
-struct DueCount {
-    served: AtomicUsize,
-    opener: KeptOpener,
-    clock: Mutex<Option<MonotonicClock>>,
-    last_due: AtomicU64,
-}
-
-impl DueCount {
-    const fn new() -> Self {
-        Self {
-            served: AtomicUsize::new(0),
-            opener: KeptOpener::new(),
-            clock: Mutex::new(None),
-            last_due: AtomicU64::new(0),
-        }
-    }
-
-    fn served(&self) -> usize {
-        self.served.load(Ordering::Relaxed)
-    }
-
-    fn last_due(&self) -> Option<Nanos> {
-        self.last_due
-            .load(Ordering::Relaxed)
-            .checked_sub(1)
-            .map(Nanos)
-    }
-}
-
 /// A module whose `serve` gives a due: the instant 0 of the clock (`delay` `None`), or `delay`
 /// after the instant it is served.
 struct Dated {
-    seen: &'static DueCount,
+    seen: &'static DueSeen,
     delay: Option<NanoDuration>,
 }
 
@@ -96,7 +66,7 @@ impl ModuleDefinition for Dated {
 
 /// The dated module prepared, then running.
 struct DatedRunning {
-    seen: &'static DueCount,
+    seen: &'static DueSeen,
     delay: Option<NanoDuration>,
     clock: MonotonicClock,
     due: Option<Nanos>,
@@ -133,7 +103,7 @@ impl RunningModule for DatedRunning {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-static PAST_SEEN: DueCount = DueCount::new();
+static PAST_SEEN: DueSeen = DueSeen::new();
 static PAST: Dated = Dated {
     seen: &PAST_SEEN,
     delay: None,
@@ -185,7 +155,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
     Ok(())
 }
 
-static SOON_SEEN: DueCount = DueCount::new();
+static SOON_SEEN: DueSeen = DueSeen::new();
 static SOON: Dated = Dated {
     seen: &SOON_SEEN,
     delay: Some(NanoDuration(1_000_000)),
