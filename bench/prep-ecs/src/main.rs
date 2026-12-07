@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, setting_text, text,
-    text_in, whole_setting,
+    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
+    setting_text, text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -711,22 +711,7 @@ impl Bench for PrepEcs {
             folders.push(&derive_folder);
         }
         for folder in folders {
-            let meta = text_in(
-                folder,
-                "cargo",
-                &["metadata", "--format-version", "1", "--locked"],
-            )
-            .map_err(Stop::Failed)?;
-            let meta: Value =
-                serde_json::from_str(&meta).map_err(|e| Stop::Failed(e.to_string()))?;
-            versions.extend(
-                meta["packages"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-                    .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] })),
-            );
+            versions.extend(recorded_versions(folder, &wanted)?);
         }
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();

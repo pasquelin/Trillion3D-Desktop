@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(&["--part", "--params"])?;
+    let given = bench_runner::timed_arguments(std::env::args(), &["--part", "--params"])?;
     if given.iter().any(|(k, _)| k == "--describe") {
         println!("{}", build_description());
         return Ok(());

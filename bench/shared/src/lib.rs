@@ -657,26 +657,7 @@ impl TimedBuild {
         raw: &Path,
     ) -> Result<(), Stop> {
         let folder = &timed.folder;
-        let metadata = text_in(
-            folder,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata = json_of("cargo metadata", &metadata)?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| timed.recorded_packages.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
         self.toolchain = json!({
             "rustc": cpu.version,
@@ -2190,6 +2171,27 @@ pub fn json_of(what: &str, printed: &str) -> Result<serde_json::Value, Stop> {
     serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
 }
 
+/// The name, version and licence of each of `packages` that `cargo metadata` resolves in the
+/// project at `folder`, in a set order: what a result records of what its program is built with.
+pub fn recorded_versions(folder: &Path, packages: &[&str]) -> Result<Vec<Value>, Stop> {
+    let metadata = text_in(
+        folder,
+        "cargo",
+        &["metadata", "--format-version", "1", "--locked"],
+    )
+    .map_err(Stop::Failed)?;
+    let metadata = json_of("cargo metadata", &metadata)?;
+    let mut versions: Vec<Value> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"].as_str().is_some_and(|n| packages.contains(&n)))
+        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
+        .collect();
+    versions.sort_by_key(Value::to_string);
+    Ok(versions)
+}
+
 /// The refusal of a failure on the file `path`, which names it.
 pub fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
     move |e| Stop::Failed(format!("{}: {e}", path.display()))
@@ -2207,16 +2209,20 @@ pub fn whole_nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The arguments of a timed program, each with its value: `--describe` has none, each of
-/// `valued` takes the word that follows it; any other word is refused.
-pub fn timed_arguments(valued: &[&str]) -> Result<Vec<(String, String)>, String> {
-    let mut args = std::env::args().skip(1);
+/// The arguments of a timed program in `args`, its command line with the program's name first
+/// (`std::env::args()`), each with its value: `--describe` has none, each of `valued` takes the
+/// word that follows it; any other word is refused.
+pub fn timed_arguments(
+    args: impl IntoIterator<Item = String>,
+    valued: &[&str],
+) -> Result<Vec<(String, String)>, String> {
+    let mut args = args.into_iter().skip(1);
     let mut given = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--describe" {
             given.push((arg, String::new()));
         } else if valued.contains(&arg.as_str()) {
-            let value = args.next().ok_or(format!("{arg} needs a value"))?;
+            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
             given.push((arg, value));
         } else {
             return Err(format!(
@@ -2872,6 +2878,32 @@ fn owned_text(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::test_support::owned;
+
+    #[test]
+    fn a_timed_program_takes_its_arguments_and_refuses_the_rest() {
+        let valued = ["--params", "--part"];
+        assert_eq!(
+            timed_arguments(
+                owned(&["timed", "--describe", "--params", "a b", "--part", "x"]),
+                &valued
+            ),
+            Ok(vec![
+                ("--describe".to_owned(), String::new()),
+                ("--params".to_owned(), "a b".to_owned()),
+                ("--part".to_owned(), "x".to_owned()),
+            ])
+        );
+        assert_eq!(timed_arguments(owned(&["timed"]), &valued), Ok(Vec::new()));
+        // A word nobody declared, and a valued word with no value after it.
+        assert_eq!(
+            timed_arguments(owned(&["timed", "--describe", "--speed"]), &valued),
+            Err("unknown argument '--speed'; see the head of src/main.rs".to_owned())
+        );
+        assert_eq!(
+            timed_arguments(owned(&["timed", "--part", "x", "--params"]), &valued),
+            Err("--params needs a value".to_owned())
+        );
+    }
 
     #[test]
     fn git_acts_on_the_folder_it_is_given_with_no_optional_lock() {

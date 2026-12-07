@@ -61,7 +61,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
-    mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -594,14 +595,6 @@ impl Bench for PrepSceneFormats {
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let work = context.root.join(WORK);
-        let metadata = text_in(
-            &work,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "toml_parser",
             "toml",
@@ -616,15 +609,7 @@ impl Bench for PrepSceneFormats {
             "serde",
             "libc",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&work, &wanted)?);
         self.toolchain = json!({
             "rustc": text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,

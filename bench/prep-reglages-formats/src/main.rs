@@ -47,8 +47,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
-    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped, setting_text,
-    text_in, whole_setting,
+    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped,
+    recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -648,13 +648,6 @@ impl PrepReglagesFormats {
 
 /// The versions of the candidates a project resolves, with their licence.
 fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
-    let metadata = text_in(
-        folder,
-        "cargo",
-        &["metadata", "--format-version", "1", "--locked"],
-    )
-    .map_err(Stop::Failed)?;
-    let metadata = parsed(&metadata)?;
     let wanted = [
         "toml_edit",
         "toml",
@@ -669,15 +662,7 @@ fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
         "serde",
         "serde_core",
     ];
-    let mut versions: Vec<Value> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-        .collect();
-    versions.sort_by_key(Value::to_string);
-    Ok(json!(versions))
+    Ok(json!(recorded_versions(folder, &wanted)?))
 }
 
 impl Bench for PrepReglagesFormats {

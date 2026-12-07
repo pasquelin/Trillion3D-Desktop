@@ -42,7 +42,7 @@
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, Stop, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, quantile, setting_text, text_in, whole_setting,
+    output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -479,14 +479,6 @@ impl Bench for PrepMaths {
         std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
             .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?;
 
-        let metadata = text_in(
-            &kernels,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "glam",
             "wide",
@@ -495,15 +487,7 @@ impl Bench for PrepMaths {
             "libm",
             "serde_json",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&kernels, &wanted)?);
         self.toolchain = json!({
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,

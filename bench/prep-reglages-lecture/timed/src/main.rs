@@ -280,7 +280,8 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
 }
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(&["--params", "--output", "--raw"])?;
+    let given =
+        bench_runner::timed_arguments(std::env::args(), &["--params", "--output", "--raw"])?;
     let get = |name: &str| {
         given
             .iter()

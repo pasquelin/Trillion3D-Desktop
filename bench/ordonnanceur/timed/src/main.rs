@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(&["--params"])?;
+    let given = bench_runner::timed_arguments(std::env::args(), &["--params"])?;
     if given.iter().any(|(k, _)| k == "--describe") {
         // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at,
         // and the command checks the panic strategy described.

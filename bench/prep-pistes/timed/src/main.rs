@@ -30,7 +30,8 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(&["--part", "--params", "--output"])?;
+    let given =
+        bench_runner::timed_arguments(std::env::args(), &["--part", "--params", "--output"])?;
     let get = |name: &str| {
         given
             .iter()
