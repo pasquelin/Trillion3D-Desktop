@@ -380,6 +380,17 @@ pub(crate) struct PresentSettings {
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) late_busy_retries: u32,
 
+    /// The longest one wait of a thread of presentation for the token of the queue lasts, in
+    /// microseconds, when another window holds it: the thread waits parked, woken by the window
+    /// that gives the token back, and sends again at this bound at the latest (a holder that wakes
+    /// nobody), or at the deadline of its image if it comes first (editeur.md, amendment 6).
+    #[reflect(range(50..=100_000), unit = "us", editor(title = "Longest wait for the queue", category = "rendering"))]
+    #[setting(default = 2000, machine = none,
+              origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes; a quarter of a period of a screen at 120 Hz; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the device is opened once"))]
+    pub(crate) busy_wait_most_us: u64,
+
     /// How long the end of the device waits for the GPU to finish, in milliseconds.
     #[reflect(range(100..=60_000), unit = "ms", editor(title = "Wait of the end of the device", category = "rendering"))]
     #[setting(default = 2000, machine = none,

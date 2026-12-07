@@ -19,8 +19,10 @@
 //! for it while a lend is under way.
 //!
 //! The rule of every wait of the thread: each `park` is followed by a reading of every source
-//! before the next, and no other `park` is made on it (only `try_recv`, never a wait on a channel):
-//! a wake that comes while it works leaves its token, and the next `park` returns at once.
+//! before the next (only `try_recv`, never a wait on a channel): a wake that comes while it works
+//! leaves its token, and the next `park` returns at once. The one other `park`, the wait for the
+//! token of a busy queue ([`TokenWait::wait`]), may take a wake meant for a source: the turn that
+//! made it is followed by another, every source read again, before the thread parks.
 
 use core::time::Duration;
 use std::sync::Arc;
@@ -30,6 +32,8 @@ use std::thread::{JoinHandle, Thread};
 use std::time::Instant;
 
 use t3dd_metal_bridge::LayerExtent;
+
+use crate::token_wait::{TokenWait, Waited, Waiter};
 
 /// Fixed (structure): the places of the way a lent surface goes, there and back: one, a surface
 /// lent at a time.
@@ -91,8 +95,8 @@ pub(crate) enum Shown {
     NoImage { acquired_in: Duration },
     /// The queue was busy: another window submitted at the same moment (`gpu.queue_busy`), a
     /// passing refusal, never a fault. Nothing was submitted, what was made is kept: the thread
-    /// yields its turn and sends it again until the deadline of the update, then puts it off and
-    /// the image waits for the next update.
+    /// waits, parked, for the token given back ([`TokenWait`]), and sends it again until the
+    /// deadline of the update, then puts it off and the image waits for the next update.
     Busy,
 }
 
@@ -227,6 +231,8 @@ struct ThreadEnds<S: Screen> {
     /// The sendings again an update read past its deadline still gets, the queue busy
     /// (`editor.present.late_busy_retries`).
     late_retries: u64,
+    /// The wait for the token of the queue, shared by every thread of presentation of the queue.
+    queue: Arc<TokenWait>,
 }
 
 /// The main thread's side of the hand-off of a window: the ways to its thread of presentation,
@@ -250,11 +256,13 @@ pub(crate) struct Handoff<S: Screen> {
 impl<S: Screen> Handoff<S> {
     /// Starts the thread of presentation of a window, named `name`, waiting for its screen
     /// ([`Self::start`]); at most `images` images are alive at once, handed over or not; an
-    /// update read past its deadline still gets `late_retries` sendings again, the queue busy;
+    /// update read past its deadline still gets `late_retries` sendings again, the queue busy,
+    /// whose token it waits for through `queue`, shared with the other threads of the queue;
     /// `wake` wakes the loop of the main thread. Off the images: it makes a thread.
     pub(crate) fn spawn(
         name: &str,
         (images, late_retries): (usize, u32),
+        queue: Arc<TokenWait>,
         wake: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
         let (start, start_end) = sync_channel(1);
@@ -274,6 +282,7 @@ impl<S: Screen> Handoff<S> {
             shared: Arc::clone(&shared),
             wake,
             late_retries: u64::from(late_retries),
+            queue,
         };
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
@@ -444,11 +453,13 @@ impl<S: Screen> Drop for Handoff<S> {
     }
 }
 
-/// The thread of presentation: takes its screen, then turns until it is told to stop, parked
-/// between two turns; gives its screen back. A failure is sent once, the loop woken, and ends it.
+/// The thread of presentation: takes its screen, joins the threads of its queue, then turns until
+/// it is told to stop, parked between two turns; leaves the queue and gives its screen back. A
+/// failure is sent once, the loop woken, and ends it.
 fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
     let mut screen = ends.start.recv().ok()?;
-    let mut turns = Turns::new();
+    let waiter = ends.queue.join();
+    let mut turns = Turns::new(Arc::clone(&waiter));
     while !ends.shared.stop.load(Ordering::Acquire) {
         if let Err(message) = turns.turn(&mut screen, &ends) {
             let _ = ends.failure.try_send(message);
@@ -456,9 +467,13 @@ fn present_on_its_thread<S: Screen>(ends: ThreadEnds<S>) -> Option<S> {
             break;
         }
         // Woken by the next update of the link, an image handed over, a surface given back, or
-        // the end; a wake without any costs a turn.
-        std::thread::park();
+        // the end; a wake without any costs a turn. A turn that waited for the token may have
+        // taken a wake meant for another source: every source is read again first.
+        if !std::mem::take(&mut turns.waited) {
+            std::thread::park();
+        }
     }
+    ends.queue.leave(&waiter);
     // A surface given back after the last turn comes home here: its output image is not lost,
     // and the surface ends with the screen, where its owner ends it, not with the ways.
     while let Ok(lent) = ends.back.try_recv() {
@@ -478,17 +493,24 @@ struct Turns<I> {
     lent: bool,
     /// When the last image was presented.
     last: Option<Instant>,
+    /// The thread among those of its queue, as it waits for the token.
+    waiter: Arc<Waiter>,
+    /// Whether the turn waited for the token, parked: a wake it took may have been meant for
+    /// another source, read again before the thread parks.
+    waited: bool,
 }
 
 impl<I: Send + 'static> Turns<I> {
     /// The thread's state at its start: nothing handed over, no image of an update, the surface
-    /// at home.
-    fn new() -> Self {
+    /// at home; `waiter`, the thread among those of its queue.
+    fn new(waiter: Arc<Waiter>) -> Self {
         Self {
             pending: None,
             image: None,
             lent: false,
             last: None,
+            waiter,
+            waited: false,
         }
     }
 
@@ -548,10 +570,12 @@ impl<I: Send + 'static> Turns<I> {
     /// the image waiting, the thread woken late or not: the screen shows it at its next update at
     /// worst. One kept from a turn before is let go once its time is past: an image handed over
     /// after it waits for the next update, never shown late. A busy queue ([`Shown::Busy`]) is
-    /// never a fault: the thread yields its turn and sends again, nothing made again, until the
+    /// never a fault: the thread waits, parked, for the token given back by the thread that holds
+    /// it, each wait bounded ([`TokenWait::wait`]), then sends again, nothing made again, until the
     /// time of the image of the update (an update read in this turn gets `late_retries` sendings
     /// at least, read late or not), or until it is told to end or to lend its surface; then it
-    /// puts the image off to the next update. Each sending again is counted.
+    /// puts the image off to the next update. Each sending again is counted. An image presented
+    /// gives the token back to the threads that wait.
     fn present<S: Screen<Image = I>>(
         &mut self,
         screen: &mut S,
@@ -585,15 +609,23 @@ impl<I: Send + 'static> Turns<I> {
         // The submissions sent again at this update, the queue busy: counted once, past the
         // sending, and added to those of the image.
         let mut retries = 0;
+        // Read before each submission: a wait after its refusal ends once the token was given
+        // back since.
+        let mut seen = ends.queue.word();
         let mut shown = screen.show(&mut frame.image)?;
+        let give_way =
+            || shared.stop.load(Ordering::Acquire) || shared.lend.load(Ordering::Acquire);
         while shown == Shown::Busy
-            && !shared.stop.load(Ordering::Acquire)
-            && !shared.lend.load(Ordering::Acquire)
+            && !give_way()
             && (Instant::now() < until || (fresh && retries < ends.late_retries))
         {
-            // The token is held only for a few calls that never wait: the other window's
-            // submission ends within the turn yielded.
-            std::thread::yield_now();
+            // Parked until the holder gives the token back, never turning in place; the end and a
+            // lend wake the thread, and it gives way.
+            self.waited = true;
+            if ends.queue.wait(&self.waiter, seen, until, give_way) == Waited::GaveWay {
+                break;
+            }
+            seen = ends.queue.word();
             retries += 1;
             shown = screen.send_again(&mut frame.image)?;
         }
@@ -606,6 +638,8 @@ impl<I: Send + 'static> Turns<I> {
         }
         match shown {
             Shown::Presented { acquired_in } => {
+                // The token given back: the threads that wait for it are woken.
+                ends.queue.give_back();
                 self.image = None;
                 let now = Instant::now();
                 let from = self
@@ -689,16 +723,21 @@ mod tests {
     /// Fixed (count): the sendings again an update read past its deadline still gets in a test.
     const LATE_RETRIES: u32 = 4;
 
+    /// Fixed (time): the bound of one wait for the token in a test whose queue is refused with no
+    /// holder to give it back: short, the test waits it out at each refusal.
+    const WAIT_MOST: Duration = Duration::from_millis(1);
+
     /// What a test screen presented: the image handed over, the thread that took the image of the
     /// screen, and the update whose image it was presented into.
     type Presented = (u8, ThreadId, usize);
 
-    /// A queue several test screens submit to: whether one holds it, and the submissions it
-    /// refused.
+    /// A queue several test screens submit to: whether one holds it, the submissions it
+    /// refused, and how long a screen that holds it until another was refused holds it after.
     #[derive(Debug, Default)]
     struct TestQueue {
         held: AtomicBool,
         refused: AtomicUsize,
+        hold_after_refusal: Duration,
     }
 
     /// A screen of a test, as the surface of a window behaves: its updates raised by the test, as
@@ -805,6 +844,7 @@ mod tests {
                     {
                         std::thread::yield_now();
                     }
+                    std::thread::sleep(queue.hold_after_refusal);
                 }
                 queue.held.store(false, Ordering::Release);
             }
@@ -912,13 +952,32 @@ mod tests {
     impl Bench {
         /// A hand-off to a test screen of `extent`, slow to give an image if `slow`.
         fn new(extent: LayerExtent, slow: bool) -> Self {
-            Self::sharing(extent, slow, None)
+            Self::made(extent, Arc::new(TokenWait::new(WAIT_MOST)), |screen| {
+                screen.slow = slow;
+            })
         }
 
-        /// A hand-off to a test screen of `extent`, slow to give an image if `slow`, submitting
-        /// to a `queue` shared with other screens, which it holds until another was refused if
-        /// `holds`, if one is given.
-        fn sharing(extent: LayerExtent, slow: bool, queue: Option<(Arc<TestQueue>, bool)>) -> Self {
+        /// A hand-off to a test screen of `extent`, submitting to a `queue` shared with other
+        /// screens, which it holds until another was refused if `holds`, and waiting for its
+        /// token through `wait`, shared with them.
+        fn sharing(
+            extent: LayerExtent,
+            (queue, holds): (Arc<TestQueue>, bool),
+            wait: &Arc<TokenWait>,
+        ) -> Self {
+            Self::made(extent, Arc::clone(wait), |screen| {
+                screen.queue = Some(queue);
+                screen.holds = holds;
+            })
+        }
+
+        /// A hand-off to a test screen of `extent`, set by `set`, waiting for the token of its
+        /// queue through `wait`.
+        fn made(
+            extent: LayerExtent,
+            wait: Arc<TokenWait>,
+            set: impl FnOnce(&mut TestScreen),
+        ) -> Self {
             let updates = Arc::new(AtomicUsize::new(0));
             let woken = Arc::new(AtomicUsize::new(0));
             let (shown, seen) = sync_channel(SHOWN_PLACES);
@@ -926,16 +985,13 @@ mod tests {
             let wake = Box::new(move || {
                 wakes.fetch_add(1, Ordering::SeqCst);
             });
-            let Ok(mut handoff) = Handoff::spawn("test-presentation", (IMAGES, LATE_RETRIES), wake)
+            let Ok(mut handoff) =
+                Handoff::spawn("test-presentation", (IMAGES, LATE_RETRIES), wait, wake)
             else {
                 panic!("no thread of presentation");
             };
             let mut screen = TestScreen::new(&updates, (extent, false), shown);
-            screen.slow = slow;
-            if let Some((queue, holds)) = queue {
-                screen.queue = Some(queue);
-                screen.holds = holds;
-            }
+            set(&mut screen);
             assert_eq!(handoff.start(screen), Ok(()), "started");
             Self {
                 handoff,
@@ -1180,6 +1236,7 @@ mod tests {
                 wakes.fetch_add(1, Ordering::SeqCst);
             }),
             late_retries: u64::from(LATE_RETRIES),
+            queue: Arc::new(TokenWait::new(WAIT_MOST)),
         };
         let ways = Ways {
             start,
@@ -1218,7 +1275,8 @@ mod tests {
         let Ok(screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
-        (ends, ways, screen, Turns::new())
+        let turns = Turns::new(ends.queue.join());
+        (ends, ways, screen, turns)
     }
 
     /// The fault: the image of an update with nothing to present was let go at once, and an image
@@ -1499,8 +1557,9 @@ mod tests {
         /// Fixed (count): the rounds of the test.
         const ROUNDS: u8 = 10;
         let queue = Arc::new(TestQueue::default());
-        let mut first = Bench::sharing(SMALL, false, Some((Arc::clone(&queue), true)));
-        let mut second = Bench::sharing(SMALL, false, Some((Arc::clone(&queue), false)));
+        let wait = Arc::new(TokenWait::new(WAIT_MOST));
+        let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
+        let mut second = Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait);
         for round in 0..ROUNDS {
             for window in [&mut first, &mut second] {
                 assert_eq!(window.handoff.post(round, SMALL), Ok(()));
@@ -1525,6 +1584,99 @@ mod tests {
         assert_eq!((first.busy.put_off, second.busy.put_off), (0, 0));
     }
 
+    /// The fault: a thread refused by a busy queue yielded its turn and sent again in a loop until
+    /// the token came back, up to hundreds of sendings for one image, a core burnt meanwhile. It
+    /// waits, parked, and the window that holds the token wakes it as it gives it back: one
+    /// sending again per token given back, however long it is held.
+    #[test]
+    fn a_busy_queue_is_waited_for_never_turned_in_place() {
+        /// Fixed (count): the rounds of the test.
+        const ROUNDS: u8 = 5;
+        /// Fixed (time): how long the first window holds the token after the second was refused:
+        /// a thousand turns yielded and more.
+        const HELD: Duration = Duration::from_millis(30);
+        let queue = Arc::new(TestQueue {
+            hold_after_refusal: HELD,
+            ..TestQueue::default()
+        });
+        // No bound but the deadline: only a token given back ends a wait.
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
+        let mut second = Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait);
+        for round in 0..ROUNDS {
+            for window in [&mut first, &mut second] {
+                assert_eq!(window.handoff.post(round, SMALL), Ok(()));
+            }
+            first.update();
+            assert!(
+                until(|| queue.held.load(Ordering::Acquire)),
+                "the first holds the queue"
+            );
+            second.update();
+            for window in [&mut first, &mut second] {
+                assert_eq!(window.presented().0, round, "presented in its round");
+                assert!(until(|| !window.handoff.waiting()), "taken");
+                while window.handoff.given_back().is_some() {}
+            }
+        }
+        let second = second.handoff.times();
+        assert_eq!(second.presented, u64::from(ROUNDS));
+        assert_eq!(second.busy.put_off, 0, "{second:?}");
+        assert!(
+            second.busy.retries >= u64::from(ROUNDS)
+                && second.busy.retries <= 2 * u64::from(ROUNDS),
+            "sent again {} times for {ROUNDS} tokens given back",
+            second.busy.retries
+        );
+    }
+
+    /// A hand-off whose screen refuses every submission, as a queue held for ever, its wait
+    /// bounded by the deadline alone; once its thread waits for the token.
+    fn waiting_for_ever(wait: &Arc<TokenWait>) -> Bench {
+        let mut bench = Bench::made(SMALL, Arc::clone(wait), |screen| {
+            screen.busy = u32::MAX;
+        });
+        assert_eq!(bench.handoff.post(7, SMALL), Ok(()));
+        bench.update();
+        assert!(until(|| wait.waiting() == 1), "the thread waits");
+        bench
+    }
+
+    /// A thread told to end while it waits for the token is woken, and ends at once.
+    #[test]
+    fn the_end_of_the_thread_wakes_its_wait_for_the_token() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let bench = waiting_for_ever(&wait);
+        let began = Instant::now();
+        assert!(bench.handoff.finish().is_ok());
+        let took = began.elapsed();
+        assert!(took < PATIENCE / 2, "the end waited {took:?}");
+        assert_eq!(wait.waiting(), 0);
+    }
+
+    /// A thread asked its surface while it waits for the token is woken, puts its image off and
+    /// lends it.
+    #[test]
+    fn a_lend_wakes_the_wait_for_the_token() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let mut bench = waiting_for_ever(&wait);
+        let began = Instant::now();
+        bench.handoff.ask_lend();
+        let mut lent = false;
+        assert!(until(|| {
+            bench
+                .handoff
+                .follow(|_| {
+                    lent = true;
+                    Ok(())
+                })
+                .is_ok()
+                && lent
+        }));
+        assert!(began.elapsed() < PATIENCE / 2, "the lend waited");
+        assert_eq!(bench.handoff.times().busy.put_off, 1);
+    }
+
     /// An image handed over, the turns of the thread that take it, replace one waiting, present
     /// the newest and give both back, waking the loop that asked it: no allocation, past the
     /// first images.
@@ -1535,7 +1687,7 @@ mod tests {
         let Ok(mut screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
-        let mut turns = Turns::new();
+        let mut turns = Turns::new(ends.queue.join());
         let cycle = |turns: &mut Turns<u8>, screen: &mut TestScreen| {
             ways.hand(1, SMALL);
             ways.hand(2, SMALL);
