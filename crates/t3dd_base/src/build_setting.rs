@@ -235,17 +235,12 @@ impl BuildSetting {
             Some(text) if same_text(text.as_bytes(), BUILD_VALUE_MOST.as_bytes()) => most,
             Some(text) => match canonical_decimal(text) {
                 Ok(value) => value,
-                Err(DecimalRefusal::NotDigits) => {
-                    return Err(BuildSettingRefusal {
-                        fault: BuildSettingFault::NotWhole,
-                        ..refused
-                    });
-                }
-                Err(DecimalRefusal::Above) => {
-                    return Err(BuildSettingRefusal {
-                        fault: BuildSettingFault::Above,
-                        ..refused
-                    });
+                Err(refusal) => {
+                    let fault = match refusal {
+                        DecimalRefusal::NotDigits => BuildSettingFault::NotWhole,
+                        DecimalRefusal::Above => BuildSettingFault::Above,
+                    };
+                    return Err(BuildSettingRefusal { fault, ..refused });
                 }
             },
         };

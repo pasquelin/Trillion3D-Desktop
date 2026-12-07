@@ -21,11 +21,6 @@ const NO_CAPACITY: &str =
 const NO_LEVEL_KEYS: &str = "the keys of the levels of cores are missing (a processor without \
      levels, or a virtual machine): one level of every unit the process may use";
 
-/// An integer kernel key, when present.
-fn integer_key(name: &str) -> Option<u64> {
-    kernel_integer(name).ok()
-}
-
 /// A key of level `rank`.
 fn level_key(rank: u64, key: &str) -> String {
     format!("hw.perflevel{rank}.{key}")
@@ -33,7 +28,7 @@ fn level_key(rank: u64, key: &str) -> String {
 
 /// One level read from its keys; `None` when its count of units is missing.
 fn read_level(rank: u64) -> Option<LevelDescription> {
-    let at = |key: &str| integer_key(&level_key(rank, key));
+    let at = |key: &str| kernel_integer(&level_key(rank, key)).ok();
     let logical = u16::try_from(at("logicalcpu")?).ok()?;
     let physical = at("physicalcpu")
         .and_then(|v| u16::try_from(v).ok())
@@ -72,7 +67,7 @@ fn read_level(rank: u64) -> Option<LevelDescription> {
 /// cores sharing a cache of the second level; one memory node. `None` when the keys of the
 /// levels are missing.
 fn read_levels(line_bytes: u32, page_bytes: u32) -> Option<TopologyDescription> {
-    let count = integer_key(LEVELS_KEY).filter(|&count| count > 0)?;
+    let count = kernel_integer(LEVELS_KEY).ok().filter(|&count| count > 0)?;
     let mut levels = Vec::new();
     for rank in 0..count {
         levels.push(read_level(rank)?);
