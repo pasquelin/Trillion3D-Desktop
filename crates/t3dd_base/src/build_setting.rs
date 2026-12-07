@@ -12,7 +12,9 @@
 //! derivation reads its build settings with it too.
 
 use crate::label::{DOTTED_NAME_MIN_SEGMENTS, NAME_MAX_BYTES, is_dotted_name, same_text};
-use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, decimal_digits, write_unsigned_decimal};
+use crate::text::{
+    DECIMAL_64_BYTES, DecimalRefusal, canonical_decimal, decimal_digits, write_unsigned_decimal,
+};
 
 /// Fixed (format): what the variable of a build setting starts with, before its key in
 /// capitals, each dot an underscore: the form of the variables of the build that the
@@ -233,7 +235,18 @@ impl BuildSetting {
             Some(text) if same_text(text.as_bytes(), BUILD_VALUE_MOST.as_bytes()) => most,
             Some(text) => match canonical_decimal(text) {
                 Ok(value) => value,
-                Err(fault) => return Err(BuildSettingRefusal { fault, ..refused }),
+                Err(DecimalRefusal::NotDigits) => {
+                    return Err(BuildSettingRefusal {
+                        fault: BuildSettingFault::NotWhole,
+                        ..refused
+                    });
+                }
+                Err(DecimalRefusal::Above) => {
+                    return Err(BuildSettingRefusal {
+                        fault: BuildSettingFault::Above,
+                        ..refused
+                    });
+                }
             },
         };
         if value < least || value > most {
@@ -398,28 +411,6 @@ const fn variable_follows_key(key: &str, variable: &str) -> bool {
         at += 1;
     }
     true
-}
-
-/// The whole number `text` writes in canonical decimal, as every text form of the crate:
-/// digits only, no sign, no blank, no leading zero but for `0` itself. A number past 64
-/// bits is `Above`.
-const fn canonical_decimal(text: &str) -> Result<u64, BuildSettingFault> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() || matches!(bytes, [b'0', _, ..]) {
-        return Err(BuildSettingFault::NotWhole);
-    }
-    let mut at = 0;
-    while at < bytes.len() {
-        if !bytes[at].is_ascii_digit() {
-            return Err(BuildSettingFault::NotWhole);
-        }
-        at += 1;
-    }
-    // Digits only: the reading can fail only past 64 bits. Widening cast: exact.
-    match u64::from_str_radix(text, DECIMAL_BASE as u32) {
-        Ok(value) => Ok(value),
-        Err(_) => Err(BuildSettingFault::Above),
-    }
 }
 
 impl BuildSettingRefusal {

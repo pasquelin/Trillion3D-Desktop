@@ -205,10 +205,43 @@ pub fn write_signed_decimal(value: i64, out: &mut [u8]) -> usize {
     sign + write_unsigned_decimal(value.unsigned_abs(), &mut out[sign..])
 }
 
+/// Why a text is not a canonical unsigned decimal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DecimalRefusal {
+    /// Empty, a byte other than a digit, or a leading zero before another digit.
+    NotDigits,
+    /// Digits only, of a number past 64 bits.
+    Above,
+}
+
+/// The whole number `text` writes in canonical decimal, the one reading of that form in the
+/// crate: digits only, no sign, no blank, no leading zero but for `0` itself.
+pub(crate) const fn canonical_decimal(text: &str) -> Result<u64, DecimalRefusal> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || matches!(bytes, [b'0', _, ..]) {
+        return Err(DecimalRefusal::NotDigits);
+    }
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            return Err(DecimalRefusal::NotDigits);
+        }
+        at += 1;
+    }
+    // Digits only: the reading can fail only past 64 bits. Widening cast: exact.
+    match u64::from_str_radix(text, DECIMAL_BASE as u32) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(DecimalRefusal::Above),
+    }
+}
+
 /// Reads a canonical unsigned decimal: digits, no leading zero but for `0` itself, no
 /// sign, no blank. Each value has one text.
-pub fn read_unsigned_decimal(text: &str) -> Option<u64> {
-    read_number(text.as_bytes(), LeadingZeros::Refused)
+pub const fn read_unsigned_decimal(text: &str) -> Option<u64> {
+    match canonical_decimal(text) {
+        Ok(value) => Some(value),
+        Err(_) => None,
+    }
 }
 
 /// Reads a canonical signed decimal: as `read_unsigned_decimal`, with `-` before a value
@@ -302,6 +335,22 @@ mod tests {
         for refused in ["", "-1", "007", "18446744073709551616"] {
             assert_eq!(read_unsigned_decimal(refused), None, "{refused}");
         }
+        // The one reading says why: not digits, or digits past 64 bits.
+        for not_digits in ["", "+1", "01", " 1", "1a", "-0"] {
+            assert_eq!(
+                canonical_decimal(not_digits),
+                Err(DecimalRefusal::NotDigits),
+                "{not_digits}"
+            );
+        }
+        assert_eq!(
+            canonical_decimal("18446744073709551616"),
+            Err(DecimalRefusal::Above)
+        );
+        assert_eq!(canonical_decimal("0"), Ok(0));
+        // In a constant too.
+        const READ: Option<u64> = read_unsigned_decimal("42");
+        assert_eq!(READ, Some(42));
     }
 
     /// Every byte written as its two lowercase digits, the high one first, then read back by
