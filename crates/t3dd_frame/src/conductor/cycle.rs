@@ -28,7 +28,7 @@ use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputI
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
 use super::request::{ImageRequestHandle, ImageRequests};
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
-use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
+use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
@@ -409,6 +409,10 @@ pub struct FrameConductor {
     settings: FrameSettings,
     drive: ConductorDrive,
     waiter: Box<dyn ConductorWaiter>,
+    /// The margin of the wait in force under `park_then_spin`, once a change made it: the wait
+    /// the conductor is made with does not say it, and a change under that method makes the wait
+    /// again the first time.
+    wait_margin_us: Option<u32>,
     attached: AttachedThread,
     /// Its thread attached a second time as a participant, to play its lots itself while the
     /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
@@ -763,6 +767,7 @@ impl FrameConductor {
             settings: *settings,
             drive,
             waiter,
+            wait_margin_us: None,
             attached,
             player: None,
             clock,
@@ -1091,6 +1096,12 @@ impl FrameConductor {
     /// The precision of its waits.
     pub fn wait_precision(&self) -> WaitPrecision {
         self.waiter.precision()
+    }
+
+    /// The longest it plays in one go what has no worker (`frame.wait.play_slice_us`), as in
+    /// force now: taken at the boundary after a change.
+    pub fn play_slice_in_force(&self) -> NanoDuration {
+        self.settings.play_slice()
     }
 
     /// The period of an image given to the scheduler: the shortest period of the stages, or
@@ -2771,9 +2782,10 @@ impl FrameConductor {
                 &mut self.kept_settings,
                 load,
             );
-            // The lot that put a new wait in force: made now, at the boundary it reached.
+            // The lot that put new settings of the wait in force: taken now, at the boundary
+            // it reached; the wait made again only for another method or margin.
             if let Some(change) = services.wait_change()
-                && !self.change_wait(scheduler, &change)
+                && !self.take_wait_change(scheduler, &change)
             {
                 services.wait_refused();
             }
@@ -2784,6 +2796,26 @@ impl FrameConductor {
             }
         }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
+    }
+
+    /// The settings of the wait of `change` taken: the slice of the play
+    /// (`frame.wait.play_slice_us`) at once; the wait made again (`change_wait`) only when its
+    /// method, or its margin under `park_then_spin`, is not the one in force. Refused, nothing
+    /// changes, the slice included. Only after a change: off the steady state. Whether it was
+    /// taken.
+    fn take_wait_change(&mut self, scheduler: &Scheduler, change: &WaitChange) -> bool {
+        let method = self.waiter.lateness().method();
+        let remade = change.wait.method != method
+            || (method == WaitMethod::ParkThenSpin
+                && self.wait_margin_us != Some(change.wait.spin_margin_us));
+        if remade {
+            if !self.change_wait(scheduler, change) {
+                return false;
+            }
+            self.wait_margin_us = Some(change.wait.spin_margin_us);
+        }
+        self.settings.wait_play_slice_us = change.wait.play_slice_us;
+        true
     }
 
     /// The wait of `change` in place of the one in force, made over its handle: the handles

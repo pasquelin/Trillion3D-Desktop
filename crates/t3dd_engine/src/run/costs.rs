@@ -2,7 +2,7 @@
 //! (`docs/design/core.md` amendment 25 point 15, `frame.md` amendment 12 point 71): a task on the
 //! workers of the frame, off every step, once per process and again at each change of the
 //! topology the scheduler runs on (`task.topology.changed`); kept by the process, so that a
-//! second host takes it without measuring, and handed to the conductor at the return of a lot of
+//! second host on the same machine takes it without measuring, and handed to the conductor at the return of a lot of
 //! service of the main track, which completes it with the frame workers and the calibrated wake of
 //! the scheduler and gives it to each world. The measure times both forms on a world of its own
 //! (`t3dd_ecs::spatial::calibrate_propagation`), shaped by `ecs.spatial.calibration_*`.
@@ -15,18 +15,20 @@ use t3dd_base::EngineError;
 use t3dd_collections::BoundedQueue;
 use t3dd_ecs::settings::{EcsSpatialSettings, SpatialRules};
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{EcsRules, FrozenTypes, TypeRegistry};
+use t3dd_ecs::{EcsRules, FrozenTypes, TypeRegistry, foundation_systems};
 use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::SettingsRegistry;
-use t3dd_tasks::{Band, Scheduler, TaskTraits};
+use t3dd_tasks::{Band, Scheduler, TaskError, TaskTraits};
+use t3dd_topology::CpuTopology;
 
 use crate::boot::error;
 use crate::settings::resolved;
 
-/// The measure the process keeps: taken by every host of the process, replaced at a change of the
+/// The measure the process keeps, with the topology it was made on: taken by every host of the
+/// process on the same machine (`CpuTopology::same_machine`), replaced at a change of the
 /// topology. Read at the start of a host and written by the task of the measure, never on the
 /// path of an image.
-static MEASURED: Mutex<Option<PropagationCosts>> = Mutex::new(None);
+static MEASURED: Mutex<Option<(CpuTopology, PropagationCosts)>> = Mutex::new(None);
 
 /// For the tests: the measures made by the process.
 #[cfg(test)]
@@ -50,8 +52,12 @@ struct MeasureShared {
     out: BoundedQueue<PropagationCosts>,
     /// A task of the measure is posted and has not ended.
     in_flight: AtomicBool,
-    /// The topology changed since the last measure was posted: one is due.
+    /// The topology changed since the last measure was posted, or a post was refused: one is
+    /// due.
     due: AtomicBool,
+    /// The topology the scheduler runs on, as the start and the job of `task.*` told it: the one
+    /// a measure is made on. Taken by them and by the task of the measure, never by an image.
+    topology: Mutex<CpuTopology>,
     /// Raised when a measure is to be handed, so that a lot of the main track comes back.
     board: Arc<ModuleBoard>,
 }
@@ -69,32 +75,37 @@ pub(crate) struct TopologyFollow {
 }
 
 impl TopologyFollow {
-    /// The scheduler took a topology that changed (`task.topology.changed`): a measure is due,
-    /// posted at the return of the next lot of the main track, which the work raised asks.
-    pub(crate) fn topology_changed(&self) {
+    /// The scheduler took `topology`, which changed what the process may use
+    /// (`task.topology.changed`): a measure is due, posted at the return of the next lot of the
+    /// main track, which the work raised asks; a measure in flight on the topology before is
+    /// dropped at its end.
+    pub(crate) fn topology_changed(&self, topology: CpuTopology) {
+        *self
+            .shared
+            .topology
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = topology;
         self.shared.due.store(true, Ordering::SeqCst);
         self.shared.board.raise(ModuleDemand::WORK);
     }
 }
 
 impl PropagationMeasure {
-    /// The measure of a host whose main world is made with `rules`, the registry resolved: the
-    /// one the process keeps, handed at the first return of a lot of the main track; none kept,
-    /// a task posted on the workers of the frame.
+    /// The measure of a host whose main world is made with `rules`, its scheduler started on
+    /// `topology`, the registry resolved: the one the process keeps for the same machine, handed
+    /// at the first return of a lot of the main track; none kept, a task posted on the workers
+    /// of the frame, which the start does not wait for.
     ///
     /// # Errors
     ///
     /// The types of the module `spatial` refused at their freeze.
     pub(crate) fn start(
         registry: &SettingsRegistry,
-        rules: EcsRules,
+        (rules, topology): (EcsRules, &CpuTopology),
         board: Arc<ModuleBoard>,
         scheduler: &Scheduler,
     ) -> Result<Self, EngineError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&SPATIAL_TYPES);
-        types.declare_resources(&SPATIAL_RESOURCES);
-        let types = types.freeze().map_err(|refused| {
+        let types = spatial_types().map_err(|refused| {
             error::part("the types of the measure of the propagation", &refused)
         })?;
         let spatial = SpatialRules::from_settings(&resolved::<EcsSpatialSettings>(
@@ -111,10 +122,16 @@ impl PropagationMeasure {
                 out: BoundedQueue::new(ONE_PLACE),
                 in_flight: AtomicBool::new(false),
                 due: AtomicBool::new(false),
+                topology: Mutex::new(topology.clone()),
                 board,
             }),
         };
-        let kept = *MEASURED.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = MEASURED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(measured_on, _)| measured_on.same_machine(topology))
+            .map(|(_, costs)| *costs);
         match kept {
             Some(costs) => {
                 // Handed at the return of the lot of the main track the work asks.
@@ -150,8 +167,8 @@ impl PropagationMeasure {
 
     /// Posts the task of the measure on the workers of the frame. Without a worker of the frame,
     /// none is posted: the conductor would play it on its own thread, between two images, which
-    /// no image may wait for; the next change of the topology tries again. A post refused is said,
-    /// and the next change of the topology tries again.
+    /// no image may wait for; the next change of the topology tries again. A post refused for a
+    /// full shelf is said and due again, posted at a later return of a lot of the main track.
     fn post(&self, scheduler: &Scheduler) {
         if scheduler.worker_counts().frame == 0 {
             t3dd_journal::journal!(
@@ -172,6 +189,9 @@ impl PropagationMeasure {
         );
         if let Err(refused) = posted {
             self.shared.in_flight.store(false, Ordering::SeqCst);
+            if matches!(refused, TaskError::QueueFull | TaskError::PoolFull) {
+                self.shared.due.store(true, Ordering::SeqCst);
+            }
             t3dd_journal::journal!(
                 warn,
                 "engine",
@@ -193,12 +213,31 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// The types of a world of the module `spatial`: those every world holds once they hold it, or
+/// those of the foundation with it.
+fn spatial_types() -> Result<FrozenTypes, t3dd_ecs::EcsError> {
+    let every_world = TypeRegistry::new().freeze()?;
+    if !foundation_systems(&every_world).is_empty() {
+        return Ok(every_world);
+    }
+    let mut types = TypeRegistry::new();
+    types.declare(&SPATIAL_TYPES);
+    types.declare_resources(&SPATIAL_RESOURCES);
+    types.freeze()
+}
+
 /// The task of the measure: both forms timed on a world of their own, the costs kept by the
-/// process and put in the passage to the conductor. A measure refused is said; the worlds keep
-/// the series until the next one.
+/// process with the topology they were made on and put in the passage to the conductor; a
+/// measure ended after the topology changed again is dropped, the next one being due. A measure
+/// refused is said; the worlds keep the series until the next one.
 fn measure_body(shared: &MeasureShared) {
     let _flight = InFlight(shared);
     let _zone = t3dd_profiling::cpu_zone!("engine measure of the propagation");
+    let topology = shared
+        .topology
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let inputs = &shared.inputs;
     // The frame workers and the wake are the conductor's to complete: it reads them when it takes
     // the measure.
@@ -209,10 +248,11 @@ fn measure_body(shared: &MeasureShared) {
         0,
         0.0,
     ) {
+        Ok(_) if shared.due.load(Ordering::SeqCst) => {}
         Ok(costs) => {
             #[cfg(test)]
             MEASURES.fetch_add(1, Ordering::SeqCst);
-            *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some(costs);
+            *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some((topology, costs));
             super::put_last(&shared.out, costs);
         }
         Err(refused) => t3dd_journal::journal!(
@@ -221,6 +261,18 @@ fn measure_body(shared: &MeasureShared) {
             "the costs of the propagation were not measured: {}",
             refused.to_string()
         ),
+    }
+}
+
+#[cfg(test)]
+impl PropagationMeasure {
+    /// For the tests: the topology the next measure is made on.
+    pub(crate) fn topology(&self) -> CpuTopology {
+        self.shared
+            .topology
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 

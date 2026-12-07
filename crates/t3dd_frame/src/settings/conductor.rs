@@ -373,12 +373,13 @@ pub struct FrameWaitSettings {
     /// Without a worker of the frame or of the service, the longest the conductor plays their
     /// tasks itself in one go, before it looks again at its port and at the stop: a lot that came
     /// back, or a stop asked, waits at most this long (plus the task in play), even while tasks
-    /// keep coming.
+    /// keep coming. Changed in play, it takes effect at the next boundary, without making the
+    /// wait again.
     #[reflect(range(50..=50000), unit = "us")]
     #[setting(default = 500, machine = none,
               origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
               sources = "project, platform", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub play_slice_us: u32,
 
     /// How the conductor waits for its next deadline: `park`, `park_then_spin`, `helper_sleep`
@@ -460,14 +461,15 @@ mod tests {
         "frame.wait.helper_slice_ms",
     ];
 
-    /// The eleven settings of the clock of a track and the two of the wait, and when each takes
-    /// effect (§9): six at the next boundary, five with the ring of the track, two with a new
-    /// anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 13] = [
+    /// The eleven settings of the clock of a track and the three of the wait, and when each
+    /// takes effect (§9): seven at the next boundary, five with the ring of the track, two with a
+    /// new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 14] = [
         ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
         ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),
+        ("frame.wait.play_slice_us", TakesEffectAt::Boundary),
         ("frame.time_scale", TakesEffectAt::Boundary),
         (
             "frame.sim.variable.min_step_fraction",
@@ -504,7 +506,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The eleven settings the conductor reads when it is made take effect when the host starts,
+    /// The ten settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track take effect as the §9 says, by the resources the loop reloads.
     #[test]
@@ -541,11 +543,11 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 11,
+            at_start, 10,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 13,
+            of_the_clock, 14,
             "the settings of the clock of a track and of the wait"
         );
     }

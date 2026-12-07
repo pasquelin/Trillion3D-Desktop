@@ -760,15 +760,15 @@ mod tests {
             "{costs:?}"
         );
         // The topology changed: measured again, and given again.
-        let Some(follow) = first
+        let Some((follow, topology)) = first
             .running
             .as_ref()
             .and_then(|running| running.services.measure.as_ref())
-            .map(super::costs::PropagationMeasure::follow)
+            .map(|measure| (measure.follow(), measure.topology()))
         else {
             panic!("the host measures");
         };
-        follow.topology_changed();
+        follow.topology_changed(topology);
         let began = std::time::Instant::now();
         while measures() < before + 2 {
             let _costs = run_until_costs(&mut first);

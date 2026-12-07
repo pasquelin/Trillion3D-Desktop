@@ -74,9 +74,9 @@ impl WaitOut {
 }
 
 /// The wait of the conductor as node S3 follows it: the one in force, the one deposited last and
-/// not yet known taken, and the passage of the next. Only `frame.wait.method` and
-/// `frame.wait.spin_margin_us` take effect at a boundary; the other settings of the wait keep
-/// the values the host read when it made its conductor.
+/// not yet known taken, and the passage of the next. `frame.wait.method`,
+/// `frame.wait.spin_margin_us` and `frame.wait.play_slice_us` take effect at a boundary; the
+/// other settings of the wait keep the values the host read when it made its conductor.
 pub(crate) struct WaitFollow {
     in_force: WaitChange,
     deposited: Option<WaitChange>,
@@ -101,8 +101,9 @@ impl WaitFollow {
         ));
     }
 
-    /// The set `frame.wait` reads `read`: a method other than the wait in force, or a margin
-    /// other than its own under the method that spins, deposits the new wait; nothing else does.
+    /// The set `frame.wait` reads `read`: a method other than the wait in force, a margin other
+    /// than its own under the method that spins, or another slice of the play, deposits the new
+    /// settings of the wait; nothing else does.
     /// The wait deposited last is in force from now on unless the conductor refused it: it was
     /// handed at the return of the lot that deposited it, before this pass.
     fn follow(&mut self, read: &FrameWaitSettings) {
@@ -115,12 +116,14 @@ impl WaitFollow {
         let margin_counts = read.method == WaitMethod::ParkThenSpin;
         if read.method == wait.method
             && (!margin_counts || read.spin_margin_us == wait.spin_margin_us)
+            && read.play_slice_us == wait.play_slice_us
         {
             return;
         }
         let mut next = self.in_force.clone();
         next.wait.method = read.method;
         next.wait.spin_margin_us = read.spin_margin_us;
+        next.wait.play_slice_us = read.play_slice_us;
         super::put_last(&self.out.next, next.clone());
         self.deposited = Some(next);
     }
@@ -278,6 +281,31 @@ mod tests {
             out.take().is_some(),
             "a margin under the wait that spins changes it"
         );
+    }
+
+    /// Fixed (test): a slice of the play other than the default, within the bounds of its
+    /// setting.
+    const OTHER_SLICE_US: u32 = 2_000;
+
+    /// A slice of the play changed alone deposits the settings of the wait, the method and the
+    /// margin in force kept, once: read again, it deposits nothing more (`frame.md` amendment 35
+    /// point 5).
+    #[test]
+    fn a_play_slice_alone_deposits_a_change() {
+        let (mut follow, out) = parked();
+        let sliced = FrameWaitSettings {
+            play_slice_us: OTHER_SLICE_US,
+            ..read(WaitMethod::Park, 0)
+        };
+        follow.follow(&sliced);
+        assert_eq!(
+            out.take()
+                .map(|change| (change.wait.method, change.wait.play_slice_us)),
+            Some((WaitMethod::Park, OTHER_SLICE_US)),
+            "the slice alone is deposited, the method in force kept"
+        );
+        follow.follow(&sliced);
+        assert_eq!(out.take(), None, "deposited once");
     }
 
     /// A wait the conductor refused is not taken for the wait in force: the method in force read

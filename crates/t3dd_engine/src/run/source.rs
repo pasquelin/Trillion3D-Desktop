@@ -75,12 +75,14 @@ fn out_of_date(generation: u64, authority: bool, in_force: u64) -> bool {
     generation < in_force || (generation == in_force && !authority)
 }
 
-/// What a lot of the main track carried of the graphs: their generation, and whether they are
-/// already carried again after a binding refused.
+/// What a lot of the main track carried of the graphs: their generation, whether they are
+/// already carried again after a binding refused, and the lots that carried them back with the
+/// mode of authority the world waits for, unbound (`core.md` amendment 25 point 133).
 #[derive(Clone, Copy)]
 struct Carried {
     generation: u64,
     again: bool,
+    lots: u32,
 }
 
 /// What compiles the recipes of the modules, off the frame: the compiler of the scheduler, the
@@ -297,10 +299,10 @@ impl ApplyJob {
             }
             return;
         }
-        if crate::tasks::upkeep::apply_task_values(&self.control, config)
+        if let Some(changed) = crate::tasks::upkeep::apply_task_values(&self.control, config)
             && let Some(topology) = &self.topology
         {
-            topology.topology_changed();
+            topology.topology_changed(changed);
         }
     }
 }
@@ -608,6 +610,7 @@ impl FacadeServices {
                 Carried {
                     generation: compiled.generation,
                     again: false,
+                    lots: 0,
                 },
                 Box::new(graphs),
             )),
@@ -777,9 +780,12 @@ impl FacadeServices {
         }
     }
 
-    /// Takes back what the lot of `carried` left of its graphs: a part still there was refused
-    /// at its binding, carried again once, then said failed; an installation refused is a
-    /// failure.
+    /// Takes back what the lot of `carried` left of its graphs: graphs back with their mode of
+    /// authority were not bound — the world still waits for its mode —, carried again as they
+    /// are at each lot of the main track, at the pace of the conductor, never counted as a
+    /// refusal, the board told of each carry (point 133); otherwise a part still there was
+    /// refused at its binding, carried again once, then said failed; an installation refused is
+    /// a failure.
     fn graphs_back(&mut self, carried: Carried, bundle: &mut ServiceBundle) {
         let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
         let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
@@ -791,7 +797,11 @@ impl FacadeServices {
             return;
         }
         if let Some(left) = left {
-            if carried.again {
+            if left.authority.is_some() {
+                let lots = carried.lots.saturating_add(1);
+                self.board.authority_carried(bundle.track, lots);
+                self.kept = Some((Carried { lots, ..carried }, left));
+            } else if carried.again {
                 host.graphs_refused(carried.generation, BINDING_REFUSED);
             } else {
                 self.kept = Some((
@@ -832,7 +842,14 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::TRIM_LEFT) {
             demand = demand.with(ServiceDemand::TRIM);
         }
-        if word.contains(ModuleDemand::COMPILED) || self.kept.is_some() {
+        // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
+        // when the conductor tries the track again, never in a loop.
+        if word.contains(ModuleDemand::COMPILED)
+            || self
+                .kept
+                .as_ref()
+                .is_some_and(|(_, graphs)| graphs.authority.is_none())
+        {
             demand = demand.with(ServiceDemand::GRAPHS);
         }
         demand

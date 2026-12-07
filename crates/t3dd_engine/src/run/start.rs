@@ -370,7 +370,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let mut world = main_world(&types, &rules)?;
     // The costs of the propagation on this machine: the measure the process keeps, or one posted
     // on the workers of the frame now, off every step.
-    let measure = PropagationMeasure::start(registry, rules, Arc::clone(&board), &scheduler)?;
+    let measure =
+        PropagationMeasure::start(registry, (rules, &topology), Arc::clone(&board), &scheduler)?;
     let target = OwnedStepTarget {
         world: world.id(),
         types: Arc::new(types),

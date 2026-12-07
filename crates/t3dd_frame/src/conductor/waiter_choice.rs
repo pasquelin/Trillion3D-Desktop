@@ -76,10 +76,11 @@ impl FrameWaitSettings {
     }
 }
 
-/// The wait a host asks at the next boundary, once `frame.wait.method` or
-/// `frame.wait.spin_margin_us` changed: the settings of the wait in force but these two, and the
-/// helpers of the wait, as the host read them when it made its conductor (they take effect when
-/// it is made again).
+/// The settings of the wait a host asks at the next boundary, once `frame.wait.method`,
+/// `frame.wait.spin_margin_us` or `frame.wait.play_slice_us` changed: the settings of the wait
+/// in force but these three, and the helpers of the wait, as the host read them when it made its
+/// conductor (they take effect when it is made again). The conductor makes its wait again only
+/// for another method, or another margin under `park_then_spin`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaitChange {
     /// The settings of the new wait.

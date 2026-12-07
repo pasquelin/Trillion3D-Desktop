@@ -778,25 +778,23 @@ impl Pump {
 /// its facts is over (`TopologyWait::Given`), on the topology read again, which it then runs on;
 /// with no values, the configuration in force goes with a topology read again, and nothing else
 /// is applied. A refusal is said, and the configuration in force kept; a topology read again
-/// refused waits for the next changed set whose pass finds its facts settled. Whether the
-/// scheduler took a topology that changed what the process may use (`task.topology.changed`).
+/// refused waits for the next changed set whose pass finds its facts settled. The topology the
+/// scheduler took when it changed what the process may use (`task.topology.changed`).
 pub(crate) fn apply_task_values(
     control: &SchedulerControl,
     config: Option<SchedulerConfig>,
-) -> bool {
+) -> Option<CpuTopology> {
     // What to apply, taken under the cell; applied out of it, which may make threads.
     let (config, topology, with_read) = {
         let cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pump) = cell.as_ref() else {
-            return false;
-        };
+        let pump = cell.as_ref()?;
         // Only once node S3 gave it, its facts resolved and settled (`topology_at_node`): a
         // refused one goes again with a changed set through that node, never before its facts
         // settle.
         let with_read = pump.out.topology_waits() == TopologyWait::Given;
         let read = pump.upkeep.topology_read.as_ref().filter(|_| with_read);
         if config.is_none() && read.is_none() {
-            return false;
+            return None;
         }
         let topology = read.unwrap_or(&pump.upkeep.topology).clone();
         let config = config.unwrap_or(pump.in_force);
@@ -805,7 +803,9 @@ pub(crate) fn apply_task_values(
     let applied = control.apply(&config, &topology);
     let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(pump) = cell.as_mut() else {
-        return applied.is_ok_and(|report| report.topology_changed);
+        return applied
+            .is_ok_and(|report| report.topology_changed)
+            .then_some(topology);
     };
     match applied {
         Ok(report) => {
@@ -816,7 +816,7 @@ pub(crate) fn apply_task_values(
                     "engine",
                     "the scheduler runs on the topology read again"
                 );
-                pump.upkeep.topology = topology;
+                pump.upkeep.topology = topology.clone();
                 // A newer rereading taken meanwhile keeps its topology and its state.
                 if pump
                     .out
@@ -825,7 +825,7 @@ pub(crate) fn apply_task_values(
                     pump.upkeep.topology_read = None;
                 }
             }
-            report.topology_changed
+            report.topology_changed.then_some(topology)
         }
         Err(refused) => {
             t3dd_journal::journal!(
@@ -839,7 +839,7 @@ pub(crate) fn apply_task_values(
                     .out
                     .move_topology(TopologyWait::Given, TopologyWait::Refused);
             }
-            false
+            None
         }
     }
 }
