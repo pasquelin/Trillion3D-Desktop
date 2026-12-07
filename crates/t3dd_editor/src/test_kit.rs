@@ -76,14 +76,18 @@ pub(crate) fn run_options(
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
 const TEST_RATE_HZ: u32 = 120;
 
-/// Waits for `done`, turning, at most `patience`; whether it came.
+/// Fixed (time): how long a test that waits sleeps between two looks, so that no core turns
+/// while it waits.
+const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
+
+/// Waits for `done`, looking every [`LOOK_EVERY`], at most `patience`; whether it came.
 pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
     let began = std::time::Instant::now();
     while !done() {
         if began.elapsed() > patience {
             return false;
         }
-        std::thread::yield_now();
+        std::thread::sleep(LOOK_EVERY);
     }
     true
 }

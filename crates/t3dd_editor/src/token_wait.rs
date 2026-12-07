@@ -160,9 +160,10 @@ impl TokenWait {
     }
 
     /// Wakes the first thread that waits, if one does: after a token given back, or by a thread
-    /// reserved that gave way without sending, so that the wake goes on to the next. The thread is reserved first (its flag taken down), so that two wakes never go
-    /// to one thread while another sleeps on; a thread woken whose word has not moved raises its
-    /// flag again and parks again.
+    /// reserved that gave way without sending, so that the wake goes on to the next. The thread
+    /// is reserved first (its flag taken down), so that two wakes never go to one thread while
+    /// another sleeps on; a thread woken whose word has not moved raises its flag again and parks
+    /// again.
     ///
     /// Cost: one atomic read; when a thread waits, the list read without a lock up to the first
     /// that waits, one atomic read per thread tried, one compare-and-swap for each found waiting,
@@ -246,6 +247,23 @@ impl TokenWait {
     #[cfg(test)]
     pub(crate) fn threads_count(&self) -> usize {
         self.threads.load().len()
+    }
+
+    /// The wakes given so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn woken(&self) -> usize {
+        self.woken.load(Ordering::SeqCst)
+    }
+
+    /// Whether each thread of the queue, in the order they joined, has its flag raised, for the
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn raised(&self) -> Vec<bool> {
+        self.threads
+            .load()
+            .iter()
+            .map(|waiter| waiter.waits.load(Ordering::SeqCst))
+            .collect()
     }
 }
 
@@ -373,6 +391,31 @@ mod tests {
         assert!(took < PATIENCE, "{took:?}");
     }
 
+    /// A wake given to a thread that leaves would be lost with it: leaving passes a wake on to a
+    /// thread that waits, which, the word not moved, sleeps on.
+    #[test]
+    fn a_thread_that_leaves_passes_a_wake_on() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let leaving = wait.join();
+        let seen = wait.word();
+        let waiting = {
+            let wait = Arc::clone(&wait);
+            std::thread::spawn(move || {
+                let joined = wait.join();
+                let waited = wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || false);
+                (waited, joined)
+            })
+        };
+        assert!(
+            until(PATIENCE, || wait.raised() == [false, true]),
+            "the other thread waits"
+        );
+        drop(leaving);
+        assert_eq!(wait.woken(), 1, "no wake passed on");
+        wait.give_back();
+        assert!(matches!(waiting.join(), Ok((Waited::GivenBack, _))));
+    }
+
     /// A thread that leaves, its place dropped, is no longer woken, and gives back no token.
     #[test]
     fn a_thread_that_leaves_is_forgotten() {
@@ -391,9 +434,9 @@ mod tests {
         assert!(Arc::ptr_eq(&wait.threads.load()[0], &first.waiter));
     }
 
-    /// One thread woken per token given back: the first that waits, the others sleep on.
+    /// One thread woken at most per token given back: the others sleep on.
     #[test]
-    fn a_token_given_back_wakes_the_first_that_waits_only() {
+    fn a_token_given_back_wakes_one_thread_at_most() {
         /// Fixed (count): the threads that wait.
         const THREADS: usize = 3;
         let wait = Arc::new(TokenWait::new(PATIENCE));
@@ -423,9 +466,9 @@ mod tests {
         };
         assert!(until(PATIENCE, all_wait), "all wait");
         let all_done = until(PATIENCE, || {
-            let before = wait.woken.load(Ordering::SeqCst);
+            let before = wait.woken();
             wait.give_back();
-            let woken = wait.woken.load(Ordering::SeqCst) - before;
+            let woken = wait.woken() - before;
             assert!(woken <= 1, "{woken} threads woken for one token given back");
             threads.iter().all(std::thread::JoinHandle::is_finished)
         });

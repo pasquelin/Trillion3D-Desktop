@@ -389,9 +389,9 @@ pub(crate) struct PresentSettings {
     /// 6).
     #[reflect(range(50..=100_000), unit = "us", editor(title = "Longest wait for the queue", category = "rendering"))]
     #[setting(default = 2000, machine = none,
-              origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes; a quarter of a period of a screen at 120 Hz; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
+              origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes, so it bounds only what such a lost wake costs, whatever the rate of the screen (the deadline of the image cuts it first when it comes first); not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the editor applies its settings at the opening only"))]
+              takes_effect = reload(host, reason = "the device of the editor takes it when it opens"))]
     pub(crate) busy_wait_most_us: u64,
 
     /// How long the end of the device waits for the GPU to finish, in milliseconds.

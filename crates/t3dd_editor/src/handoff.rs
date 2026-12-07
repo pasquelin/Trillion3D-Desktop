@@ -791,6 +791,8 @@ mod tests {
         slow: bool,
         /// Whether its next image ends its thread on a panic.
         panics: bool,
+        /// Whether its submissions fail, a fault of the bridge.
+        fails: bool,
         display_in: Duration,
         /// The image of the newest update, not taken; one taken and given back, held; one in
         /// commands the queue refused, kept.
@@ -825,6 +827,7 @@ mod tests {
                 lent,
                 slow: false,
                 panics: false,
+                fails: false,
                 display_in: PATIENCE,
                 link: None,
                 held: None,
@@ -929,6 +932,9 @@ mod tests {
                 !self.panics,
                 "the screen of the test ends its thread on a panic"
             );
+            if self.fails {
+                return Err("the submission of the test fails".to_owned());
+            }
             self.acquired_in = began.elapsed();
             self.made += 1;
             Ok(self.submit(*image, taken))
@@ -1751,6 +1757,71 @@ mod tests {
         bench.update();
         assert!(until(PATIENCE, || wait.waiting() == 1), "the thread waits");
         bench
+    }
+
+    /// A thread that waits for the token, of a thread of the test, in the place it joins; gives
+    /// how its wait ended and how long it took.
+    fn waiting_aside(wait: &Arc<TokenWait>) -> std::thread::JoinHandle<(Waited, Duration)> {
+        let wait = Arc::clone(wait);
+        std::thread::spawn(move || {
+            let joined = wait.join();
+            let seen = wait.word();
+            let began = Instant::now();
+            let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || false);
+            let took = began.elapsed();
+            // Its place kept until the wait is read: leaving passes a wake on.
+            drop(joined);
+            (waited, took)
+        })
+    }
+
+    /// The fault: a thread given the wake of a token, then asked to lend its surface, gave way
+    /// without sending and kept the wake: the next thread that waits slept to its bound. A thread
+    /// reserved that gives way passes the wake on.
+    #[test]
+    fn a_thread_reserved_that_gives_way_passes_the_wake_on() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let bench = waiting_for_ever(&wait);
+        assert!(
+            until(PATIENCE, || wait.raised() == [true]),
+            "the first waits"
+        );
+        let aside = waiting_aside(&wait);
+        assert!(
+            until(PATIENCE, || wait.raised() == [true, true]),
+            "the second waits"
+        );
+        // A lend asked without a wake: the first, asleep, reads it once the wake reserves it.
+        bench.handoff.shared.lend.store(true, Ordering::Release);
+        wait.pass_on();
+        assert!(
+            until(PATIENCE, || wait.woken() == 2),
+            "the wake was not passed on"
+        );
+        wait.give_back();
+        assert!(matches!(aside.join(), Ok((Waited::GivenBack, _))));
+    }
+
+    /// The fault: a submission that failed after it took and gave back the token woke nobody: a
+    /// thread that waited slept to its bound. The failure raises the word, and wakes it.
+    #[test]
+    fn a_sending_that_fails_wakes_a_thread_that_waits() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let aside = waiting_aside(&wait);
+        assert!(
+            until(PATIENCE, || wait.raised() == [true]),
+            "a thread waits"
+        );
+        let mut bench = Bench::made(SMALL, Arc::clone(&wait), |screen| {
+            screen.fails = true;
+        });
+        assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
+        bench.update();
+        let Ok((waited, took)) = aside.join() else {
+            panic!("the thread that waits stopped");
+        };
+        assert_eq!(waited, Waited::GivenBack);
+        assert!(took < PATIENCE / 2, "it waited {took:?}");
     }
 
     /// A thread told to end while it waits for the token is woken, and ends at once.
