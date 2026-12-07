@@ -1,7 +1,8 @@
 //! What the tests of this crate and of the crates whose module runs on a host of the tests share,
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
-//! a module, the types the modules of a host declare, and the preparation of its modules, each written once.
+//! a module, the types the modules of a host declare, and the preparation of its modules, each
+//! written once.
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
