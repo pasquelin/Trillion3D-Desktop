@@ -107,6 +107,23 @@ pub(crate) const GREYED_LINES: [(&str, Label); 1] =
 /// category.
 const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
 
+/// The page that names a setting of `domain`: for the editor's own settings, the page its
+/// `category` names; for the engine's, the page whose domains hold it. None when no page names
+/// it: the setting falls to `FALLBACK`.
+fn named_page(domain: &str, category: Option<&str>) -> Option<PageId> {
+    let own = OWN_DOMAINS.contains(&domain);
+    PAGES
+        .iter()
+        .find(|page| {
+            if own {
+                category == Some(page.name)
+            } else {
+                page.engine.contains(&domain)
+            }
+        })
+        .map(|page| page.id)
+}
+
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
@@ -889,16 +906,7 @@ impl Config {
             // page of the window), each set a section; the engine's by their domain.
             let category = settings.category(key);
             let own = OWN_DOMAINS.contains(&domain);
-            let page = PAGES
-                .iter()
-                .find(|page| {
-                    if own {
-                        category == Some(page.name)
-                    } else {
-                        page.engine.contains(&domain)
-                    }
-                })
-                .map_or(FALLBACK, |page| page.id);
+            let page = named_page(domain, category).unwrap_or(FALLBACK);
             let title = if category == Some(TEXT_MEMORY) {
                 Label::SectionTextMemory.text(self.language)
             } else if own {
@@ -4068,15 +4076,7 @@ mod tests {
             };
             let domain = name.split('.').next().unwrap_or_default();
             let category = settings.key(name).and_then(|key| settings.category(key));
-            let named = PAGES.iter().any(|page| {
-                page.id == row.page
-                    && if OWN_DOMAINS.contains(&domain) {
-                        category == Some(page.name)
-                    } else {
-                        page.engine.contains(&domain)
-                    }
-            });
-            if !named {
+            if named_page(domain, category) != Some(row.page) {
                 unplaced.push(name);
             }
         }
