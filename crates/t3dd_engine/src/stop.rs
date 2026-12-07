@@ -31,9 +31,9 @@ pub struct StopReport {
     /// The workers of the scheduler still in place when its stop (`Scheduler::stop_here`)
     /// returned: workers of service at rest, which leave on their own, or — when the thread of
     /// the host does not wait, as it may not (`caller_may_block` false) or as another thread
-    /// waits for that stop already — every worker still in place. `Some` in every report the
-    /// stop of the host gives; `None` only in the report by default, before the stop.
-    pub workers_left: Option<u32>,
+    /// waits for that stop already — every worker still in place. 0 in the report by default,
+    /// before the stop.
+    pub workers_left: u32,
     /// Whether the registry of commands ended on the thread of the facade.
     pub registry_ended_here: bool,
 }
@@ -133,7 +133,7 @@ pub(crate) fn finish<S>(
     drop(settings);
     // Stopped from this thread, whatever other handles of it live: the stop waits here, where
     // this thread may wait, then this handle is let go.
-    report.workers_left = Some(scheduler.stop_here().workers_left);
+    report.workers_left = scheduler.stop_here().workers_left;
     drop(scheduler);
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
     if journal_file {

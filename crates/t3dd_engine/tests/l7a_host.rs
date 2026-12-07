@@ -1047,10 +1047,8 @@ fn registry_ends_on_facade_thread() {
     assert!(report.registry_ended_here, "{report:?}");
     // The scheduler stopped, held by nobody; the only workers it did not wait for are workers
     // of service at rest, which leave on their own: every worker of frame has left.
-    let left = report.workers_left;
-    assert!(left.is_some(), "the scheduler stopped: {report:?}");
     assert!(
-        left.is_some_and(|left| left <= service_workers),
+        report.workers_left <= service_workers,
         "only workers of service at rest are left: {report:?}, {service_workers} of service"
     );
 }
@@ -1116,9 +1114,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(
-        report
-            .workers_left
-            .is_some_and(|left| left <= service_workers),
+        report.workers_left <= service_workers,
         "only workers of service at rest are left: {report:?}, {service_workers} of service"
     );
     assert!(

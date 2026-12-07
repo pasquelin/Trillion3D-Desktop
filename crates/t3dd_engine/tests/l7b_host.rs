@@ -120,8 +120,8 @@ fn a_host_with_a_conductor_stops_in_order() {
         .stop
         .unwrap_or_else(|| panic!("the stop gives its report"));
     assert!(
-        stop.workers_left.is_some(),
-        "no handle held the scheduler: {stop:?}"
+        stop.registry_ended_here,
+        "no handle held the registry: {stop:?}"
     );
     assert!(
         report.conductor.is_some(),
@@ -142,8 +142,8 @@ fn an_engine_dropped_without_stop_stops_in_order() {
         .stop
         .unwrap_or_else(|| panic!("the stop gives its report"));
     assert!(
-        stop.workers_left.is_some(),
-        "no handle held the scheduler: {stop:?}"
+        stop.registry_ended_here,
+        "no handle held the registry: {stop:?}"
     );
 }
 
