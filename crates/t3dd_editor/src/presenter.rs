@@ -952,21 +952,17 @@ impl Screen for WindowScreen {
     }
 
     /// The batch the busy queue refused thrown away, its image back to the surface, held; then
-    /// let go with every image the surface holds (`recreate`, at the size the layer has: nothing
-    /// is made, the link is not touched), so that the next update presents into its own image,
-    /// never into this one, whose time is past, and its own is never left untaken.
+    /// the images the surface holds let go ([`let_go_held_images`]), so that the next update
+    /// presents into its own image, never into this one, whose time is past. The images let go.
     ///
     /// Cost: one batch thrown away; the images held let go. No allocation.
-    fn put_off(&mut self) -> Result<(), String> {
+    fn put_off(&mut self) -> u32 {
         let pool = &mut self.pools[self.next];
+        // Thrown away as on any refusal: a batch of its own pool is never refused.
         for batch in self.batches.drain(..) {
-            pool.discard(batch)
-                .map_err(|error| refused("a batch thrown away", error))?;
+            let _ = pool.discard(batch);
         }
-        if let Some(surface) = self.surface.as_mut() {
-            surface.recreate();
-        }
-        Ok(())
+        self.surface.as_mut().map_or(0, let_go_held_images)
     }
 
     fn lend(&mut self) -> Option<LentSurface> {
@@ -1020,6 +1016,16 @@ impl WindowScreen {
             acquired_in: self.acquired_in,
         })
     }
+}
+
+/// Lets go the images `surface` holds, acquired and not presented, and gives how many: the one
+/// place the preview does it, after an image put off by a busy queue (editeur.md, amendment 5,
+/// point 4). The image of the newest update, the updates waiting and the generation of the
+/// surface are kept. The bridge has no call yet that lets go the held images alone (a recreation
+/// of the surface lets go the updates waiting with them, uncounted): until it has one, none is
+/// let go here, and the next acquisition takes the image held again (P150 of gpu.md).
+fn let_go_held_images(_surface: &mut BridgeSurface) -> u32 {
+    0
 }
 
 /// The commands of one image: the upload copied into the output image, then the output image

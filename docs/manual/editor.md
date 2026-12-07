@@ -63,7 +63,10 @@ Without the option nothing is written and nothing allocated.
   the memory alone, the loop woken once for it, never again at rest. Only an image that drew the
   view counts: one of the interface alone (a hover, a click) writes no rate. Its bubble says each
   figure in a sentence: the way in force, the budget of an image shown, the share of it taken and
-  where it goes; the status bar says the images shown a second against the rate of the screen,
+  where it goes; once two windows have sent their images to the graphics card at the same moment
+  (all of them do as the screen wakes), a last sentence says what it cost: the images sent again,
+  those put off to the next update of the screen, the most sent again for one image, and the
+  images of the screen let go; the status bar says the images shown a second against the rate of the screen,
   and those late. The words are written again only when a figure as written changes; the memory
   of the graphics card is not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
@@ -134,8 +137,10 @@ in their bubble: `editor.zoom` (each window of the editor takes it as it opens: 
 least size and the density of what it lays out) and `editor.swarm` (the world is made at the
 opening),
 `editor.window.open_maximized` and `editor.window.default_size_pt.*`, `editor.project.path`,
-`editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms` and `close_wait_ms`
-(the ring of images, the margin of the threads of presentation and the end of the device) and
+`editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms`, `late_busy_retries`
+and `close_wait_ms` (the ring of images, the margin of the threads of presentation, how many
+times a thread woken late still sends an image again when another window holds the queue of the
+graphics card, and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet, and those only the files of the project set; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of

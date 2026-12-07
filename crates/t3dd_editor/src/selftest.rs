@@ -371,8 +371,9 @@ pub(crate) struct Seen {
     pub(crate) rows: usize,
     /// Whether a question is open in its window.
     pub(crate) dialog: bool,
-    /// Whether the window of settings is open, and its window shown.
+    /// Whether the window of settings is open.
     pub(crate) settings: bool,
+    /// Whether the window of the system of the settings is shown (not hidden).
     pub(crate) settings_shown: bool,
     /// What the busy queue cost the windows that present, since the opening.
     pub(crate) busy: crate::handoff::BusyCounts,

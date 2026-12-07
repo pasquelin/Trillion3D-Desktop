@@ -451,18 +451,14 @@ impl Words {
         bubble.push(' ');
         bubble.push_str(Label::ReadoutMemorySays.text(language));
         // The busy queue, once it was: the submissions sent again, the images put off, the most
-        // sent again for one image.
+        // sent again for one image, the images of the screen let go.
         if figures.busy.any() {
             let busy = figures.busy;
-            let mut counts = [
-                widgets::Small::new(),
-                widgets::Small::new(),
-                widgets::Small::new(),
-            ];
+            let mut counts: [widgets::Small; 4] = std::array::from_fn(|_| widgets::Small::new());
             for (words, count) in
                 counts
                     .iter_mut()
-                    .zip([busy.retries, busy.put_off, busy.longest_run])
+                    .zip([busy.retries, busy.put_off, busy.longest_run, busy.let_go])
             {
                 let _ = write!(words, "{count}");
             }
@@ -470,7 +466,7 @@ impl Words {
             labels::fill(
                 bubble,
                 Label::ReadoutBusySays.text(language),
-                &[counts[0].as_str(), counts[1].as_str(), counts[2].as_str()],
+                &counts.each_ref().map(widgets::Small::as_str),
             );
         }
     }
@@ -1024,9 +1020,11 @@ mod tests {
             retries: 7,
             put_off: 2,
             longest_run: 5,
+            let_go: 1,
         });
         readout.follow(&mut words, now, image, english);
-        let said = "7 submissions sent again, 2 images put off to the next update, at most 5";
+        let said = "7 submissions sent again, 2 images put off to the next update, at most 5 sent \
+                    again for one image, 1 images of the screen let go";
         assert!(words.bubble.contains(said), "{}", words.bubble);
     }
 

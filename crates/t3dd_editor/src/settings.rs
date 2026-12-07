@@ -375,7 +375,7 @@ pub(crate) struct PresentSettings {
     /// amendment 5). Each is a turn of the thread yielded, a few microseconds.
     #[reflect(range(0..=1000), unit = "count(sendings)", editor(title = "Sendings again of a late image", category = "rendering"))]
     #[setting(default = 8, machine = none,
-              origin = "reasoning: the queue is held only for a few calls that never wait; a few turns yielded let the other window's submission end, far under a period of the screen",
+              origin = "to_measure: by reasoning for now, the queue is held only for a few calls that never wait; a few turns yielded let the other window's submission end, far under a period of the screen; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) late_busy_retries: u32,

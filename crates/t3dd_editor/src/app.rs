@@ -9115,13 +9115,15 @@ impl App {
                      the field of its position, each undone, the tree searched, the window of settings opened by Cmd+, and by the gear and closed, every window \
                      hidden and shown again at once as the screen put to sleep and woken, every command \
                      through the registry; back to {}x{} pixels, closed by Cmd+Q; the queue busy: {} \
-                     submissions sent again, {} images put off, at most {} sent again for one image",
+                     submissions sent again, {} images put off, at most {} sent again for one image, \
+                     {} images of the screen let go",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
                     busy.retries,
                     busy.put_off,
                     busy.longest_run,
+                    busy.let_go,
                 );
                 self.self_test_passed = true;
                 event_loop.exit();
@@ -9242,7 +9244,7 @@ impl App {
              image for the screen mean {:.2} ms, longest {:.2} ms; longest acquisition {:.3} ms; \
              longest gap between two presentations {:.2} ms (a rest of the window included); \
              {} submissions sent again with the queue busy, {} images put off to the next update \
-             for it, at most {} sent again for one image",
+             for it, at most {} sent again for one image, {} images of the screen let go",
             times.presented,
             times.replaced,
             times.unfit,
@@ -9254,6 +9256,7 @@ impl App {
             times.busy.retries,
             times.busy.put_off,
             times.busy.longest_run,
+            times.busy.let_go,
         );
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));

@@ -64,10 +64,11 @@ pub(crate) trait Screen: Send + 'static {
     /// the same image of the update, nothing made again.
     fn send_again(&mut self, image: &mut Self::Image) -> Result<Shown, String>;
 
-    /// Gives up what the busy queue refused: the commands thrown away, and the image of the
-    /// update let go, so that the next update presents into its own image, never into this one,
-    /// whose time is past.
-    fn put_off(&mut self) -> Result<(), String>;
+    /// Gives up what the busy queue refused: the commands thrown away, and the images of the
+    /// screen it holds let go, so that the next update presents into its own image, never into
+    /// this one, whose time is past; the image of the newest update and the updates waiting are
+    /// kept. The images let go.
+    fn put_off(&mut self) -> u32;
 
     /// Lends what the main thread changes; none when it is lent already.
     fn lend(&mut self) -> Option<Self::Lent>;
@@ -101,6 +102,8 @@ struct Frame<I> {
     image: I,
     extent: LayerExtent,
     handed: Instant,
+    /// Its submissions sent again, the queue busy, over every update it was sent at.
+    retries: u64,
 }
 
 /// What the main thread and the thread of presentation share: flags and counts, each one atomic.
@@ -144,8 +147,10 @@ struct Shared {
     busy_retries: AtomicU64,
     /// The images put off to the next update, the queue busy until the deadline of theirs.
     busy_put_off: AtomicU64,
-    /// The most submissions sent again for one image.
+    /// The most submissions sent again for one image, over every update it was sent at.
     longest_busy_run: AtomicU64,
+    /// The images of the screen let go as images were put off.
+    busy_let_go: AtomicU64,
 }
 
 /// What the thread of presentation measured, read by the main thread.
@@ -181,8 +186,10 @@ pub(crate) struct BusyCounts {
     pub(crate) retries: u64,
     /// The images put off to the next update, the queue busy until the deadline of theirs.
     pub(crate) put_off: u64,
-    /// The most submissions sent again for one image.
+    /// The most submissions sent again for one image, over every update it was sent at.
     pub(crate) longest_run: u64,
+    /// The images of the screen let go as images were put off.
+    pub(crate) let_go: u64,
 }
 
 impl BusyCounts {
@@ -192,6 +199,7 @@ impl BusyCounts {
             retries: self.retries + other.retries,
             put_off: self.put_off + other.put_off,
             longest_run: self.longest_run.max(other.longest_run),
+            let_go: self.let_go + other.let_go,
         }
     }
 
@@ -335,6 +343,7 @@ impl<S: Screen> Handoff<S> {
             image,
             extent,
             handed: Instant::now(),
+            retries: 0,
         };
         // One place per image alive: never full.
         self.frames.try_send(frame).map_err(|error| match error {
@@ -402,6 +411,7 @@ impl<S: Screen> Handoff<S> {
                 retries: read(&shared.busy_retries),
                 put_off: read(&shared.busy_put_off),
                 longest_run: read(&shared.longest_busy_run),
+                let_go: read(&shared.busy_let_go),
             },
         }
     }
@@ -572,8 +582,8 @@ impl<I: Send + 'static> Turns<I> {
             self.image = None;
             return Ok(());
         }
-        // The submissions sent again for this image, the queue busy: counted once, past the
-        // sending.
+        // The submissions sent again at this update, the queue busy: counted once, past the
+        // sending, and added to those of the image.
         let mut retries = 0;
         let mut shown = screen.show(&mut frame.image)?;
         while shown == Shown::Busy
@@ -588,10 +598,11 @@ impl<I: Send + 'static> Turns<I> {
             shown = screen.send_again(&mut frame.image)?;
         }
         if retries > 0 {
+            frame.retries += retries;
             shared.busy_retries.fetch_add(retries, Ordering::Relaxed);
             shared
                 .longest_busy_run
-                .fetch_max(retries, Ordering::Relaxed);
+                .fetch_max(frame.retries, Ordering::Relaxed);
         }
         match shown {
             Shown::Presented { acquired_in } => {
@@ -634,8 +645,11 @@ impl<I: Send + 'static> Turns<I> {
                 // Its time past (or the thread told to end, or to lend its surface): the image
                 // waits for the next update, never shown late, nor into the image of this one.
                 self.image = None;
-                screen.put_off()?;
+                let let_go = screen.put_off();
                 shared.busy_put_off.fetch_add(1, Ordering::Relaxed);
+                shared
+                    .busy_let_go
+                    .fetch_add(u64::from(let_go), Ordering::Relaxed);
             }
         }
         Ok(())
@@ -694,7 +708,11 @@ mod tests {
     /// off goes back to the screen, held, and is taken before the image of the next update. What
     /// it presented is sent back to the test. Its submissions are refused as a busy queue refuses
     /// them `busy` times, and, with a `queue` shared by several screens, while another holds it;
-    /// one that `holds` keeps it until another was refused.
+    /// one that `holds` keeps it until another was refused. At the first refusal, it may raise the
+    /// next update (`update_when_refused`, the link going on meanwhile) or ask its surface lent
+    /// (`lend_when_refused`). Put off, the commands thrown away, it lets go the images it holds,
+    /// and, if `lets_go_waiting` (as a recreation of the surface does), the image of the newest
+    /// update and the updates waiting too.
     struct TestScreen {
         updates: Arc<AtomicUsize>,
         seen: usize,
@@ -715,6 +733,9 @@ mod tests {
         busy: u32,
         queue: Option<Arc<TestQueue>>,
         holds: bool,
+        update_when_refused: bool,
+        lend_when_refused: Option<Arc<Shared>>,
+        lets_go_waiting: bool,
     }
 
     impl TestScreen {
@@ -742,15 +763,30 @@ mod tests {
                 busy: 0,
                 queue: None,
                 holds: false,
+                update_when_refused: false,
+                lend_when_refused: None,
+                lets_go_waiting: false,
             }
+        }
+
+        /// A submission refused: the commands of the image of update `taken` kept; the next
+        /// update raised, or the surface asked lent, if the test asked it.
+        fn refused(&mut self, taken: usize) -> Shown {
+            self.kept = Some(taken);
+            if std::mem::take(&mut self.update_when_refused) {
+                self.updates.fetch_add(1, Ordering::Release);
+            }
+            if let Some(shared) = self.lend_when_refused.take() {
+                shared.lend.store(true, Ordering::Release);
+            }
+            Shown::Busy
         }
 
         /// Submits the commands that present `image` into the image of update `taken`.
         fn submit(&mut self, image: u8, taken: usize) -> Shown {
             if self.busy > 0 {
                 self.busy -= 1;
-                self.kept = Some(taken);
-                return Shown::Busy;
+                return self.refused(taken);
             }
             if let Some(queue) = &self.queue {
                 if queue
@@ -759,8 +795,7 @@ mod tests {
                     .is_err()
                 {
                     queue.refused.fetch_add(1, Ordering::SeqCst);
-                    self.kept = Some(taken);
-                    return Shown::Busy;
+                    return self.refused(taken);
                 }
                 if self.holds {
                     let refused = queue.refused.load(Ordering::SeqCst);
@@ -824,9 +859,17 @@ mod tests {
             Ok(self.submit(*image, taken))
         }
 
-        fn put_off(&mut self) -> Result<(), String> {
-            self.kept = None;
-            Ok(())
+        fn put_off(&mut self) -> u32 {
+            // The commands thrown away: their image back, held; then let go.
+            if let Some(kept) = self.kept.take() {
+                self.held = Some(kept);
+            }
+            let let_go = u32::from(self.held.take().is_some());
+            if self.lets_go_waiting {
+                self.link = None;
+                self.seen = self.updates.load(Ordering::Acquire);
+            }
+            let_go
         }
 
         fn lend(&mut self) -> Option<LayerExtent> {
@@ -1158,6 +1201,7 @@ mod tests {
                 image,
                 extent,
                 handed: Instant::now(),
+                retries: 0,
             };
             assert!(self.frames.try_send(frame).is_ok(), "handed over");
         }
@@ -1325,7 +1369,8 @@ mod tests {
     }
 
     /// The queue busy until past the time of the image of the update: never a fault, the image
-    /// put off, counted, and presented at the next update.
+    /// put off, counted, and presented at the next update; its longest run of sendings again
+    /// counts those of both updates.
     #[test]
     fn a_queue_busy_past_the_deadline_waits_for_the_next_update() {
         let woken = Arc::new(AtomicUsize::new(0));
@@ -1340,41 +1385,73 @@ mod tests {
         assert!(ends.shared.busy_retries.load(Ordering::Relaxed) >= u64::from(LATE_RETRIES));
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no update");
         assert!(ways.seen.try_recv().is_err(), "presented late");
-        screen.busy = 0;
+        let first = ends.shared.busy_retries.load(Ordering::Relaxed);
+        screen.busy = 2;
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(7));
         assert_eq!(ends.shared.presented.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            ends.shared.longest_busy_run.load(Ordering::Relaxed),
+            first + 2,
+            "the sendings again of the image, over both updates"
+        );
     }
 
     /// The fault: an image put off, the queue busy past its time, left the image of its update
     /// held by the screen; the next update presented into that image, of a time past, and the
-    /// image of its own update, never taken, was replaced by the one after, counted. The image put
-    /// off is let go: the next update presents into its own image.
+    /// image of its own update, never taken, was replaced by the one after, counted. Then the
+    /// image put off was let go with every update waiting (a recreation of the surface): the next
+    /// update, come while the queue was busy, was thrown away uncounted, and the image waited a
+    /// period more. Only the images held are let go: the update that came meanwhile presents the
+    /// image into its own image.
     #[test]
     fn an_image_put_off_is_presented_into_the_image_of_the_next_update() {
         let woken = Arc::new(AtomicUsize::new(0));
         let (ends, ways, mut screen, mut turns) = turned(&woken);
         screen.busy = u32::MAX;
         screen.display_in = Duration::from_millis(5);
+        screen.update_when_refused = true;
         ways.hand(7, SMALL);
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
         assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
+        assert_eq!(ends.shared.busy_let_go.load(Ordering::Relaxed), 1);
         screen.busy = 0;
         screen.display_in = PATIENCE;
-        ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(
             ways.seen
                 .try_recv()
                 .map(|(image, _, update)| (image, update)),
             Ok((7, 2)),
-            "presented into the image of the update put off"
+            "presented into the image of the update come while the queue was busy"
         );
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(screen.replaced, 0, "the image of an update never taken");
+    }
+
+    /// A busy queue never holds a thread asked to lend its surface: the image is put off at once,
+    /// its time not past, and the surface lent at the next turn.
+    #[test]
+    fn a_busy_queue_gives_way_to_a_lend_of_the_surface() {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        screen.busy = u32::MAX;
+        screen.lend_when_refused = Some(Arc::clone(&ends.shared));
+        ways.hand(7, SMALL);
+        ways.update();
+        let began = Instant::now();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
+        assert!(
+            began.elapsed() < PATIENCE,
+            "held until the time of the image"
+        );
+        assert!(ways.seen.try_recv().is_err());
+        assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        assert_eq!(ways.home.try_recv(), Ok(SMALL), "lent");
     }
 
     /// The fault: an update read past its deadline (the thread woken late, the machine under
