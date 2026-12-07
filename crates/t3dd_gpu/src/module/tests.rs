@@ -7,6 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 use t3dd_command::test_support::test_host;
+use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
@@ -107,6 +108,14 @@ const fn realization(
 
 /// Fixed (structure): the threads of their own the host of the tests gives its modules.
 const MAX_DEDICATED_THREADS: usize = 8;
+
+/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
+const CORES: u16 = 4;
+
+/// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
+fn scheduler() -> Outcome<Scheduler> {
+    Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
+}
 
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -308,7 +317,7 @@ static P_OPENS: PresentModule = present(&OPENS);
 
 #[test]
 fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     for (choice, code) in [
         // A rank past the list.
@@ -365,7 +374,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
 
 #[test]
 fn driver_identity_takes_the_os_version_fact() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let mut seen = Vec::new();
     for version in ["15.2.1", "16.0"] {
@@ -472,7 +481,7 @@ static P_COMES: PresentModule = present(&COMES);
 
 #[test]
 fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     // No adapter it may open: the start goes on, the module waits, blocked, by its name, and
     // places nothing; served, it stays so.
@@ -635,7 +644,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     // Prepared by the host: the module says in its journal what each adapter listed misses, at
     // its rank, and gives the host its reason, whole in the line the host says as it blocks the
     // module.
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let start = Start::on(vec![Box::new(values.adapter.clone())]);
     let before = t3dd_journal::newest_sequence();
@@ -895,7 +904,7 @@ fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
 
 #[test]
 fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     // The module declares the type of its state; a world whose types were frozen without it,
     // by a facade that did not pass the declared resources, refuses the installation: the
@@ -925,7 +934,7 @@ static P_REFERENCE_ONLY: PresentModule = present(&REFERENCE_ONLY);
 
 #[test]
 fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let reference = || -> Box<dyn SettingSetValue> {
         Box::new(GpuSettings {
@@ -987,7 +996,7 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
 
 #[test]
 fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let asking = |backend| -> Box<dyn SettingSetValue> {
         Box::new(GpuSettings {
@@ -1116,7 +1125,7 @@ const OFF_SERVICE_POINTS: usize = 1_000;
 
 #[test]
 fn gpu_off_costs_nothing() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let threads = scheduler.thread_list().len();
     let start = Start {
@@ -1148,7 +1157,7 @@ fn gpu_off_costs_nothing() -> Outcome {
 
 #[test]
 fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let start = Start::headless_none();
     let mut host = host_of(&P_HEADLESS, &start, &scheduler, &commands)?;
@@ -1187,7 +1196,7 @@ static P_PUBLISHES: PresentModule = present(&PUBLISHES);
 
 #[test]
 fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     for (allow_software, count) in [(true, 2), (false, 1)] {
         let start = Start::on(vec![Box::new(GpuAdapterSettings {
@@ -1258,7 +1267,7 @@ static P_SPEAKS: PresentModule = present(&SPEAKS);
 
 #[test]
 fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let commands = commands()?;
     let start = Start::on(vec![Box::new(GpuMetalSettings {
         api: MetalApi::Metal3,
@@ -1347,7 +1356,7 @@ static P_SERVES: PresentModule = present(&SERVES);
 
 #[test]
 fn the_commands_of_the_module_enter_the_registry() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let (_host, registry) = host_with_commands(
         &P_OPENS,
         &Start::on(Vec::new()),
@@ -1382,7 +1391,7 @@ fn the_commands_of_the_module_enter_the_registry() -> Outcome {
 
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let (mut host, registry) = host_with_commands(
         &P_OPENS,
         &Start::on(Vec::new()),
@@ -1477,7 +1486,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
 
 #[test]
 fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     let (mut host, registry) = host_with_commands(
         &P_SERVES,
         &Start::on(Vec::new()),
@@ -1547,7 +1556,7 @@ fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Opti
 
 #[test]
 fn the_commands_say_why_they_cannot_answer() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     // Blocked: the status says it and what the module misses.
     let (mut host, registry) = host_with_commands(
         &P_WAITS,
@@ -1655,7 +1664,7 @@ fn reread_and_dry_run(gate: &mut CommandGate, world: &mut World) -> Outcome<(Env
 
 #[test]
 fn a_dry_reread_refuses_as_the_call() -> Outcome {
-    let scheduler = test_scheduler()?;
+    let scheduler = scheduler()?;
     // Open: the dry run answers its plan, and asks no reading: neither the service of the
     // module, nor a number, which the first call made after it still gets.
     let (mut host, registry) = host_with_commands(
@@ -1838,7 +1847,7 @@ mod objects_served {
             present: &'static PresentModule,
             settings: Vec<Box<dyn SettingSetValue>>,
         ) -> Outcome<Self> {
-            let scheduler = test_scheduler()?;
+            let scheduler = scheduler()?;
             let (mut host, registry) =
                 host_with_commands(present, &Start::on(settings), &scheduler, Capabilities::GPU)?;
             let mut world = new_world(&host)?;
@@ -2432,7 +2441,7 @@ mod objects_served {
 
     #[test]
     fn device_parts_are_dropped_before_the_backend() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let mut host = host_of(
             &P_WATCHED_ENDING,
@@ -2507,7 +2516,7 @@ mod objects_served {
 
     #[test]
     fn the_watcher_closes_the_device() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let mut host = host_of(&P_CLOSED, &Start::on(Vec::new()), &scheduler, &commands)?;
         let mut world = new_world(&host)?;
@@ -2603,7 +2612,7 @@ mod objects_served {
         use crate::settings::tape::{CHUNKS_LOWEST, GpuTapeSettings};
         use crate::tape::recorder::{PassHeader, PassRegion};
 
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let tapes = GpuTapeSettings {
             chunks: CHUNKS_LOWEST,
@@ -2654,7 +2663,7 @@ mod objects_served {
 
     #[test]
     fn a_device_given_as_its_watcher_ends_is_still_closed() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let watch = GpuWatchSettings {
             hang_ms: IN_FLIGHT_HANG_MS,
@@ -2704,7 +2713,7 @@ mod objects_served {
 
     #[test]
     fn the_drop_of_the_watch_cuts_its_wait() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let watch = GpuWatchSettings {
             hang_ms: IN_FLIGHT_HANG_MS,
@@ -2738,7 +2747,7 @@ mod objects_served {
         use t3dd_tasks::DedicatedClass;
         use t3dd_topology::ThreadClass;
 
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         // A class no role of service takes by default.
         let watch = GpuWatchSettings {
@@ -2872,7 +2881,7 @@ mod objects_served {
 
     #[test]
     fn the_device_drops_before_its_system_on_every_end() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         let ended = [DEVICE_ENDED, SYSTEM_ENDED];
         // The stop: the state taken out of the world, then the module dropped.
@@ -2917,7 +2926,7 @@ mod objects_served {
 
     #[test]
     fn gpu_status_says_what_waits_on_its_views() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let (mut host, registry) = host_with_commands(
             &P_OPENS,
             &Start::on(Vec::new()),
@@ -3234,7 +3243,7 @@ mod objects_served {
 
     #[test]
     fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         // What each of the five commands of the device answers on `host`: its code and the
         // command it advises.
         let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<Vec<_>> {
@@ -3335,7 +3344,7 @@ mod objects_served {
 
     #[test]
     fn the_memory_commands_read_the_device_of_the_module() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let (mut host, registry) = host_with_commands(
             &P_OPENS,
             &Start::on(Vec::new()),
@@ -3704,7 +3713,7 @@ mod objects_served {
 
     #[test]
     fn a_registry_without_the_topics_of_the_module_fails_its_preparation() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
         let settings = command_settings();
         let mut builder = RegistryBuilder::new(
@@ -4243,7 +4252,7 @@ mod objects_served {
 
     #[test]
     fn the_system_follows_a_device_held_past_its_module() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         // The stop: the device goes to its watcher, which lets it go and ends.
         let mut host = host_of(
@@ -4344,7 +4353,7 @@ mod objects_served {
 
     #[test]
     fn a_tool_reaches_the_device_of_the_module() -> Outcome {
-        let scheduler = test_scheduler()?;
+        let scheduler = scheduler()?;
         let commands = commands()?;
         // Running on the reference: the reference upgrades to the very device the state holds.
         let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;

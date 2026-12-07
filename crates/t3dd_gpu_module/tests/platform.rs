@@ -17,6 +17,7 @@ use t3dd_module::test_support::{
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
+use t3dd_topology::CpuTopology;
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -39,7 +40,9 @@ const MAX_DEDICATED_THREADS: usize = 8;
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
 fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
-    let scheduler = test_scheduler().unwrap_or_else(|error| panic!("{error}"));
+    let topology =
+        CpuTopology::given_one_level(4).unwrap_or_else(|error| panic!("a topology: {error}"));
+    let scheduler = test_scheduler(&topology).unwrap_or_else(|error| panic!("{error}"));
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],

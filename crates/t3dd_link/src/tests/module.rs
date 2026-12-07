@@ -20,6 +20,7 @@ use t3dd_settings::{
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
+use t3dd_topology::CpuTopology;
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -110,7 +111,7 @@ impl Hosted {
         world: World,
         settings: SettingsService,
     ) -> Result<Self, Box<dyn Error>> {
-        let scheduler = test_scheduler()?;
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
         let clock = MonotonicClock::start();
         let mut host =
             ModuleHost::declare(&[&P_LINK], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;

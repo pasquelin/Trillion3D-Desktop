@@ -78,14 +78,9 @@ pub const fn present_module(
     }
 }
 
-/// Fixed (structure): the cores of the machine given to the scheduler of the tests.
-const CORES: u16 = 4;
-
-/// The scheduler of a host of the tests, on a machine of one level given rather than read: two
-/// workers of frame and one of service, small stacks.
-pub fn test_scheduler() -> Result<Scheduler, String> {
-    let topology = CpuTopology::given_one_level(CORES)
-        .map_err(|error| format!("a machine of the tests: {error}"))?;
+/// The scheduler of a host of the tests, on the machine `topology` the test gives (option
+/// `test-support` of `t3dd_topology`): two workers of frame and one of service, small stacks.
+pub fn test_scheduler(topology: &CpuTopology) -> Result<Scheduler, String> {
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
@@ -95,7 +90,7 @@ pub fn test_scheduler() -> Result<Scheduler, String> {
         arena_initial_bytes: Some(ARENA_BYTES),
         ..SchedulerConfig::default()
     };
-    Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+    Scheduler::start_with(&config, topology, Box::new(NativeThreads))
         .map_err(|error| format!("the scheduler of the tests: {error}"))
 }
 
