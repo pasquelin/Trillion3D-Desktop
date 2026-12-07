@@ -503,6 +503,9 @@ struct PlanState {
 /// moved, and the feed it shares with nodes 1 and 10.
 pub(crate) struct PublishNode {
     world: WorldId,
+    /// The freeze of the types its queries were made on (`FrozenTypes::stamp`): a binding of a
+    /// world whose types took new keys since is refused (`ecs.types_changed`).
+    stamp: u64,
     feed: Arc<PublishFeed>,
     watched: [ComponentKey; WATCHED_TYPES],
     share: Option<StorageShare>,
@@ -787,7 +790,7 @@ impl FrameTask for PublishNode {
     }
 
     fn bind(&mut self, binding: &mut dyn core::any::Any) -> Result<(), BindError> {
-        self.share = Some(StorageBinding::of_world(binding, self.world)?.share());
+        self.share = Some(StorageBinding::for_node(binding, self.world, self.stamp)?.share());
         Ok(())
     }
 }
@@ -877,6 +880,7 @@ impl Publication {
         Ok(Some(Self {
             node: Some(PublishNode {
                 world,
+                stamp: types.stamp(),
                 feed: Arc::clone(&feed),
                 watched: [global, late, cpu],
                 share: None,

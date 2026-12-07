@@ -63,6 +63,9 @@ impl ReadsKeys {
 pub(crate) struct BoundaryReadsNode {
     pub(crate) registry: Arc<Registry>,
     pub(crate) world: WorldId,
+    /// The freeze of the types its keys were found in (`FrozenTypes::stamp`): a binding of a
+    /// world whose types took new keys since is refused (`ecs.types_changed`).
+    pub(crate) stamp: u64,
     /// The keys of the table of the reads and of their deadline in the frozen types of the
     /// world, found at the assembly.
     pub(crate) keys: ReadsKeys,
@@ -104,7 +107,58 @@ impl FrameTask for BoundaryReadsNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(StorageBinding::of_world(binding, self.world)?.share());
+        self.share = Some(StorageBinding::for_node(binding, self.world, self.stamp)?.share());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use t3dd_ecs::{FrozenTypes, TypeRegistry, World};
+    use t3dd_tasks::FrameTask;
+
+    use super::{BoundaryReadsNode, ReadsKeys};
+    use crate::step::STEP_RESOURCES;
+    use crate::step::tests::{Outcome, commands, facts};
+
+    /// A freeze of the resources of the step alone: each call gives another freeze.
+    fn step_types() -> Outcome<FrozenTypes> {
+        let mut types = TypeRegistry::new();
+        types.declare_resources(&STEP_RESOURCES);
+        Ok(types.freeze()?)
+    }
+
+    /// Node 2 of `world`, built as the template builds it, on the types the world has now.
+    fn node_on(world: &World) -> Outcome<BoundaryReadsNode> {
+        let types = world.types();
+        Ok(BoundaryReadsNode {
+            registry: Arc::new(commands::test_commands(None)),
+            world: world.id(),
+            stamp: types.stamp(),
+            keys: ReadsKeys::of(types).ok_or("the keys of the reads")?,
+            share: None,
+        })
+    }
+
+    /// Node 2 bound directly on a world whose types took new keys since it was built, without
+    /// the preparation of the systems that would refuse before it: refused, no share taken
+    /// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The
+    /// half of node 9 is in the tests of the publication.
+    #[test]
+    fn frame_nodes_built_for_other_types_are_refused() -> Outcome {
+        let mut world = World::new(&step_types()?, &facts::test_rules())?;
+        let mut old = node_on(&world)?;
+        world.rekey(&step_types()?)?;
+        let mut binding = world.storage_binding()?;
+        let refused = old.bind(&mut binding).err().map(|error| error.code);
+        assert_eq!(refused, Some(t3dd_ecs::codes::TYPES_CHANGED));
+        assert_eq!(world.status()?.storage_shares, 0);
+        let mut new = node_on(&world)?;
+        new.bind(&mut binding)
+            .map_err(|error| format!("not bound: {}", error.code))?;
+        assert_eq!(world.status()?.storage_shares, 1);
         Ok(())
     }
 }
