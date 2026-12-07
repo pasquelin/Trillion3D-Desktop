@@ -18,11 +18,8 @@ use super::{
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::AXES;
+use crate::numbers::{AXES, AXIS_LETTERS};
 use crate::text::Text;
-
-/// Fixed (format): the letters of the axes.
-const LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
 /// What a field of a vector means.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -346,7 +343,7 @@ impl VectorField {
     /// `spec` as the value of the axis `axis`: the band of its color, and its letter written before
     /// its field when `letters` (none on the line of its own, which names it).
     fn axis_spec(spec: &NumberSpec, look: &Look, (letters, axis): (bool, usize)) -> NumberSpec {
-        let letter = if letters { LETTERS[axis] } else { "" };
+        let letter = if letters { AXIS_LETTERS[axis] } else { "" };
         spec.axis(look.axes[axis]).letter(letter)
     }
 
@@ -541,7 +538,7 @@ impl VectorField {
     ) {
         line.draw_fold_label(canvas, (text, look), name, self.unfolded);
         if self.unfolded {
-            for (rows, letter) in (1..).zip(LETTERS) {
+            for (rows, letter) in (1..).zip(AXIS_LETTERS) {
                 line.below(look, rows)
                     .draw_label(canvas, text, look, letter, None);
             }

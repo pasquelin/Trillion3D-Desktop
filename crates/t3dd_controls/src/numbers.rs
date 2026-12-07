@@ -49,6 +49,9 @@ pub const DECIMAL_BASE_F64: f64 = 10.0;
 /// The axes of space, x, y and z: the foundation's.
 pub(crate) use t3dd_math::AXES;
 
+/// The letter of each axis, written once for every component that names them.
+pub(crate) const AXIS_LETTERS: [&str; AXES] = ["X", "Y", "Z"];
+
 /// Fixed (math): the ends of an axis, its positive one and its negative one.
 pub const AXIS_ENDS: usize = 2;
 

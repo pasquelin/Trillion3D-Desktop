@@ -5794,8 +5794,9 @@ impl Running {
     /// changed.
     fn follow_screens(&mut self) -> Result<(), String> {
         let main = main_marker()?;
-        self.presenter.follow_screen(self.period_ms, main)?;
-        self.for_each_pane(|pane, _| pane.follow_screen(main))
+        let followed = self.presenter.follow_screen(self.period_ms, main);
+        let panes = self.for_each_pane(|pane, _| pane.follow_screen(main));
+        followed.and(panes)
     }
 
     /// Follows the screen of the window `id`, moved or of a density changed: when it changed

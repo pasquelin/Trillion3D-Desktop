@@ -734,7 +734,8 @@ fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
 
 impl Host {
     /// The registry of the commands of the preview and of the engine's own, its main track
-    /// opened at `rate_hz` steps a second, and the session its commands play on: the world of
+    /// opened at `rate` (its tables sized once for every rate of the range of
+    /// `editor.present.assumed_rate_hz`, `track_limits`), and the session its commands play on: the world of
     /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
     /// those settings. At the opening: it allocates.
     pub(crate) fn open(
@@ -851,8 +852,10 @@ impl Host {
     /// Follows `editor.present.assumed_rate_hz` when the rate is it (the screen gave none): the
     /// steps of the world of `session` not played yet, the quota and the lead of the actions and
     /// the budget of the boundary take the rate written from the next image on; the track is not
-    /// opened again (its tables were sized for every rate of the range), so no call waiting is
-    /// refused, no player forgotten, no step numbered again. Whether the rate changed. Between two
+    /// opened again (its tables were sized for every rate of the range), so no call without a
+    /// stamp is refused, no player forgotten, no step numbered again (an action stamped past the
+    /// lead at the new rate is refused, as it now lies further ahead in time). The rate is
+    /// followed when the screen of the opening gave none. Whether the rate changed. Between two
     /// images; nothing allocated, and nothing done when the rate is the same.
     pub(crate) fn follow_rate(&mut self, session: &mut Session) -> Result<bool, String> {
         if !self.rate.follows_assumed {
