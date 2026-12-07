@@ -860,10 +860,23 @@ impl ServiceSource for FacadeServices {
         if self.main != Some(track) {
             return bundle;
         }
-        let graphs = match self.kept.take() {
-            Some(kept) => Some(kept),
-            None if self.board.take(ModuleDemand::COMPILED) => self.take_compiled(),
-            None => None,
+        // A compilation that ended is taken first, so that graphs kept never hold it back: a
+        // generation as recent as the graphs kept, and in date, replaces them.
+        let fresh = if self.board.take(ModuleDemand::COMPILED) {
+            self.take_compiled()
+        } else {
+            None
+        };
+        let graphs = match (fresh, self.kept.take()) {
+            (Some(fresh), Some(kept)) if fresh.0.generation < kept.0.generation => Some(kept),
+            (Some(fresh), kept) => {
+                if kept.is_some_and(|(_, graphs)| graphs.authority.is_some()) {
+                    // The graphs of a mode carried are let go: the board forgets their carry.
+                    self.board.authority_carried(track, 0);
+                }
+                Some(fresh)
+            }
+            (None, kept) => kept,
         };
         if let Some((carried, graphs)) = graphs {
             self.carried = Some(carried);
@@ -1789,6 +1802,50 @@ mod tests {
             "never counted as a refusal"
         );
         assert!(harness.services.kept.is_some(), "still carried");
+    }
+
+    /// Graphs of a mode of authority kept never hold back a compilation that ends after them:
+    /// the next lot of the main track takes the new graphs, the compilation is no longer in
+    /// flight and its bit is down, so that no lot is asked for it again at each cycle.
+    #[test]
+    fn a_new_compilation_replaces_the_graphs_of_a_mode_kept() {
+        let mut harness = harness();
+        let (bundle, generation) = harness.graphs_carried();
+        harness.services.give_back(bundle);
+        assert!(
+            harness.services.kept.is_some(),
+            "the graphs of the mode are kept"
+        );
+        // The world now waits for another mode: node S3 builds its recipe.
+        harness.recipe_for(AuthorityCheck::Off);
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::COMPILED, MARGIN),
+            "the new compilation ended"
+        );
+        let mut next = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(next.graphs.take().is_some(), "the lot carries graphs");
+        assert!(
+            harness
+                .services
+                .carried
+                .is_some_and(|carried| carried.generation >= generation && carried.lots == 0),
+            "the new graphs, not the ones kept"
+        );
+        assert!(harness.services.kept.is_none(), "the graphs kept let go");
+        assert!(
+            harness.services.compiling.is_none(),
+            "the compilation is no longer in flight"
+        );
+        assert!(
+            !harness
+                .services
+                .board
+                .demand()
+                .contains(ModuleDemand::COMPILED),
+            "its bit is down"
+        );
+        harness.services.give_back(next);
     }
 
     /// Graphs of a mode of authority carried again come in force once a lot binds them and the
