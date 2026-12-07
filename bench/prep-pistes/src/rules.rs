@@ -3,7 +3,7 @@
 //! « Règles de décision »): the statistics of each case, the forms of the time read against each
 //! other by the shared noise rule, the share of an image's period, and the round trip.
 
-use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile};
+use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, spread};
 use serde_json::{Value, json};
 
 /// The forms of the time, as the timed program names them: (a) first, the one read against the
@@ -36,29 +36,6 @@ const ROUNDTRIP_RULE: &str = "The round trip of the ticks must be exact: 0 key d
                               For the float seconds, the keys whose time read falls on another \
                               image than their exact instant are published.";
 
-/// Median, quartiles, interquartile range, extremes and count.
-pub fn stats(samples: &[f64]) -> Value {
-    if samples.is_empty() {
-        return Value::Null;
-    }
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let (q1, median, q3) = (
-        quantile(&sorted, 0.25),
-        quantile(&sorted, 0.5),
-        quantile(&sorted, 0.75),
-    );
-    json!({
-        "median": median,
-        "q1": q1,
-        "q3": q3,
-        "iqr": q3 - q1,
-        "min": sorted[0],
-        "max": sorted[sorted.len() - 1],
-        "count": sorted.len(),
-    })
-}
-
 /// One case as read: its form and reading, the nanoseconds per curve, the step of the clock in
 /// that unit.
 struct Case {
@@ -89,14 +66,14 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
                 .collect();
             let per_curve: Vec<f64> = per_pass.iter().map(|ns| ns / curves).collect();
             let passes = c["passes_per_sample"].as_f64().unwrap_or(1.0);
-            let mut per_image = stats(&per_pass);
+            let mut per_image = spread(&per_pass);
             if let Some(m) = per_image["median"].as_f64() {
                 per_image["median_share_of_the_image_period"] = json!(m / period_ns);
             }
             Case {
                 form: c["form"].as_str().unwrap_or("").to_owned(),
                 reading: c["reading"].as_str().unwrap_or("").to_owned(),
-                per_curve: stats(&per_curve),
+                per_curve: spread(&per_curve),
                 per_image,
                 step: clock_step_ns.map(|s| s / (passes * curves)),
             }

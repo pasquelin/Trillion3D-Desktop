@@ -2786,6 +2786,31 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
+/// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
+/// count ([`quantile`]); `null` when there is none.
+pub fn spread(samples: &[f64]) -> Value {
+    if samples.is_empty() {
+        return Value::Null;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let (q1, median, q3) = (
+        quantile(&sorted, 0.25),
+        quantile(&sorted, 0.5),
+        quantile(&sorted, 0.75),
+    );
+    json!({
+        "median": median,
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
+        "p95": quantile(&sorted, 0.95),
+        "min": sorted[0],
+        "max": sorted[sorted.len() - 1],
+        "count": sorted.len(),
+    })
+}
+
 /// The mean of `values`. Not a number when there is none, as [`quantile`]: a result writes it
 /// `null`, never a figure of 0.
 pub fn mean(values: &[f64]) -> f64 {

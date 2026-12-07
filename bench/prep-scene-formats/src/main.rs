@@ -1116,8 +1116,8 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
         reading = printed["result"].take();
     }
     let value = json!({
-        "footprint": summary::stats(&footprints),
-        "max_resident": summary::stats(&resident),
+        "footprint": bench_runner::spread(&footprints),
+        "max_resident": bench_runner::spread(&resident),
         "footprint_samples": footprints,
         "max_resident_samples": resident,
         "reading": reading,

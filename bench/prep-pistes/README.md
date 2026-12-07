@@ -320,7 +320,7 @@ gardent le nom, comme dans les autres bancs.
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `ns_per_curve` | ns | temps d'une passe (une image de toutes les courbes) divisé par le nombre de courbes ; médiane, quartiles, écart interquartile, extrêmes, sur les échantillons |
+| `ns_per_curve` | ns | temps d'une passe (une image de toutes les courbes) divisé par le nombre de courbes ; médiane, quartiles, écart interquartile, 95ᵉ centile, extrêmes, sur les échantillons (`bench_runner::spread`) |
 | `ns_per_image` | ns | temps d'une passe ; et `median_share_of_the_image_period`, sa médiane divisée par la période de l'image (8 333 333 ns à 120) |
 | `comparisons[]` | — | par lecture, les ticks face à chaque forme flottante : médianes, écart, rapport, seuil du bruit, pas de l'horloge, verdict et décision |
 | `agreement` | compte, valeur | voir « Contrôles faits pendant la mesure » |

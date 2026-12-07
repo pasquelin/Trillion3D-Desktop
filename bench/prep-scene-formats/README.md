@@ -361,7 +361,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   chaque tour.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21 (contraintes communes). Le banc a son propre chronométrage, celui des bancs : `warm_up` et `measure`
-  dans `bench_runner::timing` (`bench/shared/src/timing.rs`), les statistiques par `stats` dans `src/summary.rs`, comme
+  dans `bench_runner::timing` (`bench/shared/src/timing.rs`), les statistiques par `bench_runner::spread`, comme
   `prep-maths`, et le quantile commun des bancs (`bench_runner::quantile`).
 
   *Pourquoi.* Le protocole demande ce qu'aucun des deux n'offre :
