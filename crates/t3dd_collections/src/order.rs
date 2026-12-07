@@ -93,6 +93,7 @@ pub fn reversed(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Draws;
 
     /// Whether `node` leads back to itself.
     fn on_a_cycle(successors: &[Vec<usize>], node: usize) -> bool {
@@ -175,26 +176,12 @@ mod tests {
         Ok(order)
     }
 
-    /// A generator of numbers, the same on every machine.
-    struct Draw(u64);
-
-    impl Draw {
-        /// A number below `bound`.
-        fn below(&mut self, bound: usize) -> usize {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            usize::try_from(self.0 >> 33).unwrap_or(0) % bound.max(1)
-        }
-    }
-
     /// The order `stable_order` gives, through its file of the items ready, is the order of the
     /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items;
     /// on a graph with a cycle, the item it names is on the cycle.
     #[test]
     fn stable_order_matches_the_reference_and_names_an_item_on_the_cycle() {
-        let mut draw = Draw(0x5e7);
+        let mut draw = Draws::new(0x5e7);
         for graph in 0..400 {
             let count = if graph == 0 { 1_000 } else { draw.below(80) };
             // Half of the graphs without a cycle: each item after items of an order drawn once.

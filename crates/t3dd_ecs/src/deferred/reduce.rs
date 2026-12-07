@@ -430,11 +430,9 @@ mod tests {
     /// written level by level.
     #[test]
     fn any_subset_of_ranks_ends_the_same_tree() -> Result<(), EcsError> {
-        let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9_7f4a_7c15);
         for _ in 0..500 {
-            draw = draw
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            let draw = draws.number();
             let mut dense = [None; 64];
             let mut sum = ReduceInOrder::<f32>::with_capacity(64);
             sum.begin(draw.count_ones())?;
