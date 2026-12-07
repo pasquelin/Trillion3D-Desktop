@@ -32,7 +32,6 @@ pub const NS_PER_SECOND: u64 = 1_000_000_000;
 const NS_PER_MS: u64 = 1_000_000;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
-pub use bench_runner::whole_nanos as nanos;
 
 /// What this build was compiled for.
 fn compiled() -> Value {

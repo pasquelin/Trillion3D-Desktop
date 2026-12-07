@@ -15,11 +15,12 @@
 
 mod relay;
 
+use bench_runner::whole_nanos;
 use prep_commandes_echo::{
     Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_USAGE_VALUES, REPORT_VALUES,
     announce, serve,
 };
-use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, nanos, set_class, write_output};
+use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, set_class, write_output};
 use serde_json::json;
 use std::process::ExitCode;
 use std::sync::{Barrier, OnceLock};
@@ -392,7 +393,7 @@ impl Plan {
                                     failed = Some(e.to_string());
                                     break;
                                 }
-                                samples.push(nanos(start.elapsed()));
+                                samples.push(whole_nanos(start.elapsed()));
                             }
                         }
                         barrier.wait();

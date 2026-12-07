@@ -9,8 +9,9 @@
 //! --scratch <folder> --endpoint-class <class> --poll-interval-us <µs> --max-connections <n>
 //! --output <file>`.
 
+use bench_runner::whole_nanos;
 use prep_commandes_echo::{Client, Config, Endpoint, Form, serve};
-use prep_commandes_probe::{Args, Series, Usage, nanos, set_class, thread_count, write_output};
+use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count, write_output};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -145,7 +146,7 @@ pub fn main(args: &Args) -> Result<(), String> {
     let wall = Instant::now();
     thread::sleep(Duration::from_secs(seconds));
     let used = Usage::now()?.since(&before);
-    let wall_ns = nanos(wall.elapsed());
+    let wall_ns = whole_nanos(wall.elapsed());
     let threads = thread_count(std::process::id())?;
     still_serving(&mut endpoint)?;
     class_posed()?;

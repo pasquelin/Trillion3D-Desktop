@@ -2880,6 +2880,17 @@ mod tests {
     use crate::test_support::owned;
 
     #[test]
+    fn the_shares_of_the_runs_add_up_to_the_total() {
+        assert_eq!(
+            (0..3).map(|r| share_of_run(10, 3, r)).collect::<Vec<_>>(),
+            [4, 3, 3]
+        );
+        assert_eq!((0..4).map(|r| share_of_run(21, 4, r)).sum::<u64>(), 21);
+        // No run counts as one: the whole total.
+        assert_eq!(share_of_run(7, 0, 0), 7);
+    }
+
+    #[test]
     fn a_timed_program_takes_its_arguments_and_refuses_the_rest() {
         let valued = ["--params", "--part"];
         assert_eq!(

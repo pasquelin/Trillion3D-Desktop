@@ -1,11 +1,12 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, laid_out, split, whole_nanos};
+use crate::harness::{Histogram, Job, Params, Record, laid_out, split};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
 use bench_runner::SplitMix64;
+use bench_runner::whole_nanos;
 use serde_json::json;
 use std::hint::black_box;
 use std::rc::Rc;

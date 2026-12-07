@@ -15,9 +15,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-// A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
-pub use bench_runner::whole_nanos as nanos;
-
 /// The command line of a measured program: a mode, then `--name value` pairs.
 pub struct Args {
     mode: String,
@@ -377,7 +374,7 @@ pub fn clock_read_ns(tries: u32) -> u64 {
     let mut samples: Vec<u64> = (0..tries)
         .map(|_| {
             let a = Instant::now();
-            nanos(black_box(Instant::now()) - a)
+            bench_runner::whole_nanos(black_box(Instant::now()) - a)
         })
         .collect();
     samples.sort_unstable();
