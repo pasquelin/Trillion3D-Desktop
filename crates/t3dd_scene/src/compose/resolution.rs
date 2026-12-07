@@ -1241,11 +1241,11 @@ impl Resolution {
 
     /// Stores a text; its span.
     pub(crate) fn store(&mut self, text: &str) -> Span {
-        let start = u32::try_from(self.texts.len()).unwrap_or(u32::MAX);
+        let start = t3dd_base::noise::saturated_u32(self.texts.len());
         self.texts.push_str(text);
         Span {
             start,
-            end: u32::try_from(self.texts.len()).unwrap_or(u32::MAX),
+            end: t3dd_base::noise::saturated_u32(self.texts.len()),
         }
     }
 
@@ -1400,7 +1400,7 @@ impl DecodedTexts {
 
     /// Keeps `decoded` under the key written last: a text decoded for the first time.
     pub(crate) fn insert(&mut self, decoded: Decoded) {
-        let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        let at = t3dd_base::noise::saturated_u32(self.entries.len());
         self.entries.push(decoded);
         self.index.insert(self.key.clone(), at);
     }

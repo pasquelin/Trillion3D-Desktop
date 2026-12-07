@@ -60,9 +60,7 @@ pub(crate) struct Values<T> {
 impl<T: Reflected> Values<T> {
     /// Pushes `value`; returns its rank.
     pub(crate) fn push(&mut self, value: T) -> Result<u32, EcsError> {
-        let rank = u32::try_from(self.rows.len()).map_err(|_| EcsError::Full)?;
-        self.rows.push(Some(value));
-        Ok(rank)
+        crate::registry::detached::push_ranked(&mut self.rows, Some(value))
     }
 
     /// The copy of a value, given by a writer that knows the type copies
@@ -779,7 +777,7 @@ mod tests {
     /// The deepest depth the build setting `ecs.deferred.reference_depth` admits, whatever the
     /// build.
     fn deepest_depth() -> u32 {
-        u32::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32_of(crate::settings::REFERENCE_DEPTH_MOST)
     }
 
     /// Where a reference may be held.

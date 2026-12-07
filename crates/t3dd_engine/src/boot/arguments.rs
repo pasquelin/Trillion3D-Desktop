@@ -65,7 +65,7 @@ pub fn read_arguments(
     let mut at = 0;
     while at < arguments.len() {
         let argument = arguments[at].as_str();
-        let rank = u32::try_from(at).unwrap_or(u32::MAX);
+        let rank = t3dd_base::noise::saturated_u32(at);
         let ours = OWN_FLAGS
             .iter()
             .find_map(|&flag| flag_value(argument, flag).map(|value| (flag, value)));
@@ -100,7 +100,7 @@ pub fn read_arguments(
                     at += 1;
                     if let Some(value) = arguments.get(at) {
                         for_registry.push(value);
-                        ranks.push(u32::try_from(at).unwrap_or(u32::MAX));
+                        ranks.push(t3dd_base::noise::saturated_u32(at));
                     } else {
                         return Err(not_taken(format!("{argument} needs a value")));
                     }

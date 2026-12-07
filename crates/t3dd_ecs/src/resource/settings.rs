@@ -8,7 +8,6 @@
 
 use core::sync::atomic::Ordering;
 
-use t3dd_collections::FastMap;
 use t3dd_settings::{
     FieldBits, KindMismatch, PublishedCopies, SettingSetDecl, SettingSetValue, SettingsPublisher,
     TrackDelta,
@@ -32,61 +31,25 @@ type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
-/// fields the last version applied changed and the version of each copy: changing one set
-/// wakes only the systems that read it (amendment 23 point 7).
+/// fields the last version applied changed (`PublishedCopies`, written once in
+/// `t3dd_settings`) and the version of each copy: changing one set wakes only the systems that
+/// read it (amendment 23 point 7).
 #[derive(Default)]
 pub(crate) struct SettingsCopies {
-    sets: Vec<Option<Box<dyn SettingSetValue>>>,
-    changed: Vec<FieldBits>,
+    copies: PublishedCopies,
     versions: Vec<u64>,
-    /// The rank of each copy by the identity of its set: a reader finds its copy without a
-    /// search; made once, when the copies are installed.
-    ranks: FastMap<usize, usize>,
-    /// The rank of each set whose changed bits a version raised, once each, since the last
-    /// clearing: the next one clears these sets only, never a walk of every set. Its room,
-    /// one place per set, is reserved when the copies are installed: a version never grows it.
-    touched: Vec<usize>,
 }
 
 impl SettingsCopies {
-    /// The copies of `copies`, at the version `version`, with what the world makes of them
-    /// once, at its birth: the changed fields of each copy, cleared; the rank of each copy by
-    /// the identity of its set; the list of the sets changed, empty, one place reserved for
-    /// each set.
-    fn from_published(copies: PublishedCopies, version: u64) -> Self {
-        let sets = copies.into_sets();
-        let changed = sets
-            .iter()
-            .map(|copy| {
-                FieldBits::for_fields(copy.as_ref().map_or(0, |copy| copy.decl().settings.len()))
-            })
-            .collect();
-        let ranks = sets
-            .iter()
-            .enumerate()
-            .filter_map(|(at, copy)| Some((copy.as_ref()?.decl().address(), at)))
-            .collect();
+    /// The copies of `copies`, at the version `version`, their changed fields cleared and the
+    /// refusals of their birth forgotten (written to the journal by the owner that installs
+    /// them, `PublishedCopies::journal_refused`; the world keeps its copies to its end).
+    fn from_published(mut copies: PublishedCopies, version: u64) -> Self {
+        copies.clear_changed();
+        copies.forget_refused();
         Self {
-            versions: vec![version; sets.len()],
-            touched: Vec::with_capacity(sets.len()),
-            sets,
-            changed,
-            ranks,
-        }
-    }
-
-    /// The rank of the copy of `set`, if the world reads it.
-    fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
-        self.ranks.get(&set.address()).copied()
-    }
-
-    /// Clears the changed fields of the sets a version changed since the last call, and only
-    /// those: nothing when nothing changed, whatever the count of sets.
-    fn clear_changed(&mut self) {
-        for at in self.touched.drain(..) {
-            if let Some(bits) = self.changed.get_mut(at) {
-                bits.clear();
-            }
+            versions: vec![version; copies.places()],
+            copies,
         }
     }
 
@@ -99,25 +62,13 @@ impl SettingsCopies {
         run: usize,
         version: u64,
     ) -> Option<Result<&'static SettingSetDecl, KindMismatch>> {
-        let at = delta.set_rank(run)?;
-        let (Some(Some(copy)), Some(bits)) = (self.sets.get_mut(at), self.changed.get_mut(at))
-        else {
-            return None;
-        };
-        let was_clear = bits.is_clear();
-        let written = delta.apply_set(run, &mut **copy, bits);
-        // A set marked for the first time since the last clearing, the fields written before
-        // a refusal included: its room was reserved as the copies were placed.
-        if was_clear && !bits.is_clear() {
-            self.touched.push(at);
+        let (at, written) = self.copies.apply_run(delta, run)?;
+        if written.is_ok()
+            && let Some(at_version) = self.versions.get_mut(at)
+        {
+            *at_version = version;
         }
-        let decl = copy.decl();
-        Some(written.map(|()| {
-            if let Some(at_version) = self.versions.get_mut(at) {
-                *at_version = version;
-            }
-            decl
-        }))
+        Some(written)
     }
 }
 
@@ -180,7 +131,7 @@ impl World {
             // the boundary, an exclusive node, while no task holds the copies.
             return Ok(None);
         };
-        copies.clear_changed();
+        copies.copies.clear_changed();
         let mut applied = false;
         let mut own_changed = false;
         for run in 0..delta.set_count() {
@@ -215,12 +166,7 @@ impl World {
         if !own_changed {
             return Ok(None);
         }
-        EcsSettings::rules_of_copies(
-            &self.given,
-            self.rules.facts,
-            copies.sets.iter().flatten().map(|copy| &**copy),
-        )
-        .map(Some)
+        EcsSettings::rules_of_copies(&self.given, self.rules.facts, copies.copies.sets()).map(Some)
     }
 }
 
@@ -265,6 +211,7 @@ impl World {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
         Ok(copies
+            .copies
             .rank_of(set)
             .and_then(|at| copies.versions.get(at))
             .map(|&version| crate::change::WorldVersion(version)))
@@ -282,11 +229,7 @@ impl World {
             .settings
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let found = copies.rank_of(set).and_then(|at| {
-            let copy = copies.sets.get(at)?.as_deref()?;
-            Some((copy, copies.changed.get(at)?))
-        });
-        match found {
+        match copies.copies.get_with_changed(set) {
             Some((copy, bits)) => {
                 f(copy, bits);
                 Ok(true)
@@ -300,10 +243,12 @@ impl World {
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_reflect::Reflect;
+    use t3dd_settings::test_support::{file_origin, file_with_values};
     use t3dd_settings::{
-        Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-        Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, Source,
-        TrackName, VersionOut, WriteRequest,
+        Address, CombinationError, EntryValue, FieldIndex, FileLayer, PublishTarget, SettingRef,
+        SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
+        SettingsEntry, SettingsRegistry, Source, SourceSnapshot, TrackName, VersionOut,
+        WriteRequest, prepare_source,
     };
 
     use super::*;
@@ -322,16 +267,33 @@ mod tests {
         count: u8,
     }
 
-    /// A second set of one field a version changes.
+    /// A second set: a width a version changes, and a margin that stays at or under it.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
     #[reflect(name = "probe.second", version = 1, default)]
-    #[settings(domain = "probe", group = none)]
+    #[settings(domain = "probe", group = none, check = margin_within_width)]
     struct SecondSettings {
         /// A width.
         #[reflect(range(1..=8), unit = "count(columns)")]
         #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-                  scope = track, sources = "project, session", writer = player)]
+                  scope = track, sources = "project, scene, session", writer = player)]
         width: u8,
+        /// A margin, at most the width.
+        #[reflect(range(0..=8), unit = "count(columns)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a value of a test",
+                  scope = track, sources = "project, scene, session", writer = player)]
+        margin: u8,
+    }
+
+    /// The check of the second set: its margin stays at or under its width.
+    fn margin_within_width(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+        CombinationError::unless_at_most(
+            set,
+            (SecondSettings::MARGIN.field, SecondSettings::WIDTH.field),
+            CombinationError {
+                settings: &["probe.margin", "probe.width"],
+                reason: "the margin stays at or under the width",
+            },
+        )
     }
 
     /// The buffer of the track that writes `value` into the first field of each of `sets`.
@@ -368,61 +330,90 @@ mod tests {
             .ok_or("no delta")?)
     }
 
+    /// A registry of the two sets of the tests, and a track born of it with the scene that
+    /// gives `scene`.
+    fn born_with(
+        scene: &[(&str, SettingValue)],
+    ) -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
+        builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
+        let (mut registry, _) = builder.freeze()?;
+        let track = TrackId::from_raw(0);
+        let parsed = file_with_values(
+            registry.decl_index(),
+            file_origin(FileLayer::Scene(track), "scenes/probe.toml"),
+            scene,
+        );
+        let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+        let copies = registry.track_born(track, None, Some(prepared));
+        Ok((registry, track, copies))
+    }
+
+    /// A registry of the two sets of the tests, and a track born of it without a scene.
+    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+        born_with(&[])
+    }
+
     #[test]
-    fn a_clearing_touches_only_the_sets_a_version_changed() -> Outcome {
-        // The copies of the two sets of the registry, then copies at further ranks that no
-        // version reaches, their changed bits raised: a clearing that walks every set clears
-        // them; one that clears the sets changed only leaves them, whatever their count.
-        for further in [0, 8, 512] {
-            let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-            builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
-            builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
-            let (mut registry, _) = builder.freeze()?;
-            let track = TrackId::from_raw(0);
-            let mut copies =
-                SettingsCopies::from_published(registry.track_born(track, None, None), 0);
-            let placed = copies.sets.len();
-            for _ in 0..further {
-                let mut raised = FieldBits::for_fields(1);
-                raised.mark(FieldIndex(0));
-                copies.sets.push(None);
-                copies.changed.push(raised);
-            }
-            let raised_kept = |copies: &SettingsCopies| {
-                copies
-                    .changed
-                    .iter()
-                    .skip(placed)
-                    .all(|bits| !bits.is_clear())
-            };
-            // Nothing changed: nothing to clear.
-            assert!(
-                copies.touched.is_empty(),
-                "{further} further, nothing changed"
-            );
-            copies.clear_changed();
-            assert!(raised_kept(&copies), "{further} further, nothing changed");
-            // k sets changed: k cleared, each once even when it is written twice.
-            for (sets, value) in [
-                (&[FirstSettings::DECL][..], 5),
-                (&[FirstSettings::DECL, SecondSettings::DECL][..], 7),
-            ] {
-                for value in [value, value + 1] {
-                    let mut delta = delta_of(&mut registry, track, sets, value)?;
-                    for run in 0..delta.set_count() {
-                        assert!(
-                            matches!(copies.write_run(&mut delta, run, 1), Some(Ok(_))),
-                            "{further} further, run {run} not written"
-                        );
-                    }
-                }
-                assert_eq!(copies.touched.len(), sets.len(), "{further} further");
-                copies.clear_changed();
-                assert!(copies.touched.is_empty(), "{further} further");
-                assert!(copies.changed.iter().take(placed).all(FieldBits::is_clear));
-                assert!(raised_kept(&copies), "{further} further");
-            }
+    fn copies_born_hold_every_set_at_the_version_given_nothing_changed() -> Outcome {
+        // Copies born with a refused line of their scene, then changed by a buffer before the
+        // world took them: the world takes them at its version, every set, none of their
+        // fields marked, the refusal of their birth forgotten.
+        let (mut registry, track, mut copies) =
+            born_with(&[("probe.margin", SettingValue::Unsigned(5))])?;
+        assert_eq!(copies.refused().len(), 1, "{:?}", copies.refused());
+        copies.apply_delta(&mut delta_of(
+            &mut registry,
+            track,
+            &[FirstSettings::DECL],
+            5,
+        )?);
+        assert!(
+            copies
+                .changed(FirstSettings::DECL)
+                .is_some_and(|bits| !bits.is_clear())
+        );
+        let world = SettingsCopies::from_published(copies, 3);
+        assert_eq!(world.versions.len(), world.copies.places());
+        assert!(world.versions.iter().all(|&version| version == 3));
+        for set in [FirstSettings::DECL, SecondSettings::DECL] {
+            let (_, changed) = world.copies.get_with_changed(set).ok_or("a copy")?;
+            assert!(changed.is_clear(), "{} marked at its birth", set.type_name);
         }
+        assert!(world.copies.refused().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_raises_the_version_of_the_set_written_only() -> Outcome {
+        // A version that writes the first set: its copy at the version of the write, its
+        // field marked; the second set left at the version of the birth. (A refused write,
+        // which leaves the version, cannot come from the registry: its kinds fit their sets.)
+        let (mut registry, track, copies) = born()?;
+        let mut world = SettingsCopies::from_published(copies, 1);
+        let mut delta = delta_of(&mut registry, track, &[FirstSettings::DECL], 6)?;
+        for run in 0..delta.set_count() {
+            let written = world.write_run(&mut delta, run, 9);
+            assert!(matches!(written, Some(Ok(decl)) if core::ptr::eq(decl, FirstSettings::DECL)));
+        }
+        let version_of = |set| {
+            world
+                .copies
+                .rank_of(set)
+                .and_then(|at| world.versions.get(at))
+        };
+        assert_eq!(version_of(FirstSettings::DECL), Some(&9));
+        assert_eq!(version_of(SecondSettings::DECL), Some(&1));
+        let (copy, changed) = world
+            .copies
+            .get_with_changed(FirstSettings::DECL)
+            .ok_or("a copy")?;
+        assert!(matches!(
+            copy.read(FieldIndex(0)),
+            SettingValue::Unsigned(6)
+        ));
+        assert!(!changed.is_clear());
         Ok(())
     }
 }

@@ -1160,56 +1160,10 @@ impl Look {
 }
 
 /// A small text written on the stack, for a number shown or read: no allocation.
-#[derive(Clone, Copy)]
-pub struct Small {
-    /// Its bytes.
-    bytes: [u8; SMALL_BYTES],
-    /// The bytes used.
-    len: usize,
-}
+pub type Small = t3dd_base::StackText<SMALL_BYTES>;
 
 /// Fixed (format): the bytes of a [`Small`]: a number of any size, with its sign and decimals.
 const SMALL_BYTES: usize = 64;
-
-impl Default for Small {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Small {
-    /// An empty text.
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; SMALL_BYTES],
-            len: 0,
-        }
-    }
-
-    /// `value` written whole (a count, a size): one longer than its room is cut at its end.
-    pub fn of(value: &dyn std::fmt::Display) -> Self {
-        use std::fmt::Write as _;
-        let mut small = Self::new();
-        // A number never outgrows the room: an error would only cut it.
-        let _ = write!(small, "{value}");
-        small
-    }
-
-    /// The text.
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
-    }
-}
-
-impl std::fmt::Write for Small {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        let end = self.len + text.len();
-        let room = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
-        room.copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
 
 /// Fixed (format): the most decimals of a number written with its exponent (one too long to be
 /// written whole), so that it fits in a [`Small`].
@@ -1386,12 +1340,6 @@ impl Expression<'_> {
         }
         let digits = std::str::from_utf8(self.bytes.get(start..self.at)?).ok()?;
         digits.parse().ok()
-    }
-}
-
-impl std::fmt::Debug for Small {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.as_str().fmt(formatter)
     }
 }
 

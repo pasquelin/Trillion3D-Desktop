@@ -617,13 +617,13 @@ impl GpuDevice {
             let Some(number) = free.iter().next() else {
                 return Err(GpuError::TableFull {
                     table: "heaps",
-                    capacity: u32::try_from(open.len()).unwrap_or(u32::MAX),
+                    capacity: t3dd_base::noise::saturated_u32(open.len()),
                     setting: "gpu.objects.max_heaps",
                 });
             };
             free.remove(number);
             open[number] = BlockSlot::Making;
-            let block_number = u32::try_from(number).unwrap_or(u32::MAX);
+            let block_number = t3dd_base::noise::saturated_u32(number);
             (number, block_number, ranges.needs_lists(block_number))
         };
         // The lists of a number never opened are made here, outside the lock; dropped after

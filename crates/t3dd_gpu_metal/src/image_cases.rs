@@ -200,7 +200,7 @@ impl ImageCases {
         }
         let asked = parts
             .max(1)
-            .min(u32::try_from(self.bound).unwrap_or(u32::MAX));
+            .min(t3dd_base::noise::saturated_u32(self.bound));
         // `Acquire`: the reserves the service point made and published are in their cases.
         let made = self.made.load(Ordering::Acquire);
         if asked > made {
@@ -214,7 +214,7 @@ impl ImageCases {
                     .reserve_frame_pools(core::slice::from_mut(&mut *held))
                     .map_err(|exhausted| GpuError::PoolExhausted {
                         reservoir: "spare",
-                        size: u32::try_from(exhausted.size).unwrap_or(u32::MAX),
+                        size: t3dd_base::noise::saturated_u32(exhausted.size),
                     })?;
             }
         }

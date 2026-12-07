@@ -1,33 +1,32 @@
 //! The tests of the module `input`, run by the host of the modules as a game runs it: declared,
 //! prepared in the background on a scheduler, installed in a world, served, stopped.
 
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TickIndex, TrackId};
-use t3dd_command::test_support::OneResource;
+use t3dd_base::{MonotonicClock, TrackId};
+use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
-    Status, TrackCommands,
+    CallRequest, CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::World;
+use t3dd_ecs::test_support::test_world;
+use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleState, OfferLease, PrepareContext, PrepareInputs, PreparedModule,
-    PresentModule, RunningModule, ServeLent, ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
+    StartOutput, StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_tasks::Scheduler;
+use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
@@ -58,104 +57,36 @@ fn refusal(code: t3dd_base::ErrorCode, what: &'static str) -> EngineError {
     )
 }
 
-/// The values of the host of the tests.
-fn values() -> ModuleHostValues {
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: DEDICATED_THREADS,
-        // The defaults of `module.switch_requests_per_module`, `module.switch_outcomes_kept`
-        // and `module.blocked_reasons_kept`.
-        switch_requests_per_module: 4,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
-        blocked_reasons_kept: 1024,
-    }
-}
-
 /// The entry of the generated list for `module`, named `name`, requiring `requires`.
 const fn present(
     name: &'static str,
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    PresentModule {
-        name: ModuleName(name),
-        extra_domains: &[],
+    present_module(
+        name,
         requires,
-        hosts: HostSet::of(&[HostKind::Game, HostKind::Tool]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
+        HostSet::of(&[HostKind::Game, HostKind::Tool]),
         module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    )
 }
 
 /// The module `input` of the game.
 static P_INPUT: PresentModule = present("input", &[], &MODULE);
 
-/// A scheduler of two workers of frame and one of service, on a machine given rather than
-/// read.
-fn scheduler() -> Outcome<Scheduler> {
-    let topology = given_machine(4)?;
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
-    };
-    Ok(Scheduler::start_with(
-        &config,
-        &topology,
-        Box::new(NativeThreads),
-    )?)
-}
-
-/// A world of the main track, its types those of the tests.
-fn new_world(types: TypeRegistry) -> Outcome<World> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    Ok(World::new(&types.freeze()?, &rules)?)
-}
-
-/// The host the registries of the commands of the tests serve: a tool, without a window.
-fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Tool,
-        profile: HostProfile::Headless,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x1d),
-        steps_per_second: 120,
-        project_fingerprint: 0x1d7,
-    }
-}
-
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
     let values = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host_facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &values,
+        HostFacts {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            ..HostFacts::for_tests()
+        },
+    );
     for (_, declared) in host.declarations() {
         for set in declared.command_sets() {
             builder.add_set(set)?;
@@ -174,20 +105,12 @@ fn prepare(
     settings: &[Box<dyn SettingSetValue>],
     (on, clock): (&dyn Fn(ModuleName) -> bool, MonotonicClock),
 ) -> Result<(), EngineError> {
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        on,
-        &mut |_| {
-            settings.iter().fold(
-                PrepareInputs::new(Arc::clone(commands), FactSet::new(), clock),
-                |inputs, copy| inputs.with_settings(copy.clone_set()),
-            )
-        },
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(commands));
-    Ok(())
+    let given = PrepareGiven {
+        facts: &FactSet::new(),
+        settings,
+        clock,
+    };
+    test_support::prepare(host, scheduler, commands, &given, on)
 }
 
 /// What a service point of the tests is lent: no settings service, no budget.
@@ -288,27 +211,20 @@ impl RunningModule for Holding {
 static WITNESS: WindowWitness = WindowWitness;
 static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
-/// The types of the world of the tests, as the facade declares them at the launch: the
-/// resources each module of `host` declares, before the types are frozen.
-fn types_of(host: &ModuleHost) -> TypeRegistry {
-    let mut types = TypeRegistry::new();
-    for (_, declared) in host.declarations() {
-        for set in declared.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
-    types
-}
-
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_INPUT, &P_WINDOW], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_INPUT, &P_WINDOW],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -337,126 +253,6 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     Ok(())
 }
 
-/// What the boundary of the main track of the tests reads: its table of reads.
-type BoundaryWorld = OneResource<BoundaryReads>;
-
-/// Fixed (structure): the steps a second of the main track of the tests plays.
-const STEPS_PER_SECOND: u32 = 120;
-/// The duration of one of its steps, in nanoseconds.
-const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-
-/// The limits of the game actions of the tests.
-fn play_limits() -> Outcome<PlayLimits> {
-    Ok(PlayLimits::with_rules(
-        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
-    ))
-}
-
-/// The gate of the commands of the tests: a person who may call every class, the boundary of
-/// the main track, then node S2 on the world of the module, as a service lot runs them.
-struct Gate {
-    registry: Arc<Registry>,
-    main: TrackCommands,
-    boundary: BoundaryWorld,
-    history: HistoryStore,
-    global: GlobalCommands,
-    source: CallSource,
-    tick: u64,
-}
-
-impl Gate {
-    /// The gate of `registry`.
-    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
-        let limits = play_limits()?;
-        let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = OneResource(BoundaryReads::new(&main));
-        let mut source = CallSource::interface(1);
-        source.set_grants(Grants::interface().grant_all());
-        Ok(Self {
-            registry: Arc::clone(registry),
-            main,
-            boundary,
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: 100,
-                max_bytes: 1 << 20,
-            }),
-            global: registry.open_global().ok_or("the state of node S2 opens")?,
-            source,
-            tick: 0,
-        })
-    }
-
-    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
-    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::json(name, args));
-        let invocation = match ticket {
-            CallTicket::Ready(envelope) => return Ok(*envelope),
-            CallTicket::Queued(invocation) => invocation,
-        };
-        let limits = play_limits()?;
-        t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: &mut self.boundary,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(STEP_NS),
-                play_limits: limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        t3dd_command::apply_global_writes(
-            &self.registry,
-            self.global
-                .input(world, &mut self.history, TickIndex(self.tick), None, None),
-        );
-        self.tick += 1;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
-            }
-        }
-        Err(format!("{name} answers after its service lot").into())
-    }
-
-    /// The result of `name` called with `args`, read as `T`.
-    fn result<T: t3dd_reflect::Reflect + Clone>(
-        &mut self,
-        world: &mut World,
-        name: &str,
-        args: &str,
-    ) -> Outcome<T> {
-        let envelope = self.run(world, name, args)?;
-        if envelope.status != Status::Done {
-            return Err(format!("{name}: {:?}", envelope.error).into());
-        }
-        envelope
-            .result_as::<T>()
-            .cloned()
-            .ok_or_else(|| format!("{name} answers its result").into())
-    }
-
-    /// The code `name` called with `args` is refused with.
-    fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
-        self.refused(world, name, args)
-            .map(|error| error.code.as_str().to_owned())
-    }
-
-    /// The refusal of `name` called with `args`.
-    fn refused(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<EngineError> {
-        let envelope = self.run(world, name, args)?;
-        envelope
-            .error
-            .map(|error| error.0)
-            .ok_or_else(|| format!("{name} is refused").into())
-    }
-}
-
 /// The host of `present` and the registry of its commands, the board of the host published
 /// with it, as the facade builds them, each preparation reading `settings`.
 fn host_with_commands(
@@ -465,7 +261,8 @@ fn host_with_commands(
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host =
+        ModuleHost::declare(&[present], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
     let registry = commands_of(&host)?;
     prepare(
         &mut host,
@@ -479,19 +276,19 @@ fn host_with_commands(
 
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 2,
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
     // it stays closed.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
@@ -585,19 +382,19 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
 
 #[test]
 fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 3,
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
     // A text of two pieces, each a whole keystroke, and a touch on the second device.
@@ -844,9 +641,14 @@ fn running_with_window_of(
     lent: &LentWindow,
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<WithWindow> {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[input, lender], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[input, lender],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     prepare(
         &mut host,
@@ -856,7 +658,7 @@ fn running_with_window_of(
         (&|_| true, clock),
     )?;
     let mut service = input_settings()?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -1141,21 +943,31 @@ static P_STAYS_OFF: PresentModule = present("input", &[], &STAYS_OFF);
 
 #[test]
 fn input_off_costs_nothing() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let threads = scheduler.thread_list().len();
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
-    let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
+    let mut absent = ModuleHost::declare(
+        &[&P_WINDOW_ALONE],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     assert_eq!(absent.board().state_of("input"), None);
     let commands = commands_of(&absent)?;
     prepare(&mut absent, &scheduler, &commands, &[], (&|_| false, clock))?;
     assert!(commands.find("input.status").is_none());
     // Chosen and switched off: its commands are declared all the same.
-    let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_STAYS_OFF],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -1238,10 +1050,10 @@ static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -1249,7 +1061,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let kit = status
         .producers
@@ -1268,7 +1080,12 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     assert_eq!(scheduler.thread_list().len(), threads);
     // A host that gives more producers than a byte numbers is refused by name.
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_WITH_TOO_MANY], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_WITH_TOO_MANY],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let refused = prepare(&mut host, &scheduler, &registry, &[], (&|_| true, clock))
         .err()
         .ok_or("a host of too many producers of a kit passes")?;
@@ -1413,16 +1230,16 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
 /// commands; the scheduler it was prepared on.
 fn running_with(
     settings: &[Box<dyn SettingSetValue>],
-) -> Outcome<(Scheduler, ModuleHost, World, Gate)> {
-    let scheduler = scheduler()?;
+) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let gate = Gate::new(&registry)?;
+    let gate = CommandGate::open(&registry)?;
     Ok((scheduler, host, world, gate))
 }
 
@@ -1448,7 +1265,10 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     ];
     let (scheduler, mut host, mut world, mut gate) = running_with(&settings)?;
     // Six events into a queue of four places: the first four pass, said with the warning.
-    let envelope = gate.run(&mut world, "input.event.simulate", &presses(6))?;
+    let envelope = gate.answer(
+        &mut world,
+        CallRequest::json("input.event.simulate", &presses(6)),
+    )?;
     assert_eq!(envelope.status, Status::Done);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
     let result = envelope
@@ -1457,7 +1277,10 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     assert_eq!(result.accepted, 4);
     assert_eq!(result.injections.len(), 4);
     // The queue still full: nothing passes, the answer is unchanged, with the same warning.
-    let envelope = gate.run(&mut world, "input.event.simulate", &presses(1))?;
+    let envelope = gate.answer(
+        &mut world,
+        CallRequest::json("input.event.simulate", &presses(1)),
+    )?;
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
     let mut ctx = ServiceContext {
@@ -2461,7 +2284,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
 
 #[test]
 fn window_ring_opened_only_when_taken() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler(&given_machine(4)?)?;
     // A host without the module `window`: the ring of the window is closed, as `input.status`
     // says; a host with `window` present and switched off: open, offered for a later life.
     for (present, window_open) in [
@@ -2469,11 +2292,12 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         ([&P_INPUT, &P_WINDOW].as_slice(), true),
     ] {
         let clock = MonotonicClock::start();
-        let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+        let mut host =
+            ModuleHost::declare(present, DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
         let commands = commands_of(&host)?;
         let only_input = |name: ModuleName| name.0 == "input";
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
-        let mut world = new_world(types_of(&host))?;
+        let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,

@@ -2,31 +2,16 @@
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
 //! the step and by the tests of the crate itself, which take this file by its path.
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed};
+use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
-    RegistryBuilder, ShippedOutput,
+    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
     SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
 };
-
-/// The facts of the host of the tests.
-pub fn test_host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    }
-}
 
 /// The memory the process of the tests is allowed, from which the bound of the history of the
 /// registry of commands is derived.
@@ -47,7 +32,7 @@ pub fn commands_on(
     sets: &[&'static CommandSet],
 ) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
-    let mut builder = RegistryBuilder::new(directory, &settings, test_host());
+    let mut builder = RegistryBuilder::new(directory, &settings, HostFacts::for_tests());
     if let Some(clock) = clock {
         builder.with_clock(clock);
     }

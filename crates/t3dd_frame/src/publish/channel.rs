@@ -210,7 +210,7 @@ impl SlotChannels {
         }
         self.closed += 1;
         for kept in self.lanes.iter_mut().flatten() {
-            let end = u32::try_from(kept.values.written()).unwrap_or(u32::MAX);
+            let end = t3dd_base::noise::saturated_u32(kept.values.written());
             kept.ends.push(end);
         }
     }

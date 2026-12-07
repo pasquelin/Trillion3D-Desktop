@@ -1284,6 +1284,7 @@ impl ViewTools {
 mod tests {
     use super::*;
     use crate::settings::NavigationSettings;
+    use t3dd_controls::widgets::test_kit::canvas as sized_canvas;
 
     /// The speeds of the camera of the default settings.
     fn speeds() -> Speeds {
@@ -1736,8 +1737,7 @@ mod tests {
         use crate::test_kit::text;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let mut tools = bars();
-        let mut canvas = Canvas::with_capacity(1);
-        canvas.resize(1, 1);
+        let mut canvas = sized_canvas(1, 1);
         let view = Rect::new(0, 0, 1600, 900);
         let held = BARE;
         let mut draw = |tools: &mut ViewTools, view, state| {
@@ -1770,8 +1770,7 @@ mod tests {
     fn the_items_that_end_a_narrowed_bar_say_their_own_bubble() {
         use crate::test_kit::text;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
-        let mut canvas = Canvas::with_capacity(1);
-        canvas.resize(1, 1);
+        let mut canvas = sized_canvas(1, 1);
         let mut narrowed = 0;
         for width in (200..1600).step_by(20) {
             let mut tools = bars();
@@ -1803,8 +1802,7 @@ mod tests {
         let state = (CHOSEN, Language::French);
         let inset = 8;
         let mut tall = bars();
-        let mut canvas = Canvas::with_capacity(1);
-        canvas.resize(1, 1);
+        let mut canvas = sized_canvas(1, 1);
         let big = Rect::new(0, 0, 4000, 4000);
         tall.draw(&mut canvas, (&text, &look), (big, inset), state);
         let Some(one) = tall.frame(Bar::Column) else {

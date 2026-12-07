@@ -17,17 +17,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
-use t3dd_collections::BoundedQueue;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
     apply_nodes,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
-    CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeRank, NodeSpec,
-    OrderConstraint, PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
-    TaskContext, TaskFault, VersionBase,
+    AttachedRole, AttachedThread, Band, BindRefused, BoundGraph, CompiledGraph, CoreOccupancy,
+    Count, ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput,
+    RunOutcome, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
 use t3dd_topology::CpuTopology;
 
@@ -61,27 +59,8 @@ fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
     config
 }
 
-/// What a lot gave back.
-pub struct Back {
-    pub input: Box<dyn RunInput>,
-    pub report: RunReport,
-    pub outcome: RunOutcome,
-}
-
-/// A port of end that keeps what comes back.
-struct Keep {
-    back: BoundedQueue<Back>,
-}
-
-impl CompletionPort for Keep {
-    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
-        let _ = self.back.push(Back {
-            input,
-            report: *report,
-            outcome,
-        });
-    }
-}
+pub use t3dd_tasks::test_support::Back;
+use t3dd_tasks::test_support::KeptRuns;
 
 /// The fault of an error of the world.
 pub fn fault(error: EcsError) -> TaskFault {
@@ -145,24 +124,6 @@ pub fn refused_by(
     Ok(graph.bind(&mut binding).err().ok_or(why)?)
 }
 
-/// An exclusive node of a closure.
-struct Excl(Box<ExclRun>);
-
-/// What an exclusive node of a closure runs.
-type ExclRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
-    + Send
-    + Sync;
-
-impl ExclusiveTask for Excl {
-    fn run(
-        &self,
-        ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        (self.0)(ctx, input)
-    }
-}
-
 /// The exclusive node `name` of the tests, which runs `run`.
 pub fn exclusive_node(
     name: &'static str,
@@ -171,11 +132,7 @@ pub fn exclusive_node(
     + Sync
     + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    )
+    t3dd_tasks::test_support::exclusive_node(name, MODULE, run)
 }
 
 /// A scheduler and the test thread attached to it as a participant, with its port of end.
@@ -183,7 +140,7 @@ pub struct Runner {
     pub scheduler: Scheduler,
     pub me: AttachedThread,
     port: PortId,
-    keep: Arc<Keep>,
+    keep: Arc<KeptRuns>,
     /// Its workers of frame and the mix of the order of its tasks.
     workers: u32,
     seed: Option<u64>,
@@ -200,9 +157,7 @@ impl Runner {
         let scheduler = Scheduler::start(&config(workers, seed), &one_level(8)?)?;
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        let keep = Arc::new(Keep {
-            back: BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3)),
-        });
+        let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));
         let port = scheduler.register_port(keep.clone())?;
         Ok(Self {
             scheduler,
@@ -276,7 +231,7 @@ impl Runner {
             started,
             NanoDuration(10_000),
             "the port never received the lot",
-            |_| Ok(keep.back.pop()),
+            |_| Ok(keep.take()),
         )
     }
 }

@@ -12,14 +12,14 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
 use t3dd_command::test_support::ResourceList;
 use t3dd_command::{
     AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
-    CallRequest, CallSource, CallTicket, Capabilities, CommandSettingsValues, Effect, Grants,
-    HistoryBounds, HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments,
-    OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SpawnRefused,
-    TrackCommands, command_args, command_result, command_set,
+    CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds,
+    HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments, OutboundWaker,
+    PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, TrackCommands, command_args,
+    command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -122,23 +122,6 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
     hosts: HostSet::of(&HostKind::ALL),
 }];
 
-/// The steps per second of the main track of the tests.
-const STEPS_PER_SECOND: u32 = 120;
-
-/// The facts of the host of the tests: a host that is never a game.
-fn facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Tool,
-        profile: HostProfile::Headless,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x4d),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0x4d,
-    }
-}
-
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
 fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
     registry_with(&command_settings())
@@ -153,7 +136,15 @@ fn command_settings() -> CommandSettingsValues {
 fn registry_with(
     settings: &CommandSettingsValues,
 ) -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        settings,
+        HostFacts {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            ..HostFacts::for_tests()
+        },
+    );
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
@@ -194,8 +185,9 @@ struct Boundary {
 impl Boundary {
     /// The main track of `registry`, opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits =
-            PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("steps in a second")?);
+        let limits = PlayLimits::with_rules(
+            NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("steps in a second")?,
+        );
         let main = registry
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
@@ -217,7 +209,9 @@ impl Boundary {
                 max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
             }),
             limits,
-            budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
+            budget: BoundaryBudget::with_defaults(
+                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
+            ),
             tick: 0,
             jobs: Arc::default(),
         })

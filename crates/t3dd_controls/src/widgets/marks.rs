@@ -181,9 +181,7 @@ impl Glyph {
         let at = (side - glyph) / HALVES;
         crate::icons::draw(&mut canvas, icon, at, at, glyph, color);
         let pixels = canvas
-            .bytes()
-            .as_chunks::<{ crate::canvas::CHANNELS }>()
-            .0
+            .pixels()
             .iter()
             .flat_map(|[blue, green, red, alpha]| [*red, *green, *blue, *alpha])
             .collect();

@@ -164,7 +164,7 @@ impl ArgsLog {
             self.bytes.resize(place + len, 0);
         }
         self.bytes[place..place + len].copy_from_slice(args);
-        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let len = t3dd_base::noise::saturated_u32(len);
         self.end = at + u64::from(len);
         ArgsRef { at, len }
     }
@@ -364,7 +364,7 @@ impl CallSource {
         let seq = self.invocations.issue();
         InvocationId {
             source: self.id,
-            seq: u32::try_from(seq).unwrap_or(u32::MAX),
+            seq: t3dd_base::noise::saturated_u32_of(seq),
         }
     }
 

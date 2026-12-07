@@ -335,7 +335,7 @@ impl DeviceTable {
                 Ordering::Release,
             );
             self.present.fetch_add(1, Ordering::Relaxed);
-            let index = u32::try_from(at).unwrap_or(u32::MAX);
+            let index = t3dd_base::noise::saturated_u32(at);
             return Ok(AttachedDevice::from_raw(RawHandle::new(index, generation)));
         }
         self.full_refusals.fetch_add(1, Ordering::Relaxed);
@@ -386,7 +386,7 @@ impl DeviceTable {
                 Ordering::Relaxed,
             )
             .ok()?;
-        let index = u32::try_from(at).unwrap_or(u32::MAX);
+        let index = t3dd_base::noise::saturated_u32(at);
         Some(AttachedDevice::from_raw(RawHandle::new(index, generation)))
     }
 
@@ -505,7 +505,7 @@ fn view_of(
     if split_word(again).1 != generation {
         return None;
     }
-    let index = u32::try_from(at).unwrap_or(u32::MAX);
+    let index = t3dd_base::noise::saturated_u32(at);
     Some(DeviceView {
         id: AttachedDevice::from_raw(RawHandle::new(index, generation)),
         state,

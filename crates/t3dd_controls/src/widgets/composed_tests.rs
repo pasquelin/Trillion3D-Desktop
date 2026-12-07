@@ -6,6 +6,7 @@ use super::form::FormIntent;
 use super::name::draw_document_name;
 use super::test_kit::*;
 use super::*;
+use crate::widgets::test_kit::{canvas as sized_canvas, filled_canvas};
 use std::cell::Cell;
 
 use crate::canvas::Canvas;
@@ -4022,9 +4023,7 @@ fn a_list_of_rounds_fills_the_one_chosen_rules_between_its_lines_and_draws_witho
 fn about_shows_the_mark_on_the_accent_then_the_name_and_a_button_to_the_licences_centred() {
     let text = test_kit::text(2.0);
     let look = crate::widgets::test_kit::look(2.0);
-    let mut canvas = Canvas::with_capacity(800 * 800);
-    canvas.resize(800, 800);
-    canvas.fill(0, 0, 800, 800, look.chassis);
+    let mut canvas = filled_canvas(800, 800, look.chassis);
     let room = Rect::new(40, 30, 720, 740);
     let words = AboutWords {
         name: "Trillion3D",
@@ -4065,9 +4064,7 @@ fn about_shows_the_mark_on_the_accent_then_the_name_and_a_button_to_the_licences
 fn a_card_shows_the_picture_of_its_kind_its_name_and_its_button_at_its_foot_when_it_holds() {
     let text = test_kit::text(2.0);
     let look = crate::widgets::test_kit::look(2.0);
-    let mut canvas = Canvas::with_capacity(400 * 800);
-    canvas.resize(400, 800);
-    canvas.fill(0, 0, 400, 800, look.panel);
+    let mut canvas = filled_canvas(400, 800, look.panel);
     let room = Rect::new(20, 20, 360, 760);
     let spec = TileSpec {
         kind: (Icon::Cube, look.danger),
@@ -4126,9 +4123,7 @@ fn a_card_writes_its_note_under_its_line_and_keeps_its_button_under_it() {
     };
     let button = ("Ouvrir", ButtonKind::Primary, &ButtonState::default());
     let drawn = |note: &str| {
-        let mut canvas = Canvas::with_capacity(400 * 940);
-        canvas.resize(400, 940);
-        canvas.fill(0, 0, 400, 940, look.panel);
+        let mut canvas = filled_canvas(400, 940, look.panel);
         let placed = TileCard::draw(
             &mut canvas,
             (&text, &look),
@@ -4163,8 +4158,7 @@ fn a_card_writes_its_note_under_its_line_and_keeps_its_button_under_it() {
         .max();
     assert!(lightest <= Some(light(look.muted)), "the note muted");
     // Too low for its button under the note: none drawn, none given.
-    let mut canvas = Canvas::with_capacity(400 * 400);
-    canvas.resize(400, 400);
+    let mut canvas = sized_canvas(400, 400);
     let low = Rect::new(20, 20, 360, 4 * row - 1);
     let noted = (&spec, "Scène", "Un double-clic rouvre ce document");
     assert_eq!(

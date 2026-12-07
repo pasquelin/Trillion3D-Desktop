@@ -203,9 +203,7 @@ impl<E: Reflected> EventQueue<E> {
 
     /// Pushes `value`; returns its rank.
     pub(crate) fn push(&mut self, value: E) -> Result<u32, EcsError> {
-        let rank = u32::try_from(self.rows.len()).map_err(|_| EcsError::Full)?;
-        self.rows.push(Some(value));
-        Ok(rank)
+        crate::registry::detached::push_ranked(&mut self.rows, Some(value))
     }
 }
 
@@ -964,7 +962,7 @@ impl<E: Event> EventInbox<'_, E> {
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
         }
-        u32::try_from(seen).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(seen)
     }
 
     /// The cursor of the reader, before any read: what a run that took the inbox gives back

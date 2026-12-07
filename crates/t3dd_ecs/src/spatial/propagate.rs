@@ -618,10 +618,10 @@ fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<bool, Ecs
     let placement = run.cells.stores.borrow_store(run.keys.placement)?;
     let layouts = run.cells.stores.read_layouts()?;
     plan_alone(run, step, &placement, &layouts)?;
-    step.lone_blocks = u32::try_from(step.lone.len()).unwrap_or(u32::MAX);
+    step.lone_blocks = t3dd_base::noise::saturated_u32(step.lone.len());
     step.form = None;
     step.deepest = table.depth();
-    let attached = u32::try_from(table.node_count()).unwrap_or(u32::MAX);
+    let attached = t3dd_base::noise::saturated_u32(table.node_count());
     let mut marked = 0_u64;
     if attached > 0 && !trees_wait {
         let rules = &table.rules;
@@ -700,7 +700,7 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
                     },
                 )?;
             }
-            Ok(u32::try_from(depth_chunks.len()).unwrap_or(u32::MAX))
+            Ok(t3dd_base::noise::saturated_u32(depth_chunks.len()))
         }
     }
 }
@@ -830,7 +830,7 @@ fn mark_dirty(
     let StepWork { dirty, nodes, .. } = step;
     dirty.clear();
     if every {
-        let all = u32::try_from(table.node_count()).unwrap_or(u32::MAX);
+        let all = t3dd_base::noise::saturated_u32(table.node_count());
         if f64::from(all) <= limit {
             mark_roots(table, dirty);
         }

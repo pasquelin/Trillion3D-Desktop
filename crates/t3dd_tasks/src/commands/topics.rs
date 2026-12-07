@@ -510,7 +510,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let version = scheduler
                 .shared
                 .graphs
-                .slot(u32::try_from(word).unwrap_or(u32::MAX))
+                .slot(t3dd_base::noise::saturated_u32_of(word))
                 .map_or((0, 0), |state| {
                     (
                         state.reservation.load(Ordering::Acquire),

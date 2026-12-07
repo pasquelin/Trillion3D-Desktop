@@ -165,7 +165,7 @@ impl ProjectionDiff {
                 self.authored.push(key);
             }
         }
-        for index in 0..u32::try_from(resolution.len()).unwrap_or(u32::MAX) {
+        for index in 0..t3dd_base::noise::saturated_u32(resolution.len()) {
             let Some(object) = resolution.object(index) else {
                 break;
             };

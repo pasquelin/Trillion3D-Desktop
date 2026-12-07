@@ -3,15 +3,15 @@
 //! settings, stopped. Its settings are those a registry of settings derives for a folder of run
 //! of the user of the test's own, which goes with the test.
 
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::CallSource;
 use t3dd_command::test_support::OneResource;
+use t3dd_module::test_support::{PrepareGiven, host_values, prepare};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
-    PrepareInputs, PresentModule, RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
+    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleState, PresentModule,
+    RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
@@ -19,7 +19,8 @@ use t3dd_settings::{
     EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{Count, DedicatedRole, NativeThreads, Scheduler, SchedulerConfig, ThreadKind};
+use t3dd_tasks::test_support::test_scheduler;
+use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
 use t3dd_topology::CpuTopology;
 
 use super::*;
@@ -63,39 +64,6 @@ static P_LINK: PresentModule = PresentModule {
         api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
     },
 };
-
-/// The values of the host of the tests.
-fn values() -> ModuleHostValues {
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: DEDICATED_THREADS,
-        switch_requests_per_module: 4,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
-        blocked_reasons_kept: 1024,
-    }
-}
-
-/// A scheduler of two workers of frame and one of service, on a machine given rather than
-/// read.
-fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
-    let topology = CpuTopology::given_one_level(4)?;
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
-    };
-    Ok(Scheduler::start_with(
-        &config,
-        &topology,
-        Box::new(NativeThreads),
-    )?)
-}
 
 /// The settings service of a host whose settings `link.*` are those a registry of settings
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
@@ -144,17 +112,16 @@ impl Hosted {
         world: World,
         settings: SettingsService,
     ) -> Result<Self, Box<dyn Error>> {
-        let scheduler = scheduler()?;
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
         let clock = MonotonicClock::start();
-        let mut host = ModuleHost::declare(&[&P_LINK], DIRECTORY, values(), clock)?;
-        host.prepare_all(
-            &scheduler.job_spawner(),
-            &scheduler.task_opener(),
-            &|_| false,
-            &mut |_| PrepareInputs::new(Arc::clone(registry), FactSet::new(), clock),
-            &mut |_| {},
-        )?;
-        host.attach_commands(Arc::clone(registry));
+        let mut host =
+            ModuleHost::declare(&[&P_LINK], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
+        let given = PrepareGiven {
+            facts: &FactSet::new(),
+            settings: &[],
+            clock,
+        };
+        prepare(&mut host, &scheduler, registry, &given, &|_| false)?;
         Ok(Self {
             host,
             world,

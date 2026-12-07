@@ -465,7 +465,7 @@ fn family_share_served_once_whatever_the_cut() {
                 (0..6).collect::<Vec<_>>(),
                 "{workers} workers, {l1d} bytes"
             );
-            let marks = u32::try_from(CUT_MARKS).unwrap_or(u32::MAX);
+            let marks = t3dd_base::noise::saturated_u32_of(CUT_MARKS);
             for (tick, share, rows, from) in &served {
                 let left = marks - from;
                 assert_eq!(

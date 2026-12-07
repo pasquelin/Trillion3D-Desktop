@@ -6,6 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
+mod bound;
 mod image_period;
 mod l3_common;
 mod poll;
@@ -20,7 +21,7 @@ use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
-    Back, Excl, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
+    Back, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
 use released::Released;
@@ -1344,20 +1345,16 @@ fn a_system_panic_under_stop_fails_the_run() {
                         step: Arc::clone(&step),
                     })),
                 ),
-                NodeSpec::new(
-                    "end",
-                    MODULE,
-                    NodeKind::Exclusive(Box::new(Excl(Box::new(move |_, input| {
-                        let track = track(input);
-                        track.step += 1;
-                        seen.store(track.step, Ordering::Release);
-                        if track.step < track.until {
-                            ExclusiveOutcome::RepeatStep
-                        } else {
-                            ExclusiveOutcome::Finish
-                        }
-                    })))),
-                ),
+                excl("end", move |_, input| {
+                    let track = track(input);
+                    track.step += 1;
+                    seen.store(track.step, Ordering::Release);
+                    if track.step < track.until {
+                        ExclusiveOutcome::RepeatStep
+                    } else {
+                        ExclusiveOutcome::Finish
+                    }
+                }),
             ],
         ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));

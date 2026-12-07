@@ -20,7 +20,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS, WordBits};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
+use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
 
@@ -577,10 +577,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     }
 
     fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
-        // A value left waiting goes first: a refused conversion leaves nothing staged.
-        self.staged = None;
-        self.staged = Some(value_from_source::<T>(source)?);
-        Ok(())
+        stage_from_source(&mut self.staged, source)
     }
 
     fn unstage(&mut self) {
@@ -771,7 +768,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             let bits = marks.word_changed_since(word, since, len);
             for offset in WordBits::new(bits, word * WORD_ROWS) {
                 if let Some(value) = chunk.rows.get(offset) {
-                    f(u32::try_from(offset).unwrap_or(u32::MAX), value);
+                    f(t3dd_base::noise::saturated_u32(offset), value);
                     given += 1;
                 }
             }

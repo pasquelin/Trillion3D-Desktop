@@ -5,9 +5,11 @@
 use core::sync::atomic::AtomicU8;
 use std::time::{Duration, Instant};
 
+use crate::test_images::TestImages;
+
 use super::tests::{
-    Images, at_the_case_floor, blocks_of, buffer, copy_on, copy_pass, every_queue_folded,
-    fill_word, kept_back, lend, lend_all, marks_of, read_word, refused_images, run_waiting,
+    at_the_case_floor, blocks_of, buffer, copy_on, copy_pass, every_queue_folded, fill_word,
+    images, kept_back, lend, lend_all, marks_of, read_word, refused_images, run_waiting,
     taken_back, tape_on, word_of, words,
 };
 use super::*;
@@ -88,13 +90,18 @@ fn marks_during(device: &GpuDevice, role: QueueRole, play: impl FnOnce()) -> (u6
 }
 
 /// Runs one image of `tapes` on `device`, without waits of this image.
-fn image(device: &Arc<GpuDevice>, images: &mut Images, tapes: Vec<ImageTape>) {
+fn image(device: &Arc<GpuDevice>, images: &mut TestImages, tapes: Vec<ImageTape>) {
     run_waiting(device, images, tapes, &[]);
 }
 
 /// Encodes one image of `tapes` on `device` through `encoding`, a graph that does not submit,
 /// on region `region`: the caller submits it.
-fn encode_only(device: &Arc<GpuDevice>, encoding: &mut Images, region: u32, tapes: Vec<ImageTape>) {
+fn encode_only(
+    device: &Arc<GpuDevice>,
+    encoding: &mut TestImages,
+    region: u32,
+    tapes: Vec<ImageTape>,
+) {
     assert_eq!(device.claim_image_cases(region), Ok(()));
     lend_all(device, tapes);
     encoding.run();
@@ -108,10 +115,10 @@ fn submit_encoded(device: &GpuDevice) {
 
 /// A device of the reference backend whose image is cut in one block per tape, on `parts`
 /// workers: the plan of each of these tests shares its tapes the same way.
-fn one_tape_a_block(parts: u32) -> (Arc<GpuDevice>, Images) {
+fn one_tape_a_block(parts: u32) -> (Arc<GpuDevice>, TestImages) {
     let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), parts)));
     device.image.min_block_words.store(1, Ordering::Relaxed);
-    let images = Images::new(&device, parts);
+    let images = images(&device, parts, true);
     (device, images)
 }
 
@@ -232,7 +239,7 @@ impl Meeting {
 #[test]
 fn a_trailing_cut_crosses_images() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
         &device,
@@ -277,7 +284,7 @@ fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRe
 /// A reading of the word of `buffer` encoded at an image before, pushed again: skipped.
 fn read_encoded_already(
     device: &Arc<GpuDevice>,
-    images: &mut Images,
+    images: &mut TestImages,
     ring: &ReadbackRing,
     buffer: BufferId,
 ) -> ImageTape {
@@ -395,7 +402,7 @@ fn a_cut_owed_past_commands_of_another_sort_is_carried() {
 #[test]
 fn a_refused_list_keeps_the_cut_owed() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
         &device,
@@ -440,7 +447,7 @@ fn background_at_publication(device: &GpuDevice, _queue: NativeQueue, stop: Owed
 #[test]
 fn a_background_between_plan_and_send_pays_the_cut_owed() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = Images::encoding(&device, 1);
+    let mut encoding = images(&device, 1, false);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     for stopped in [false, true] {
         encode_only(
@@ -486,7 +493,7 @@ pub(crate) fn give_back(device: &GpuDevice, queue: NativeQueue) {
 #[test]
 fn a_deposit_refused_at_drain_keeps_the_cut_owed() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let main = native(&device, QueueRole::Main);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
@@ -562,7 +569,7 @@ fn plan_marks_copy(device: &GpuDevice, region: u32, from: BufferId, to: BufferId
 #[test]
 fn a_refusal_at_drain_is_seen_by_the_next_plan() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let main = native(&device, QueueRole::Main);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     set_owed_stop(&device, Some(stop_at_drain));
@@ -629,7 +636,7 @@ fn owing_background_at_publication(device: &GpuDevice, _queue: NativeQueue, stop
 #[test]
 fn a_lift_during_the_send_is_never_erased() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = Images::encoding(&device, 1);
+    let mut encoding = images(&device, 1, false);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     encode_only(
         &device,
@@ -679,7 +686,7 @@ fn refuse_deposit_at_publication(device: &GpuDevice, queue: NativeQueue, stop: O
 #[test]
 fn a_refusal_before_the_publication_is_never_erased() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = Images::encoding(&device, 1);
+    let mut encoding = images(&device, 1, false);
     let main = native(&device, QueueRole::Main);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     encode_only(
@@ -734,7 +741,7 @@ fn take_every_image_case(device: &GpuDevice) -> Vec<NativeBatch> {
 #[test]
 fn a_refused_image_keeps_the_cut_owed() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
         &device,
@@ -783,7 +790,7 @@ fn a_refused_image_keeps_the_cut_owed() {
 #[test]
 fn a_deposited_background_lifts_its_cut_owed_at_once() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let main = native(&device, QueueRole::Main);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     reference(&device).hold_token(main, true);
@@ -812,7 +819,7 @@ fn a_deposited_background_lifts_its_cut_owed_at_once() {
 /// then cuts towards `after`.
 fn marks_after_a_cut_to(after: StageMask) -> (u64, PassKinds) {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
         &device,
@@ -862,7 +869,7 @@ fn a_read_back_serves_copies_not_its_tape() {
         (StageMask::FRAGMENT, (1, PassKinds::RENDER)),
     ] {
         let device = Arc::new(device(&DeviceOptions::default()));
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         let (from, to) = (buffer(&device, 1), buffer(&device, 1));
         let texture = target(&device);
         let ring = device
@@ -903,7 +910,7 @@ fn a_read_back_serves_copies_not_its_tape() {
 #[test]
 fn a_timing_serves_nothing() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     let label = TimingLabel(
         t3dd_collections::intern("gpu.test.timing").unwrap_or_else(|error| panic!("{error:?}")),
@@ -945,7 +952,7 @@ fn stop_before_lift(_device: &GpuDevice, _queue: NativeQueue, stop: OwedStop) {
 #[test]
 fn a_lift_seen_by_the_plan_places_its_batch_first() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     let tape = owing_tape(&device, QueueRole::Main, from, StageMask::COPY);
     LIFT_MEETING.open();
@@ -979,7 +986,7 @@ fn a_lift_seen_by_the_plan_places_its_batch_first() {
 #[test]
 fn a_publication_on_a_second_queue_still_erases() {
     let device = Arc::new(device(&every_queue_native()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let roles = [QueueRole::Main, QueueRole::Copy];
     assert_ne!(native(&device, roles[0]), native(&device, roles[1]));
     let buffers: Vec<(BufferId, BufferId)> = roles
@@ -1109,7 +1116,7 @@ fn an_empty_command_serves_nothing() {
 #[test]
 fn a_background_batch_pays_the_cut_owed() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     image(
         &device,
@@ -1182,7 +1189,7 @@ fn kept_owing(device: &GpuDevice, from: BufferId, to: BufferId) -> ImageTape {
 #[test]
 fn a_kept_form_owing_a_cut_marks_the_next() {
     let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = Images::new(&device, 2);
+    let mut images = images(&device, 2, true);
     let (x, y, z) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
     let kept = kept_owing(&device, x, y);
     assert_eq!(device.claim_image_cases(0), Ok(()));
@@ -1221,7 +1228,7 @@ fn a_kept_form_owing_a_cut_marks_the_next() {
 #[test]
 fn carrying_the_cut_owed_allocates_nothing() {
     let device = Arc::new(device(&every_queue_folded()));
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let buffers: Vec<BufferId> = (0..4).map(|_| buffer(&device, 1)).collect();
     let owing_each = || -> Vec<ImageTape> {
         QueueRole::ALL

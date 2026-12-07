@@ -351,7 +351,7 @@ impl<'a> ArgWriter<'a> {
             KindsWord::Log(word) => **word &= kept,
             // The kinds of a message and its dropped bit are its low
             // `MESSAGE_ARGS_SLOTS * KIND_BITS + 1` bits, within 32 (checked at compile time).
-            KindsWord::Message(word) => **word &= u32::try_from(kept).unwrap_or(u32::MAX),
+            KindsWord::Message(word) => **word &= crate::noise::saturated_u32_of(kept),
         }
         self.slots[first_slot * SLOT_BYTES..].fill(0);
         self.next = first_slot;
@@ -1000,6 +1000,9 @@ mod tests {
     use super::*;
     use crate::test_support::Outcome;
 
+    /// Fixed (test): the room of the text the arguments are formatted into.
+    const FIXED_TEXT_BYTES: usize = 128;
+
     /// A lookup that knows one name.
     struct OneName;
 
@@ -1161,32 +1164,11 @@ mod tests {
         assert_eq!(size_of::<MessageArgs>(), 52);
     }
 
-    /// A text written into a fixed buffer, so that formatting needs no allocation.
-    struct FixedText {
-        bytes: [u8; 128],
-        len: usize,
-    }
-
-    impl fmt::Write for FixedText {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            let end = self.len + text.len();
-            self.bytes
-                .get_mut(self.len..end)
-                .ok_or(fmt::Error)?
-                .copy_from_slice(text.as_bytes());
-            self.len = end;
-            Ok(())
-        }
-    }
-
     #[test]
     fn encoded_args_never_allocate() {
         let text = String::from("door");
         let long = "/".repeat(100);
-        let mut formatted = FixedText {
-            bytes: [0; 128],
-            len: 0,
-        };
+        let mut formatted = crate::StackText::<FIXED_TEXT_BYTES>::new();
         let mut every_read_matched = true;
         let counted = allocation_counter::measure(|| {
             // Writing: every kind, a full buffer, and the trait with texts and identifiers.
@@ -1221,8 +1203,8 @@ mod tests {
         });
         assert!(every_read_matched, "a value read back differs");
         assert_eq!(
-            &formatted.bytes[..formatted.len],
-            b"3 door at 120 for 3f2a9c0d81e4b7a2-0000000000000017"
+            formatted.as_str(),
+            "3 door at 120 for 3f2a9c0d81e4b7a2-0000000000000017"
         );
         assert_eq!(counted.count_total, 0, "the encoded arguments allocated");
     }

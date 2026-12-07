@@ -149,7 +149,7 @@ impl Batches {
     fn take_free(&self) -> Result<u32, GpuError> {
         self.free.pop().ok_or(GpuError::TableFull {
             table: "batches open",
-            capacity: u32::try_from(self.cases.len()).unwrap_or(u32::MAX),
+            capacity: t3dd_base::noise::saturated_u32(self.cases.len()),
             setting: "gpu.pools.max_per_queue",
         })
     }
@@ -1121,7 +1121,7 @@ impl MetalDevice {
             .map_err(|refused| match refused {
                 bridge::BackgroundRefusal::Exhausted(exhausted) => GpuError::PoolExhausted {
                     reservoir: "background",
-                    size: u32::try_from(exhausted.size).unwrap_or(u32::MAX),
+                    size: t3dd_base::noise::saturated_u32(exhausted.size),
                 },
                 bridge::BackgroundRefusal::Refused(error) => self.pool_refusal(queue, error),
             })
@@ -1409,7 +1409,7 @@ impl SubmitBackend for MetalDevice {
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
         let rank = self.rings.free.pop().ok_or(GpuError::TableFull {
             table: "rings of reading back",
-            capacity: u32::try_from(self.rings.cells.len()).unwrap_or(u32::MAX),
+            capacity: t3dd_base::noise::saturated_u32(self.rings.cells.len()),
             setting: "gpu.readback.max_rings",
         })?;
         // Its rank taken, the ring of the boundary is never refused for its own: a refusal of a

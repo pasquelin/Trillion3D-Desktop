@@ -299,38 +299,31 @@ pub struct JournalSettings {
 /// The cap of the rule of the rings is at least its floor; the least ring is at most the ring
 /// of a worker.
 fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let floor = set
-        .read(JournalSettings::RINGS_DERIVED_FLOOR_BYTES.field)
-        .as_unsigned();
-    let cap = set
-        .read(JournalSettings::RINGS_DERIVED_CAP_BYTES.field)
-        .as_unsigned();
-    if let (Some(floor), Some(cap)) = (floor, cap)
-        && cap < floor
-    {
-        return Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            JournalSettings::RINGS_DERIVED_FLOOR_BYTES.field,
+            JournalSettings::RINGS_DERIVED_CAP_BYTES.field,
+        ),
+        CombinationError {
             settings: &[
                 "journal.rings_derived_cap_bytes",
                 "journal.rings_derived_floor_bytes",
             ],
             reason: "the cap of the budget of the rings is at least its floor",
-        });
-    }
-    let least = set
-        .read(JournalSettings::MIN_RING_RECORDS.field)
-        .as_unsigned();
-    let ring = set
-        .read(JournalSettings::THREAD_RING_RECORDS.field)
-        .as_unsigned();
-    if let (Some(least), Some(ring)) = (least, ring)
-        && least > ring
-    {
-        return Err(CombinationError {
+        },
+    )?;
+    CombinationError::unless_at_most(
+        set,
+        (
+            JournalSettings::MIN_RING_RECORDS.field,
+            JournalSettings::THREAD_RING_RECORDS.field,
+        ),
+        CombinationError {
             settings: &["journal.min_ring_records", "journal.thread_ring_records"],
             reason: "the least ring is at most the ring of a worker",
-        });
-    }
-    Ok(())
+        },
+    )
 }
 
 impl JournalSettings {

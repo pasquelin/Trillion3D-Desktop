@@ -653,7 +653,7 @@ mod set {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
             last_cause: entry.last_cause().to_owned(),
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            place: t3dd_base::noise::saturated_u32(place),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

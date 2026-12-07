@@ -787,14 +787,7 @@ impl FrameTask for PublishNode {
     }
 
     fn bind(&mut self, binding: &mut dyn core::any::Any) -> Result<(), BindError> {
-        let wrong = BindError {
-            code: t3dd_ecs::codes::BIND_WRONG_VALUE,
-        };
-        let binding = binding.downcast_mut::<StorageBinding>().ok_or(wrong)?;
-        if binding.world() != self.world {
-            return Err(wrong);
-        }
-        self.share = Some(binding.share());
+        self.share = Some(StorageBinding::of_world(binding, self.world)?.share());
         Ok(())
     }
 }

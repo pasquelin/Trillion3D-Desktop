@@ -28,3 +28,13 @@ pub const MIB: u64 = 1 << 20;
 
 /// Fixed (math): bytes in a gibibyte, 2³⁰.
 pub const GIB: u64 = 1 << 30;
+
+/// The processing units the process may use, as the standard library counts them
+/// (`available_parallelism`: the mask and the quota under Linux); none where it cannot tell,
+/// or past what a `u32` holds. The one reading of it: the machine is read once, at the start, by
+/// the topology; a crate under it that must count before (a test, a tool) reads it here.
+pub fn processing_units_seen() -> Option<u32> {
+    std::thread::available_parallelism()
+        .ok()
+        .and_then(|units| u32::try_from(units.get()).ok())
+}

@@ -979,7 +979,7 @@ impl TapeOptions {
                 ceiling,
             });
         }
-        let under = u32::try_from(ceiling / segment.max(1)).unwrap_or(u32::MAX);
+        let under = t3dd_base::noise::saturated_u32_of(ceiling / segment.max(1));
         Ok(TapeSizes {
             chunk_words: chunk_bytes / WORD_BYTES,
             chunks,
@@ -1216,14 +1216,14 @@ mod tests {
     use t3dd_settings::{CpuLevel, FactSet, FactValue};
 
     use crate::backend::DeviceOptions;
-    use crate::encode::tests::{Images, blocks_of, buffer, lend_ranked, words};
+    use crate::encode::tests::{blocks_of, buffer, images, lend_ranked, words};
     use crate::retire::tests::device;
 
     #[test]
     fn a_block_floor_changed_while_running_reaches_the_plan() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
-        let mut images = Images::new(&device, 4);
+        let mut images = images(&device, 4, true);
         carry_tape_setting(
             &device,
             &GpuEncodeSettings {
@@ -1620,7 +1620,7 @@ mod tests {
         // At its floor, B is `image_cases`, admitted; one under, refused by its name.
         options.tapes.pools.image_cases = 4;
         let lowest = family.beside_parts() + 3 * 4;
-        options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
+        options.tapes.pools.max_per_queue = t3dd_base::noise::saturated_u32_of(lowest);
         assert_eq!(bound(&options), Ok(4));
         options.tapes.pools.max_per_queue -= 1;
         assert_eq!(

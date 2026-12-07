@@ -21,7 +21,6 @@ use t3dd_module::{
     FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_reflect::value_as;
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 
@@ -495,44 +494,44 @@ impl Values {
     /// The values `context` gives.
     fn read(context: &PrepareContext<'_>) -> Self {
         Self {
-            backend: copy_of(context, GpuSettings::DECL),
-            adapter: copy_of(context, GpuAdapterSettings::DECL),
-            metal: copy_of(context, GpuMetalSettings::DECL),
-            vulkan: copy_of(context, GpuVulkanSettings::DECL),
-            queue: copy_of(context, GpuQueueSettings::DECL),
-            tile: copy_of(context, GpuTileSettings::DECL),
-            mesh: copy_of(context, GpuMeshSettings::DECL),
-            rays: copy_of(context, GpuRaysSettings::DECL),
-            indirect: copy_of(context, GpuIndirectSettings::DECL),
-            path: copy_of(context, GpuPathSettings::DECL),
+            backend: context.settings_or_default(GpuSettings::DECL),
+            adapter: context.settings_or_default(GpuAdapterSettings::DECL),
+            metal: context.settings_or_default(GpuMetalSettings::DECL),
+            vulkan: context.settings_or_default(GpuVulkanSettings::DECL),
+            queue: context.settings_or_default(GpuQueueSettings::DECL),
+            tile: context.settings_or_default(GpuTileSettings::DECL),
+            mesh: context.settings_or_default(GpuMeshSettings::DECL),
+            rays: context.settings_or_default(GpuRaysSettings::DECL),
+            indirect: context.settings_or_default(GpuIndirectSettings::DECL),
+            path: context.settings_or_default(GpuPathSettings::DECL),
             objects: ObjectOptions {
-                flight: copy_of(context, GpuFlightSettings::DECL),
-                table: copy_of(context, GpuTableSettings::DECL),
-                heap: copy_of(context, GpuHeapSettings::DECL),
-                upload: copy_of(context, GpuUploadSettings::DECL),
-                retire: copy_of(context, GpuRetireSettings::DECL),
-                bind: copy_of(context, GpuBindSettings::DECL),
-                memory: copy_of(context, GpuMemorySettings::DECL),
-                objects: copy_of(context, GpuHandleSettings::DECL),
+                flight: context.settings_or_default(GpuFlightSettings::DECL),
+                table: context.settings_or_default(GpuTableSettings::DECL),
+                heap: context.settings_or_default(GpuHeapSettings::DECL),
+                upload: context.settings_or_default(GpuUploadSettings::DECL),
+                retire: context.settings_or_default(GpuRetireSettings::DECL),
+                bind: context.settings_or_default(GpuBindSettings::DECL),
+                memory: context.settings_or_default(GpuMemorySettings::DECL),
+                objects: context.settings_or_default(GpuHandleSettings::DECL),
             },
             tapes: TapeOptions {
-                tape: copy_of(context, GpuTapeSettings::DECL),
-                encode: copy_of(context, GpuEncodeSettings::DECL),
-                kept: copy_of(context, GpuKeptSettings::DECL),
-                pools: copy_of(context, GpuPoolSettings::DECL),
+                tape: context.settings_or_default(GpuTapeSettings::DECL),
+                encode: context.settings_or_default(GpuEncodeSettings::DECL),
+                kept: context.settings_or_default(GpuKeptSettings::DECL),
+                pools: context.settings_or_default(GpuPoolSettings::DECL),
             },
             watch: WatchOptions {
-                readback: copy_of(context, GpuReadbackSettings::DECL),
-                watch: copy_of(context, GpuWatchSettings::DECL),
-                device: copy_of(context, GpuDeviceSettings::DECL),
-                wait: copy_of(context, GpuWaitSettings::DECL),
-                read: copy_of(context, GpuReadSettings::DECL),
-                epoch: copy_of(context, GpuEpochSettings::DECL),
+                readback: context.settings_or_default(GpuReadbackSettings::DECL),
+                watch: context.settings_or_default(GpuWatchSettings::DECL),
+                device: context.settings_or_default(GpuDeviceSettings::DECL),
+                wait: context.settings_or_default(GpuWaitSettings::DECL),
+                read: context.settings_or_default(GpuReadSettings::DECL),
+                epoch: context.settings_or_default(GpuEpochSettings::DECL),
             },
             surfaces: SurfaceOptions {
-                surface: copy_of(context, GpuSurfaceSettings::DECL),
-                timing: copy_of(context, GpuTimingSettings::DECL),
-                metal: copy_of(context, GpuMetalTimesSettings::DECL),
+                surface: context.settings_or_default(GpuSurfaceSettings::DECL),
+                timing: context.settings_or_default(GpuTimingSettings::DECL),
+                metal: context.settings_or_default(GpuMetalTimesSettings::DECL),
             },
             clock: Some(context.clock()),
         }
@@ -578,18 +577,6 @@ impl Values {
         options.image_case_bound()?;
         Ok(options)
     }
-}
-
-/// The copy of the set `T` the preparation was given; its declared default when none was.
-fn copy_of<T: SettingSetValue + Clone + Default>(
-    context: &PrepareContext<'_>,
-    set: &'static SettingSetDecl,
-) -> T {
-    context
-        .settings(set)
-        .and_then(|copy| value_as::<T>(copy))
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// The version of the system the fact `os.version` gives; said in the journal when absent or

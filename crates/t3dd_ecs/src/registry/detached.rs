@@ -110,10 +110,7 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
     }
 
     fn push_reflected(&mut self, value: &dyn Reflect) -> Result<u32, EcsError> {
-        let row = u32::try_from(self.rows.len()).map_err(|_| EcsError::Full)?;
-        let made = made_from_reflected::<T>(value)?;
-        self.rows.push(made);
-        Ok(row)
+        push_ranked(&mut self.rows, made_from_reflected::<T>(value)?)
     }
 
     fn row(&self, row: u32) -> Option<&dyn Reflect> {
@@ -167,7 +164,7 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
 
     fn len(&self) -> u32 {
         // Pushes stop at `u32::MAX` rows: the count always fits.
-        u32::try_from(self.rows.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.rows.len())
     }
 }
 
@@ -186,6 +183,26 @@ pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result
         BundleValue::Moved(any) => taken_value(any),
         BundleValue::Reflected(value) => made_from_reflected::<T>(value),
     }
+}
+
+/// Pushes `value` at the end of `rows`; its rank, refused (`EcsError::Full`) past what a rank of
+/// 32 bits counts. The one push of every list of rows of the crate whose rank is given back.
+pub(crate) fn push_ranked<T>(rows: &mut Vec<T>, value: T) -> Result<u32, EcsError> {
+    let rank = u32::try_from(rows.len()).map_err(|_| EcsError::Full)?;
+    rows.push(value);
+    Ok(rank)
+}
+
+/// Stages the value of `source` in `staged`: a value left waiting goes first, so that a refused
+/// conversion leaves nothing staged. The one staging of every column that takes a value before
+/// it knows its row.
+pub(crate) fn stage_from_source<T: Reflected>(
+    staged: &mut Option<T>,
+    source: BundleValue<'_>,
+) -> Result<(), EcsError> {
+    *staged = None;
+    *staged = Some(value_from_source::<T>(source)?);
+    Ok(())
 }
 
 #[cfg(test)]

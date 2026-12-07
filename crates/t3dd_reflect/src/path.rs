@@ -251,7 +251,7 @@ struct PathWalk {
 /// A rank of a field as a step.
 fn rank_step(rank: usize) -> u32 {
     // A type has far fewer than 2³² fields; past that, the widest step is counted.
-    u32::try_from(rank).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(rank)
 }
 
 impl PathWalk {

@@ -197,7 +197,7 @@ pub(crate) fn open(
         .map(|index| {
             device.queue(index).map_err(|error| match error {
                 bridge::BridgeError::UnknownQueue => GpuError::UnknownQueue {
-                    queue: u32::try_from(index).unwrap_or(u32::MAX),
+                    queue: t3dd_base::noise::saturated_u32(index),
                 },
                 other => refusal(other),
             })

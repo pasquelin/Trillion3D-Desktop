@@ -3289,6 +3289,7 @@ mod tests {
     use crate::command::{SettingArgs, SettingNameArgs};
     use crate::session::Host;
     use t3dd_controls::widgets::Mods;
+    use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
     #[test]
     fn the_column_of_the_pages_keeps_the_wider_space_before_its_words() {
@@ -3729,8 +3730,7 @@ mod tests {
         );
         assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
         // Drawn, its place stays empty: one color all over it.
-        let mut canvas = Canvas::with_capacity(2000 * 1500);
-        canvas.resize(2000, 1500);
+        let mut canvas = test_canvas(2000, 1500);
         config.draw(&mut canvas, setup);
         let ground = canvas.pixel(reset.x, reset.y);
         let empty = (reset.x..reset.right())

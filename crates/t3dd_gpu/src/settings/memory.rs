@@ -326,19 +326,17 @@ const THRESHOLDS_IN_CAUSE: &[&str] = &[
 
 /// The check of the thresholds: the warning comes no later than the critical one.
 fn thresholds_ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let warning = set
-        .read(GpuMemorySettings::WARNING_PERMILLE.field)
-        .as_unsigned();
-    let critical = set
-        .read(GpuMemorySettings::CRITICAL_PERMILLE.field)
-        .as_unsigned();
-    match (warning, critical) {
-        (Some(warning), Some(critical)) if warning > critical => Err(CombinationError {
+    CombinationError::unless_at_most(
+        set,
+        (
+            GpuMemorySettings::WARNING_PERMILLE.field,
+            GpuMemorySettings::CRITICAL_PERMILLE.field,
+        ),
+        CombinationError {
             settings: THRESHOLDS_IN_CAUSE,
             reason: "gpu.memory.warning_permille is at most gpu.memory.critical_permille",
-        }),
-        _ => Ok(()),
-    }
+        },
+    )
 }
 
 /// Setting bound (gpu.objects.*): the fewest objects of one kind.
@@ -651,7 +649,7 @@ impl ObjectOptions {
         let sampler_slots = sampler_slots_asked.min(limits.sampler_slots);
         let limited = |asked: u32, kept: u32| (kept < asked).then_some(asked);
         let objects = &self.objects;
-        let heaps_rule = u32::try_from(budget / block_bytes).unwrap_or(u32::MAX);
+        let heaps_rule = t3dd_base::noise::saturated_u32_of(budget / block_bytes);
         Ok(ObjectSizes {
             images_in_flight: images,
             resource_slots,

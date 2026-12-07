@@ -31,6 +31,19 @@ const fn last_digit(value: u64) -> u8 {
     b'0' + (value % DECIMAL_BASE as u64) as u8
 }
 
+/// Copies `text` into `out` at `at`, and returns where it ends: the one writer of a text into a
+/// buffer of fixed size at a place, for a message built at compile time too.
+///
+/// # Panics
+///
+/// When `out` holds less than `at` plus the bytes of `text`.
+pub const fn put_text(out: &mut [u8], at: usize, text: &str) -> usize {
+    let (_, rest) = out.split_at_mut(at);
+    let (into, _) = rest.split_at_mut(text.len());
+    into.copy_from_slice(text.as_bytes());
+    at + text.len()
+}
+
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
@@ -264,9 +277,100 @@ pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Resu
     f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
 }
 
+/// A text of at most `N` bytes written on the stack, for a number or a short line shown or
+/// read: no allocation. A write past its room keeps the start of its text that fits, cut between
+/// two characters, and fails (`fmt::Error`).
+#[derive(Clone, Copy)]
+pub struct StackText<const N: usize> {
+    /// Its bytes.
+    bytes: [u8; N],
+    /// The bytes used.
+    len: usize,
+}
+
+impl<const N: usize> Default for StackText<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> StackText<N> {
+    /// An empty text.
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    /// `value` written whole: one longer than its room is cut at its end.
+    pub fn of(value: &dyn core::fmt::Display) -> Self {
+        use core::fmt::Write as _;
+        let mut text = Self::new();
+        // An error only cuts the text: what fitted is kept.
+        let _ = write!(text, "{value}");
+        text
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+impl<const N: usize> core::fmt::Debug for StackText<N> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+impl<const N: usize> core::fmt::Write for StackText<N> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let room = N - self.len;
+        // The longest start of `text` that fits, cut between two characters.
+        let fits = if text.len() <= room {
+            text.len()
+        } else {
+            (0..=room)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0)
+        };
+        let end = self.len + fits;
+        if let (Some(into), Some(from)) = (self.bytes.get_mut(self.len..end), text.get(..fits)) {
+            into.copy_from_slice(from.as_bytes());
+            self.len = end;
+        }
+        if fits == text.len() {
+            Ok(())
+        } else {
+            Err(core::fmt::Error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_text_keeps_the_start_that_fits_cut_between_two_characters() {
+        use core::fmt::Write as _;
+        // A text of several bytes per character past the room: the characters that fit are
+        // kept, the one cut is dropped whole, and the writing says it was cut.
+        let mut cut = StackText::<2>::new();
+        assert!(cut.write_str("a\u{2318}").is_err());
+        assert_eq!(cut.as_str(), "a");
+        // A text that fits exactly: kept whole, and the writing goes through; the room full,
+        // a further character is refused and the text stays.
+        let mut exact = StackText::<4>::new();
+        assert!(exact.write_str("a\u{2318}").is_ok());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        assert!(exact.write_str("b").is_err());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        // Written whole through `of`: cut at its end the same way.
+        assert_eq!(StackText::<3>::of(&"\u{2318}\u{2318}").as_str(), "\u{2318}");
+    }
 
     #[test]
     fn decimal_written_and_read_back() {

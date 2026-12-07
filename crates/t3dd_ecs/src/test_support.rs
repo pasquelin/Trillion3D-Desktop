@@ -2,15 +2,34 @@
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
-//! given to a bundle.
+//! given to a bundle, the machine of the tests and a world of given types on it.
 
 use t3dd_tasks::NodeRank;
 
 use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::{
     BuiltSystem, BundleValue, BundleVisitor, Component, ComponentKey, ComponentSet, EcsError,
-    FrozenTypes, SystemClasses, SystemDecl, SystemSetup, TypeRegistry, World,
+    EcsFacts, EcsRules, FrozenTypes, SystemClasses, SystemDecl, SystemSetup, TypeRegistry, World,
 };
+
+/// The machine of most tests: a first-level cache of 128 KiB, pages of 4 KiB, 16 GiB allowed
+/// and a budget of 8 GiB, a step of 1/120 s.
+pub fn test_facts() -> EcsFacts {
+    EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    }
+}
+
+/// A world of `types`, frozen, under the rules of the machine of the tests.
+pub fn test_world(types: TypeRegistry) -> Result<World, EcsError> {
+    World::new(&types.freeze()?, &EcsRules::with_rules(test_facts()))
+}
 
 /// The types of the modules `sets`, declared in this order, frozen.
 pub fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {

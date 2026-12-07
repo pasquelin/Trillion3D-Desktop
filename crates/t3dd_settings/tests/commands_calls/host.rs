@@ -5,17 +5,18 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, SessionSeed, TickIndex};
+use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::test_support::{OneResource, ResourceList};
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
-    CallSource, CallTicket, Capabilities, CommandSettingsChanged, CommandSettingsValues, Envelope,
-    GlobalInput, HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask,
-    MAIN_TRACK, MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    ShippedOutput, SpawnRefused, StoragePath, StorageRoot, TrackCommands,
+    CallSource, CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
+    HistoryBounds, HistoryStore, InvocationId, JobPoll, JobTask, MAIN_TRACK, MemoryStorage,
+    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, StoragePath,
+    StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -433,23 +434,6 @@ pub type MainWorld = ResourceList;
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub type Lent = OneResource<SettingsService>;
 
-/// The facts of the host of the tests.
-pub fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0xca11),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0xca11,
-    }
-}
-
-/// The steps per second of the main track.
-const STEPS_PER_SECOND: u32 = 120;
-
 /// The number of the source the service calls `setting.user.save` by.
 const SAVES_SOURCE: u32 = 90;
 
@@ -588,7 +572,8 @@ impl Host {
         let catalog = SettingsCatalog::freeze(&registry);
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
         let search = SettingsSearch::freeze(&registry, &catalog, &settings.search);
-        let mut commands = RegistryBuilder::new(super::order::DIRECTORY, &settings, host_facts());
+        let mut commands =
+            RegistryBuilder::new(super::order::DIRECTORY, &settings, HostFacts::for_tests());
         commands.add_set(&t3dd_command::CORE_SET)?;
         commands.add_set(&SETTING_COMMANDS)?;
         commands.add_set(&super::order::ORDER_SET)?;
@@ -607,7 +592,8 @@ impl Host {
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
         let limits = PlayLimits::with_rules(
-            core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+            core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second)
+                .ok_or("a rate of steps")?,
         );
         let main = commands.open_track(MAIN_TRACK, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
@@ -639,10 +625,12 @@ impl Host {
                 max_bytes: 1 << 20,
             }),
             limits,
-            budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
+            budget: BoundaryBudget::with_defaults(
+                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
+            ),
             tick: 0,
             waiting: VecDeque::new(),
-            ids: IdSource::new(SessionSeed(0xca11), 1)?,
+            ids: IdSource::new(HostFacts::for_tests().session_seed, 1)?,
             record,
             answers: Vec::new(),
             now: Nanos(1_000),

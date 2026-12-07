@@ -7,7 +7,7 @@
 //! ([`crate::text::Text::apply`]), with no restart.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
+use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
 use crate::{text, theme};
 
@@ -1481,24 +1481,13 @@ pub struct TextValues {
 impl TextValues {
     /// The families asked first for the ideographs, in their order.
     pub fn han_families(&self) -> Vec<&str> {
-        names(&self.han_fallbacks)
+        self.han_fallbacks.texts()
     }
 
     /// The monospace families tried where the system names none, in their order.
     pub fn mono_families(&self) -> Vec<&str> {
-        names(&self.mono_fallbacks)
+        self.mono_fallbacks.texts()
     }
-}
-
-/// The names of `list`, in its order.
-fn names(list: &SettingList<String>) -> Vec<&str> {
-    list.values()
-        .iter()
-        .filter_map(|value| match value {
-            SettingValue::Text(text) => Some(&**text),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]

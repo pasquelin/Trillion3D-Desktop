@@ -183,13 +183,16 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   graphe des crates refuse toute autre forme, et le contrôle des valeurs en dur lit ce code comme
   du code d'essai. **Exceptions, les seules admises**, chacune nommée avec sa raison dans son
   design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
-  `CpuTopology::given_levels` et `CpuTopology::given_one_level`, sous
+  `CpuTopology::given_levels`, `CpuTopology::given_one_level` et
+  `t3dd_topology::test_support::one_level_machine` (`ordonnanceur.md` amendement 41, validé), sous
   `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
   appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
   mesure sans assertions (`gpu.md` amendement 33 ligne 6 (b)) ; (3) l'option `conformance` de
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
-  sous le profil `bridge-alloc`, sans assertions. Toute autre exception se demande
+  sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
+  `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
+  le même profil (`gpu.md` amendement 39, validé). Toute autre exception se demande
   par un amendement qui dit pourquoi les deux barrières ne peuvent pas tenir.
 
 ## Lints et format

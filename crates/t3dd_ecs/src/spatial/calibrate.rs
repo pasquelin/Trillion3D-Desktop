@@ -239,7 +239,7 @@ pub(crate) fn make_tree(
         rest.reverse();
     }
     batch.use_reserved(below, rest)?;
-    let rest_rows = u32::try_from(rest.len()).unwrap_or(u32::MAX);
+    let rest_rows = t3dd_base::noise::saturated_u32(rest.len());
     batch.group(&[(root, 0, 1), (below, 0, rest_rows)])?;
     loop {
         let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;

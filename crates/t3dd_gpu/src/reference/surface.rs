@@ -482,7 +482,7 @@ impl SurfaceBackend for ReferenceSurface {
             state.store(TAKEN, Ordering::SeqCst);
         }
         Ok(Some(ChainImage {
-            case: u32::try_from(case).unwrap_or(u32::MAX),
+            case: t3dd_base::noise::saturated_u32(case),
             generation: self.chain.generation.load(Ordering::SeqCst),
         }))
     }

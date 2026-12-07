@@ -888,8 +888,8 @@ fn the_defaults_on_a_mute_machine_pass_the_checks() {
     );
     assert_eq!((frame, participants), (1, 2));
     let task = TaskSettings {
-        frame_workers: u32::try_from(frame).unwrap_or(u32::MAX),
-        max_participants: u32::try_from(participants).unwrap_or(u32::MAX),
+        frame_workers: t3dd_base::noise::saturated_u32_of(frame),
+        max_participants: t3dd_base::noise::saturated_u32_of(participants),
         ..TaskSettings::default()
     };
     assert!(check(TaskSettings::DECL, &task).is_ok());
