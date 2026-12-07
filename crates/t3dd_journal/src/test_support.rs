@@ -1,6 +1,6 @@
-//! What the tests of this crate and of the crates that read the journal share, and nothing
-//! the crate ships (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre
-//! crates »): two sinks of a read, and the wait for the drains that settle the history.
+//! What the tests of this crate and of the crates that read the journal share, and nothing the
+//! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
+//! crates): two sinks of a read, and the wait for the drains that settle the history.
 
 use core::time::Duration;
 

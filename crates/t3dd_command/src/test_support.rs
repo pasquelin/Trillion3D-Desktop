@@ -1,7 +1,7 @@
-//! What the tests of this crate and of the crates that lend a world to commands share, and
-//! nothing the crate ships (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées
-//! entre crates » ; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a
-//! world of the tests, each written once.
+//! What the tests of this crate and of the crates that lend a world to commands share, and nothing
+//! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
+//! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
+//! tests, each written once.
 
 use core::any::{Any, TypeId};
 

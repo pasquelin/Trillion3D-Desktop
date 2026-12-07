@@ -1,6 +1,6 @@
-//! What the tests of this crate share between its own tests and its integration tests, and
-//! nothing the crate ships (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées
-//! entre crates »).
+//! What the tests of this crate share between its own tests and its integration tests, and nothing
+//! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
+//! crates).
 
 use crate::{Template, TemplateSet};
 

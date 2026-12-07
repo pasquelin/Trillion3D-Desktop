@@ -1,7 +1,7 @@
-//! What the tests of this crate and of the crates that declare settings share, and nothing
-//! the crate ships (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre
-//! crates »): the origin of a file of the tests, a file that gives values, the effective
-//! common value of a setting.
+//! What the tests of this crate and of the crates that declare settings share, and nothing the
+//! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
+//! crates): the origin of a file of the tests, a file that gives values, the effective common value
+//! of a setting.
 
 use t3dd_collections::ContentHash;
 

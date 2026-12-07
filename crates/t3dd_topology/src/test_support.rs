@@ -1,6 +1,6 @@
 //! What the tests of this crate and of the crates that run on a machine given rather than read
-//! share, and nothing the crate ships (docs/regles/07-conventions-rust.md, « Les aides d'essai
-//! partagées entre crates » ; docs/design/ordonnanceur.md amendment 40 point 3).
+//! share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test
+//! aids shared between crates; docs/design/ordonnanceur.md amendment 40 point 3).
 //!
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the machines given
 //! here are under `cfg(any(test, feature = "test-support"))` alone, without the barrier of the
