@@ -28,7 +28,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on, machine_cpu,
+    output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -224,11 +225,6 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
         });
     }
     missing
-}
-
-/// A failure on the file `path`, said with the file and its cause.
-fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
 }
 
 /// Runs `command`, its output in the raw folder under `name`; the build's log on failure.
