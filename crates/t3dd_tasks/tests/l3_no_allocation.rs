@@ -6,6 +6,7 @@
 //! t3dd_alloc sees every allocation of the process; the tests of this program take turns, so
 //! that a window never sees another test.
 
+mod bound;
 mod l3_common;
 
 use core::ops::Range;

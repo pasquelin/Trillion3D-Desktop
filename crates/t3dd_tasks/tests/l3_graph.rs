@@ -6,6 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
+mod bound;
 mod image_period;
 mod l3_common;
 mod poll;

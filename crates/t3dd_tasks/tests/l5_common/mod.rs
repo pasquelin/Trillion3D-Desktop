@@ -11,23 +11,11 @@ use t3dd_command::{
     Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
 };
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// A machine given rather than read: one level of `cores` cores.
 pub fn one_level(cores: u16) -> CpuTopology {
-    given(TopologyDescription::of_levels(
-        vec![LevelDescription::cores("performance", cores)],
-        128,
-        16_384,
-    ))
-}
-
-/// The topology of `description`.
-pub fn given(description: TopologyDescription) -> CpuTopology {
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
+    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 
 /// The settings of a test: two frame workers, one service worker, the probe off.

@@ -9,7 +9,6 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::Instant;
 
 use t3dd_base::{ModuleName, NanoDuration};
@@ -20,39 +19,19 @@ use t3dd_tasks::{
     RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
     TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`; failed
-/// on that thread, it fails with the same message.
+/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
+    crate::bound::within_limit(LIMIT, body)
 }
 
 /// A machine of `cores` cores of one level, given rather than read.
 pub fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
+    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 
 /// The settings of a test with `frame` workers of frame and one of service, the probe off,

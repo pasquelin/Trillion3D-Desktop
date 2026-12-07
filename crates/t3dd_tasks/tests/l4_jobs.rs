@@ -6,6 +6,7 @@
 //! full shelf refused comes back; a step that panics ends its job in fault, answered, and keeps
 //! its worker.
 
+mod bound;
 mod image_period;
 mod journal_lines;
 mod l4_common;

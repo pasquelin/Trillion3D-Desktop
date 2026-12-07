@@ -3,19 +3,11 @@
 //! the allocations of the process — takes only them.
 
 use t3dd_tasks::SchedulerConfig;
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// A machine given rather than read: one level per `(label, cores)`.
 pub fn levels(levels: &[(&str, u16)]) -> CpuTopology {
-    let levels = levels
-        .iter()
-        .map(|&(label, cores)| LevelDescription::cores(label, cores))
-        .collect();
-    let description = TopologyDescription::of_levels(levels, 128, 16_384);
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
+    CpuTopology::given_levels(levels).unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 
 /// A machine of `cores` cores of one level, given rather than read.

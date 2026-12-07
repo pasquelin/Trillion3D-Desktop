@@ -69,6 +69,7 @@ rustix = { workspace = true }
 # and the interleavings of the queue of a participant explored by the model checker.
 [dev-dependencies]
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 
