@@ -12,7 +12,7 @@ pub const CONTENT_HASH_BYTES: usize = blake3::OUT_LEN;
 
 /// Fixed (format): bytes of the text form of a content hash, two lowercase hexadecimal
 /// digits per byte.
-pub const CONTENT_HASH_TEXT_BYTES: usize = 2 * CONTENT_HASH_BYTES;
+pub const CONTENT_HASH_TEXT_BYTES: usize = HEX_DIGITS_PER_BYTE * CONTENT_HASH_BYTES;
 
 /// The text form a content hash is read from, as an error message says it.
 const CONTENT_HASH_TEXT_FORM: &str = "a content hash: 64 lowercase hexadecimal digits";
