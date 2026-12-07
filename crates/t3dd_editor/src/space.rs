@@ -25,6 +25,7 @@ use std::f32::consts::TAU;
 use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
+use t3dd_reflect::shape::Fnv;
 
 use crate::bands::Bands;
 use crate::numbers::{
@@ -591,11 +592,6 @@ const ON_TOP: f32 = f32::MAX;
 /// Fixed (structure): the fingerprint of the view (what tells a view drawn again from one kept)
 /// reads one pixel in so many, across and down.
 const FINGERPRINT_STRIDE: usize = 5;
-
-/// Fixed (format): the start and the factor of the hash of a fingerprint (64-bit FNV-1a).
-const FINGERPRINT_START: u64 = 0xcbf2_9ce4_8422_2325;
-/// Fixed (format): the factor of the hash of a fingerprint (64-bit FNV-1a).
-const FINGERPRINT_FACTOR: u64 = 0x0100_0000_01b3;
 
 /// Fixed (math): the depth of the background: as far as can be (the depth is reversed, nearer is larger).
 const FAR: f32 = 0.0;
@@ -2346,15 +2342,13 @@ impl Space {
 /// down. Two images that differ in what the view shows differ in it, but for a change smaller than
 /// its stride.
 pub(crate) fn fingerprint(canvas: &Canvas, viewport: Viewport) -> u64 {
-    let mut hash = FINGERPRINT_START;
+    let mut hash = Fnv::start();
     for y in (viewport.top..viewport.bottom()).step_by(FINGERPRINT_STRIDE) {
         for x in (viewport.left..viewport.right()).step_by(FINGERPRINT_STRIDE) {
-            for byte in canvas.pixel(x, y).unwrap_or_default() {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(FINGERPRINT_FACTOR);
-            }
+            hash = hash.bytes(&canvas.pixel(x, y).unwrap_or_default());
         }
     }
-    hash
+    hash.value()
 }
 
 // The tests of the drawing read the canvas by the aids of the tests of the controls, held only with

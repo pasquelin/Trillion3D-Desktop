@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use parley::Layout;
+use t3dd_reflect::shape::Fnv;
 
 /// A line laid out.
 pub(super) struct Shaped {
@@ -132,10 +133,13 @@ impl Layouts {
     }
 }
 
-/// The digest of `text` in the style at `style`: FNV-1a over the place and the bytes.
+/// The digest of `text` in the style at `style`: FNV-1a (the one of the engine, [`Fnv`]) over the
+/// place and the bytes.
 fn digest(style: usize, text: &str) -> u64 {
-    let start = (super::FNV_OFFSET ^ style as u64).wrapping_mul(super::FNV_PRIME);
-    super::glyphs::fnv(start, text.bytes())
+    Fnv::start()
+        .bytes(&style.to_le_bytes())
+        .bytes(text.as_bytes())
+        .value()
 }
 
 #[cfg(test)]

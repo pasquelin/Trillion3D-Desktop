@@ -11,6 +11,7 @@ use t3dd_frame::clock::{
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
+use t3dd_reflect::shape::Fnv;
 
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
@@ -288,7 +289,7 @@ fn segment_index_never_grows() {
 #[derive(Clone, Debug, PartialEq)]
 struct FakeWorld {
     position_bits: u64,
-    fingerprint: u64,
+    fingerprint: Fnv,
 }
 
 impl FakeWorld {
@@ -303,7 +304,7 @@ impl FakeWorld {
             clock.end.0,
             plan.step.duration_ns,
         ] {
-            self.fingerprint = (self.fingerprint ^ word).wrapping_mul(0x0100_0000_01b3);
+            self.fingerprint = self.fingerprint.bytes(&word.to_le_bytes());
         }
     }
 }
@@ -320,7 +321,7 @@ fn time_scale_does_not_change_results() {
         let mut clock = TrackClock::new(rate, StepMode::Fixed, settings(rate, speed), Nanos(0));
         let mut world = FakeWorld {
             position_bits: 0.0_f64.to_bits(),
-            fingerprint: 0xcbf2_9ce4_8422_2325,
+            fingerprint: Fnv::start(),
         };
         // The conductor wakes at uneven instants, as a real one does.
         let mut now = 0;
