@@ -522,13 +522,13 @@ impl World {
                 types
                     .ids
                     .get(placed.section)
-                    .map(|&section| (placed.entity.raw().code(), section, placed.row))
+                    .map(|&section| (placed.entity.raw().to_word(), section, placed.row))
             })
             .collect();
         by_entity.sort_unstable_by_key(|(key, _, _)| *key);
         let local = |handle: EntityHandle| -> Option<(SectionId, u32)> {
             by_entity
-                .binary_search_by_key(&handle.raw().code(), |(key, _, _)| *key)
+                .binary_search_by_key(&handle.raw().to_word(), |(key, _, _)| *key)
                 .ok()
                 .and_then(|at| by_entity.get(at).map(|&(_, section, row)| (section, row)))
         };

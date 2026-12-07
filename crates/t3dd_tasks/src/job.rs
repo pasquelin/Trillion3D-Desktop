@@ -300,7 +300,7 @@ struct JobPlace {
     /// The generation cancelled, 0 for none: a cancel reaches that job only, never one that
     /// took the place again since (amendment 23 point 2).
     cancel: AtomicU64,
-    /// The job of a command it holds, by `RawHandle::code`; 0 for none.
+    /// The job of a command it holds, by `RawHandle::to_word`; 0 for none.
     command_job: AtomicU64,
     /// The place is in the list of the pauses (amendment 24 point 11): inscribed once at
     /// most, so that the list never outgrows the places.
@@ -1371,7 +1371,7 @@ fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, tell: 
 /// `job.cancel`), without a lock.
 fn command_job_cancelled(shared: &Shared, id: JobId) {
     let table = &shared.jobs;
-    let code = id.raw().code();
+    let code = id.raw().to_word();
     for (place, held) in (0..table.command_places).zip(table.places.iter()) {
         let now = held.word.load(Ordering::Acquire);
         if phase_of(now) == FREE || held.command_job.load(Ordering::Acquire) != code {
@@ -1445,7 +1445,7 @@ impl BackgroundRunner for JobRunner {
             return Err(refuse(job, TaskError::JobTableFull));
         };
         held.command_job
-            .store(job.id().raw().code(), Ordering::Release);
+            .store(job.id().raw().to_word(), Ordering::Release);
         let work = Work::Command {
             task: job,
             registry: Weak::clone(&self.registry),
