@@ -654,7 +654,7 @@ impl<I: Send + 'static> Turns<I> {
         match shown {
             Shown::Presented { acquired_in } => {
                 // The token given back: the threads that wait for it are woken.
-                ends.queue.give_back();
+                queue.give_back();
                 self.image = None;
                 let now = Instant::now();
                 let from = self
@@ -693,8 +693,11 @@ impl<I: Send + 'static> Turns<I> {
             Shown::Busy => {
                 // Its time past (or the thread told to end, or to lend its surface): the image
                 // waits for the next update, never shown late, nor into the image of this one.
-                // The token not taken, a wake this thread took goes on to the next that waits.
-                ends.queue.pass_on();
+                // The token not taken, a wake this thread took, waiting, goes on to the next that
+                // waits; a thread that never waited took none.
+                if self.waited {
+                    queue.pass_on();
+                }
                 self.image = None;
                 let let_go = screen.put_off();
                 shared.busy_put_off.fetch_add(1, Ordering::Relaxed);
