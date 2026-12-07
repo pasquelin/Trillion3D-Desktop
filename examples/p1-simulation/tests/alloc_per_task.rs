@@ -2,7 +2,9 @@
 //! the example allocates. The counting allocator of `t3dd_alloc` is the global allocator of this
 //! program, given to the probe of the scheduler once warmed up; the probe reads the count around
 //! each task and names a task whose count moved (`task.probe.status`). The threads outside the
-//! image — the services of the background, the door of the commands — are not counted.
+//! image — the services of the background, the door of the commands — are not counted; the probe
+//! of the throttling, whose verdicts change a fact the registry publishes, is turned off by
+//! setting for this test only, as the global guard turns it off.
 
 mod common;
 
@@ -54,7 +56,7 @@ static PRESENT: [&PresentModule; 1] = [&ENTRY];
 #[test]
 fn no_task_of_an_image_allocates() {
     let folder = Folder::new();
-    let (engine, commands) = started(&folder, &PRESENT, &[]);
+    let (engine, commands) = started(&folder, &PRESENT, &["--set=task.throttle.probe=off"]);
     drop(commands);
     run_to_its_stop(engine);
     let status = STATUS
