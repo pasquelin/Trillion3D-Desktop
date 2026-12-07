@@ -19,18 +19,7 @@ impl Args {
             .filter(|w| !w.starts_with("--"))
             .ok_or("usage: prep-ordonnanceur-probe <part> --output <file> [--<name> <value>]...")?
             .clone();
-        let mut given = HashMap::new();
-        while let Some(word) = words.next() {
-            let name = word
-                .strip_prefix("--")
-                .ok_or_else(|| format!("expected --<name>, read '{word}'"))?;
-            let value = words
-                .next()
-                .ok_or_else(|| format!("--{name} needs a value"))?;
-            if given.insert(name.to_owned(), value.clone()).is_some() {
-                return Err(format!("--{name} given twice"));
-            }
-        }
+        let given = bench_runner::arguments::named_values(words.cloned())?;
         Ok((part, Args { given }))
     }
 
@@ -48,9 +37,7 @@ impl Args {
 
     /// The setting `name`, read as a `T`.
     pub fn value<T: FromStr>(&mut self, name: &str) -> Result<T, String> {
-        let text = self.text(name)?;
-        text.parse()
-            .map_err(|_| format!("--{name}: cannot read '{text}'"))
+        bench_runner::arguments::read_value(name, &self.text(name)?)
     }
 
     /// The setting `name`, a list separated by commas, each item read as a `T`.
@@ -92,11 +79,7 @@ fn split_list<T: FromStr>(name: &str, text: &str) -> Result<Vec<T>, String> {
         return Ok(Vec::new());
     }
     text.split(',')
-        .map(|item| {
-            item.trim()
-                .parse()
-                .map_err(|_| format!("--{name}: cannot read '{item}'"))
-        })
+        .map(|item| bench_runner::arguments::read_value(name, item))
         .collect()
 }
 

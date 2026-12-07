@@ -26,16 +26,7 @@ impl Args {
     pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut words = words.into_iter();
         let mode = words.next().ok_or("a mode is needed")?;
-        let mut values = HashMap::new();
-        while let Some(word) = words.next() {
-            let name = word
-                .strip_prefix("--")
-                .ok_or_else(|| format!("'{word}': a --name is expected"))?;
-            let value = words
-                .next()
-                .ok_or_else(|| format!("--{name} needs a value"))?;
-            values.insert(name.to_owned(), value);
-        }
+        let values = bench_runner::arguments::named_values(words)?;
         Ok(Self { mode, values })
     }
 
@@ -54,9 +45,7 @@ impl Args {
 
     /// The value of `--name`, read as a number.
     pub fn number<T: std::str::FromStr>(&self, name: &str) -> Result<T, String> {
-        let text = self.text(name)?;
-        text.parse()
-            .map_err(|_| format!("--{name}: cannot read '{text}'"))
+        bench_runner::arguments::read_value(name, self.text(name)?)
     }
 
     /// The value of `--name`, a list separated by commas; empty when the value is `-`.
@@ -72,10 +61,7 @@ impl Args {
     pub fn numbers<T: std::str::FromStr>(&self, name: &str) -> Result<Vec<T>, String> {
         self.list(name)?
             .iter()
-            .map(|t| {
-                t.parse()
-                    .map_err(|_| format!("--{name}: cannot read '{t}'"))
-            })
+            .map(|t| bench_runner::arguments::read_value(name, t))
             .collect()
     }
 }

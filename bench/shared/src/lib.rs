@@ -57,6 +57,7 @@
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
 //! message ([`Reason`]), a load that cannot be read among them.
 
+pub mod arguments;
 mod busy_round;
 mod cache_line;
 mod clock;

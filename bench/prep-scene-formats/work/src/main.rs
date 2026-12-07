@@ -51,18 +51,7 @@ struct Args(HashMap<String, String>);
 
 impl Args {
     fn parse(words: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut map = HashMap::new();
-        let mut words = words.peekable();
-        while let Some(word) = words.next() {
-            let name = word.strip_prefix("--").ok_or(format!(
-                "unexpected argument '{word}'; see the head of src/main.rs"
-            ))?;
-            let value = words.next().ok_or(format!("--{name} needs a value"))?;
-            if map.insert(name.to_owned(), value).is_some() {
-                return Err(format!("--{name} given twice"));
-            }
-        }
-        Ok(Args(map))
+        bench_runner::arguments::named_values(words).map(Args)
     }
 
     fn text(&self, name: &str) -> Result<&str, String> {
@@ -73,10 +62,7 @@ impl Args {
     }
 
     fn number<T: std::str::FromStr>(&self, name: &str) -> Result<T, String> {
-        let text = self.text(name)?;
-        text.trim()
-            .parse()
-            .map_err(|_| format!("--{name}: cannot read '{text}'"))
+        bench_runner::arguments::read_value(name, self.text(name)?)
     }
 
     fn positive(&self, name: &str) -> Result<usize, String> {
