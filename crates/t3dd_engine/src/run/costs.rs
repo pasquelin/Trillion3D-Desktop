@@ -26,22 +26,46 @@ use crate::boot::error;
 use crate::settings::resolved;
 
 /// The measure the process keeps, with the topology and the rules it was made on: taken by every
-/// host of the process on the same machine (`CpuTopology::same_machine`) whose world is made
-/// with the same rules, replaced at a change of the topology. Read at the start of a host and
+/// host of the process on the same machine (`CpuTopology::same_machine`) whose world lays its
+/// rows the same way and whose tree is shaped the same, replaced at a change of the topology. Read at the start of a host and
 /// written by the task of the measure, never on the path of an image.
 static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 
 /// A measure the process keeps, and what it was made on.
 struct Measured {
     topology: CpuTopology,
-    rules: EcsRules,
+    chunks: ChunkShape,
     spatial: SpatialRules,
     costs: PropagationCosts,
+}
+
+/// What the measure reads of the rules of the world: the shape of its chunks, which lays the
+/// rows a propagation walks. The other rules (entities, the log, the events) leave the costs of
+/// one node as they are.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ChunkShape {
+    target_bytes: u32,
+    min_rows: u32,
+    max_rows: u32,
+}
+
+impl ChunkShape {
+    fn of(rules: &EcsRules) -> Self {
+        Self {
+            target_bytes: rules.chunk_target(),
+            min_rows: rules.chunk_min_rows,
+            max_rows: rules.chunk_max_rows,
+        }
+    }
 }
 
 /// For the tests: the measures made by the process.
 #[cfg(test)]
 pub(crate) static MEASURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Fixed (structure): the workers of the frame the scheduler calibrates its wake between: with
+/// fewer, no wake is calibrated, and the measure waits without being asked again.
+const CALIBRATING_WORKERS: u32 = 2;
 
 /// Fixed (structure): one place in the passage to the conductor; the last measure wins.
 const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
@@ -64,8 +88,8 @@ struct MeasureShared {
     /// The topology changed since the last measure was posted, a post was refused, or none could
     /// be posted without a worker of the frame: one is due.
     due: AtomicBool,
-    /// That no worker of the frame takes the measure was said: once, until one does.
-    no_worker_said: AtomicBool,
+    /// That the measure waits for the calibrated wake was said: once, until it is posted.
+    wait_said: AtomicBool,
     /// The topology the scheduler runs on, as the start and the job of `task.*` told it: the one
     /// a measure is made on. Taken by them and by the task of the measure, never by an image.
     topology: Mutex<CpuTopology>,
@@ -158,7 +182,7 @@ impl PropagationMeasure {
                 out: BoundedQueue::new(ONE_PLACE),
                 in_flight: AtomicBool::new(false),
                 due: AtomicBool::new(false),
-                no_worker_said: AtomicBool::new(false),
+                wait_said: AtomicBool::new(false),
                 topology: Mutex::new(topology.clone()),
                 board,
             }),
@@ -170,7 +194,7 @@ impl PropagationMeasure {
             .as_ref()
             .filter(|kept| {
                 kept.topology.same_machine(topology)
-                    && kept.rules == inputs.rules
+                    && kept.chunks == ChunkShape::of(&inputs.rules)
                     && kept.spatial == inputs.spatial
             })
             .map(|kept| kept.costs);
@@ -194,12 +218,18 @@ impl PropagationMeasure {
 
     /// At the return of a lot of the main track: a measure due posted, unless one is in flight,
     /// which then posts it at the return after its end. One atomic load when none is due.
-    pub(crate) fn post_due(&self, scheduler: &Scheduler) {
+    /// Whether it waits for the wake the scheduler calibrates on its workers of the frame now,
+    /// which the facade asks again later without a lot of its own.
+    pub(crate) fn post_due(&self, scheduler: &Scheduler) -> bool {
         let shared = &self.shared;
         if shared.due.load(Ordering::SeqCst) && !shared.in_flight.load(Ordering::SeqCst) {
             shared.due.store(false, Ordering::SeqCst);
             self.post(scheduler);
+            return shared.due.load(Ordering::SeqCst)
+                && scheduler.wake_cost().is_none()
+                && scheduler.worker_counts().frame >= CALIBRATING_WORKERS;
         }
+        false
     }
 
     /// The measure not yet handed to the conductor, once: one atomic load when none waits.
@@ -207,24 +237,25 @@ impl PropagationMeasure {
         self.shared.out.pop()
     }
 
-    /// Posts the task of the measure on the workers of the frame. Without a worker of the frame,
-    /// none is posted — the conductor would play it on its own thread, between two images, which
-    /// no image may wait for —, said once, and the measure stays due: a later return of a lot of
-    /// the main track posts it once workers of the frame come. A post refused for a full shelf
-    /// is said and due again, posted at a later return of a lot of the main track.
+    /// Posts the task of the measure on the workers of the frame, once the scheduler gives the
+    /// cost of a wake: before, none is posted — without a worker of the frame the conductor
+    /// would play it on its own thread, between two images, and with two of them or more the
+    /// calibration of the wake plays on the same two workers —, said once, and the measure stays
+    /// due: a later return of a lot of the main track posts it once the wake is calibrated. A
+    /// post refused for a full shelf is said and due again, posted at a later return.
     fn post(&self, scheduler: &Scheduler) {
-        if scheduler.worker_counts().frame == 0 {
+        if scheduler.wake_cost().is_none() {
             self.shared.due.store(true, Ordering::SeqCst);
-            if !self.shared.no_worker_said.swap(true, Ordering::SeqCst) {
+            if !self.shared.wait_said.swap(true, Ordering::SeqCst) {
                 t3dd_journal::journal!(
                     info,
                     "engine",
-                    "the costs of the propagation are not measured yet: no worker of the frame"
+                    "the costs of the propagation are not measured yet: the wake of the workers of the frame is not calibrated"
                 );
             }
             return;
         }
-        self.shared.no_worker_said.store(false, Ordering::SeqCst);
+        self.shared.wait_said.store(false, Ordering::SeqCst);
         if self.shared.in_flight.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -310,7 +341,7 @@ fn measure_body(shared: &MeasureShared) {
             MEASURES.fetch_add(1, Ordering::SeqCst);
             *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Measured {
                 topology,
-                rules: inputs.rules,
+                chunks: ChunkShape::of(&inputs.rules),
                 spatial: inputs.spatial,
                 costs,
             });

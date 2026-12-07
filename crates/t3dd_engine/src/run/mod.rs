@@ -1007,18 +1007,33 @@ mod tests {
         };
         let mut source = t3dd_command::CallSource::interface(u32::MAX);
         source.set_grants(t3dd_command::Grants::interface().grant_all());
-        let _ticket = commands.call(
+        let ticket = commands.call(
             &mut source,
             t3dd_command::CallRequest::json(
                 "setting.set",
                 r#"{"name":"task.frame_workers","value":"2"}"#,
             ),
         );
-        drop(commands);
         // Measured, handed to the conductor, and completed by it with the wake the scheduler
         // calibrates once the workers of the frame came.
         let costs = run_until_costs(&mut engine);
+        // The write of the setting answered, in success.
+        let answer = match ticket {
+            t3dd_command::CallTicket::Ready(envelope) => Some(envelope),
+            t3dd_command::CallTicket::Queued(invocation) => {
+                core::iter::from_fn(|| commands.take_outbound())
+                    .find(|envelope| envelope.invocation == invocation)
+            }
+        };
+        let succeeded = answer.is_some_and(|envelope| {
+            let mut bytes = Vec::new();
+            envelope.write_json(&commands, &mut bytes).is_ok()
+                && serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .is_ok_and(|value| value["error"].is_null())
+        });
+        drop(commands);
         let _report = engine.stop();
+        assert!(succeeded, "task.frame_workers written in play");
         let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(super::costs::MEASURES.load(Ordering::SeqCst), before + 1);
         assert_eq!(

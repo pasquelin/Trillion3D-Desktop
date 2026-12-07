@@ -778,16 +778,16 @@ impl Pump {
 /// its facts is over (`TopologyWait::Given`), on the topology read again, which it then runs on;
 /// with no values, the configuration in force goes with a topology read again, and nothing else
 /// is applied. A refusal is said, and the configuration in force kept; a topology read again
-/// refused waits for the next changed set whose pass finds its facts settled. The topology given
-/// when it is another machine than the one in force, or when the scheduler says it changed what
-/// the process may use (`task.topology.changed`): told even when the application fails after the
-/// scheduler took it.
+/// refused waits for the next changed set whose pass finds its facts settled. The topology the
+/// scheduler runs on after the application, when it is another machine than before it or when
+/// the scheduler says it changed what the process may use (`task.topology.changed`): told even
+/// when the application fails after the scheduler took it, never when it took nothing.
 pub(crate) fn apply_task_values(
     control: &SchedulerControl,
     config: Option<SchedulerConfig>,
 ) -> Option<CpuTopology> {
     // What to apply, taken under the cell; applied out of it, which may make threads.
-    let (config, topology, with_read, other_machine) = {
+    let (config, topology, with_read) = {
         let cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
         let pump = cell.as_ref()?;
         // Only once node S3 gave it, its facts resolved and settled (`topology_at_node`): a
@@ -800,16 +800,17 @@ pub(crate) fn apply_task_values(
         }
         let topology = read.unwrap_or(&pump.upkeep.topology).clone();
         let config = config.unwrap_or(pump.in_force);
-        // Compared here, not only by the report: an application that fails after the scheduler
-        // took the topology (a growth refused) changed it all the same.
-        let other_machine = !topology.same_machine(&pump.upkeep.topology);
-        (config, topology, read.is_some(), other_machine)
+        (config, topology, read.is_some())
     };
+    // The topology in force read before and after: an application that fails part way (a
+    // growth refused) may have taken it all the same, and one refused before took nothing.
+    let before = control.topology();
     let applied = control.apply(&config, &topology);
+    let after = control.topology();
+    let changed = !after.same_machine(&before);
     let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(pump) = cell.as_mut() else {
-        let changed = other_machine || applied.is_ok_and(|report| report.topology_changed);
-        return changed.then_some(topology);
+        return changed.then_some(after);
     };
     match applied {
         Ok(report) => {
@@ -829,7 +830,7 @@ pub(crate) fn apply_task_values(
                     pump.upkeep.topology_read = None;
                 }
             }
-            (other_machine || report.topology_changed).then_some(topology)
+            (changed || report.topology_changed).then_some(after)
         }
         Err(refused) => {
             t3dd_journal::journal!(
@@ -843,7 +844,7 @@ pub(crate) fn apply_task_values(
                     .out
                     .move_topology(TopologyWait::Given, TopologyWait::Refused);
             }
-            other_machine.then_some(topology)
+            changed.then_some(after)
         }
     }
 }
