@@ -702,6 +702,16 @@ pub(crate) struct Shared {
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.
     pub(crate) calibration_roles: AtomicU64,
+    /// A calibration of the wake is wanted in play — the workers of the frame came to two, or
+    /// one asked in play measured nothing —: a worker of the frame at its rest asks it again
+    /// while no cost is known.
+    pub(crate) calibration_wanted: AtomicBool,
+    /// The calibration of the roles was asked in play (`ask_wake_calibration`), not by the
+    /// start: its pinger throws only while no work of a frame is in flight, its ponger answers
+    /// only once the pinger threw.
+    pub(crate) calibration_in_play: AtomicBool,
+    /// That a calibration asked in play measured nothing was said: once.
+    pub(crate) calibration_failure_said: AtomicBool,
     /// The rules of the start: the calibration, the classes of the attached threads.
     pub(crate) rules: StartRules,
     /// The fact `clock.resolution_ns`.

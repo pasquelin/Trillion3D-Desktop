@@ -217,6 +217,13 @@ fn counts_of(shared: &Shared) -> WorkerCounts {
 }
 
 impl SchedulerControl {
+    /// The topology the scheduler runs on now: a copy taken under its lock, off the frame. What
+    /// an application of settings that fails part way reads to know whether the scheduler took
+    /// the topology it was given.
+    pub fn topology(&self) -> CpuTopology {
+        lock(&self.shared.topology).clone()
+    }
+
     /// Starts `count` more workers of `family`, in free places, each with its domain and
     /// the units `task.pin_workers` gives it.
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
@@ -454,9 +461,14 @@ impl SchedulerControl {
             };
             set_wanted(&shared.tunables, family, applied, config);
         }
-        if before.frame < CALIBRATION_WORKERS
-            && shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS
-        {
+        // A calibration of the wake wanted while two workers of the frame or more run and no
+        // cost is known: the first two at rest ask it.
+        let calibrable = shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS;
+        shared.calibration_wanted.store(
+            calibrable && shared.sleep.wake_cost().0 == 0,
+            Ordering::Release,
+        );
+        if before.frame < CALIBRATION_WORKERS && calibrable {
             ask_wake_calibration(shared);
         }
         for family in Family::ALL {
@@ -900,33 +912,53 @@ pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
 const CALIBRATION_WORKERS: u32 = 2;
 
 /// Asks the calibration of the wake (§3.9) of a scheduler that has none — started with fewer
-/// than two workers of the frame, the first ones added in play —: the first two workers of the
-/// frame take the roles, woken to play them at their rest, off every image; nothing is awaited.
-/// One already given, one asked, or none to make (`task.spin_calibration.round_trips` at 0):
-/// nothing. Off the frame: from the application of the settings.
-fn ask_wake_calibration(shared: &Shared) {
-    if shared.sleep.wake_cost().0 > 0
-        || shared.rules.round_trips == 0
-        || shared.calibration_roles.load(Ordering::Acquire) != 0
+/// than two workers of the frame, the first ones added in play, or one asked in play that
+/// measured nothing —: the first two workers of the frame that do not leave take the roles,
+/// woken to play them at their rest, off every image; nothing is awaited. One already given,
+/// one asked, a player of the one before still in its role, or none to make
+/// (`task.spin_calibration.round_trips` at 0): nothing, and it stays wanted. From the
+/// application of the settings, or from a worker of the frame at rest.
+pub(crate) fn ask_wake_calibration(shared: &Shared) {
+    if shared.sleep.wake_cost().0 > 0 || shared.rules.round_trips == 0 {
+        shared.calibration_wanted.store(false, Ordering::Release);
+        return;
+    }
+    if shared.calibration_roles.load(Ordering::SeqCst) != 0
+        || shared.sleep.players.load(Ordering::SeqCst) != 0
     {
         return;
     }
-    let mut frame = (0..shared.worker_places)
-        .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker);
+    let mut frame = (0..shared.worker_places).filter(|place| {
+        let slot = &shared.slots[*place];
+        slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
+    });
     let (Some(pinger), Some(ponger)) = (frame.next(), frame.next()) else {
         return;
     };
+    // No player of a calibration before is in its role: the ball is at rest for this one.
     crate::sleep::reset_ball(shared);
-    shared
+    shared.calibration_in_play.store(true, Ordering::SeqCst);
+    if shared
         .calibration_roles
-        .store(roles_word(pinger, ponger), Ordering::Release);
+        .compare_exchange(
+            0,
+            roles_word(pinger, ponger),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return;
+    }
+    shared.calibration_wanted.store(false, Ordering::Release);
     super::unpark_participant(shared, ponger);
     super::unpark_participant(shared, pinger);
 }
 
-/// The pinger calibrates, then tells the start.
+/// The pinger calibrates, then tells the start. A calibration asked in play that measured
+/// nothing is a failure, not a cost: wanted again at a later rest, said once.
 pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
-    calibrate_as_pinger(
+    let measured = calibrate_as_pinger(
         shared,
         ponger,
         shared.rules.round_trips,
@@ -936,8 +968,48 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
     );
     #[cfg(test)]
     shared.throttle.hold_calibration_point();
-    shared.calibration_roles.store(0, Ordering::Release);
+    shared.calibration_roles.store(0, Ordering::SeqCst);
+    if !measured && shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS {
+        shared.calibration_wanted.store(true, Ordering::Release);
+        if !shared.calibration_failure_said.swap(true, Ordering::AcqRel) {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "the calibration of the wake measured nothing: asked again at a later rest of the workers of the frame"
+            );
+        }
+    }
     wake_waiter(shared);
+}
+
+/// A worker of `place` leaves while it is named in the roles of a calibration: the roles taken
+/// down, "done" written, the other player woken, and the start that waits woken. Nothing when
+/// it is not named.
+pub(crate) fn calibration_left(shared: &Shared, place: usize) {
+    let roles = shared.calibration_roles.load(Ordering::SeqCst);
+    let Some((pinger, ponger)) = calibration_pair(shared) else {
+        return;
+    };
+    let other = if place == pinger {
+        ponger
+    } else if place == ponger {
+        pinger
+    } else {
+        return;
+    };
+    if shared
+        .calibration_roles
+        .compare_exchange(roles, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        crate::sleep::ball_abandoned(shared, other);
+        if shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS
+            && shared.sleep.wake_cost().0 == 0
+        {
+            shared.calibration_wanted.store(true, Ordering::Release);
+        }
+        wake_waiter(shared);
+    }
 }
 
 /// Whether a session of the performance hint is active: one read.
@@ -1068,7 +1140,7 @@ impl Scheduler {
                     crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE,
                 ),
             ),
-            sleep: Sleep::new(places),
+            sleep: Sleep::new(places, config.spin_round_trips),
             tunables: Tunables {
                 spin_ns: core::array::from_fn(|_| AtomicU64::new(0)),
                 spin_ratio: core::array::from_fn(|_| AtomicU64::new(0)),
@@ -1144,6 +1216,9 @@ impl Scheduler {
             clock_resolution: config.clock_resolution,
             ready: AtomicU32::new(0),
             calibration_roles: AtomicU64::new(0),
+            calibration_wanted: AtomicBool::new(false),
+            calibration_in_play: AtomicBool::new(false),
+            calibration_failure_said: AtomicBool::new(false),
             rules: StartRules {
                 round_trips: config.spin_round_trips,
                 max_dispersion: config.spin_max_dispersion,
@@ -2021,6 +2096,119 @@ mod tests {
         assert!(
             scheduler.wake_cost().is_some(),
             "the wake calibrated once workers of the frame came"
+        );
+        let _report = scheduler.stop_here();
+    }
+
+    /// Fixed (test): the longest a calibration asked in play is waited for, on a loaded machine.
+    const CALIBRATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A scheduler of the tests on four cores with the threads of the system, `frame` workers of
+    /// the frame at its start, and the machine it runs on.
+    fn with_frame(frame: u32) -> (Scheduler, t3dd_topology::CpuTopology) {
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let mut config = alone();
+        config.frame_workers = Count::Set(frame);
+        match Scheduler::start_with(&config, &topology, Box::new(NativeThreads)) {
+            Ok(scheduler) => (scheduler, topology),
+            Err(error) => panic!("no scheduler: {error}"),
+        }
+    }
+
+    /// Applies `frame` workers of the frame to `scheduler`.
+    fn frame_of(scheduler: &Scheduler, topology: &t3dd_topology::CpuTopology, frame: u32) {
+        let mut config = alone();
+        config.frame_workers = Count::Set(frame);
+        if let Err(error) = scheduler.apply(&config, topology) {
+            panic!("{frame} workers of the frame applied: {error}");
+        }
+    }
+
+    /// Whether `scheduler` gives a cost of a wake within `CALIBRATION_BOUND`.
+    fn calibrated_in_time(scheduler: &Scheduler) -> bool {
+        let began = std::time::Instant::now();
+        while scheduler.wake_cost().is_none() && began.elapsed() < CALIBRATION_BOUND {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        scheduler.wake_cost().is_some()
+    }
+
+    /// Two workers of the frame added in play, then taken away before their rest — the workers
+    /// named in the roles leave —, then two again: the calibration of the first ones is let go
+    /// (its roles taken down, no player left waiting), and the next ones calibrate the wake.
+    #[test]
+    fn a_calibration_let_go_by_its_workers_is_asked_again() {
+        let (scheduler, topology) = with_frame(0);
+        frame_of(&scheduler, &topology, 2);
+        frame_of(&scheduler, &topology, 0);
+        frame_of(&scheduler, &topology, 2);
+        assert!(
+            calibrated_in_time(&scheduler),
+            "the wake calibrated by the workers of the frame that stayed"
+        );
+        let _report = scheduler.stop_here();
+    }
+
+    /// A worker named in the roles of a calibration that leaves lets it go: the roles taken
+    /// down and "done" written, which ends its partner; a worker not named changes nothing.
+    #[test]
+    fn a_worker_named_in_a_calibration_that_leaves_lets_it_go() {
+        let scheduler = quiet(&alone());
+        let shared = &scheduler.shared;
+        let roles = super::roles_word(0, 1);
+        shared.calibration_roles.store(roles, Ordering::SeqCst);
+        super::calibration_left(shared, 7);
+        assert_eq!(
+            shared.calibration_roles.load(Ordering::SeqCst),
+            roles,
+            "a worker not named changes nothing"
+        );
+        super::calibration_left(shared, 1);
+        assert_eq!(shared.calibration_roles.load(Ordering::SeqCst), 0);
+        assert!(
+            !crate::sleep::ball_thrown(shared),
+            "the ball is no longer thrown: done"
+        );
+    }
+
+    /// A calibration in play that measured nothing — its ponger never answers — is a failure,
+    /// not a cost: no cost is posed, and the workers of the frame ask it again at a later rest,
+    /// which gives the cost.
+    #[test]
+    fn a_calibration_that_measured_nothing_is_asked_again() {
+        let (scheduler, _topology) = with_frame(2);
+        assert!(calibrated_in_time(&scheduler), "calibrated at the start");
+        let shared = &scheduler.shared;
+        shared.sleep.pose_wake_cost(NanoDuration(0));
+        // A place no thread holds: nothing answers.
+        let nobody = shared.participant_count();
+        shared.sleep.players.fetch_add(1, Ordering::SeqCst);
+        super::calibrate(shared, nobody);
+        shared.sleep.players.fetch_sub(1, Ordering::SeqCst);
+        assert_eq!(scheduler.wake_cost(), None, "nothing measured: no cost");
+        // Woken for something to do, the workers of the frame come to their rest.
+        let posted = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}));
+        assert!(posted.is_ok());
+        assert!(
+            calibrated_in_time(&scheduler),
+            "asked again at a later rest, and calibrated"
+        );
+        let _report = scheduler.stop_here();
+    }
+
+    /// A worker of the frame asked to leave is never named in a calibration: one worker, then
+    /// none — the one before leaving —, then two; the two that come calibrate the wake.
+    #[test]
+    fn a_leaving_worker_is_never_named_in_a_calibration() {
+        let (scheduler, topology) = with_frame(1);
+        assert_eq!(scheduler.wake_cost(), None, "one worker of the frame: none");
+        frame_of(&scheduler, &topology, 0);
+        frame_of(&scheduler, &topology, 2);
+        assert!(
+            calibrated_in_time(&scheduler),
+            "the wake calibrated by the two workers that came"
         );
         let _report = scheduler.stop_here();
     }
