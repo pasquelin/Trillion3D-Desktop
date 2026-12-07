@@ -35,7 +35,7 @@ use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
-    service_lots, wait_for, within,
+    service_lots, wait_for, within, within_alone,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -632,7 +632,7 @@ fn propagation_costs_follow_the_frame_workers() {
 /// then 2 workers in play.
 #[test]
 fn propagation_costs_are_taken_back_under_two_frame_workers() {
-    within(|| {
+    within_alone(|| {
         let (mut rig, main, other) = two_tracks(|_| {}, None);
         let start = rig.conductor.time();
         rig.settle(start);

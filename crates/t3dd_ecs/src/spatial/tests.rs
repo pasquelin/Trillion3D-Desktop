@@ -685,13 +685,34 @@ fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Costs taken back put the world as before any measure: no costs, its propagation in series.
+/// Costs taken back put the world as before any measure: no costs, and the next step of its
+/// propagation runs in series where the costs given made it run by depths.
 #[test]
 fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
     let mut world = world()?;
-    world.set_propagation_costs(DIRTY_TREES)?;
+    let made = forest(&mut world)?;
+    let mut state = PropagationState::for_world(&world)?;
+    let share = share_of(&world)?;
+    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
+    world.set_propagation_costs(LEVELS)?;
+    let before = world.hierarchy_status()?;
+    measured_step(&mut world, &share, &mut state, &moved, 1)?;
+    let given = world.hierarchy_status()?;
+    assert_eq!(
+        given.level_runs - before.level_runs,
+        1,
+        "by depths, the costs given"
+    );
     world.clear_propagation_costs()?;
     assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
+    measured_step(&mut world, &share, &mut state, &moved, 2)?;
+    let cleared = world.hierarchy_status()?;
+    assert_eq!(cleared.level_runs, given.level_runs, "no longer by depths");
+    assert_eq!(
+        cleared.dirty_tree_runs - given.dirty_tree_runs,
+        1,
+        "in series, the costs taken back"
+    );
     Ok(())
 }
 

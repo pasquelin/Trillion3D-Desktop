@@ -1368,10 +1368,15 @@ impl FrameConductor {
             step,
             mailbox_slots,
         ));
-        // A measure exists: the world of the track is to take it at its first lot of service.
-        if self.costs_measure != 0 {
+        // A measure of costs in force: the world of the track is to take it at its first lot of
+        // service. Costs taken back, or none ever given: the world, born without, has nothing
+        // to take.
+        let costs_seen = if self.costs.is_some() {
             self.costs_owed = self.costs_owed.saturating_add(1);
-        }
+            0
+        } else {
+            self.costs_measure
+        };
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
@@ -1395,7 +1400,7 @@ impl FrameConductor {
             sleeps_held: 0,
             main_service,
             clock_reload: None,
-            costs_seen: 0,
+            costs_seen,
             step_retired: false,
             step_kept: None,
             mode_wait_said: false,
@@ -2363,9 +2368,10 @@ impl FrameConductor {
     /// machine (`t3dd_ecs::spatial::calibrate_propagation`), off the frame: completed with the
     /// frame workers and the calibrated wake of the scheduler, then given to each world at its
     /// next lot of service, and to each track born; completed again, and given again, each time
-    /// the number of the frame workers changes. While the scheduler gives no calibrated wake (a
-    /// start that could not calibrate it), no world takes them, and their propagation goes in
-    /// series.
+    /// the number of the frame workers changes, or taken back from every world while they are
+    /// fewer than two, its propagation then in series. While the scheduler gives no calibrated
+    /// wake (a start that could not calibrate it), no world takes them, and their propagation
+    /// goes in series.
     pub fn set_propagation_costs(&mut self, costs: PropagationCosts) {
         self.measured = Some(costs);
         self.measure_new = true;
@@ -2379,7 +2385,7 @@ impl FrameConductor {
     /// The measure kept completed by the frame workers in force and the calibrated wake of
     /// `scheduler`, when it is new or when the number of the frame workers changed: a new
     /// measure, which every world takes at its next lot of service. Under two frame workers
-    /// (`Scheduler::frame_shares_work`, read only when their number changes), no costs: those
+    /// (`Scheduler::shares_work`, read only when their number changes), no costs: those
     /// given are taken back from every world, which goes back to its propagation in series, and
     /// given again, completed, once the workers share the work again. Without a calibrated wake,
     /// nothing, said once: the worlds keep their propagation in series.
@@ -2387,7 +2393,7 @@ impl FrameConductor {
         let workers = scheduler.frame_workers();
         let changed = self.costs_workers.is_none_or(|(seen, _)| seen != workers);
         if changed {
-            self.costs_workers = Some((workers, scheduler.frame_shares_work()));
+            self.costs_workers = Some((workers, Scheduler::shares_work(workers)));
         }
         if !changed && !self.measure_new {
             return;

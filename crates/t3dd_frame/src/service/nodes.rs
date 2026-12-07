@@ -433,13 +433,13 @@ fn trim_world(world: &mut t3dd_ecs::World) -> u64 {
 /// of the new `max_pending_ticks` reserved); the mode of
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
 /// bound, for the conductor to install on the return of the lot; the costs of the propagation
-/// given when they changed; the mode of authority
+/// given when they changed, or taken back when `costs` is `None`; the mode of authority
 /// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep:
 /// the nearer of the deadline of the settings service and the due of the modules node S3 posed
 /// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
 /// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
 /// Adds to the progress of the lot the graphs it bound, one for a reload of the clock taken and
-/// one for the costs given.
+/// one for the costs given or taken back.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {

@@ -186,11 +186,12 @@ pub struct ServiceLoad {
     pub new_ring: Option<FrameRing>,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
-    /// The costs of the propagation measured on this machine: given to
-    /// each track born in the lot, and to the world of the track when `costs_due` says so.
+    /// The costs of the propagation measured on this machine: given to each track born in the
+    /// lot, and to the world of the track when `costs_due` says so; `None` with `costs_due`, they
+    /// are taken back from the world, which goes back to its propagation in series.
     pub costs: Option<PropagationCosts>,
-    /// Whether node S6 gives `costs` to the world of the track: the measure changed since its
-    /// world last took one.
+    /// Whether node S6 gives `costs` to the world of the track, or takes them back when `costs`
+    /// is `None`: the measure changed since its world last took one.
     pub costs_due: bool,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,

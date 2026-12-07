@@ -137,12 +137,12 @@ static PANIC_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 #[must_use = "the panic is asked only while the guard lives"]
 pub fn panic_a_template_node_once() -> TemplatePanicAsked {
     PANIC_ONCE.store(true, core::sync::atomic::Ordering::SeqCst);
-    TemplatePanicAsked
+    TemplatePanicAsked(())
 }
 
 /// For the tests of the hosts: a panic of a node of the template asked, taken back when it falls.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub struct TemplatePanicAsked;
+pub struct TemplatePanicAsked(());
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 impl Drop for TemplatePanicAsked {
