@@ -13,7 +13,6 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_tasks::test_support::WholeNode;
 
 use l3_common::{
     Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
@@ -180,13 +179,7 @@ fn see(version: u64) {
 /// A graph of the track: its first node, `systems` parallel nodes that check no other lot
 /// is in flight, its final node.
 fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
-    let mut nodes = vec![NodeSpec::new(
-        "opens",
-        MODULE,
-        NodeKind::Exclusive(Box::new(WholeNode(Box::new(|ctx, input| {
-            Ok(opens(ctx, input))
-        })))),
-    )];
+    let mut nodes = vec![excl("opens", opens)];
     for _ in 0..systems {
         nodes.push(par("system", 16, |_, _| {
             if IN_FLIGHT.load(Ordering::Acquire) != 1 {
@@ -194,13 +187,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
             }
         }));
     }
-    let mut end = NodeSpec::new(
-        "closes",
-        MODULE,
-        NodeKind::Exclusive(Box::new(WholeNode(Box::new(|ctx, input| {
-            Ok(closes(ctx, input))
-        })))),
-    );
+    let mut end = excl("closes", closes);
     end.origin = origin;
     nodes.push(end);
     GraphSpec::new("test", nodes)

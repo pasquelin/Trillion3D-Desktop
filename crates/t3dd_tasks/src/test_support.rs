@@ -21,8 +21,9 @@ const STACK_BYTES: usize = 256 << 10;
 /// Fixed (structure): the first arena of a task of the scheduler of the tests.
 const ARENA_BYTES: usize = 64 << 10;
 
-/// The scheduler of a host of the tests, on the machine `topology` the test gives (`CpuTopology::given_one_level`,
-/// for one): two workers of frame and one of service, small stacks.
+/// The scheduler of a host of the tests, on the machine `topology` the test gives
+/// (`CpuTopology::given_one_level`, for one): two workers of frame and one of service, small
+/// stacks.
 pub fn test_scheduler(topology: &CpuTopology) -> Result<Scheduler, String> {
     Scheduler::start_with(&test_config(), topology, Box::new(NativeThreads))
         .map_err(|error| format!("the scheduler of the tests: {error}"))
@@ -80,12 +81,12 @@ impl CompletionPort for KeptRuns {
 }
 
 /// What an exclusive node of a closure runs.
-pub type WholeRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+type WholeRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
     + Send
     + Sync;
 
 /// An exclusive node of a closure.
-pub struct WholeNode(pub Box<WholeRun>);
+struct WholeNode(Box<WholeRun>);
 
 impl ExclusiveTask for WholeNode {
     fn run(

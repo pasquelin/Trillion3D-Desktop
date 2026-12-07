@@ -18,7 +18,6 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_tasks::test_support::WholeNode;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
@@ -1346,20 +1345,16 @@ fn a_system_panic_under_stop_fails_the_run() {
                         step: Arc::clone(&step),
                     })),
                 ),
-                NodeSpec::new(
-                    "end",
-                    MODULE,
-                    NodeKind::Exclusive(Box::new(WholeNode(Box::new(move |_, input| {
-                        let track = track(input);
-                        track.step += 1;
-                        seen.store(track.step, Ordering::Release);
-                        Ok(if track.step < track.until {
-                            ExclusiveOutcome::RepeatStep
-                        } else {
-                            ExclusiveOutcome::Finish
-                        })
-                    })))),
-                ),
+                excl("end", move |_, input| {
+                    let track = track(input);
+                    track.step += 1;
+                    seen.store(track.step, Ordering::Release);
+                    if track.step < track.until {
+                        ExclusiveOutcome::RepeatStep
+                    } else {
+                        ExclusiveOutcome::Finish
+                    }
+                }),
             ],
         ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
