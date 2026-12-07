@@ -83,7 +83,9 @@ pub fn arm_at_rest() -> RestArming {
 
 /// The turns of the rest of the loop: raised by one by the conductor as it goes to wait at rest
 /// after play, and again as soon as one of its tracks is awake again; odd while the loop rests.
-/// Read by the drain before it arms or posts itself again, and by `rest_turns`.
+/// Read by the drain before it arms or posts itself again, and by `rest_turns`. One conductor per
+/// process rests on it, as one loop drains the log of the process: two conductors at rest at
+/// once would give it back even, read as play.
 static REST_TURNS: AtomicU64 = AtomicU64::new(0);
 
 /// The turns of the rest of the loop: odd while it rests, no track of it awake; raised at each
@@ -97,10 +99,17 @@ pub fn rest_turns() -> u64 {
 /// Fixed (structure): the bit of `REST_TURNS` set while the loop rests, the count being odd.
 const AT_REST: u64 = 1;
 
+/// Whether `turns`, a count read by `rest_turns`, says the loop rests: odd. The one reading of
+/// the count, for every reader.
+#[inline]
+pub fn at_rest(turns: u64) -> bool {
+    turns & AT_REST != 0
+}
+
 /// Whether the loop rests now: `REST_TURNS` odd.
 #[inline]
 fn resting() -> bool {
-    rest_turns() & AT_REST != 0
+    at_rest(rest_turns())
 }
 
 /// The wake of the loop that rests: given by the first conductor made, once in the process; a
@@ -173,6 +182,9 @@ pub(crate) struct Rest {
     quiet: bool,
     awake: usize,
     recount: bool,
+    /// The turns this rest gave `REST_TURNS`: even once it left the rest it entered.
+    #[cfg(test)]
+    turned: u64,
 }
 
 impl Rest {
@@ -257,7 +269,7 @@ impl Rest {
         }
         if !self.quiet {
             self.quiet = true;
-            REST_TURNS.fetch_add(1, Ordering::Release);
+            self.turn();
         }
         // Armed, or a drain posted that arms at its end: disarmed at the next cycle either way.
         self.armed = true;
@@ -308,15 +320,18 @@ impl Rest {
         self.armed || self.quiet
     }
 
-    /// The rest of a conductor that armed the wake and made `REST_TURNS` odd, made without
-    /// writing either, the process's: what a test leaves to the conductor to give back.
+    /// The rest of a conductor that armed the wake and entered the rest: `REST_TURNS` turned
+    /// once, as `before_wait` turns it, so that its exit gives the count back even; the wake of
+    /// the log is not armed (the process's): what a test leaves to the conductor to give back.
     #[cfg(test)]
     pub(crate) fn resting() -> Self {
-        Self {
+        let mut rest = Self {
             armed: true,
             quiet: true,
             ..Self::default()
-        }
+        };
+        rest.turn();
+        rest
     }
 
     /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
@@ -324,7 +339,17 @@ impl Rest {
     #[inline]
     fn play(&mut self) {
         if core::mem::take(&mut self.quiet) {
-            REST_TURNS.fetch_add(1, Ordering::Release);
+            self.turn();
+        }
+    }
+
+    /// One turn of `REST_TURNS`: an entry into the rest, or an exit.
+    #[inline]
+    fn turn(&mut self) {
+        REST_TURNS.fetch_add(1, Ordering::Release);
+        #[cfg(test)]
+        {
+            self.turned += 1;
         }
     }
 }
@@ -400,13 +425,24 @@ mod tests {
 
     /// A conductor that goes while it rests leaves the rest: the count of the turns of the
     /// rest raised by `Rest::play` from odd to even, its wake of the log disarmed.
+    /// A rest made by hand for a test, then left, gives the count back even: its entry is
+    /// counted as its exit is, so that no test turns the count of the process to odd for the
+    /// conductors of the other tests.
+    #[test]
+    fn a_rest_made_by_hand_leaves_the_count_even() {
+        let mut rest = Rest::resting();
+        rest.quit();
+        assert_eq!(
+            rest.turned % 2,
+            0,
+            "the rest turned the count {} times",
+            rest.turned
+        );
+    }
+
     #[test]
     fn a_conductor_gone_leaves_the_rest() {
-        let rest = Rest {
-            armed: true,
-            quiet: true,
-            ..Rest::default()
-        };
+        let rest = Rest::resting();
         let before = REST_TURNS.load(Ordering::Acquire);
         drop(rest);
         // Other conductors of this binary may turn the count meanwhile: it moved at least once.

@@ -59,12 +59,25 @@ impl FutexDeadlineWaiter {
     /// A waiter: `clock` is the engine's, `window` the wakes its precision is measured over.
     /// Its handle wakes whichever thread waits on it: the conductor's.
     pub fn new(clock: MonotonicClock, window: NonZeroUsize) -> Self {
-        let word = Arc::new(FutexWord::default());
+        Self::over(WakeHandle::of_current_thread(), clock, window)
+    }
+
+    /// The same, woken by `handle`, the conductor's, and its word: a wake given to the handle
+    /// and not yet taken by the wait it replaces ends its first wait.
+    pub(crate) fn over(handle: WakeHandle, clock: MonotonicClock, window: NonZeroUsize) -> Self {
+        let word = Arc::clone(handle.futex_word());
+        // The count read first, then the flag taken: a wake whose count came before the read
+        // set the flag before it, so that the swap sees it; one whose count came after moves
+        // the word past `seen`. Either way the first wait returns at once.
+        let mut seen = word.wakes.load(Ordering::SeqCst);
+        if handle.woken().swap(false, Ordering::SeqCst) {
+            seen = seen.wrapping_sub(1);
+        }
         Self {
             clock,
-            handle: WakeHandle::of_futex(Arc::clone(&word)),
+            handle,
             word,
-            seen: 0,
+            seen,
             window: LatenessWindow::new(window),
         }
     }
@@ -130,6 +143,10 @@ impl ConductorWaiter for FutexDeadlineWaiter {
 
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::FutexDeadline)
+    }
+
+    fn window_mut(&mut self) -> Option<&mut LatenessWindow> {
+        Some(&mut self.window)
     }
 }
 

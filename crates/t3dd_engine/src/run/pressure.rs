@@ -38,9 +38,6 @@ static PRESSURE_READING: TaskKind = TaskKind {
 /// of its timer and by the stop of the host only.
 static READER: Mutex<Option<PressureReader>> = Mutex::new(None);
 
-/// Fixed (format): the low bit of the count of the passages of the loop, set while it rests.
-const AT_REST: u64 = 1;
-
 /// Whether the loop rested during the whole interval between two readings.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WholeRest {
@@ -57,7 +54,7 @@ impl WholeRest {
     /// Whether the loop rested since the reading before, `turns` the count read now: odd — at
     /// rest — and unchanged — it did not play in between. The count read is kept for the next.
     pub(crate) fn whole(&mut self, turns: u64) -> bool {
-        let whole = turns & AT_REST != 0 && turns == self.seen;
+        let whole = t3dd_frame::idle::at_rest(turns) && turns == self.seen;
         self.seen = turns;
         whole
     }

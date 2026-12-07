@@ -219,6 +219,42 @@ impl HelperSleepWaiter {
         slice: NanoDuration,
         window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
+        let handle = WakeHandle::of_current_thread();
+        Self::made(handle, scheduler, helpers, sleep, slice, window)
+    }
+
+    /// The waiter of `new`, woken by `handle`, the conductor's, and its flag: a wake given to it
+    /// and not yet taken ends its first wait.
+    ///
+    /// # Errors
+    ///
+    /// Those of `new`.
+    pub(crate) fn over(
+        handle: WakeHandle,
+        scheduler: &Scheduler,
+        helpers: u32,
+        slice: NanoDuration,
+        window: NonZeroUsize,
+    ) -> Result<Self, FrameError> {
+        Self::made(
+            handle,
+            scheduler,
+            helpers,
+            HelperSleep::PLATFORM,
+            slice,
+            window,
+        )
+    }
+
+    /// The waiter of `with_sleep`, over `handle`.
+    fn made(
+        handle: WakeHandle,
+        scheduler: &Scheduler,
+        helpers: u32,
+        sleep: HelperSleep,
+        slice: NanoDuration,
+        window: NonZeroUsize,
+    ) -> Result<Self, FrameError> {
         // No helper would never wake; more than the bounds of `frame.wait.helper_threads`
         // would hold threads for nothing: refused, the key and its bounds cited.
         let counts = FrameWaitHelperSettings::HELPER_THREADS_RANGE;
@@ -234,15 +270,14 @@ impl HelperSleepWaiter {
         // A count of 32 bits fits the index of every target the engine runs on (32 bits or
         // more).
         let count = usize::try_from(helpers).unwrap_or(usize::MAX);
-        let woken = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
-            conductor: std::thread::current(),
+            conductor: handle.thread().clone(),
             clock: scheduler.clock(),
             deadline: AtomicU64::new(NO_DEADLINE),
             generation: AtomicU64::new(0),
             claimed: AtomicU64::new(0),
             ended: AtomicU64::new(0),
-            woken: Arc::clone(&woken),
+            woken: Arc::clone(handle.woken()),
             helper_wakes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             helpers: (0..count).map(|_| Helper::default()).collect(),
@@ -274,7 +309,7 @@ impl HelperSleepWaiter {
         Ok(Self {
             shared,
             threads,
-            handle: WakeHandle::of_flagged_thread(woken),
+            handle,
             window: LatenessWindow::new(window),
         })
     }
@@ -399,6 +434,10 @@ impl ConductorWaiter for HelperSleepWaiter {
 
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::HelperSleep)
+    }
+
+    fn window_mut(&mut self) -> Option<&mut LatenessWindow> {
+        Some(&mut self.window)
     }
 }
 

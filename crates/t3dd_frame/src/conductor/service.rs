@@ -9,8 +9,19 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::SettingsEntry;
 use t3dd_tasks::RunOutcome;
 
+use super::{OutputId, WaitChange};
 use crate::service::{CompiledTrackGraphs, TrackBirth};
 use crate::track::FrameError;
+
+/// Whose lot came back from a run that failed: a track's (its steps, its service), or the
+/// image of an output stage, whose graph has nodes of the template too.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RunOwner {
+    /// A lot of steps or of service of the track.
+    Track(TrackId),
+    /// The lot of an image of the stage.
+    Output(OutputId),
+}
 
 /// What waits for the service point of a track: a set of reasons, read by the conductor at
 /// each cycle where the track is home.
@@ -147,12 +158,21 @@ pub trait ServiceSource {
         let _ = track;
     }
 
-    /// A lot of `track` came back from a run that failed (`RunOutcome::Failed`, its node, the
-    /// origin of the node and the code): the owner of the run is told, a panic of a node of the
-    /// template, or of a system under `task.panic.on_system = stop`, stops the engine. Once per
-    /// lot that failed; nothing by default.
-    fn run_failed(&mut self, track: TrackId, outcome: RunOutcome) {
-        let _ = (track, outcome);
+    /// A lot of `owner` — a track, or the image of an output stage — came back from a run that
+    /// failed (`RunOutcome::Failed`, its node, the origin of the node and the code): the owner
+    /// of the run is told, a panic of a node of the template, or of a system under
+    /// `task.panic.on_system = stop`, stops the engine; a panic of the image is never swallowed.
+    /// Once per lot that failed; nothing by default.
+    fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
+        let _ = (owner, outcome);
+    }
+
+    /// The wait the conductor makes at this boundary, once `frame.wait.method` or
+    /// `frame.wait.spin_margin_us` changed: asked when a lot of service of the main track comes
+    /// back, which put the new values in force; each change given once. None by default and
+    /// while nothing changes: one call, nothing made.
+    fn wait_change(&mut self) -> Option<WaitChange> {
+        None
     }
 }
 

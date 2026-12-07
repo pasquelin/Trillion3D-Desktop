@@ -50,13 +50,10 @@ pub const HELPER_SLEEP_ON: &[&str] = &["windows", "xbox"];
 /// the 99th centile under 50 µs, and 500 µs costs 36 % of a core at a deadline of 1 ms.
 pub const SPIN_MARGIN_US_DEFAULT: u64 = 0;
 
-/// The fact the two rules of the wait read: the system.
-const OS_FACT: &str = "os";
-
 /// `frame.wait.method`: helpers under the systems that need them, a park everywhere else; a
 /// fact absent names no system, and parks.
 fn wait_method_rule(view: &FactView<'_>) -> SettingValue {
-    let os = view.text(OS_FACT).unwrap_or_default();
+    let os = view.text(t3dd_settings::fact_names::OS).unwrap_or_default();
     let method = if HELPER_SLEEP_ON.contains(&os) {
         WaitMethod::HelperSleep
     } else {
@@ -237,7 +234,7 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match set.read(FrameSimSettings::RATE_HZ.field) {
         SettingValue::Rate(rate) if !rate_within_bounds(rate) => Err(CombinationError {
             settings: RATE_IN_CAUSE,
-            reason: "the steps per second of a track are from 1 to 1000",
+            reason: "the steps per second of a track lie outside the bounds `setting.describe frame.sim.rate_hz` gives",
         }),
         _ => Ok(()),
     }

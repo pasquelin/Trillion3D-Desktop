@@ -22,7 +22,7 @@ use t3dd_base::{ErrorCode, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource};
+use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::FrameError;
@@ -427,6 +427,8 @@ pub(crate) struct FacadeServices {
     timers_refused: u32,
     /// The passage of the pump of the scheduler, once the host has one: its facts for node S3.
     pub(crate) upkeep: Option<Arc<crate::tasks::upkeep::UpkeepOut>>,
+    /// The passage of a new wait of the conductor from node S3, once the host has it.
+    pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -477,6 +479,7 @@ impl FacadeServices {
             retry_delay,
             timers_refused: 0,
             upkeep: None,
+            wait: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -893,8 +896,16 @@ impl ServiceSource for FacadeServices {
         }
     }
 
-    fn run_failed(&mut self, track: TrackId, outcome: RunOutcome) {
-        if self.main != Some(track) {
+    fn wait_change(&mut self) -> Option<WaitChange> {
+        self.wait.as_deref().and_then(super::sink::WaitOut::take)
+    }
+
+    fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
+        // The main track's runs, and the images of every stage of this host: a panic of the
+        // image is never swallowed.
+        if let RunOwner::Track(track) = owner
+            && self.main != Some(track)
+        {
             return;
         }
         if let Some((source, words)) = panic_that_stops(outcome) {
@@ -903,10 +914,10 @@ impl ServiceSource for FacadeServices {
     }
 }
 
-/// The source and the words of `engine.stopped_on_panic` for a run of the main track that
-/// failed on a panic (`task.node_panicked`): a node of the template always, a system only under
-/// `task.panic.on_system = stop` (under `suspend`, a system that panics is suspended, and the
-/// run does not fail for it). `None` for any other end.
+/// The source and the words of `engine.stopped_on_panic` for a run of the main track, or of an
+/// image of a stage, that failed on a panic (`task.node_panicked`): a node of the template
+/// always, a system only under `task.panic.on_system = stop` (under `suspend`, a system that
+/// panics is suspended, and the run does not fail for it). `None` for any other end.
 fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; PANIC_WORDS])> {
     let RunOutcome::Failed { node, origin, code } = outcome else {
         return None;
@@ -942,18 +953,23 @@ mod tests {
 
     use t3dd_base::{HostKind, HostProfile, NS_PER_US, TrackId};
     use t3dd_ecs::{AuthorityCheck, World};
-    use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource, WakeHandle};
+    use t3dd_frame::conductor::{
+        OutputId, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
+        WakeHandle,
+    };
+    use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
     use t3dd_frame::step::OwnedStepTarget;
     use t3dd_journal::IdleWakerHold;
     use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, SettingTarget, SettingValue, SettingsEntry, Source, VersionOut, WriteRequest,
+        EntryValue, FactSet, FactValue, SettingTarget, SettingValue, SettingsEntry, Source,
+        VersionOut, WriteRequest,
     };
     use t3dd_tasks::SchedulerConfig;
 
     use super::super::pressure::PressureTimer;
-    use super::super::sink::{CoreSink, TaskValues, post_retry_ns};
+    use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
@@ -981,6 +997,8 @@ mod tests {
     const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
+    /// Fixed (test): the first output stage.
+    const STAGE: OutputId = OutputId::from_raw(0);
     /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
     const PANICS_READ_AT_MOST: usize = 8;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
@@ -1279,6 +1297,7 @@ mod tests {
             cases: core::num::NonZeroU32::MIN,
         });
         let task_values = Arc::new(TaskValues::new());
+        let wait_out = Arc::new(WaitOut::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
         let upkeep = crate::tasks::upkeep::start_pump(crate::tasks::upkeep::PumpParts {
             commands: &commands,
@@ -1300,11 +1319,22 @@ mod tests {
             post_retry: Arc::clone(&post_retry),
             energy,
             upkeep: Arc::clone(&upkeep),
+            wait: WaitFollow {
+                in_force: WaitChange {
+                    wait: crate::settings::resolved::<FrameWaitSettings>(
+                        service.registry(),
+                        FrameWaitSettings::DECL,
+                    ),
+                    helpers: FrameWaitHelperSettings::default(),
+                },
+                out: Arc::clone(&wait_out),
+            },
         };
         let mut services =
             FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);
         services.main = Some(MAIN);
         services.upkeep = Some(upkeep);
+        services.wait = Some(wait_out);
         serves_its_band(&services.scheduler);
         let conductor_thread = services
             .scheduler
@@ -1410,24 +1440,38 @@ mod tests {
         /// Writes `engine.post_retry_us` at `us` by the session, and tells the sink of the
         /// foundation of the sets the pass changed, as node S3 does.
         fn write_post_retry(&mut self, us: u64) {
+            let changed = self.pass(SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Name(Box::from("engine.post_retry_us")),
+                value: EntryValue::Value(SettingValue::Unsigned(us)),
+                source: Source::Session,
+                dry_run: false,
+            }));
+            assert!(changed, "the write changed a set");
+        }
+
+        /// New facts of the machine, the system `os`, as node S3 does.
+        fn facts(&mut self, os: &str) {
+            let _changed = self.pass(SettingsEntry::Facts(FactSet::new().with(
+                t3dd_settings::fact_names::OS,
+                FactValue::Text(Box::from(os)),
+            )));
+        }
+
+        /// A pass of `entry`, whose changed sets the sink of the foundation is told of, as node
+        /// S3 does: whether it changed one.
+        fn pass(&mut self, entry: SettingsEntry) -> bool {
             let registry = self.settings.registry_mut();
             let mut out = VersionOut::new();
-            let _written = registry.apply_entry(
-                1,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Name(Box::from("engine.post_retry_us")),
-                    value: EntryValue::Value(SettingValue::Unsigned(us)),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
-                &mut out,
-            );
+            let _applied = registry.apply_entry(1, entry, &mut out);
             let _version = registry.close_pass(&mut out);
             let ranks: Vec<usize> = (0..registry.set_count())
                 .filter(|rank| registry.changed_set(*rank).is_some())
                 .collect();
-            assert!(!ranks.is_empty(), "the write changed a set");
+            if ranks.is_empty() {
+                return false;
+            }
             t3dd_module::CoreSettingsSink::sets_changed(&mut self.sink, &ranks, registry);
+            true
         }
     }
 
@@ -1633,6 +1677,32 @@ mod tests {
         );
         harness.lot_back();
         let _graphs = harness.compilation_ended();
+    }
+
+    /// `frame.wait.method` follows the system in play: new facts of the machine that change its
+    /// rule — the system named another — reach node S3, which deposits the new wait, which the
+    /// facade hands to the conductor at the return of the lot, once; a pass that changes
+    /// neither the method nor the margin deposits nothing (`frame.md` §9, « next boundary »).
+    #[test]
+    fn a_wait_changed_in_play_goes_to_the_conductor_once() {
+        let mut harness = harness();
+        assert_eq!(harness.services.wait_change(), None, "nothing changed yet");
+        let (other_os, method) = if std::env::consts::OS == "windows" {
+            ("macos", WaitMethod::Park)
+        } else {
+            ("windows", WaitMethod::HelperSleep)
+        };
+        harness.facts(other_os);
+        let change = harness.services.wait_change();
+        assert_eq!(
+            change.map(|change| change.wait.method),
+            Some(method),
+            "the new wait handed over"
+        );
+        assert_eq!(harness.services.wait_change(), None, "handed once");
+        // The same system again: the method unchanged, no new wait.
+        harness.facts(other_os);
+        assert_eq!(harness.services.wait_change(), None, "the same wait");
     }
 
     /// `engine.post_retry_us` written while the host runs, by the path of a pass of the settings:
@@ -1868,18 +1938,18 @@ mod tests {
             }
         }
 
-        /// What `engine.stopped_on_panic` told after `outcome` of a run of `track` came back to
+        /// What `engine.stopped_on_panic` told after `outcome` of a run of `owner` came back to
         /// the facade of `harness`, every event so far, and the cause of the stop asked, if any.
         fn after(
             &mut self,
             harness: &mut Harness,
-            track: TrackId,
+            owner: RunOwner,
             outcome: RunOutcome,
         ) -> (
             Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>,
             Option<crate::ExitCause>,
         ) {
-            harness.services.run_failed(track, outcome);
+            harness.services.run_failed(owner, outcome);
             self.commands.sort_events(&mut self.sorter);
             let told = self
                 .commands
@@ -1910,20 +1980,45 @@ mod tests {
         };
         let other = heard.after(
             &mut harness,
-            OTHER,
+            RunOwner::Track(OTHER),
             failed(NodeOrigin::Template, t3dd_tasks::graph_codes::NODE_PANICKED),
         );
         assert_eq!(other, (Vec::new(), None), "another track stops nothing");
         let fault = heard.after(
             &mut harness,
-            MAIN,
+            RunOwner::Track(MAIN),
             failed(NodeOrigin::Template, t3dd_tasks::codes::JOB_PANICKED),
         );
         assert_eq!(fault, (Vec::new(), None), "another fault stops nothing");
         let (told, asked) = heard.after(
             &mut harness,
-            MAIN,
+            RunOwner::Track(MAIN),
             failed(NodeOrigin::Template, t3dd_tasks::graph_codes::NODE_PANICKED),
+        );
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        assert_eq!(
+            told.iter().map(|words| words[0]).collect::<Vec<_>>(),
+            [crate::engine_commands::FROM_A_TEMPLATE_NODE],
+            "told once, from a node of the template: {told:?}"
+        );
+    }
+
+    /// A panic of a node of the template of the graph of an image of an output stage stops the
+    /// engine as one of the main track does: `engine.stopped_on_panic` says the source
+    /// `template_node`, and the stop on the panic is asked; a panic of the image is never
+    /// swallowed (DEC-090, `core.md` amendment 25 point 278 (n)).
+    #[test]
+    fn engine_stops_on_a_template_node_panic_of_an_image() {
+        let mut harness = harness();
+        let mut heard = PanicsHeard::of(&harness);
+        let (told, asked) = heard.after(
+            &mut harness,
+            RunOwner::Output(STAGE),
+            RunOutcome::Failed {
+                node: "frame.image.publish",
+                origin: NodeOrigin::Template,
+                code: t3dd_tasks::graph_codes::NODE_PANICKED,
+            },
         );
         assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
         assert_eq!(
@@ -1942,7 +2037,7 @@ mod tests {
         let mut heard = PanicsHeard::of(&harness);
         let (told, asked) = heard.after(
             &mut harness,
-            MAIN,
+            RunOwner::Track(MAIN),
             RunOutcome::Failed {
                 node: "game.moves",
                 origin: NodeOrigin::System,

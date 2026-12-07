@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{
+    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
+};
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
-use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_frame::settings::{FrameServiceSettings, FrameWaitHelperSettings, FrameWaitSettings};
 use t3dd_frame::step::StepSystem;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
@@ -649,5 +651,62 @@ fn a_note_is_written_once_per_series() {
         // The lot that closes the series writes its note; the lots after it write none.
         served(&mut rig, &[main, other], start, 0..8);
         assert_eq!(journal_lines_after(0, "setting", noted), said + 1);
+    });
+}
+
+/// Fixed (test): the margin of the wait a facade asks in play.
+const NEW_MARGIN_US: u32 = 100;
+
+/// A facade that serves nothing and asks, once, the wait `change`.
+struct WaitFacade {
+    change: Option<WaitChange>,
+}
+
+impl ServiceSource for WaitFacade {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn wait_change(&mut self) -> Option<WaitChange> {
+        self.change.take()
+    }
+}
+
+/// `frame.wait.method` and `frame.wait.spin_margin_us` changed in play take effect at the next
+/// boundary (`frame.md` §9): the lot of service of the main track that comes back makes the
+/// new wait, which the conductor and its window of lateness say from then on; the wait asked
+/// once is made once.
+#[test]
+fn a_wait_changed_in_play_takes_effect_at_the_next_boundary() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
+        let wait = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: NEW_MARGIN_US,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+        };
+        // Not before a lot of service of the main track comes back.
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(
+            rig.conductor.wait_precision().method,
+            WaitMethod::ParkThenSpin,
+            "the new wait in force at the boundary"
+        );
     });
 }

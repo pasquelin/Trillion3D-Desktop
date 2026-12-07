@@ -15,9 +15,9 @@ mod asleep;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::Rate;
+use t3dd_base::{Rate, TickIndex};
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::idle::rest_turns;
+use t3dd_frame::idle::{at_rest, rest_turns};
 
 use asleep::put_to_sleep;
 use l2_common::{INNER_LIMIT, Probe, Rig, idle_service, within};
@@ -25,30 +25,12 @@ use l2_common::{INNER_LIMIT, Probe, Rig, idle_service, within};
 /// The lots the track plays before it is put to sleep.
 const PLAYED_LOTS: usize = 8;
 
-/// Whether the count says the loop rests.
-fn odd(turns: u64) -> bool {
-    turns % 2 == 1
-}
+/// Fixed (test): how long the track sleeps, from now: long enough for the rest to be read
+/// while the loop runs, on a loaded machine too.
+const SLEPT_NS: u64 = 1_000_000_000;
 
-/// Runs the loop until `done` holds of the count, and gives the count it held of, read while
-/// the loop runs: the loop leaves the rest as it stops. Fails, saying `what`, when it never
-/// held.
-fn run_until_turns(rig: &mut Rig, what: &str, done: impl Fn(u64) -> bool + Send + 'static) -> u64 {
-    let seen = Arc::new(AtomicU64::new(u64::MAX));
-    let kept = Arc::clone(&seen);
-    rig.run_until(INNER_LIMIT, move || {
-        let turns = rest_turns();
-        let held = done(turns);
-        if held {
-            kept.store(turns, Ordering::Release);
-        }
-        held
-    });
-    match seen.load(Ordering::Acquire) {
-        u64::MAX => panic!("{what}"),
-        turns => turns,
-    }
-}
+/// Fixed (test): no count read yet.
+const UNREAD: u64 = u64::MAX;
 
 #[test]
 fn rest_turns_are_odd_at_rest_and_even_in_play() {
@@ -57,28 +39,76 @@ fn rest_turns_are_odd_at_rest_and_even_in_play() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l5.turns", Rate::whole(120), false, &probe, service);
-        let played = Arc::clone(&probe);
-        let in_play = run_until_turns(
-            &mut rig,
-            "the track did not play with the count even",
-            move |turns| !odd(turns) && played.count_of(track) >= PLAYED_LOTS,
+        // In play: the count even while the track plays its lots.
+        let in_play = Arc::new(AtomicU64::new(UNREAD));
+        let (kept, played) = (Arc::clone(&in_play), Arc::clone(&probe));
+        rig.run_until(INNER_LIMIT, move || {
+            let turns = rest_turns();
+            let held = !at_rest(turns) && played.count_of(track) >= PLAYED_LOTS;
+            if held {
+                kept.store(turns, Ordering::Release);
+            }
+            held
+        });
+        let in_play = in_play.load(Ordering::Acquire);
+        assert_ne!(
+            in_play, UNREAD,
+            "the track did not play with the count even"
         );
-        // The track asleep: the loop goes to rest, the count raised once, odd.
-        let _ = put_to_sleep(&mut rig, track, None);
-        let at_rest = run_until_turns(&mut rig, "the count stayed even at rest", odd);
-        assert!(at_rest > in_play, "the count did not move at rest");
-        // A track added is awake: the rest ends, the count raised again, even while it plays.
-        let woken = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let second = rig.add_track("l5.turns.again", Rate::whole(120), false, &woken, service);
-        let seen = Arc::clone(&woken);
-        let again = run_until_turns(
-            &mut rig,
-            "the second track did not play with the count even",
-            move |turns| !odd(turns) && seen.count_of(second) >= 1,
+        // Asleep for `SLEPT_NS`, then awake again, in one run of the loop: the count
+        // read odd while the track sleeps, then even and past it once the track plays again,
+        // both read while the loop runs, never at its stop.
+        // The first step whose instant is `SLEPT_NS` past now, on the clock of the track.
+        let wake_at = rig.conductor.time().0.saturating_add(SLEPT_NS);
+        let until = rig.conductor.tracks().get(track).map_or_else(
+            || panic!("no track {track}"),
+            |sim| {
+                let mut until = sim.clock.next_tick();
+                while sim.clock.due_at(until).0 < wake_at {
+                    until = TickIndex(until.0 + 1);
+                }
+                until
+            },
         );
-        assert!(again > at_rest, "the count did not move out of the rest");
+        let _ = put_to_sleep(&mut rig, track, Some(until));
+        let lots_asleep = probe.count_of(track);
+        let at_rest_seen = Arc::new(AtomicU64::new(UNREAD));
+        let again = Arc::new(AtomicU64::new(UNREAD));
+        let (rested, woke, played) = (
+            Arc::clone(&at_rest_seen),
+            Arc::clone(&again),
+            Arc::clone(&probe),
+        );
+        rig.run_until(INNER_LIMIT, move || {
+            let turns = rest_turns();
+            let rest = rested.load(Ordering::Acquire);
+            if rest == UNREAD {
+                if at_rest(turns) {
+                    rested.store(turns, Ordering::Release);
+                }
+                return false;
+            }
+            let held = !at_rest(turns) && turns > rest && played.count_of(track) > lots_asleep;
+            if held {
+                woke.store(turns, Ordering::Release);
+            }
+            held
+        });
+        let at_rest_seen = at_rest_seen.load(Ordering::Acquire);
+        assert_ne!(
+            at_rest_seen, UNREAD,
+            "the count stayed even while the track slept"
+        );
+        assert!(at_rest_seen > in_play, "the count did not move at rest");
+        assert_ne!(
+            again.load(Ordering::Acquire),
+            UNREAD,
+            "the track woke and played, and the count stayed odd: the wake did not leave the rest"
+        );
         // Stopped, the loop leaves no rest behind.
-        assert!(!odd(rest_turns()), "the count stayed odd after the loop");
+        assert!(
+            !at_rest(rest_turns()),
+            "the count stayed odd after the loop"
+        );
     });
 }

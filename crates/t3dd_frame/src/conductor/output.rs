@@ -17,6 +17,13 @@ impl OutputId {
     pub const fn to_raw(self) -> u16 {
         self.0
     }
+
+    /// The stage of number `raw`: what a host that tells the stages apart by their number, or
+    /// a test of its services, names.
+    #[inline]
+    pub const fn from_raw(raw: u16) -> Self {
+        Self(raw)
+    }
 }
 
 /// An image a stage asks for.

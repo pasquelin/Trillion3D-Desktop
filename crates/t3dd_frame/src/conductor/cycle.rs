@@ -27,8 +27,9 @@ use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
 use super::request::{ImageRequestHandle, ImageRequests};
-use super::service::{ServiceBundle, ServiceDemand, ServiceSource};
+use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
+use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{StatusBoard, TouchedMarks};
@@ -2304,7 +2305,7 @@ impl FrameConductor {
         if let Some(lot) = any.downcast_mut::<TrackLot>() {
             let track = lot.track();
             if matches!(back.outcome, RunOutcome::Failed { .. }) {
-                services.run_failed(track, back.outcome);
+                services.run_failed(RunOwner::Track(track), back.outcome);
             }
             match lot.kind() {
                 LotKind::Step => self.step_back(track, back),
@@ -2314,6 +2315,9 @@ impl FrameConductor {
             }
         } else if let Some(image) = any.downcast_mut::<ImageInput>() {
             let output = image.output();
+            if matches!(back.outcome, RunOutcome::Failed { .. }) {
+                services.run_failed(RunOwner::Output(output), back.outcome);
+            }
             self.image_back(output, back, now);
         }
     }
@@ -2636,8 +2640,45 @@ impl FrameConductor {
                 &mut self.kept_settings,
                 load,
             );
+            // The lot that put a new wait in force: made now, at the boundary it reached.
+            if let Some(change) = services.wait_change() {
+                self.change_wait(scheduler, &change);
+            }
         }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
+    }
+
+    /// The wait of `change` in place of the one in force, made over its handle: the handles
+    /// already given out wake the new one, and a wake not yet taken ends its first wait. The
+    /// window of lateness passes to the new wait, so that the board goes on reading it, with the
+    /// new method. Refused (a method the system does not carry, a helper refused a thread), the
+    /// wait in force stays and the refusal is said in the journal. Only after a change: off the
+    /// steady state.
+    fn change_wait(&mut self, scheduler: &Scheduler, change: &WaitChange) {
+        let made =
+            change
+                .wait
+                .make_waiter_over(&change.helpers, scheduler, self.waiter.wake_handle());
+        let mut waiter = match made {
+            Ok(waiter) => waiter,
+            Err(refused) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the wait of the conductor stays as it was: {}",
+                    refused.to_string()
+                );
+                return;
+            }
+        };
+        if let (Some(kept), Some(fresh)) = (self.waiter.window_mut(), waiter.window_mut()) {
+            core::mem::swap(kept, fresh);
+        }
+        // The old wait dropped here: helpers asked to stop, never joined.
+        self.waiter = waiter;
+        if let Some(board) = self.status_board.as_deref_mut() {
+            board.read_lateness(self.waiter.lateness());
+        }
     }
 
     /// A lot of service of the main track came back having done `progress`: none, it is counted
@@ -4515,8 +4556,8 @@ mod tests {
             .clock
             .set_mode(ClockMode::Lockstep, conductor.last_now);
         conductor.tracks.add(track)?;
-        // At rest first, its rest set by hand: the flag of the rest, the process's, that other
-        // tests of the program read, is never set.
+        // At rest first, its rest set by hand: `REST_TURNS`, the process's, turned once at the
+        // entry and once at the exit, so that the other tests of the program find it even.
         conductor.rest = Rest::resting();
         assert!(conductor.rest.rests());
         let mut services = NoServices;

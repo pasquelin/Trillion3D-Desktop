@@ -17,7 +17,7 @@ use t3dd_base::{EngineError, ModuleName, NameKey};
 use t3dd_command::ServiceWaker;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, NoServices, TrackGraphs, WakeHandle,
+    ConductorDrive, FrameConductor, FrameSettings, NoServices, TrackGraphs, WaitChange, WakeHandle,
 };
 use t3dd_frame::service::MainSettings;
 use t3dd_frame::settings::{
@@ -35,7 +35,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
-use super::sink::{CoreSink, TaskValues, post_retry_ns};
+use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
 use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{Engine, ExitCause, Running};
@@ -318,6 +318,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     pressure.follow(true);
     // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
     let task_values = Arc::new(TaskValues::new());
+    let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
@@ -345,6 +346,13 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         post_retry: Arc::clone(&post_retry),
         energy,
         upkeep: Arc::clone(&upkeep),
+        wait: WaitFollow {
+            in_force: WaitChange {
+                wait: sets.wait.clone(),
+                helpers,
+            },
+            out: Arc::clone(&wait_out),
+        },
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -445,6 +453,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         post_retry,
     );
     services.upkeep = Some(upkeep);
+    services.wait = Some(wait_out);
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;

@@ -78,6 +78,18 @@ fn waiter_made_from_its_settings() {
                 assert!(error.to_string().contains("frame.wait.spin_margin_us"));
             }
         }
+        // A window past its bounds, the same way, is refused with them, never reserved.
+        let wide = FrameWaitSettings {
+            precision_window: FrameWaitSettings::PRECISION_WINDOW_RANGE.end() + 1,
+            ..wait_of(WaitMethod::Park, 0)
+        };
+        match wide.make_waiter(&helpers, &scheduler) {
+            Ok(_) => panic!("a window past its bounds is refused"),
+            Err(error) => {
+                assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+                assert!(error.to_string().contains("frame.wait.precision_window"));
+            }
+        }
         scheduler.stop();
     });
 }
@@ -149,6 +161,7 @@ fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
 fn the_rule_of_the_wait_follows_the_system() {
     for (os, method) in [
         ("windows", WaitMethod::HelperSleep),
+        ("xbox", WaitMethod::HelperSleep),
         ("macos", WaitMethod::Park),
         ("linux", WaitMethod::Park),
         ("android", WaitMethod::Park),

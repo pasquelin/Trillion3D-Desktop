@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use t3dd_base::NS_PER_US;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
+use t3dd_frame::conductor::WaitChange;
+use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
 use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::SchedulerConfig;
@@ -43,6 +45,45 @@ impl TaskValues {
     }
 }
 
+/// The passage of a new wait from node S3 to the facade, which hands it to the conductor at the
+/// return of the lot: one place, the last wait wins.
+pub(crate) struct WaitOut(BoundedQueue<WaitChange>);
+
+impl WaitOut {
+    /// An empty passage.
+    pub(crate) fn new() -> Self {
+        Self(BoundedQueue::new(NonZeroUsize::MIN))
+    }
+
+    /// The last wait deposited, once.
+    pub(crate) fn take(&self) -> Option<WaitChange> {
+        self.0.pop()
+    }
+}
+
+/// The wait of the conductor as node S3 follows it: the one in force, and the passage of the
+/// next. Only `frame.wait.method` and `frame.wait.spin_margin_us` take effect at a boundary;
+/// the other settings of the wait keep the values the host read when it made its conductor.
+pub(crate) struct WaitFollow {
+    pub(crate) in_force: WaitChange,
+    pub(crate) out: Arc<WaitOut>,
+}
+
+impl WaitFollow {
+    /// The set `frame.wait` changed in `registry`: a method or a margin other than the wait in
+    /// force deposits the new wait; nothing else does.
+    fn changed(&mut self, registry: &SettingsRegistry) {
+        let read = resolved::<FrameWaitSettings>(registry, FrameWaitSettings::DECL);
+        let wait = &mut self.in_force.wait;
+        if (read.method, read.spin_margin_us) == (wait.method, wait.spin_margin_us) {
+            return;
+        }
+        wait.method = read.method;
+        wait.spin_margin_us = read.spin_margin_us;
+        super::put_last(&self.out.0, self.in_force.clone());
+    }
+}
+
 /// The sink of the foundation.
 pub(crate) struct CoreSink {
     pub(crate) socle: SocleInForce,
@@ -61,6 +102,8 @@ pub(crate) struct CoreSink {
     pub(crate) energy: crate::tasks::EnergyFollower,
     /// The passage of the pump, which passes a new energy state to the scheduler.
     pub(crate) upkeep: Arc<crate::tasks::upkeep::UpkeepOut>,
+    /// The wait of the conductor, which a change of `frame.wait.*` makes again at the boundary.
+    pub(crate) wait: WaitFollow,
 }
 
 /// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
@@ -94,10 +137,15 @@ impl CoreSettingsSink for CoreSink {
 
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
         let mut parts = ChangedParts::default();
+        let mut wait = false;
         for &rank in sets {
             if let Some((set, _, _)) = registry.changed_set(rank) {
                 parts.mark(set);
+                wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
             }
+        }
+        if wait {
+            self.wait.changed(registry);
         }
         if parts.post_retry {
             self.post_retry
