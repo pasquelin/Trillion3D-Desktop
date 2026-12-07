@@ -270,8 +270,9 @@ pub struct Options {
 /// one spelled out: a replay does not depend on the defaults of the day. The build directory
 /// is `build_directory`, as seen from the root, whatever `options` say; the crate to modify
 /// only for the incremental measure, `modified_crate`, the one the measure planned (that the
-/// options name, or the leaf it read), the seed only for `fresh-tree`, as the measure takes
-/// them. A measure refused before it planned its crate (`None`) replays the options as given.
+/// options name, or the leaf it read) and never the options' own, the seed only for
+/// `fresh-tree`, as the measure takes them. A measure refused before it planned its crate
+/// (`None`) names none.
 /// The home directory `home` is written as a label in every text.
 pub fn replay_arguments(
     options: &Options,
@@ -287,7 +288,7 @@ pub fn replay_arguments(
     ];
     match options.measure {
         Measure::Incremental => {
-            if let Some(name) = modified_crate.or(options.modified_crate.as_deref()) {
+            if let Some(name) = modified_crate {
                 arguments.push((MODIFIED_CRATE_ARGUMENT, hidden(name)));
             }
             arguments.push((

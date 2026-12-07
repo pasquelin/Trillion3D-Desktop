@@ -877,4 +877,20 @@ mod tests {
         assert!(results.read("broken.log")?.contains("the measure stopped"));
         Ok(())
     }
+
+    /// The replay of an incremental series names the crate the measure planned, and only it:
+    /// the leaf it read when the options named none, never the options' own name when nothing
+    /// was planned.
+    #[test]
+    fn the_replay_of_an_incremental_series_names_the_crate_planned() -> Result<()> {
+        let results = TemporaryDirectory::create("series-replay-crate")?;
+        let mut series = series("s", Measure::Incremental, results.path())?;
+        series.measure.modified_crate = None;
+        let replay = replay_arguments(&series, Some("x"), &[], "target/b", None, None);
+        assert_eq!(replay["modified_crate"], "x");
+        series.measure.modified_crate = Some("named".to_owned());
+        let replay = replay_arguments(&series, None, &[], "target/b", None, None);
+        assert!(replay.get("modified_crate").is_none(), "{replay}");
+        Ok(())
+    }
 }

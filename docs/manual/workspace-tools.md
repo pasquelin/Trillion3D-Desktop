@@ -196,7 +196,8 @@ Notes on the arguments:
   to hold the probe function, the one that depends, directly or not, on the most crates;
   the first by name between equals. The result and its replay command name the crate the
   measure modified. A workspace where every such crate has a dependent is refused: name
-  the crate.
+  the crate. With `cargo_args`, the crate must be named: the leaf is read for a plain
+  `cargo build` only, and the measure refuses before it holds the machine.
 - `--color` is refused in `cargo_args`: the measure sets the color of the timed builds, with
   `cargo_color`, so that the color of your terminal or of the CI never changes what is
   timed.
