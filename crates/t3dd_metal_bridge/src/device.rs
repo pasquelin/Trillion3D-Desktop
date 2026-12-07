@@ -1766,6 +1766,10 @@ pub(crate) mod tests {
                     .all(|texel| texel == [255, 0, 0, 255])
             );
             drop(borrow);
+            // The first queue too, by its own value: under Metal 4, its value counts as reached
+            // once the return of its commit came, which the second queue's end does not order;
+            // the epochs then reach the texture's retirement within the service points below.
+            wait_done(&opened, first, cleared.value);
             pool_a.recycle(cleared.spent).must();
             pool_b.recycle(read.spent).must();
             give_back(&mut opened, &[texture]);
