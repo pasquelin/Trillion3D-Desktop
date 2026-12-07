@@ -444,17 +444,14 @@ pub struct Fingerprint(u64);
 
 impl Default for Fingerprint {
     fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
+        Self(bench_runner::FNV_OFFSET_BASIS)
     }
 }
 
 impl Fingerprint {
     /// Takes `bytes` in.
     pub fn bytes(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 ^= u64::from(byte);
-            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        self.0 = bench_runner::fnv1a(self.0, bytes);
     }
 
     /// Takes a text in, then a byte that no text has (`0xff`): `ab` then `c` is not `a` then

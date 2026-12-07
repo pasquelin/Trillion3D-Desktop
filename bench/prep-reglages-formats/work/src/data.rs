@@ -5,7 +5,8 @@
 //! two measures of the same commit and the same seed read the same files. The bounds below are
 //! the protocol, written once.
 
-use crate::tally::{Position, ROOT, SPLITMIX_GAMMA, Scalar, Sink, Tally, extend, finalise};
+use crate::tally::{Position, ROOT, Scalar, Sink, Tally, extend};
+use bench_runner::SplitMix64;
 use std::borrow::Cow;
 
 // --- Protocol ---------------------------------------------------------------------------
@@ -72,19 +73,18 @@ const BASE_PROFILE: &str = "base";
 const USER_SELECTIONS: usize = 3;
 // ------------------------------------------------------------------------------------------
 
-/// SplitMix64: the generator of every draw, one stream per load.
-pub struct Rng(u64);
+/// SplitMix64 (the one of the benches): the generator of every draw, one stream per load.
+pub struct Rng(SplitMix64);
 
 impl Rng {
     /// A stream for `name`, from `seed`.
     pub fn new(seed: u64, name: &str) -> Rng {
-        Rng(seed ^ extend(ROOT, name))
+        Rng(SplitMix64::new(seed ^ extend(ROOT, name)))
     }
 
     /// The next 64 bits.
     pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(SPLITMIX_GAMMA);
-        finalise(self.0)
+        self.0.next_u64()
     }
 
     /// A whole number in [0, n).

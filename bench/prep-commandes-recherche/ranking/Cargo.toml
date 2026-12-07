@@ -4,7 +4,8 @@
 # copy, read by the bench's command (the ranks) and by its measured program (the times): the
 # search that is timed is the search that is ranked.
 #
-# Standard library only. A project of its own, outside the engine's workspace (its own
+# The standard library, and the common side of the benches (`bench/shared`) for the one
+# FNV-1a of the benches. A project of its own, outside the engine's workspace (its own
 # `[workspace]` table).
 
 [package]
@@ -17,6 +18,7 @@ publish = false
 [workspace]
 
 [dependencies]
+bench-runner = { path = "../../shared" }
 
 # The lints of the engine's workspace (root Cargo.toml), restated.
 [lints.rust]

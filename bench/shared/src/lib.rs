@@ -62,6 +62,7 @@ mod cache_line;
 mod clock;
 mod cpu;
 mod date;
+mod fnv;
 mod load_limit;
 mod noise;
 mod profile;
@@ -83,6 +84,7 @@ pub use clock::{
 };
 pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
+pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
@@ -98,7 +100,7 @@ pub use profile::{
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
-pub use split_mix::SplitMix64;
+pub use split_mix::{SPLIT_MIX_STEP, SplitMix64};
 pub use thread_class::{CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};

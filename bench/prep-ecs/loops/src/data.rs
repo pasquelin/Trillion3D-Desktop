@@ -2,34 +2,27 @@
 //! given the same values, in the same order.
 
 use crate::components::{Health, Position, TAGS, Velocity};
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 
 /// SplitMix64: a small generator with a fixed sequence for a seed. Each load draws from its
 /// own stream, the seed mixed with the load's name.
-pub struct Rng(u64);
+pub struct Rng(SplitMix64);
 
 impl Rng {
     pub fn new(seed: u64, stream: &str) -> Rng {
         // FNV-1a of the name, mixed into the seed: a stream per load.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in stream.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        Rng(seed ^ h)
+        let name = bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, stream.as_bytes());
+        Rng(SplitMix64::new(seed ^ name))
     }
 
     pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        self.0.next_u64()
     }
 
     /// A number in `[0, 1)`, from the 53 high bits.
     pub fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        self.0.unit()
     }
 
     /// A whole number below `bound` (at least 1), by multiplication: no division in the loop.
