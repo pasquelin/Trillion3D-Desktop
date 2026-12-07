@@ -1,7 +1,8 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5):
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
-//! of every crate, a generator of scattered numbers, the same on every machine.
+//! of every crate, a generator of scattered numbers, the same on every machine, and the one wait
+//! for a fact.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -67,4 +68,22 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
+}
+
+/// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
+/// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
+/// said (never a time the test measures), and its pause.
+pub fn until_within(
+    limit: core::time::Duration,
+    pause: core::time::Duration,
+    done: &mut dyn FnMut() -> bool,
+) -> bool {
+    let started = std::time::Instant::now();
+    while !done() {
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(pause);
+    }
+    true
 }

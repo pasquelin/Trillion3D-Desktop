@@ -1693,14 +1693,7 @@ pub(crate) mod tests {
 
     /// Whether `done` holds within the bound of a step.
     fn until(mut done: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + BOUND;
-        while !done() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(PAUSE);
-        }
-        true
+        t3dd_base::test_support::until_within(BOUND, PAUSE, &mut done)
     }
 
     /// A stop of a test raised, lowered when it falls: a test whose assertion fails never leaves

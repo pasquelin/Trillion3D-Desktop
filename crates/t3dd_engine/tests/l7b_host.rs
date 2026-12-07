@@ -1128,14 +1128,11 @@ fn wait_until(
     what: &str,
     mut holds: impl FnMut(&Registry) -> bool,
 ) -> Result<(), String> {
-    let began = std::time::Instant::now();
-    while !holds(registry) {
-        if began.elapsed() > DRIVER_LIMIT {
-            return Err(format!("{what}: not within {DRIVER_LIMIT:?}"));
-        }
-        std::thread::sleep(DRIVER_LOOK);
+    if t3dd_base::test_support::until_within(DRIVER_LIMIT, DRIVER_LOOK, &mut || holds(registry)) {
+        Ok(())
+    } else {
+        Err(format!("{what}: not within {DRIVER_LIMIT:?}"))
     }
-    Ok(())
 }
 
 /// Runs `engine` while `drive` works on `lent` from a thread of its own; `engine.stop` asked once

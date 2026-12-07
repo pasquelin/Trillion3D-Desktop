@@ -55,14 +55,7 @@ const LOOK_PAUSE: Duration = Duration::from_micros(100);
 
 /// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while !done() {
-        if start.elapsed() > WAIT_LIMIT {
-            return false;
-        }
-        std::thread::sleep(LOOK_PAUSE);
-    }
-    true
+    t3dd_base::test_support::until_within(WAIT_LIMIT, LOOK_PAUSE, &mut done)
 }
 
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,

@@ -917,15 +917,17 @@ mod tests {
         scheduler.close_frame_run();
     }
 
-    /// Waits until `done`, a sleep of a millisecond between two reads. It counts its tries, not
-    /// the time: the test fails on `what` after 60 000 tries, a minute at the least.
+    /// Waits until `done`, a sleep of a millisecond between two reads: the test fails on `what`
+    /// past a minute.
     fn wait_until(done: &dyn Fn() -> bool, what: &str) {
-        let mut tries = 0_u32;
-        while !done() {
-            tries += 1;
-            assert!(tries < 60_000, "{what}");
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
+        assert!(
+            t3dd_base::test_support::until_within(
+                core::time::Duration::from_secs(60),
+                core::time::Duration::from_millis(1),
+                &mut || done(),
+            ),
+            "{what}"
+        );
     }
 
     /// Whether no place runs a task now.

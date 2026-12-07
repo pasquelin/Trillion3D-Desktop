@@ -55,6 +55,7 @@ rmcp = ["dep:rmcp", "dep:tokio"]
 # the counter of the allocations of one thread, for the test that the wake of the router at a
 # boundary allocates nothing.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
 # The test aids of the commands: a world of the tests (`test_support::ResourceList`).

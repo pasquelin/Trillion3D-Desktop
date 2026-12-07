@@ -1430,14 +1430,7 @@ pub(super) mod tests {
     /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
     /// test leaves the cores to what it waits for — at most `LIMIT`: whether it came.
     pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
-        let started = Instant::now();
-        while !done() {
-            if started.elapsed() > LIMIT {
-                return false;
-            }
-            std::thread::sleep(POLL);
-        }
-        true
+        t3dd_base::test_support::until_within(LIMIT, POLL, &mut done)
     }
 
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,

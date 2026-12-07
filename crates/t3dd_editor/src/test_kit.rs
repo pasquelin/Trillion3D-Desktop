@@ -82,12 +82,5 @@ const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
 
 /// Waits for `done`, looking every [`LOOK_EVERY`], at most `patience`; whether it came.
 pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
-    let began = std::time::Instant::now();
-    while !done() {
-        if began.elapsed() > patience {
-            return false;
-        }
-        std::thread::sleep(LOOK_EVERY);
-    }
-    true
+    t3dd_base::test_support::until_within(patience, LOOK_EVERY, &mut done)
 }
