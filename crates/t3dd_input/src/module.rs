@@ -118,12 +118,12 @@ impl Values {
     /// The values `context` gives.
     fn read(context: &PrepareContext<'_>) -> Self {
         Self {
-            base: copy_of(context, InputBaseSettings::DECL),
-            devices: copy_of(context, InputDevicesSettings::DECL),
-            touch: copy_of(context, InputTouchSettings::DECL),
-            timestamp: copy_of(context, InputTimestampSettings::DECL),
-            focus_loss: copy_of(context, InputFocusLossSettings::DECL),
-            inject: copy_of(context, InputInjectSettings::DECL),
+            base: context.settings_or_default(InputBaseSettings::DECL),
+            devices: context.settings_or_default(InputDevicesSettings::DECL),
+            touch: context.settings_or_default(InputTouchSettings::DECL),
+            timestamp: context.settings_or_default(InputTimestampSettings::DECL),
+            focus_loss: context.settings_or_default(InputFocusLossSettings::DECL),
+            inject: context.settings_or_default(InputInjectSettings::DECL),
         }
     }
 
@@ -174,18 +174,6 @@ impl Values {
             background: self.base.background,
         }
     }
-}
-
-/// The copy of the set `T` the preparation was given; its declared default when none was.
-fn copy_of<T: SettingSetValue + Clone + Default>(
-    context: &PrepareContext<'_>,
-    set: &'static SettingSetDecl,
-) -> T {
-    context
-        .settings(set)
-        .and_then(|copy| value_as::<T>(copy))
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// What the settings that give no size failed to size.

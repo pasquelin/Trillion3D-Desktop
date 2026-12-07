@@ -495,6 +495,19 @@ impl<'a> PrepareContext<'a> {
             .map(|copy| &**copy)
     }
 
+    /// The values of the module's set `set`, read as `T`, the type that declares it; the defaults
+    /// of `T` for a set it was not given. Generic for the type of the set, which only the module
+    /// knows (docs/design/core.md amendment 38, draft).
+    pub fn settings_or_default<T: SettingSetValue + Clone + Default>(
+        &self,
+        set: &'static SettingSetDecl,
+    ) -> T {
+        self.settings(set)
+            .and_then(|copy| t3dd_reflect::value_as::<T>(copy))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// What opens the module's threads, timers and lanes, under its name: clone it to keep it.
     pub fn opener(&self) -> &ModuleOpener {
         self.opener
