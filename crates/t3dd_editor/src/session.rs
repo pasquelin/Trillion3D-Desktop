@@ -1,0 +1,1048 @@
+//! The session of the editor and its host of commands: what every command reads and writes (the
+//! world of the scene, the state of the editor) and the engine's registry of commands
+//! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
+//! row of a menu or a gesture of the mouse calls a command by its name (`Host::call`); the
+//! command is applied at the boundary of the next image (`Host::boundary`), on the session; its
+//! answer comes back in an envelope the log of the window reads (`Host::answers`).
+
+use std::any::{Any, TypeId};
+use std::num::NonZeroU32;
+
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_command::{
+    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
+    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, MAIN_TRACK,
+    NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
+    TrackCommands, WorldAccess, WorldRead,
+};
+use t3dd_controls::settings::TextValues;
+use t3dd_ecs::EntityHandle;
+use t3dd_reflect::Reflect;
+
+use crate::command;
+use crate::engine_settings::{EngineSettings, Refusal};
+use crate::history::History;
+use crate::sample_data::Samples;
+use crate::space::Camera;
+use crate::swarm::Swarm;
+
+/// The module of the commands of the preview, as the registry knows it.
+pub(crate) const MODULE: &str = "preview";
+
+/// The modules the registry knows: the preview's.
+static DIRECTORY: &[KnownModule] = &[KnownModule {
+    name: ModuleName(MODULE),
+    extra_domains: &[],
+    hosts: HostSet::of(&HostKind::ALL),
+}];
+
+/// Fixed (structure): the seed of the session the registry is told; the editor has none yet, this
+/// names it.
+const SESSION_SEED: u64 = 0x0a9e_2c00;
+/// Fixed (structure): the fingerprint of the project the registry is told; the editor opens no
+/// project of the engine yet, this names it.
+const PROJECT_FINGERPRINT: u64 = 0x0a9e_2c01;
+
+/// Fixed (structure): the place of the low zone among the places of the zones (left, right, low).
+const LOW_PLACE: u8 = 2;
+
+/// The memory the settings of the registry may take, in bytes, at most.
+const SETTINGS_MEMORY_BYTES: u64 = 1 << 30;
+
+/// Fixed (structure): the number of the window, as a source of calls.
+const WINDOW_SOURCE: u32 = 1;
+
+/// The panels of the window, by their places in [`Editor::panels`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelId {
+    /// The palette of what to place, top of the left column.
+    Palette,
+    /// The tree of the scene, top of the right column.
+    SceneTree,
+    /// The properties of what is chosen, bottom of the right column.
+    Properties,
+    /// The files of the project, in the low zone.
+    Files,
+    /// The log of the commands, at the end of the low band.
+    Log,
+    /// The generation by AI, in turn with the palette.
+    Generation,
+    /// The templates of the library, in turn with the files.
+    Library,
+    /// The quality of the rendering, in turn with the tree.
+    Quality,
+    /// The game setup of the scene, in turn with the tree.
+    GameSetup,
+    /// The problems of the scripts and the files, in turn with the log.
+    Problems,
+    /// The steps of undo, in turn with the log.
+    History,
+}
+
+/// Fixed (structure): the count of the panels.
+pub(crate) const PANEL_COUNT: usize = 11;
+
+/// Fixed (structure): the branches of the column of folders of the file browser that fold: the collections (0),
+/// the project (1).
+pub(crate) const FOLDER_BRANCHES: usize = 2;
+
+impl PanelId {
+    /// Every panel, in the order of [`Editor::panels`].
+    pub(crate) const ALL: [Self; PANEL_COUNT] = [
+        Self::Palette,
+        Self::SceneTree,
+        Self::Properties,
+        Self::Files,
+        Self::Log,
+        Self::Generation,
+        Self::Library,
+        Self::Quality,
+        Self::GameSetup,
+        Self::Problems,
+        Self::History,
+    ];
+
+    /// The names of the panels on the command line, in the order of [`Self::ALL`].
+    pub(crate) const NAMES: [&'static str; PANEL_COUNT] = [
+        "palette",
+        "scene_tree",
+        "properties",
+        "files",
+        "log",
+        "generation",
+        "library",
+        "quality",
+        "game_setup",
+        "problems",
+        "history",
+    ];
+
+    /// The panel named `name` on the command line.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map(|place| Self::ALL[place])
+    }
+
+    /// The zone it takes at the opening, which the panels of one zone take in turn: the top of
+    /// the left column, the top and the bottom of the right column, the start and the end of the
+    /// low band. Where it lies now is the layout's ([`crate::layout::Layout::zone`]).
+    pub(crate) const fn home(self) -> PanelZone {
+        match self {
+            Self::Palette | Self::Generation => PanelZone::Left,
+            Self::SceneTree => PanelZone::RightTop,
+            Self::Properties | Self::Quality | Self::GameSetup => PanelZone::RightBottom,
+            Self::Files | Self::Library => PanelZone::LowStart,
+            Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
+        }
+    }
+
+    /// Its place: its rank of declaration, the order of [`Self::ALL`].
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The panel of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// The windows of the editor besides the main one and the settings, by their places in
+/// [`Editor::windows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowKind {
+    /// The modules of the engine, each on or off for the project.
+    Modules,
+    /// What to make: a project, a scene, a material…
+    NewDocument,
+    /// The licences of the programs shipped with the editor.
+    Licences,
+    /// What the program is: its mark, its name, its version, its rights.
+    About,
+}
+
+/// Fixed (structure): how many windows of the editor there are besides the main one and the
+/// settings.
+pub(crate) const WINDOW_KINDS: usize = 4;
+
+impl WindowKind {
+    /// Every window, in the order of [`Editor::windows`].
+    pub(crate) const ALL: [Self; WINDOW_KINDS] = [
+        Self::Modules,
+        Self::NewDocument,
+        Self::Licences,
+        Self::About,
+    ];
+
+    /// Its place: its rank of declaration, the order of [`Self::ALL`].
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The window of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// A zone of the frame the panels take in turn: a half of a column, or of the low band. Declared
+/// in the order of [`Self::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelZone {
+    /// The top of the left column.
+    Left,
+    /// The bottom of the left column.
+    LeftBottom,
+    /// The first half of the start of the low band (under the left column), nearest its left
+    /// edge.
+    LowStart,
+    /// The second half of the start of the low band, to the right of its first.
+    LowStartSecond,
+    RightTop,
+    RightBottom,
+    /// The first half of the end of the low band (its right part), nearest its left edge.
+    LowEnd,
+    /// The second half of the end of the low band, to the right of its first.
+    LowEndSecond,
+}
+
+/// Fixed (structure): the count of the zones.
+pub(crate) const ZONE_COUNT: usize = 8;
+
+impl PanelZone {
+    /// Every zone: those the left rail carries (its column, then the start of the low band at
+    /// its foot), then those of the right rail; the first half of each before its second.
+    pub(crate) const ALL: [Self; ZONE_COUNT] = [
+        Self::Left,
+        Self::LeftBottom,
+        Self::LowStart,
+        Self::LowStartSecond,
+        Self::RightTop,
+        Self::RightBottom,
+        Self::LowEnd,
+        Self::LowEndSecond,
+    ];
+
+    /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
+    pub(crate) const NAMES: [&'static str; ZONE_COUNT] = [
+        "left-top",
+        "left-bottom",
+        "low-start",
+        "low-start-second",
+        "right-top",
+        "right-bottom",
+        "low-end",
+        "low-end-second",
+    ];
+
+    /// The zone named `name`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map(|place| Self::ALL[place])
+    }
+
+    /// The part of the frame it lies in, that takes the focus as one: the left column, the right
+    /// column, the low band.
+    pub(crate) const fn part(self) -> u8 {
+        match self {
+            Self::Left | Self::LeftBottom => 0,
+            Self::RightTop | Self::RightBottom => 1,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond => LOW_PLACE,
+        }
+    }
+
+    /// Whether the right rail carries its icons (else the left one).
+    pub(crate) const fn on_right(self) -> bool {
+        matches!(
+            self,
+            Self::RightTop | Self::RightBottom | Self::LowEnd | Self::LowEndSecond
+        )
+    }
+
+    /// Whether its icons lie at the foot of their rail (the low band), else at its top.
+    pub(crate) const fn at_foot(self) -> bool {
+        matches!(
+            self,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond
+        )
+    }
+
+    /// Whether it is the second half of its zone (below in a column, to the right in the low
+    /// band).
+    pub(crate) const fn second(self) -> bool {
+        matches!(
+            self,
+            Self::LeftBottom | Self::RightBottom | Self::LowStartSecond | Self::LowEndSecond
+        )
+    }
+
+    /// The other half of its zone: the two halves of a column, and of each end of the low band.
+    pub(crate) const fn other_half(self) -> Self {
+        match self {
+            Self::Left => Self::LeftBottom,
+            Self::LeftBottom => Self::Left,
+            Self::RightTop => Self::RightBottom,
+            Self::RightBottom => Self::RightTop,
+            Self::LowStart => Self::LowStartSecond,
+            Self::LowStartSecond => Self::LowStart,
+            Self::LowEnd => Self::LowEndSecond,
+            Self::LowEndSecond => Self::LowEnd,
+        }
+    }
+
+    /// Its place in [`Self::ALL`]: its rank of declaration.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The zone of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// The state of the editor, which the commands change and the window reads.
+#[derive(Debug)]
+pub(crate) struct Editor {
+    /// The entity chosen, if one is.
+    pub(crate) chosen: Option<EntityHandle>,
+    /// Whether the tool of the mouse moves the entity chosen (else it chooses): it does at the
+    /// opening, as in the editor of the style.
+    pub(crate) moving: bool,
+    /// The camera of the view.
+    pub(crate) camera: Camera,
+    /// The edits that can be undone and redone.
+    pub(crate) history: History,
+    /// The boxes made by a command so far: the number of the next one.
+    pub(crate) made: u32,
+    /// The panels open, by [`PanelId::index`].
+    pub(crate) panels: [bool; PANEL_COUNT],
+    /// Where each panel lies, and the sizes of the zones.
+    pub(crate) layout: crate::layout::Layout,
+    /// While every panel of the main window is hidden for the view to take the room: the panels
+    /// that were open in their zones, by [`PanelId::index`], which come back when it ends.
+    hidden: Option<[bool; PANEL_COUNT]>,
+    /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
+    /// gives it its part, a press in a panel too, a press in the document takes it away. The
+    /// buttons of the rails of its panels open show in the accent.
+    pub(crate) focused: Option<u8>,
+    /// The first row the tree of the scene shows, and whether its root is open (its entities
+    /// shown under it): open at the opening, a way of looking kept for the session, taken back by
+    /// no undo.
+    pub(crate) tree_first: usize,
+    pub(crate) scene_open: bool,
+    /// The branches of the column of folders of the file browser open, by their number
+    /// ([`FOLDER_BRANCHES`]): open at the opening, a way of looking kept for the session.
+    pub(crate) folders_open: [bool; FOLDER_BRANCHES],
+    /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.
+    pub(crate) folder: Option<u32>,
+    pub(crate) descending: bool,
+    /// How the readout of the header counts: image by image, or over a window of time; kept
+    /// with the layout.
+    pub(crate) readout: crate::readout::ReadoutMode,
+    /// Whether the window fills the screen.
+    pub(crate) fullscreen: bool,
+    /// Whether the window is asked to close.
+    pub(crate) closing: bool,
+    /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
+    /// of its own), and the one being made, if any.
+    pub(crate) asked_world: Option<u64>,
+    pub(crate) making: Option<u64>,
+    /// The words each search keeps, by the place of its panel among the searches.
+    pub(crate) filters: [String; SEARCH_COUNT],
+    /// Whether the window of settings is open.
+    pub(crate) settings_open: bool,
+    /// The window of settings was asked again while open: it is brought to the front.
+    pub(crate) settings_front: bool,
+    /// The other windows open, by [`WindowKind::index`], and those asked again while open,
+    /// brought to the front.
+    pub(crate) windows: [bool; WINDOW_KINDS],
+    pub(crate) windows_front: [bool; WINDOW_KINDS],
+    /// Whether each module of the engine is on, by its place in the modules of example.
+    pub(crate) modules: Vec<bool>,
+    /// The parts of the scene on (its atmosphere, its sun…): a bit per section of the properties
+    /// of the scene that has a switch.
+    pub(crate) parts: u32,
+    /// The levels and the subjects the log shows, a bit each (`command::LogLevel::ALL`,
+    /// `command::LogTopic::ALL`); none set shows them all.
+    pub(crate) log_levels: u32,
+    pub(crate) log_topics: u32,
+    /// The log is asked to be cleared: the window clears it once the answers of the boundary are
+    /// written.
+    pub(crate) log_cleared: bool,
+}
+
+/// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
+/// and the files; not the log.
+pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
+    true, true, true, true, false, false, false, false, false, false, false,
+];
+
+/// Fixed (structure): the first room of the words of a search, in bytes: it grows past it.
+const FILTER_BYTES: usize = 64;
+
+/// Fixed (structure): the count of the panels that have a search.
+pub(crate) const SEARCH_COUNT: usize = 6;
+
+impl Editor {
+    /// Why what edits the world is refused for now, if it is: a world being made, or one asked
+    /// earlier in the same image (made at its end), which the commands that edit it refuse. The
+    /// one rule what greys their controls reads.
+    pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
+        (self.making.is_some() || self.asked_world.is_some())
+            .then_some(crate::labels::Label::RefusedMaking)
+    }
+
+    /// The editor at the opening, its history keeping `depth` edits.
+    pub(crate) fn new(depth: usize) -> Self {
+        Self {
+            chosen: None,
+            moving: true,
+            camera: Camera::start(),
+            history: History::new(depth),
+            made: 0,
+            panels: OPENING_PANELS,
+            layout: crate::layout::Layout::opening(),
+            hidden: None,
+            focused: None,
+            tree_first: 0,
+            scene_open: true,
+            folders_open: [true; FOLDER_BRANCHES],
+            folder: None,
+            descending: false,
+            readout: crate::readout::ReadoutMode::Image,
+            fullscreen: false,
+            closing: false,
+            asked_world: None,
+            making: None,
+            filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
+            settings_open: false,
+            settings_front: false,
+            windows: [false; WINDOW_KINDS],
+            windows_front: [false; WINDOW_KINDS],
+            modules: crate::sample_data::MODULES
+                .iter()
+                .map(|module| module.on)
+                .collect(),
+            parts: crate::panels::PARTS_ON,
+            log_levels: 0,
+            log_topics: 0,
+            log_cleared: false,
+        }
+    }
+
+    /// Whether `panel` is open.
+    pub(crate) fn open(&self, panel: PanelId) -> bool {
+        self.panels[panel.index()]
+    }
+
+    /// Whether every panel of the main window is hidden for the view to take the room.
+    pub(crate) fn maximized(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    /// Hides every panel open in a zone of the main window, the view taking the room (the rails,
+    /// the header and the status bar stay; a panel in a window of its own stays open there); or,
+    /// hidden, gives back those it hid, as they were: one opened meanwhile closes.
+    pub(crate) fn toggle_maximized(&mut self) {
+        let in_zone = |editor: &Self, panel: PanelId| {
+            editor.open(panel) && editor.layout.window(panel).is_none()
+        };
+        match self.hidden.take() {
+            Some(hidden) => {
+                for panel in PanelId::ALL {
+                    if in_zone(self, panel) {
+                        self.set_open(panel, false);
+                    }
+                }
+                for panel in PanelId::ALL {
+                    if hidden[panel.index()] && self.layout.railed(panel) {
+                        self.set_open(panel, true);
+                    }
+                }
+            }
+            None => {
+                let hidden = PanelId::ALL.map(|panel| in_zone(self, panel));
+                for panel in PanelId::ALL {
+                    if hidden[panel.index()] {
+                        self.set_open(panel, false);
+                    }
+                }
+                self.hidden = Some(hidden);
+            }
+        }
+    }
+
+    /// The panels open as the file of the layout keeps them: hidden for the view, those that
+    /// would come back, one a zone, and those in windows of their own.
+    pub(crate) fn panels_kept(&self) -> [bool; PANEL_COUNT] {
+        let Some(hidden) = self.hidden else {
+            return self.panels;
+        };
+        let apart = |panel: PanelId| self.layout.window(panel).is_some();
+        let mut kept = PanelId::ALL.map(|panel| self.open(panel) && apart(panel));
+        for panel in PanelId::ALL {
+            if !hidden[panel.index()] || !self.layout.railed(panel) || apart(panel) {
+                continue;
+            }
+            // The panels of one zone take it in turn: the last given back keeps it.
+            for other in PanelId::ALL {
+                if self.layout.zone(other) == self.layout.zone(panel) && !apart(other) {
+                    kept[other.index()] = false;
+                }
+            }
+            kept[panel.index()] = true;
+        }
+        kept
+    }
+
+    /// Every panel back where it lay at the opening, open as it was then; none hidden.
+    pub(crate) fn reset_layout(&mut self) {
+        self.layout = crate::layout::Layout::opening();
+        self.panels = OPENING_PANELS;
+        self.hidden = None;
+        self.focused = None;
+    }
+
+    /// Whether `panel` is open in the part of the frame that has the focus.
+    pub(crate) fn focused_open(&self, panel: PanelId) -> bool {
+        self.open(panel) && self.focused == Some(self.layout.zone(panel).part())
+    }
+
+    /// The panel open in `zone`, if one is (one in a window of its own is in none).
+    pub(crate) fn open_in(&self, zone: PanelZone) -> Option<PanelId> {
+        PanelId::ALL.into_iter().find(|panel| {
+            self.layout.zone(*panel) == zone
+                && self.open(*panel)
+                && self.layout.window(*panel).is_none()
+        })
+    }
+
+    /// Opens `panel` in its zone, or closes it: the panels of one zone take it in turn, one
+    /// opened closes the others; a panel opened takes the focus, the last of a part closed lets
+    /// it go. A panel in a window of its own stays open there; closed, it comes back to its
+    /// place on its rail, closed.
+    pub(crate) fn set_open(&mut self, panel: PanelId, open: bool) {
+        if self.layout.window(panel).is_some() {
+            if open {
+                self.panels[panel.index()] = true;
+                return;
+            }
+            self.layout.attach(panel);
+        }
+        let zone = self.layout.zone(panel);
+        if open {
+            for other in PanelId::ALL {
+                if self.layout.zone(other) == zone && self.layout.window(other).is_none() {
+                    self.panels[other.index()] = false;
+                }
+            }
+        }
+        self.panels[panel.index()] = open;
+        let part = zone.part();
+        if open {
+            self.focused = Some(part);
+        } else if !PanelId::ALL
+            .into_iter()
+            .any(|other| self.layout.zone(other).part() == part && self.open(other))
+        {
+            self.focused = self.focused.filter(|focused| *focused != part);
+        }
+    }
+}
+
+/// What every command reads and writes: the world of the scene, the state of the editor, and
+/// the tables the boundary of the registry keeps in the world of its track.
+pub(crate) struct Session {
+    pub(crate) swarm: Swarm,
+    /// The names given to its entities by a rename: kept across a world made again, which
+    /// carries its entities with their names.
+    pub(crate) names: crate::swarm::GivenNames,
+    pub(crate) editor: Editor,
+    /// The engine's settings, in their registry.
+    pub(crate) settings: EngineSettings,
+    /// The values of the lines of example of the window of settings.
+    pub(crate) samples: Samples,
+    /// The keys of each action a key plays, as the person set them.
+    pub(crate) shortcuts: command::Shortcuts,
+    reads: BoundaryReads,
+    players: PlayerTable,
+    documents: OpenDocuments,
+}
+
+impl Session {
+    /// The action of the key `logical` (its meaning under the layout of the keyboard),
+    /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key in
+    /// the shortcuts of the session; a step of the camera as its settings make it.
+    pub(crate) fn key_action(
+        &self,
+        logical: &winit::keyboard::Key,
+        physical: winit::keyboard::PhysicalKey,
+        modifiers: winit::keyboard::ModifiersState,
+    ) -> Option<command::Action> {
+        let action = self.shortcuts.action_of(logical, physical, modifiers)?;
+        Some(action.stepped(self.settings.editor()))
+    }
+
+    /// Gives the setting `name` the value `words`: a line of example, or a setting of the
+    /// engine read as its kind holds it. A line that shows a setting of the engine is refused,
+    /// naming the setting (one name, never two); a line that shows the setting written shows what
+    /// it holds, the registry the one source.
+    pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        if let Some(rank) = Samples::rank(name) {
+            // A line that shows a setting is written by the setting's name alone.
+            if let Some(setting) = Samples::setting_of(rank) {
+                return Err(Refusal::Shown(setting));
+            }
+            return self.samples.set(rank, words).map_err(|_| Refusal::Unfit);
+        }
+        let scale = self.settings.text().scale;
+        self.settings.set(name, words)?;
+        self.text_size_follows(name, scale);
+        // A line that shows the setting shows it, however it was written.
+        self.samples.mirror(&self.settings);
+        Ok(())
+    }
+
+    /// Puts the setting `name` back to its default.
+    pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), Refusal> {
+        if let Some(rank) = Samples::rank(name) {
+            if let Some(setting) = Samples::setting_of(rank) {
+                return Err(Refusal::Shown(setting));
+            }
+            self.samples.reset(rank);
+            return Ok(());
+        }
+        let scale = self.settings.text().scale;
+        self.settings.reset(name)?;
+        self.text_size_follows(name, scale);
+        self.samples.mirror(&self.settings);
+        Ok(())
+    }
+
+    /// The line « Text size » shows the scale of the text the registry holds, once the setting
+    /// `name` was written or put back: always when `name` is the scale's own, even to the value it
+    /// held, so that the line never says another value than the registry; for another name, once
+    /// the scale moved from `before`. Written by its name alone (the window sends it, as a command
+    /// does), the scale is the registry's alone, and the text of the interface takes it from there.
+    fn text_size_follows(&mut self, name: &str, before: f32) {
+        let scale = self.settings.text().scale;
+        let own = TextValues::SCALE
+            .decl()
+            .is_some_and(|setting| setting.name == name);
+        if !own && scale == before {
+            return;
+        }
+        if let Some(rank) = Samples::text_size() {
+            // The scale as the line holds its bounds, widened from the registry's: the shortest
+            // words that give that number back.
+            let shown = self.samples.set(rank, &f64::from(scale).to_string());
+            debug_assert!(shown.is_ok(), "the line has the bounds of the setting");
+        }
+    }
+}
+
+impl WorldRead for Session {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        let resource: &dyn Any = if id == TypeId::of::<BoundaryReads>() {
+            &self.reads
+        } else if id == TypeId::of::<PlayerTable>() {
+            &self.players
+        } else if id == TypeId::of::<OpenDocuments>() {
+            &self.documents
+        } else if id == TypeId::of::<Editor>() {
+            &self.editor
+        } else {
+            return false;
+        };
+        f(resource);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for Session {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        let resource: &mut dyn Any = if id == TypeId::of::<BoundaryReads>() {
+            &mut self.reads
+        } else if id == TypeId::of::<PlayerTable>() {
+            &mut self.players
+        } else if id == TypeId::of::<OpenDocuments>() {
+            &mut self.documents
+        } else if id == TypeId::of::<Editor>() {
+            &mut self.editor
+        } else {
+            return false;
+        };
+        f(resource);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The rate the steps of the world and of the boundary are numbered at, in steps a second, and
+/// whether it is `editor.present.assumed_rate_hz` (the screen gave none), which it then follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepRate {
+    pub(crate) hz: u32,
+    pub(crate) follows_assumed: bool,
+}
+
+/// The engine's registry of commands, and what its boundary keeps: the window calls through it.
+pub(crate) struct Host {
+    registry: Registry,
+    source: CallSource,
+    track: TrackCommands,
+    limits: PlayLimits,
+    budget: BoundaryBudget,
+    rate: StepRate,
+    steps: NoDocuments,
+    tick: u64,
+    /// A read was left by the deadline of the last boundary: the next image plays it.
+    reads_left: bool,
+}
+
+/// The limits the main track is opened with: those of `rate`, its tables sized for every rate
+/// the steps may take while it lives (each of the bounds of `editor.present.assumed_rate_hz` when
+/// the rate follows it), so that a rate written later changes the quota, the lead and the budget
+/// at the next boundary and never opens the track again. At the opening: a walk of the rates of
+/// the range.
+fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
+    let at = |hz: u32| {
+        NonZeroU32::new(hz)
+            .map(PlayLimits::with_rules)
+            .ok_or("a rate of zero steps a second")
+    };
+    let mut sized = at(rate.hz)?;
+    if rate.follows_assumed {
+        for hz in crate::settings::PresentSettings::ASSUMED_RATE_HZ_RANGE {
+            let limits = at(hz)?;
+            sized.max_per_tick = sized.max_per_tick.max(limits.max_per_tick);
+            sized.pending_capacity = sized.pending_capacity.max(limits.pending_capacity);
+        }
+    }
+    Ok(sized)
+}
+
+impl Host {
+    /// The registry of the commands of the preview and of the engine's own, its main track
+    /// opened at `rate` (its tables sized once for every rate of the range of
+    /// `editor.present.assumed_rate_hz`, `track_limits`), and the session its commands play on: the world of
+    /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
+    /// those settings. At the opening: it allocates.
+    pub(crate) fn open(
+        swarm: Swarm,
+        rate: StepRate,
+        engine_settings: EngineSettings,
+    ) -> Result<(Self, Session), String> {
+        let rate_hz = rate.hz;
+        let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
+        let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                kind: HostKind::Editor,
+                profile: HostProfile::Development,
+                output: ShippedOutput::Development,
+                capabilities: Capabilities::NONE,
+                caller_may_wait: false,
+                session_seed: SessionSeed(SESSION_SEED),
+                steps_per_second: rate_hz,
+                project_fingerprint: PROJECT_FINGERPRINT,
+            },
+        );
+        builder
+            .add_set(&t3dd_command::CORE_SET)
+            .map_err(|error| failed("the commands of the engine", &error))?;
+        builder
+            .add_set(&command::preview::SET)
+            .map_err(|error| failed("the commands of the preview", &error))?;
+        let registry = builder
+            .freeze()
+            .map_err(|error| failed("the registry of commands", &error))?;
+        let steps = NonZeroU32::new(rate_hz).ok_or("a rate of zero steps a second")?;
+        let limits = PlayLimits::with_rules(steps);
+        let sized = track_limits(rate)?;
+        let track = registry
+            .open_track(MAIN_TRACK, &sized)
+            .map_err(|error| failed("the main track", &error))?;
+        let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
+        let followed = engine_settings.followed();
+        let mut editor =
+            Editor::new(usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX));
+        // The readout starts as `editor.readout.per_image` says; the layout kept says better.
+        editor.readout = if followed.readout.now().per_image {
+            crate::readout::ReadoutMode::Image
+        } else {
+            crate::readout::ReadoutMode::Period
+        };
+        // The lines that write a setting show what it holds from the opening.
+        let mut samples = Samples::new();
+        samples.mirror(&engine_settings);
+        let session = Session {
+            swarm,
+            names: crate::swarm::GivenNames::default(),
+            editor,
+            settings: engine_settings,
+            samples,
+            shortcuts: command::Shortcuts::new(),
+            reads: BoundaryReads::new(&track),
+            players,
+            documents: OpenDocuments::default(),
+        };
+        let source = CallSource::new(
+            WINDOW_SOURCE,
+            CallOrigin::Local,
+            Grants::NONE.grant_all(),
+            (AuthorKind::Person, 0),
+            false,
+        );
+        Ok((
+            Self {
+                registry,
+                source,
+                track,
+                budget: BoundaryBudget::with_defaults(
+                    t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
+                ),
+                limits,
+                rate,
+                steps: NoDocuments,
+                tick: 0,
+                reads_left: false,
+            },
+            session,
+        ))
+    }
+
+    /// Calls the command `name` with `args`: applied at the next boundary. A call refused at
+    /// once (an unknown name, arguments out of their bounds) gives its envelope at once.
+    pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
+        self.request(CallRequest::value(name, args))
+    }
+
+    /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:
+    /// the registry reads them against their bounds.
+    #[cfg(test)]
+    pub(crate) fn call_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
+        self.request(CallRequest::json(name, args))
+    }
+
+    /// Sends `request`: its envelope if it is refused at once.
+    fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
+        match self.registry.call(&mut self.source, request) {
+            CallTicket::Ready(envelope) => Some(envelope),
+            CallTicket::Queued(_) => None,
+        }
+    }
+
+    /// The rate the steps are numbered at, in steps a second.
+    pub(crate) fn rate_hz(&self) -> u32 {
+        self.rate.hz
+    }
+
+    /// Follows `editor.present.assumed_rate_hz` when the rate is it (the screen gave none): the
+    /// steps of the world of `session` not played yet, the quota and the lead of the actions and
+    /// the budget of the boundary take the rate written from the next image on; the track is not
+    /// opened again (its tables were sized for every rate of the range), so no call without a
+    /// stamp is refused, no player forgotten, no step numbered again (an action stamped past the
+    /// lead at the new rate is refused, as it now lies further ahead in time). The rate is
+    /// followed when the screen of the opening gave none. Whether the rate changed. Between two
+    /// images; nothing allocated, and nothing done when the rate is the same.
+    pub(crate) fn follow_rate(&mut self, session: &mut Session) -> Result<bool, String> {
+        if !self.rate.follows_assumed {
+            return Ok(false);
+        }
+        let hz = session.settings.followed().present.now().assumed_rate_hz;
+        if hz == self.rate.hz {
+            return Ok(false);
+        }
+        let steps = NonZeroU32::new(hz).ok_or("a rate of zero steps a second")?;
+        session.swarm.follow_rate(hz)?;
+        self.rate.hz = hz;
+        self.limits = PlayLimits::with_rules(steps);
+        self.budget = BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz));
+        Ok(true)
+    }
+
+    /// The budget of the boundary the next image is given.
+    #[cfg(test)]
+    pub(crate) fn budget(&self) -> BoundaryBudget {
+        self.budget
+    }
+
+    /// The boundary of the main track: the calls waiting are applied on `session`, then the reads
+    /// they ranged are played; how many calls were applied.
+    pub(crate) fn boundary(&mut self, session: &mut Session) -> u32 {
+        let report = t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: session,
+                steps: &mut self.steps,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: self.budget,
+                play_limits: self.limits,
+                commands: &mut self.track,
+                hook: None,
+            },
+        );
+        // Every read waiting (the commands that observe the session, answered at the boundary),
+        // ranged now or left by an earlier deadline, each seeing what the writes left, within what
+        // the budget of the boundary leaves; one left asks an image more, the editor having no
+        // service lot to wake.
+        let waiting = t3dd_command::boundary_read_count(&*session);
+        self.reads_left = waiting > 0
+            && t3dd_command::play_boundary_reads(
+                &self.registry,
+                &*session,
+                0..waiting,
+                report.reads_deadline,
+            )
+            .left
+                > 0;
+        self.tick += 1;
+        report.applied
+    }
+
+    /// Whether a read was left by the deadline of the last boundary, to be played at the next.
+    pub(crate) fn reads_left(&self) -> bool {
+        self.reads_left
+    }
+
+    /// The next answer of a command applied, if any.
+    pub(crate) fn answer(&self) -> Option<Box<Envelope>> {
+        self.registry.take_outbound()
+    }
+
+    /// The name of the command an envelope answers.
+    pub(crate) fn name_of(&self, envelope: &Envelope) -> &'static str {
+        envelope
+            .command
+            .and_then(|id| self.registry.decl(id))
+            .map_or("", |decl| decl.name)
+    }
+
+    /// Whether the command an envelope answers loses something for good, as its class says
+    /// (`destroy`): done, it cannot be undone, and its answer says so (DEC-270).
+    pub(crate) fn loses_for_good(&self, envelope: &Envelope) -> bool {
+        envelope
+            .command
+            .and_then(|id| self.registry.decl(id))
+            .is_some_and(|decl| decl.effect() == t3dd_command::Effect::Destroy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanelId, PanelZone, WindowKind};
+
+    /// A place is read from the rank of declaration: each list keeps that order.
+    #[test]
+    fn every_panel_zone_and_window_is_at_its_place_in_its_list() {
+        for (place, panel) in PanelId::ALL.into_iter().enumerate() {
+            assert_eq!(panel.index(), place, "{panel:?}");
+        }
+        for (place, zone) in PanelZone::ALL.into_iter().enumerate() {
+            assert_eq!(zone.index(), place, "{zone:?}");
+        }
+        for (place, kind) in WindowKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.index(), place, "{kind:?}");
+        }
+    }
+
+    /// On a screen that gives no rate, `editor.present.assumed_rate_hz` written between two images
+    /// numbers the steps of the next one at its rate: the world's step and the budget of the
+    /// boundary follow, the track is not opened again (a call sent before is applied, not
+    /// refused), and the world plays its next step.
+    #[test]
+    fn a_rate_assumed_written_between_two_images_takes_the_next_one() -> Result<(), String> {
+        use super::{Host, StepRate};
+        use crate::settings::PresentSettings;
+        use t3dd_base::{NS_PER_SECOND, Rate};
+        let opening = PresentSettings::ASSUMED_RATE_HZ_DEFAULT;
+        let swarm = crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(opening))?;
+        let rate = StepRate {
+            hz: opening,
+            follows_assumed: true,
+        };
+        let (mut host, mut session) = Host::open(swarm, rate, crate::test_kit::settings())?;
+        let step_at = |hz: u32| NS_PER_SECOND / u64::from(hz);
+        assert_eq!(host.budget().step_ns, step_at(opening));
+        assert_eq!(
+            host.follow_rate(&mut session),
+            Ok(false),
+            "the same rate: nothing"
+        );
+        // An image: a call waits for the boundary; then the rate is written.
+        assert!(
+            host.call_json("preview.camera_speed.set", r#"{"speed": 8.0}"#)
+                .is_none()
+        );
+        let written = opening * 2;
+        assert_eq!(
+            session.set_setting("editor.present.assumed_rate_hz", &written.to_string()),
+            Ok(())
+        );
+        assert_eq!(host.follow_rate(&mut session), Ok(true));
+        // The next image: its step and its budget at the rate written.
+        assert_eq!(host.budget().step_ns, step_at(written));
+        assert_eq!(host.rate_hz(), written);
+        assert_eq!(
+            session.swarm.step_rate(),
+            (step_at(written), Rate::whole(written))
+        );
+        assert_eq!(host.boundary(&mut session), 1, "the call waiting applied");
+        assert_eq!(session.editor.camera.speed(), 8.0);
+        let steps = session.swarm.steps();
+        session.swarm.step_and_draw(|_| Ok(()))?;
+        assert_eq!(session.swarm.steps(), steps + 1, "the world steps on");
+        Ok(())
+    }
+
+    /// The line « Text size » takes the registry's scale at each write or put back of the scale,
+    /// even one that leaves it where it was: the two lines never say two values.
+    #[test]
+    fn the_line_of_the_text_size_takes_the_scale_written_even_unmoved() {
+        use crate::sample_data::{Samples, Value};
+        let (_host, mut session) = crate::test_kit::opened(0);
+        let Some(line) = Samples::text_size() else {
+            panic!("the line of the size of the text");
+        };
+        let scale = session.settings.text().scale;
+        // The line set apart from the registry, the scale left where it is.
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        let written = scale.to_string();
+        let shown = Some(Value::Number(f64::from(scale)));
+        assert_eq!(session.set_setting("controls.text.scale", &written), Ok(()));
+        assert_eq!(session.settings.text().scale, scale, "the scale unmoved");
+        assert_eq!(
+            session.samples.value(line),
+            shown.as_ref(),
+            "written unmoved: the line follows"
+        );
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        assert_eq!(session.reset_setting("controls.text.scale"), Ok(()));
+        assert_eq!(
+            session.samples.value(line),
+            shown.as_ref(),
+            "put back unmoved: the line follows"
+        );
+        // A refused write leaves both.
+        assert_eq!(session.samples.set(line, "1.3"), Ok(()));
+        assert!(session.set_setting("controls.text.scale", "9").is_err());
+        assert_eq!(session.samples.value(line), Some(&Value::Number(1.3)));
+    }
+}

@@ -31,20 +31,35 @@ requires = []
 active-by-default = false
 initial-state = { development = "on", shipped = "on" }
 
+# For the tests of another crate only (the editor's, asked by its dependencies of tests): the aids
+# of the tests of the controls opened to them (the counts of the text laid out and of the walks
+# through a panel of categories, the place of a part, the pixels of a canvas, the kit of the
+# tests). No dependency. Two barriers, as for an aid of the tests of the boundary of the GPU: the
+# option, and the debug assertions; everything it opens is under
+# `cfg(all(feature = "test-support", debug_assertions))` (and under `cfg(test)` for this crate's
+# own tests). A build that also builds the editor's tests (`cargo test`, or `--all-targets`) turns
+# it on for the editor's program too, unused there; a build without the debug assertions (the
+# profile `release`, a `cargo test --release`, a dependency that would ask the option outside the
+# tests) holds none of it, the counts of the text laid out and of the walks included.
+[features]
+test-support = []
+
 [dependencies]
 parley = { workspace = true }
 skrifa = { workspace = true }
 ab_glyph_rasterizer = { workspace = true }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# The transfer curve of sRGB, for the contrast of the colours of an accent (WCAG 2.2): the maths
+# come from the foundation.
+t3dd_math = { path = "../t3dd_math" }
+# The thousandths of a whole: the numbers shared come from the foundation.
+t3dd_base = { path = "../t3dd_base" }
 
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-# For the tests of the settings and of the module only: the kinds and profiles of the hosts a
-# registry is built for.
-t3dd_base = { path = "../t3dd_base" }
 
 [lints]
 workspace = true

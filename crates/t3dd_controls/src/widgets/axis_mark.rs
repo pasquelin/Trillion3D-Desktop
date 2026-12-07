@@ -6,7 +6,7 @@
 use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::{AXES, AXIS_ENDS, BACKWARD_F32, HALVES};
+use crate::numbers::{AXES, AXIS_ENDS, AXIS_LETTERS, BACKWARD_F32, HALVES};
 use crate::text::{Style, Text};
 
 /// The sizes of the mark, in pixels, and its colors.
@@ -31,9 +31,6 @@ pub struct AxisMarkLook {
     /// The color of their letters.
     pub letter: Pixel,
 }
-
-/// Fixed (format): the letters of the axes x, y and z.
-const LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
 /// The words of a letter of an axis, and of the readout of the camera.
 const LETTER: Style = Style::Mini;
@@ -75,7 +72,7 @@ impl AxisMark {
             if positive {
                 paint::segment(canvas, (middle, end), mark.line, color);
                 paint::disc(canvas, end, mark.disc, color);
-                let letter = LETTERS[axis];
+                let letter = AXIS_LETTERS[axis];
                 let at = (
                     end.0.round() as i64 - text.width(LETTER, letter) / HALVES,
                     end.1.round() as i64 - text.line_height(LETTER) / HALVES,

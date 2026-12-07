@@ -1,0 +1,679 @@
+//! Where each panel lies (`docs/references/trillion3d-interface.md` §1.3: « les panneaux du rail
+//! sont déplaçables par glisser-déposer ; l'emplacement choisi est mémorisé »): the zone it takes
+//! (a half of a column, or of the low band), its rank among the icons of that zone on its rail,
+//! whether its icon is on the rail at all, and the sizes of the zones. Moved by a drag of its
+//! icon, by its menu or by a command; put back as at the opening by one command.
+
+use crate::editor::Sizes;
+use crate::readout::ReadoutMode;
+use crate::session::{PANEL_COUNT, PanelId, PanelZone};
+
+/// Where the panels lie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Layout {
+    /// The zone of each panel, by [`PanelId::index`].
+    zones: [PanelZone; PANEL_COUNT],
+    /// Every panel, in the order its rail shows the icons of its zone.
+    order: [PanelId; PANEL_COUNT],
+    /// Whether the icon of each panel is on its rail, by [`PanelId::index`]: one taken off is
+    /// found again by the menu Window.
+    railed: [bool; PANEL_COUNT],
+    /// The sizes of the zones.
+    pub(crate) sizes: Sizes,
+    /// The window of its own each panel detached shows in, by [`PanelId::index`]: it keeps its
+    /// zone and its rank, where it comes back.
+    windows: [Option<Frame>; PANEL_COUNT],
+}
+
+/// Where a window lies on the screens and its size, in points: the left and the top of its
+/// content, its width and its height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Frame {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+impl Frame {
+    /// Where the outer corner of a window goes for its content to lie at this frame's corner,
+    /// the window's content lying now at `inner` and its outer corner at `outer`: the system
+    /// places a window by its outer corner, which its bar of title may stand above its content.
+    pub(crate) fn outer_corner(self, inner: (f64, f64), outer: (f64, f64)) -> (f64, f64) {
+        (self.x - (inner.0 - outer.0), self.y - (inner.1 - outer.1))
+    }
+
+    /// The frame brought onto the screens `screens` (each a frame): one that shows less than
+    /// `least` points of width or of height on every screen goes onto the first, as near its
+    /// place as it fits there, no larger than it. None, it stays.
+    pub(crate) fn on_screens(self, screens: &[Frame], least: f64) -> Self {
+        let shows = |screen: &Frame| {
+            let across = (self.x + self.width).min(screen.x + screen.width) - self.x.max(screen.x);
+            let down = (self.y + self.height).min(screen.y + screen.height) - self.y.max(screen.y);
+            across >= least.min(self.width) && down >= least.min(self.height)
+        };
+        let Some(first) = screens.first() else {
+            return self;
+        };
+        if screens.iter().any(shows) {
+            return self;
+        }
+        let width = self.width.min(first.width);
+        let height = self.height.min(first.height);
+        Self {
+            x: within(self.x, first.x, first.x + first.width - width),
+            y: within(self.y, first.y, first.y + first.height - height),
+            width,
+            height,
+        }
+    }
+}
+
+/// `value` brought between `low` and `high`, `low` winning should the two cross: a frame as wide
+/// as its screen may find its last place a hair before its first, the sum rounded.
+fn within(value: f64, low: f64, high: f64) -> f64 {
+    value.min(high).max(low)
+}
+
+/// The panels in the order of the rails at the opening: the left column's, the right column's,
+/// then the low band's.
+const OPENING_ORDER: [PanelId; PANEL_COUNT] = [
+    PanelId::Palette,
+    PanelId::Generation,
+    PanelId::SceneTree,
+    PanelId::Properties,
+    PanelId::Quality,
+    PanelId::GameSetup,
+    PanelId::Files,
+    PanelId::Library,
+    PanelId::Log,
+    PanelId::Problems,
+    PanelId::History,
+];
+
+impl Layout {
+    /// The layout at the opening: each panel in its home zone, on its rail.
+    pub(crate) fn opening() -> Self {
+        let mut zones = [PanelZone::Left; PANEL_COUNT];
+        let mut index = 0;
+        while index < PANEL_COUNT {
+            zones[index] = PanelId::ALL[index].home();
+            index += 1;
+        }
+        Self {
+            zones,
+            order: OPENING_ORDER,
+            railed: [true; PANEL_COUNT],
+            sizes: Sizes::opening(),
+            windows: [None; PANEL_COUNT],
+        }
+    }
+
+    /// The window `panel` shows in, if it is detached.
+    pub(crate) fn window(&self, panel: PanelId) -> Option<Frame> {
+        self.windows[panel.index()]
+    }
+
+    /// Detaches `panel` into a window at `frame`, or moves the window it shows in; its icon
+    /// stays on its rail, where it comes back.
+    pub(crate) fn detach(&mut self, panel: PanelId, frame: Frame) {
+        self.windows[panel.index()] = Some(frame);
+        self.railed[panel.index()] = true;
+    }
+
+    /// Puts `panel` back in its zone: its window closes.
+    pub(crate) fn attach(&mut self, panel: PanelId) {
+        self.windows[panel.index()] = None;
+    }
+
+    /// The zone of `panel`.
+    pub(crate) fn zone(&self, panel: PanelId) -> PanelZone {
+        self.zones[panel.index()]
+    }
+
+    /// Whether the icon of `panel` is on its rail.
+    pub(crate) fn railed(&self, panel: PanelId) -> bool {
+        self.railed[panel.index()]
+    }
+
+    /// The panels whose icons stand in `zone` on its rail, in their order, but `left_out`.
+    pub(crate) fn railed_in(
+        &self,
+        zone: PanelZone,
+        left_out: Option<PanelId>,
+    ) -> impl Iterator<Item = PanelId> + '_ {
+        self.order.into_iter().filter(move |panel| {
+            Some(*panel) != left_out && self.railed(*panel) && self.zone(*panel) == zone
+        })
+    }
+
+    /// Moves `panel` to `zone`, its icon on the rail at `rank` among the icons already there
+    /// (past the last: last).
+    pub(crate) fn place(&mut self, panel: PanelId, zone: PanelZone, rank: usize) {
+        let from = self
+            .order
+            .iter()
+            .position(|one| *one == panel)
+            .unwrap_or_default();
+        // Out of the order, the others closing up behind it.
+        self.order.copy_within(from + 1.., from);
+        let others = PANEL_COUNT - 1;
+        // Before the icon of the zone at `rank`, else after its last, else at the end.
+        let mut seen = 0;
+        let mut at = None;
+        let mut after_last = None;
+        for (place, one) in self.order[..others].iter().enumerate() {
+            if self.railed(*one) && self.zone(*one) == zone {
+                if seen == rank {
+                    at = Some(place);
+                    break;
+                }
+                seen += 1;
+                after_last = Some(place + 1);
+            }
+        }
+        let at = at.or(after_last).unwrap_or(others);
+        self.order.copy_within(at..others, at + 1);
+        self.order[at] = panel;
+        self.zones[panel.index()] = zone;
+        self.railed[panel.index()] = true;
+        self.windows[panel.index()] = None;
+    }
+
+    /// Puts the icon of `panel` on its rail, or takes it off (a panel detached comes back in its
+    /// zone first).
+    pub(crate) fn set_railed(&mut self, panel: PanelId, on: bool) {
+        self.railed[panel.index()] = on;
+        if !on {
+            self.attach(panel);
+        }
+    }
+}
+
+/// The first word of the file of the layout: what it is. Its version follows it on the line.
+const FILE_KIND: &str = "trillion3d-editor-layout";
+
+/// Fixed (format): the version of the writing of the file of the layout. A file of another version
+/// is refused, never read through old words: version 3 named the panels `scene_tree`, `properties`
+/// and `game_setup`.
+const FILE_VERSION: u32 = 3;
+
+/// The name of the file of the layout, in the folder of the person's preferences of the program.
+pub(crate) const FILE_NAME: &str = "layout.txt";
+
+/// Where the system keeps the files each program writes for the person, from the person's home.
+pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
+
+/// The words of `layout` and of the panels `open` in the file of the layout: its head, a line a
+/// panel in the order of the rails (its name, its zone, on its rail or not, open or not), the
+/// sizes of the zones, then a line a panel detached (its name, its window's place and size), then
+/// how the readout of the header counts (`readout`).
+pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: ReadoutMode) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "{FILE_KIND} {FILE_VERSION}");
+    let flag = |on: bool| u8::from(on);
+    for panel in layout.order {
+        let zone = PanelZone::NAMES[layout.zone(panel).index()];
+        let _ = writeln!(
+            out,
+            "panel {} {zone} {} {}",
+            PanelId::NAMES[panel.index()],
+            flag(layout.railed(panel)),
+            flag(open[panel.index()]),
+        );
+    }
+    let sizes = layout.sizes;
+    let _ = writeln!(
+        out,
+        "sizes {} {} {} {} {} {} {} {}",
+        sizes.left,
+        sizes.right,
+        sizes.low,
+        sizes.split,
+        sizes.low_split,
+        sizes.left_split,
+        sizes.start_split,
+        sizes.end_split
+    );
+    for panel in PanelId::ALL {
+        if let Some(frame) = layout.window(panel) {
+            let _ = writeln!(
+                out,
+                "window {} {} {} {} {}",
+                PanelId::NAMES[panel.index()],
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height
+            );
+        }
+    }
+    let _ = writeln!(out, "readout {}", readout.name());
+    out
+}
+
+/// What the file of the layout keeps: where the panels lie, those open, how the readout counts.
+pub(crate) type Kept = (Layout, [bool; PANEL_COUNT], ReadoutMode);
+
+/// The layout, the panels open and the way of counting of the readout the file of the layout
+/// `text` says, or what is wrong with it: a head of another version, a panel unknown, missing or
+/// twice, a zone unknown, a size not a number, a share out of its range, a way of counting
+/// unknown. Nothing is half read; a file without a way of counting says the default one.
+pub(crate) fn read(text: &str) -> Result<Kept, String> {
+    let mut lines = text.lines();
+    let head = lines.next().unwrap_or_default();
+    let version = head
+        .strip_prefix(FILE_KIND)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .ok_or_else(|| format!("its first line is not « {FILE_KIND} {FILE_VERSION} »"))?;
+    if version.parse() != Ok(FILE_VERSION) {
+        return Err(format!(
+            "it is of version {version}, this editor reads only version {FILE_VERSION}"
+        ));
+    }
+    let mut layout = Layout::opening();
+    let mut open = [false; PANEL_COUNT];
+    let mut seen = [false; PANEL_COUNT];
+    let mut placed = 0;
+    let mut sized = false;
+    let mut readout = ReadoutMode::default();
+    let flag = |word: Option<&str>| match word {
+        Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err("a switch is neither 0 nor 1".to_owned()),
+    };
+    for line in lines {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("panel") => {
+                let name = words.next().unwrap_or_default();
+                let panel = PanelId::named(name).ok_or_else(|| format!("no panel « {name} »"))?;
+                let place = words.next().unwrap_or_default();
+                let zone = PanelZone::named(place).ok_or_else(|| format!("no zone « {place} »"))?;
+                if std::mem::replace(&mut seen[panel.index()], true) || placed >= PANEL_COUNT {
+                    return Err(format!("the panel « {name} » twice"));
+                }
+                layout.order[placed] = panel;
+                placed += 1;
+                layout.zones[panel.index()] = zone;
+                layout.railed[panel.index()] = flag(words.next())?;
+                open[panel.index()] = flag(words.next())?;
+            }
+            Some("sizes") => {
+                let number = |word: Option<&str>| -> Result<f64, String> {
+                    word.and_then(|word| word.parse::<f64>().ok())
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or_else(|| "a size is no number above zero".to_owned())
+                };
+                let sizes = &mut layout.sizes;
+                for size in [
+                    &mut sizes.left,
+                    &mut sizes.right,
+                    &mut sizes.low,
+                    &mut sizes.split,
+                    &mut sizes.low_split,
+                    &mut sizes.left_split,
+                ] {
+                    *size = number(words.next())?;
+                }
+                // The halves of the ends of the low band came later: a file without their two
+                // shares keeps the opening's.
+                if let Some(start) = words.next() {
+                    sizes.start_split = number(Some(start))?;
+                    sizes.end_split = number(words.next())?;
+                }
+                let shares = [
+                    sizes.split,
+                    sizes.low_split,
+                    sizes.left_split,
+                    sizes.start_split,
+                    sizes.end_split,
+                ];
+                if shares.iter().any(|share| *share >= 1.0) {
+                    return Err("a share of a zone is not under one".to_owned());
+                }
+                sized = true;
+            }
+            Some("window") => {
+                let name = words.next().unwrap_or_default();
+                let panel = PanelId::named(name).ok_or_else(|| format!("no panel « {name} »"))?;
+                let mut number = || -> Result<f64, String> {
+                    words
+                        .next()
+                        .and_then(|word| word.parse::<f64>().ok())
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(|| "a place of a window is no number".to_owned())
+                };
+                let (x, y, width, height) = (number()?, number()?, number()?, number()?);
+                if width <= 0.0 || height <= 0.0 {
+                    return Err("a window has no size".to_owned());
+                }
+                if layout.windows[panel.index()].is_some() {
+                    return Err(format!("the window of « {name} » twice"));
+                }
+                layout.windows[panel.index()] = Some(Frame {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+            Some("readout") => {
+                let name = words.next().unwrap_or_default();
+                readout = ReadoutMode::named(name)
+                    .ok_or_else(|| format!("no way of counting « {name} »"))?;
+            }
+            Some(other) => return Err(format!("a line of « {other} »")),
+            None => {}
+        }
+    }
+    if placed != PANEL_COUNT {
+        return Err(format!("{placed} panels of {PANEL_COUNT}"));
+    }
+    if !sized {
+        return Err("no sizes".to_owned());
+    }
+    // The panels of one zone take it in turn: one open at most in each, those in a window of
+    // their own aside; a window shows its panel open.
+    for zone in PanelZone::ALL {
+        let mut opened = PanelId::ALL.into_iter().filter(|panel| {
+            layout.zone(*panel) == zone && open[panel.index()] && layout.window(*panel).is_none()
+        });
+        if opened.nth(1).is_some() {
+            return Err("two panels open in one zone".to_owned());
+        }
+    }
+    if PanelId::ALL
+        .into_iter()
+        .any(|panel| layout.window(panel).is_some() && !open[panel.index()])
+    {
+        return Err("a window of a panel closed".to_owned());
+    }
+    // A panel taken off its rail is attached first: none of them is in a window of its own.
+    if PanelId::ALL
+        .into_iter()
+        .any(|panel| layout.window(panel).is_some() && !layout.railed(panel))
+    {
+        return Err("a window of a panel off its rail".to_owned());
+    }
+    Ok((layout, open, readout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn railed(layout: &Layout, zone: PanelZone) -> Vec<PanelId> {
+        layout.railed_in(zone, None).collect()
+    }
+
+    #[test]
+    fn a_panel_placed_lands_at_its_rank_in_its_zone_and_leaves_the_other() {
+        let mut layout = Layout::opening();
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom),
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup]
+        );
+        layout.place(PanelId::Palette, PanelZone::RightBottom, 1);
+        assert_eq!(layout.zone(PanelId::Palette), PanelZone::RightBottom);
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom),
+            [
+                PanelId::Properties,
+                PanelId::Palette,
+                PanelId::Quality,
+                PanelId::GameSetup
+            ]
+        );
+        assert_eq!(railed(&layout, PanelZone::Left), [PanelId::Generation]);
+        // Past the last: last; first: first; an empty zone takes it alone.
+        layout.place(PanelId::Log, PanelZone::RightBottom, 99);
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom).last(),
+            Some(&PanelId::Log)
+        );
+        layout.place(PanelId::Log, PanelZone::RightBottom, 0);
+        assert_eq!(railed(&layout, PanelZone::RightBottom)[0], PanelId::Log);
+        layout.place(PanelId::Files, PanelZone::LeftBottom, 0);
+        assert_eq!(railed(&layout, PanelZone::LeftBottom), [PanelId::Files]);
+        // Within its own zone: a new rank.
+        layout.place(PanelId::GameSetup, PanelZone::RightBottom, 0);
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom)[0],
+            PanelId::GameSetup
+        );
+        assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 5);
+    }
+
+    #[test]
+    fn a_panel_taken_off_its_rail_keeps_its_zone_and_comes_back_at_its_place() {
+        let mut layout = Layout::opening();
+        layout.set_railed(PanelId::Quality, false);
+        assert!(!layout.railed(PanelId::Quality));
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom),
+            [PanelId::Properties, PanelId::GameSetup]
+        );
+        assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
+        layout.set_railed(PanelId::Quality, true);
+        assert_eq!(layout, Layout::opening());
+    }
+
+    #[test]
+    fn the_layout_written_is_read_back_whole_and_a_file_wrong_or_old_is_refused() {
+        let mut layout = Layout::opening();
+        layout.place(PanelId::Log, PanelZone::LeftBottom, 0);
+        layout.place(PanelId::Quality, PanelZone::RightTop, 0);
+        layout.set_railed(PanelId::History, false);
+        layout.place(PanelId::Problems, PanelZone::LowEndSecond, 0);
+        layout.place(PanelId::Library, PanelZone::LowStartSecond, 0);
+        layout.sizes.left = 412.5;
+        layout.sizes.left_split = 0.3;
+        layout.sizes.end_split = 0.25;
+        // The properties in a window of their own, the game setup open in their zone meanwhile.
+        let frame = Frame {
+            x: -1200.5,
+            y: 40.0,
+            width: 360.0,
+            height: 520.25,
+        };
+        layout.detach(PanelId::Properties, frame);
+        let mut open = crate::session::OPENING_PANELS;
+        open[PanelId::Log.index()] = true;
+        open[PanelId::GameSetup.index()] = true;
+        let text = written(&layout, &open, ReadoutMode::Period);
+        assert!(
+            text.contains("\nwindow properties -1200.5 40 360 520.25\n"),
+            "{text}"
+        );
+        assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
+        assert!(
+            text.contains("\npanel problems low-end-second 1 0\n"),
+            "{text}"
+        );
+        // A file written before the halves of the low band: their shares are the opening's; one
+        // share of the two alone is refused.
+        let before = text.replace(" 0.5 0.25\n", "\n");
+        let mut halves = layout;
+        halves.sizes.end_split = Sizes::opening().end_split;
+        assert_eq!(read(&before), Ok((halves, open, ReadoutMode::Period)));
+        assert!(read(&text.replace(" 0.5 0.25\n", " 0.5\n")).is_err());
+        // The way of counting of the readout kept; a file without it says the default; one
+        // unknown is refused.
+        let without = text.replace("readout period\n", "");
+        assert_eq!(read(&without), Ok((layout, open, ReadoutMode::Image)));
+        assert!(
+            read(&text.replace("readout period", "readout smooth")).is_err(),
+            "a way of counting unknown"
+        );
+        // Another version, a panel missing, a zone unknown, a share too large, two open in one
+        // zone, a window twice or of a panel closed or with no size: refused, nothing half read.
+        assert!(
+            read(&format!("{text}window properties 0 0 10 10\n")).is_err(),
+            "a window twice"
+        );
+        let flat = text.replace(" 360 520.25", " 360 0");
+        assert!(read(&flat).is_err(), "a window with no size");
+        let mut closed = open;
+        closed[PanelId::Properties.index()] = false;
+        assert!(
+            read(&written(&layout, &closed, ReadoutMode::Image)).is_err(),
+            "a window of a panel closed"
+        );
+        // A panel off its rail is never in a window of its own: its icon and the menu would not
+        // agree.
+        let off_rail: String = text
+            .lines()
+            .map(|line| match line.strip_prefix("panel properties ") {
+                Some(rest) => format!("panel properties {}\n", rest.replace(" 1 1", " 0 1")),
+                None => format!("{line}\n"),
+            })
+            .collect();
+        assert_ne!(off_rail, text);
+        assert!(read(&off_rail).is_err(), "a window of a panel off its rail");
+        let old = text.replacen("layout 3", "layout 2", 1);
+        assert_eq!(
+            read(&old),
+            Err("it is of version 2, this editor reads only version 3".to_owned()),
+            "another version, named"
+        );
+        assert!(
+            read(&text.replacen("layout 3", "layout", 1)).is_err(),
+            "no version"
+        );
+        let missing: String = text
+            .lines()
+            .filter(|line| !line.starts_with("panel history"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(read(&missing).is_err(), "a panel missing");
+        assert!(
+            read(&text.replace("left-bottom", "middle")).is_err(),
+            "a zone unknown"
+        );
+        assert!(
+            read(&text.replace(" 0.3 0.5 0.25\n", " 1.5 0.5 0.25\n")).is_err(),
+            "a share too large"
+        );
+        let both = text.replace(
+            "panel generation left-top 1 0",
+            "panel generation left-top 1 1",
+        );
+        assert!(read(&both).is_err(), "two open in one zone");
+        assert!(read("not a layout").is_err());
+        assert!(read("").is_err());
+    }
+
+    #[test]
+    fn a_window_moved_by_a_command_puts_its_content_at_the_place_kept_whatever_its_bar() {
+        let kept = Frame {
+            x: 300.0,
+            y: 200.0,
+            width: 360.0,
+            height: 400.0,
+        };
+        // A bar of title of 28 points above the content: the outer corner 28 points higher.
+        assert_eq!(
+            kept.outer_corner((50.0, 128.0), (50.0, 100.0)),
+            (300.0, 172.0)
+        );
+        // The content under the bar, as the main window's: the corners are one.
+        assert_eq!(
+            kept.outer_corner((50.0, 100.0), (50.0, 100.0)),
+            (300.0, 200.0)
+        );
+        // On a screen to the left of the first, a frame of the system around the content.
+        assert_eq!(
+            kept.outer_corner((-1499.0, 31.0), (-1500.0, 3.0)),
+            (299.0, 172.0)
+        );
+    }
+
+    #[test]
+    fn a_window_off_every_screen_comes_onto_the_first_and_one_on_a_screen_stays() {
+        let main = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let beside = Frame {
+            x: -1920.0,
+            y: -100.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let screens = [main, beside];
+        let on_beside = Frame {
+            x: -800.0,
+            y: 200.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert_eq!(on_beside.on_screens(&screens, 40.0), on_beside);
+        // Half out of the main screen but showing enough of it: it stays.
+        let half = Frame {
+            x: 1300.0,
+            ..on_beside
+        };
+        assert_eq!(half.on_screens(&screens, 40.0), half);
+        // The screen it lay on unplugged: onto the first, as near as it fits.
+        let gone = Frame {
+            x: 3000.0,
+            ..on_beside
+        };
+        assert_eq!(gone.on_screens(&screens, 40.0), Frame { x: 1040.0, ..gone });
+        // Showing a sliver only: brought on whole; larger than the screen: its size.
+        let sliver = Frame { x: 1420.0, ..gone };
+        assert_eq!(sliver.on_screens(&screens[..1], 40.0).x, 1040.0);
+        let huge = Frame {
+            x: 5000.0,
+            y: 5000.0,
+            width: 3000.0,
+            height: 2000.0,
+        };
+        assert_eq!(huge.on_screens(&screens, 40.0), main);
+        // No screen known: it stays.
+        assert_eq!(gone.on_screens(&[], 40.0), gone);
+        // As wide as a screen whose start and width add up rounded, a hair short: onto its start.
+        let scaled = Frame {
+            x: 2560.0,
+            y: 0.0,
+            width: 2_090.803_177_119_331_4,
+            height: 900.0,
+        };
+        assert!(scaled.x + scaled.width - scaled.width < scaled.x);
+        let wide = Frame {
+            x: -5000.0,
+            ..scaled
+        };
+        assert_eq!(wide.on_screens(&[scaled], 40.0), scaled);
+    }
+
+    #[test]
+    fn a_panel_detached_keeps_its_place_on_its_rail_and_a_move_or_its_icon_taken_off_attaches_it() {
+        let mut layout = Layout::opening();
+        let frame = Frame {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        layout.detach(PanelId::Quality, frame);
+        assert_eq!(layout.window(PanelId::Quality), Some(frame));
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom),
+            [PanelId::Properties, PanelId::Quality, PanelId::GameSetup],
+            "its icon stays where it comes back"
+        );
+        layout.attach(PanelId::Quality);
+        assert_eq!(layout, Layout::opening());
+        layout.detach(PanelId::Quality, frame);
+        layout.place(PanelId::Quality, PanelZone::LowStart, 0);
+        assert_eq!(layout.window(PanelId::Quality), None, "moved: attached");
+        layout.detach(PanelId::Log, frame);
+        layout.set_railed(PanelId::Log, false);
+        assert_eq!(layout.window(PanelId::Log), None, "off its rail: attached");
+    }
+}

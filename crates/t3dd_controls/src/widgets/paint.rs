@@ -4,10 +4,7 @@
 
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel, mix};
-use crate::numbers::{HALVES, HALVES_F32, TWICE, TWICE_F32};
-
-/// Fixed (math): half a pixel, the reach of the smoothing on each side of an edge.
-const HALF: f32 = 0.5;
+use crate::numbers::{HALF, HALVES, HALVES_F32, TWICE, TWICE_F32};
 
 /// Fixed (math): three of the four corners of a box, walked round clockwise from the start of its
 /// top side.

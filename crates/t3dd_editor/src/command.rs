@@ -1,0 +1,6252 @@
+//! The commands of the preview, declared once in the engine's registry of commands
+//! (`t3dd_command`, module `preview`): every action of the window is one of them, whether a key,
+//! a button, a row of a menu or a gesture of the mouse plays it. The window is a client of the
+//! registry: it names a call by an [`Action`], which gives the name of its command and its
+//! arguments ([`Action::request`]); the registry applies it at the boundary of the next image on
+//! the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
+//! preview opens those surfaces.
+//!
+//! Here too: the keys that play an action and the session's shortcuts that change them
+//! ([`Shortcuts`], `preview.shortcut.set`), the words of each action ([`Action::label`]), and the
+//! log of the commands played ([`Log`]).
+
+use std::fmt::Write as _;
+
+use t3dd_command::{Envelope, Status};
+use t3dd_ecs::EntityHandle;
+use t3dd_math::Vec3;
+use t3dd_reflect::Reflect;
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+use crate::labels::{Label, Language};
+use crate::navigation::Way;
+use crate::session::{PanelId, PanelZone, WindowKind};
+use crate::settings::{CameraSettings, NavigationSettings};
+
+/// The bounds of the numbers the arguments carry, read from the lists they name: the last panel,
+/// the last search, the last window of the editor.
+const LAST_PANEL: u64 = crate::session::PANEL_COUNT as u64 - 1;
+const LAST_SEARCH: u64 = crate::session::SEARCH_COUNT as u64 - 1;
+const LAST_WINDOW: u64 = crate::session::WINDOW_KINDS as u64 - 1;
+
+/// The number of a zone past the zones: a window of its own.
+const DETACHED: u64 = crate::session::ZONE_COUNT as u64;
+
+/// Every level and every subject of the log, a bit each.
+const EVERY_LEVEL: u32 = (1 << LogLevel::ALL.len()) - 1;
+const EVERY_TOPIC: u32 = (1 << LogTopic::ALL.len()) - 1;
+
+/// An entity named in the arguments of a command: its index and its generation.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.entity_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EntityArgs {
+    /// The index of the entity.
+    pub index: u32,
+    /// Its generation.
+    #[reflect(range(1..=u32::MAX))]
+    pub generation: u32,
+}
+
+/// An entity and a point, in metres.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.place_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlaceArgs {
+    pub entity: EntityArgs,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// An entity moved, from a point to another, in metres.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.move_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MoveArgs {
+    pub entity: EntityArgs,
+    pub from_x: f32,
+    pub from_y: f32,
+    pub from_z: f32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub to_z: f32,
+}
+
+/// An entity given a name.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.name_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameArgs {
+    pub entity: EntityArgs,
+    pub name: String,
+}
+
+/// An entity shown in the view, or hidden.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.show_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShowArgs {
+    pub entity: EntityArgs,
+    pub shown: bool,
+}
+
+/// A move of the camera: a turn across and up, in radians, and steps closer (farther when
+/// negative).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.camera_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraArgs {
+    pub across: f32,
+    pub up: f32,
+    pub closer: f32,
+}
+
+/// The most a turn of the head of the camera goes at a call, each way, in radians: a full turn.
+const TURN_LEAST: f32 = -std::f32::consts::TAU;
+const TURN_MOST: f32 = std::f32::consts::TAU;
+
+/// The most the camera travels at a call, each way, in metres, as the schema says it: the highest
+/// value of `editor.camera.travel_most_m`; a distance past its value now is refused at its
+/// application (`TOO_FAR`).
+const TRAVEL_LEAST: f32 = -TRAVEL_MOST;
+const TRAVEL_MOST: f32 = *CameraSettings::TRAVEL_MOST_M_RANGE.end() as f32;
+
+/// Fixed (math): the least a way of a flight weighs: wholly back.
+const WAY_LEAST: f32 = -1.0;
+/// Fixed (math): the most a way of a flight weighs: wholly forward.
+const WAY_MOST: f32 = 1.0;
+
+/// Fixed (format): the most bytes a character takes in UTF-8.
+pub(crate) const UTF8_MOST: usize = 4;
+
+/// A colour, its red, green and blue.
+pub(crate) type Rgb = [u8; crate::numbers::RGB_CHANNELS];
+
+/// The least and the most speed of the camera, in metres a second: the bounds of
+/// `editor.navigation.fly_speed`, one source.
+const SPEED_LEAST: f32 = *NavigationSettings::FLY_SPEED_RANGE.start() as f32;
+const SPEED_MOST: f32 = *NavigationSettings::FLY_SPEED_RANGE.end() as f32;
+
+/// A turn of the head of the camera where it stands, across (to the left for more) and up, in
+/// radians; then a walk along the floor the way it looks, in metres (back when negative).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.look_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookArgs {
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub across: f32,
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub up: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub forward: f32,
+}
+
+/// A flight of the camera: the ways it goes, each weighed from -1 to 1 (forward where it looks,
+/// to its right, straight up), and the metres it travels along their sum.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.fly_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlyArgs {
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub forward: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub right: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub rise: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub metres: f32,
+}
+
+/// A slide of the camera in the plane of its view: metres to its right and to its top.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.slide_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlideArgs {
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub right: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub up: f32,
+}
+
+/// The speed the camera flies and walks at, in metres a second.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.speed_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpeedArgs {
+    #[reflect(range(SPEED_LEAST..=SPEED_MOST))]
+    pub speed: f32,
+}
+
+/// A window of the editor, by its number, opened or closed.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.window_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowArgs {
+    #[reflect(range(0..=LAST_WINDOW))]
+    pub window: u32,
+    pub open: bool,
+}
+
+/// A module of the engine, by its number, switched on or off.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.module_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModuleArgs {
+    pub module: u32,
+    pub on: bool,
+}
+
+/// A part of the scene, by the place of its section among those of the properties of the scene,
+/// switched on or off.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.part_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartArgs {
+    pub part: u32,
+    pub on: bool,
+}
+
+/// A branch of the column of folders of the file browser, by its number (0 the collections, 1
+/// the project), opened or folded.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.branch_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BranchArgs {
+    pub branch: u32,
+    pub on: bool,
+}
+
+/// A panel, by its number, opened or closed.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.panel_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PanelArgs {
+    #[reflect(range(0..=LAST_PANEL))]
+    pub panel: u32,
+    pub open: bool,
+}
+
+/// A panel, by its number, moved to a zone, by its number ([`crate::session::PanelZone::ALL`]),
+/// at a rank among the icons of that zone (past the last: last); or, past the zones
+/// ([`crate::session::ZONE_COUNT`]), to a window of its own, its content at `x`, `y` on the
+/// screens and `width` by `height` large, in points (its icon stays where it stood).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.panel_move_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PanelMoveArgs {
+    #[reflect(range(0..=LAST_PANEL))]
+    pub panel: u32,
+    #[reflect(range(0..=DETACHED))]
+    pub zone: u32,
+    pub rank: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A count of lines of a wheel (up for a positive count).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.scroll_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollArgs {
+    pub lines: f32,
+}
+
+/// A row of a list.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.row_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowArgs {
+    pub row: u32,
+}
+
+/// A switch.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.switch_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SwitchArgs {
+    pub on: bool,
+}
+
+/// An entity and a colour: its red, green and blue, 0 to 255.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.colour_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColourArgs {
+    pub entity: EntityArgs,
+    #[reflect(range(0..=u8::MAX))]
+    pub red: u32,
+    #[reflect(range(0..=u8::MAX))]
+    pub green: u32,
+    #[reflect(range(0..=u8::MAX))]
+    pub blue: u32,
+}
+
+/// The words a panel's search keeps, and the panel, by its place among the searches.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.filter_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilterArgs {
+    #[reflect(range(0..=LAST_SEARCH))]
+    pub panel: u32,
+    pub words: String,
+}
+
+/// The levels and the subjects the log keeps, one bit each in the order of [`LogLevel::ALL`] and
+/// [`LogTopic::ALL`]; none set keeps them all.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.log_filter_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LogFilterArgs {
+    #[reflect(range(0..=EVERY_LEVEL))]
+    pub levels: u32,
+    #[reflect(range(0..=EVERY_TOPIC))]
+    pub topics: u32,
+}
+
+/// A setting, by its name, and its new value, in words (`true`, `0.5`, the rank of a choice, a
+/// text, a color `#rrggbb`).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.setting_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingArgs {
+    pub name: String,
+    pub value: String,
+}
+
+/// A setting, by its name.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.setting_name_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingNameArgs {
+    pub name: String,
+}
+
+/// An action a key plays, by its number on the page of the shortcuts, a place of its shortcut,
+/// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
+/// none); or, `default`, its keys by default given back (the keys then unread).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.shortcut_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutArgs {
+    #[reflect(range(0..=LAST_BOUND))]
+    pub action: u32,
+    #[reflect(range(0..=LAST_SLOT))]
+    pub slot: u32,
+    pub keys: String,
+    pub default: bool,
+}
+
+/// Fixed (format): the name of the window of settings in the list of what is not built yet.
+pub(crate) const UNBUILT_SETTINGS_PANEL: &str = "Settings";
+
+/// A field the preview shows but cannot apply yet (`unbuilt`).
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_field", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltField {
+    /// Its panel.
+    #[reflect(trusted)]
+    pub panel: String,
+    /// Its section, in English.
+    #[reflect(trusted)]
+    pub section: String,
+    /// Its name, in English.
+    #[reflect(trusted)]
+    pub field: String,
+}
+
+/// Every field the preview shows but cannot apply yet, and their count.
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltList {
+    /// How many.
+    pub count: u32,
+    /// Each, by panel and section.
+    pub fields: Vec<UnbuiltField>,
+}
+
+/// The codes the commands of the preview refuse with.
+pub(crate) mod codes {
+    t3dd_base::error_code!(
+        /// The swarm already has the most boxes, or the fewest.
+        pub AT_BOUND = "preview.at_bound"
+    );
+    t3dd_base::error_code!(
+        /// A world is being made: one at a time.
+        pub MAKING = "preview.making"
+    );
+    t3dd_base::error_code!(
+        /// No entity is chosen.
+        pub NONE_CHOSEN = "preview.none_chosen"
+    );
+    t3dd_base::error_code!(
+        /// Nothing to undo, or to redo.
+        pub NOTHING_TO_UNDO = "preview.nothing_to_undo"
+    );
+    t3dd_base::error_code!(
+        pub NOTHING_TO_REDO = "preview.nothing_to_redo"
+    );
+    t3dd_base::error_code!(
+        /// The document in front keeps no history to undo or redo: the welcome, or a document
+        /// the engine does not edit yet.
+        pub NO_HISTORY = "preview.no_history"
+    );
+    t3dd_base::error_code!(
+        /// A flight of the camera given no way to go: forward, right and up all naught.
+        pub NO_WAY = "preview.no_way"
+    );
+    t3dd_base::error_code!(
+        /// A move of the camera farther than `editor.camera.travel_most_m` allows now.
+        pub TOO_FAR = "preview.too_far"
+    );
+    t3dd_base::error_code!(
+        /// The entity named is gone.
+        pub GONE = "preview.gone"
+    );
+    t3dd_base::error_code!(
+        /// The entity has no shape to move or colour.
+        pub NO_SHAPE = "preview.no_shape"
+    );
+
+    t3dd_base::error_code!(
+        /// The value does not fit the setting named.
+        pub SETTING_REFUSED = "preview.setting_refused"
+    );
+    t3dd_base::error_code!(
+        /// No setting has the name given.
+        pub SETTING_UNKNOWN = "preview.setting_unknown"
+    );
+    t3dd_base::error_code!(
+        /// Only the files of the project, or the build, set the setting named: not the editor.
+        pub SETTING_FIXED = "preview.setting_fixed"
+    );
+    t3dd_base::error_code!(
+        /// A name given is empty (spaces alone count as none), or no more names can be kept.
+        pub NO_NAME = "preview.no_name"
+    );
+    t3dd_base::error_code!(
+        /// Nothing has the number given: a module, a branch of folders, a part of the scene.
+        pub UNKNOWN = "preview.unknown"
+    );
+    t3dd_base::error_code!(
+        /// A panel moved to a window of its own needs a place and a size, finite, the size above
+        /// zero.
+        pub BAD_FRAME = "preview.bad_frame"
+    );
+
+    t3dd_base::error_code!(
+        /// The keys given write no combination a shortcut plays: none a key pressed makes, or one
+        /// a row of the menus of the system keeps; or keys given with their default.
+        pub BAD_KEYS = "preview.bad_keys"
+    );
+
+    /// The codes a write of a setting answers with: unknown, set elsewhere, a value that does not
+    /// fit.
+    pub(crate) static SETTING: &[&t3dd_base::ErrorCode] =
+        &[&SETTING_UNKNOWN, &SETTING_FIXED, &SETTING_REFUSED];
+}
+
+/// Every code of the preview and the words the log writes for it.
+static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
+    (&codes::BAD_KEYS, Label::RefusedKeys),
+    (&codes::NO_WAY, Label::RefusedNoWay),
+    (&codes::TOO_FAR, Label::RefusedTooFar),
+    (&codes::AT_BOUND, Label::RefusedMost),
+    (&codes::MAKING, Label::RefusedMaking),
+    (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
+    (&codes::NOTHING_TO_UNDO, Label::RefusedNothingToUndo),
+    (&codes::NOTHING_TO_REDO, Label::RefusedNothingToRedo),
+    (&codes::NO_HISTORY, Label::RefusedNoHistory),
+    (&codes::GONE, Label::RefusedGone),
+    (&codes::NO_SHAPE, Label::RefusedNotMovable),
+    (&codes::SETTING_REFUSED, Label::RefusedSetting),
+    (&codes::SETTING_UNKNOWN, Label::RefusedSettingUnknown),
+    (&codes::SETTING_FIXED, Label::RefusedSettingFixed),
+    (&codes::NO_NAME, Label::RefusedNoName),
+    (&codes::UNKNOWN, Label::RefusedUnknown),
+    (&codes::BAD_FRAME, Label::RefusedFrame),
+];
+
+/// The commands of the preview.
+#[t3dd_command::command_set(module = "preview")]
+pub mod preview {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
+        Plan, WorldAccess,
+    };
+    use t3dd_ecs::EntityHandle;
+    use t3dd_math::Vec3;
+
+    use super::{
+        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LogFilterArgs,
+        LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs,
+        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs,
+        SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
+    };
+    use crate::engine_settings::Refusal;
+    use crate::history::Edit;
+    use crate::session::{PanelId, PanelZone, Session, WindowKind};
+    use crate::settings::EditorSettings;
+    use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
+
+    /// The session the commands play on; its absence is a fault of the host, answered with the
+    /// engine's general code.
+    fn session<'a>(ctx: &'a mut ControlCtx<'_>) -> Result<&'a mut Session, CommandError> {
+        session_in(ctx.world()?)
+    }
+
+    /// The session in `world`, the world of a command of any class ([`session`]).
+    fn session_in(world: &mut dyn WorldAccess) -> Result<&mut Session, CommandError> {
+        world.as_any_mut().downcast_mut::<Session>().ok_or_else(|| {
+            refuse(
+                &t3dd_command::codes::INTERNAL,
+                t3dd_base::message!("the session of the preview is missing"),
+            )
+        })
+    }
+
+    /// A refusal of `code`, saying `what`.
+    fn refuse(code: &t3dd_base::ErrorCode, what: t3dd_base::ErrorMessage) -> CommandError {
+        CommandError::new(*code, what)
+    }
+
+    /// Refuses a move of the camera of which one distance, `distances`, is farther than
+    /// `editor.camera.travel_most_m` allows now, saying how far it may go.
+    fn within_travel(session: &Session, distances: &[f32]) -> Result<(), CommandError> {
+        let most = session.settings.followed().camera.now().travel_most_m;
+        match distances
+            .iter()
+            .find(|distance| f64::from(distance.abs()) > most)
+        {
+            Some(distance) => Err(refuse(
+                &codes::TOO_FAR,
+                t3dd_base::message!(
+                    "{distance} metres is farther than the camera goes at once, up to {most} \
+                     metres (editor.camera.travel_most_m)",
+                    distance = distance,
+                    most = most
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The refusal of an entity named that is gone.
+    fn entity_gone() -> CommandError {
+        refuse(&codes::GONE, t3dd_base::message!("the entity is gone"))
+    }
+
+    /// Points the camera at `entity`: its middle, from the side it looked from, as near as its
+    /// whole box stays in view; refused for an entity gone.
+    fn frame_entity(session: &mut Session, entity: EntityHandle) -> Result<(), CommandError> {
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+        session
+            .editor
+            .camera
+            .frame(values.position.at, values.extent.half);
+        Ok(())
+    }
+
+    /// The handle `args` names.
+    fn handle(args: &EntityArgs) -> Result<EntityHandle, CommandError> {
+        let generation = std::num::NonZeroU32::new(args.generation).ok_or_else(|| {
+            refuse(
+                &codes::GONE,
+                t3dd_base::message!("a generation of zero names no entity"),
+            )
+        })?;
+        Ok(EntityHandle::from_raw(t3dd_base::RawHandle::new(
+            args.index, generation,
+        )))
+    }
+
+    /// A world is being made, or asked earlier in the same image: no edit until it is ready
+    /// ([`crate::session::Editor::edits_refused`]).
+    fn not_making(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if editor.edits_refused().is_some() {
+            return Err(refuse(
+                &codes::MAKING,
+                t3dd_base::message!("a world is being made"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The entity `args` names, its colour now and the colour `args` gives it: refused while a
+    /// world is made, for an entity gone, or for one without a shape.
+    fn recolouring(
+        session: &mut Session,
+        args: &ColourArgs,
+    ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
+        not_making(&session.editor)?;
+        let entity = handle(&args.entity)?;
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+        if !EntityKind::of(values.kind).has_shape() {
+            return Err(refuse(
+                &codes::NO_SHAPE,
+                t3dd_base::message!("the entity has no shape"),
+            ));
+        }
+        let channel = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
+        let to = crate::swarm::Tint {
+            red: channel(args.red),
+            green: channel(args.green),
+            blue: channel(args.blue),
+        };
+        Ok((entity, values.tint, to))
+    }
+
+    /// Nothing to plan beyond the call itself: the preview plans no dry run.
+    fn nothing<A>(_args: &A) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// The boxes of the world asked by more boxes (`more`) or fewer, with `session` as it stands:
+    /// ten times more by default (`editor.growth`), up to `editor.most_boxes`, or ten times
+    /// fewer, none below the first size. Refused while a world is being made, and at the bound
+    /// already. **The one rule** the commands and the caller that validates what is typed before
+    /// a world is called read ([`super::Action::asks_world`]).
+    pub(crate) fn boxes_asked(session: &Session, more: bool) -> Result<u64, CommandError> {
+        not_making(&session.editor)?;
+        let EditorSettings {
+            most_boxes, growth, ..
+        } = *session.settings.editor();
+        let boxes = session.swarm.swarm();
+        if more {
+            if boxes >= most_boxes {
+                return Err(refuse(
+                    &codes::AT_BOUND,
+                    t3dd_base::message!("the swarm has the most boxes already"),
+                ));
+            }
+            let asked = if boxes == 0 {
+                BASE_ENTITIES
+            } else {
+                boxes.saturating_mul(growth)
+            };
+            return Ok(asked.min(most_boxes));
+        }
+        if boxes == 0 {
+            return Err(refuse(
+                &codes::AT_BOUND,
+                t3dd_base::message!("the swarm has no box"),
+            ));
+        }
+        Ok(if boxes <= BASE_ENTITIES {
+            0
+        } else {
+            boxes / growth
+        })
+    }
+
+    /// Stop the world: what moves stays where it is.
+    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
+    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        if !session.swarm.paused() {
+            session.swarm.toggle_pause();
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn pause_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// List the fields not developed yet.
+    ///
+    /// Every field the preview shows but cannot apply yet (`unbuilt`), by panel and section, and
+    /// their count; in the window of settings, each line greyed with what it says, the settings of
+    /// the engine the editor does not apply yet among them (read from the session, at the
+    /// boundary).
+    #[command(name = "preview.unbuilt.list", effect = observe, example(args = "{}"))]
+    fn unbuilt_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+        let session = ctx
+            .world()
+            .and_then(|world| world.as_any().downcast_ref::<Session>())
+            .ok_or_else(|| {
+                refuse(
+                    &t3dd_command::codes::INTERNAL,
+                    t3dd_base::message!("the session of the preview is missing"),
+                )
+            })?;
+        let english = crate::labels::Language::English;
+        // The window of settings: the choices the engine has not yet, the lines with nothing to
+        // act on yet, each with what it says.
+        let settings = crate::config::BLOCKED_CHOICES
+            .iter()
+            .map(|(setting, _, said)| (*setting, said.text(english)))
+            .chain(crate::config::GREYED_LINES.iter().map(|(line, why)| {
+                let setting = crate::sample_data::Samples::rank(line)
+                    .and_then(crate::sample_data::Samples::setting_of)
+                    .unwrap_or(line);
+                (setting, why.text(english))
+            }))
+            .chain(
+                session
+                    .settings
+                    .all_greyed()
+                    .map(|(setting, why)| (setting, why.text(english))),
+            )
+            .map(|(section, field)| (super::UNBUILT_SETTINGS_PANEL.to_owned(), section, field));
+        let fields: Vec<UnbuiltField> = crate::panels::unbuilt_fields(english)
+            .map(|(panel, section, field)| (format!("{panel:?}"), section, field))
+            .chain(settings)
+            .map(|(panel, section, field)| UnbuiltField {
+                panel,
+                section: section.to_owned(),
+                field: field.to_owned(),
+            })
+            .collect();
+        Ok(UnbuiltList {
+            count: u32::try_from(fields.len()).unwrap_or(u32::MAX),
+            fields,
+        })
+    }
+
+    /// Start the world again.
+    #[command(name = "preview.world.resume", effect = control, example(args = "{}"))]
+    fn resume(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        if session.swarm.paused() {
+            session.swarm.toggle_pause();
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn resume_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// More boxes in the swarm, made on a thread of their own.
+    ///
+    /// Ten times more by default (`editor.growth`), up to `editor.most_boxes`; refused at that
+    /// size, or past it.
+    #[command(name = "preview.swarm.add", effect = control,
+              errors(codes::MAKING, codes::AT_BOUND),
+              example(args = "{}"))]
+    fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        session.editor.asked_world = Some(boxes_asked(session, true)?);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn swarm_add_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Fewer boxes in the swarm, ten times fewer by default (`editor.growth`); none below the
+    /// first size.
+    #[command(name = "preview.swarm.remove", effect = control,
+              errors(codes::MAKING, codes::AT_BOUND),
+              example(args = "{}"))]
+    fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        session.editor.asked_world = Some(boxes_asked(session, false)?);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn swarm_remove_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put the camera back where it started.
+    #[command(name = "preview.camera.restore", effect = control, example(args = "{}"))]
+    fn camera_restore(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.restart();
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_restore_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Turn the camera around the scene, raise it, bring it closer.
+    #[command(name = "preview.camera.move", effect = control,
+              example(args = r#"{"across": 0.1, "up": 0.0, "closer": 0.0}"#))]
+    fn camera_move(args: &CameraArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let camera = &mut session(ctx)?.editor.camera;
+        camera.turn(args.across, args.up);
+        camera.approach(args.closer);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_move_plan(args: &CameraArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Turn the head of the camera where it stands, then walk it along the floor.
+    ///
+    /// `across` (to the left for more) and `up` in radians; `forward` in metres the way it looks,
+    /// never up nor down (back when negative). What it looks at goes along.
+    #[command(name = "preview.camera.move_head", effect = control, errors(codes::TOO_FAR),
+              example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
+    fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        within_travel(session, &[args.forward])?;
+        session
+            .editor
+            .camera
+            .look(args.across, args.up, args.forward);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_look_plan(args: &LookArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Fly the camera.
+    ///
+    /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
+    /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
+    /// along. Refused with no way given (all three naught).
+    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
+              example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
+    fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        if [args.forward, args.right, args.rise] == [0.0; crate::numbers::AXES] {
+            return Err(refuse(
+                &codes::NO_WAY,
+                t3dd_base::message!("no way to fly: forward, right and up are naught"),
+            ));
+        }
+        let session = session(ctx)?;
+        within_travel(session, &[args.metres])?;
+        session
+            .editor
+            .camera
+            .fly((args.forward, args.right, args.rise), args.metres);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_fly_plan(args: &FlyArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
+    #[command(name = "preview.camera.move_across", effect = control, errors(codes::TOO_FAR),
+              example(args = r#"{"right": 1.0, "up": 0.0}"#))]
+    fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        within_travel(session, &[args.right, args.up])?;
+        session.editor.camera.slide(args.right, args.up);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_slide_plan(args: &SlideArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// The speed the camera flies and walks at, in metres a second.
+    #[command(name = "preview.camera_speed.set", effect = control,
+              example(args = r#"{"speed": 8.0}"#))]
+    fn camera_speed_set(
+        args: &SpeedArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.set_speed(args.speed);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_speed_set_plan(
+        args: &SpeedArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Point the camera at an entity.
+    ///
+    /// It looks at its middle from the side it looked from, as near as its whole box stays in
+    /// view; one with no shape, on where it stands.
+    #[command(name = "preview.camera_target.set", effect = control, errors(codes::GONE),
+              example(args = r#"{"index": 1, "generation": 1}"#))]
+    fn camera_target_set(
+        args: &EntityArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let entity = handle(args)?;
+        frame_entity(session(ctx)?, entity)?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_target_set_plan(
+        args: &EntityArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Point the camera at the entity chosen, as `preview.camera_target.set` points it at one.
+    #[command(name = "preview.camera_target.set_chosen", effect = control,
+              errors(codes::NONE_CHOSEN, codes::GONE),
+              example(args = "{}"))]
+    fn camera_target_set_chosen(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        frame_entity(session, entity)?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_target_set_chosen_plan(
+        args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Close the editor.
+    #[command(name = "preview.app.close", effect = control, example(args = "{}"))]
+    fn app_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.closing = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn app_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// The history of the document in front can be played now: the one rule undo and redo refuse
+    /// by and their rows of a menu grey by ([`super::Action::has_work`]). Refused when the document
+    /// in front keeps none (the welcome, or a document the engine does not edit yet), so that
+    /// nothing is undone out of sight, and while a world is being made.
+    pub(crate) fn history_ready(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if !editor.history.in_front() {
+            return Err(refuse(
+                &codes::NO_HISTORY,
+                t3dd_base::message!("the document in front keeps no history"),
+            ));
+        }
+        not_making(editor)
+    }
+
+    /// Undoes (`undo`) or redoes the next step of the history, played back on the scene: whether
+    /// there was one.
+    fn replay(session: &mut Session, undo: bool) -> Result<bool, CommandError> {
+        let history = &mut session.editor.history;
+        let Some(edit) = (if undo { history.undo() } else { history.redo() }) else {
+            return Ok(false);
+        };
+        let played = play_back(session, edit, undo)?;
+        let history = &mut session.editor.history;
+        if undo {
+            history.undone(played);
+        } else {
+            history.redone(played);
+        }
+        Ok(true)
+    }
+
+    /// Undo the last edit of the document in front.
+    ///
+    /// The scene is the one document that keeps a history: refused while another is in front.
+    #[command(name = "preview.edit.undo", effect = control,
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
+              example(args = "{}"))]
+    fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        if !replay(session, true)? {
+            return Err(refuse(
+                &codes::NOTHING_TO_UNDO,
+                t3dd_base::message!("nothing to undo"),
+            ));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn edit_undo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Redo the last edit undone of the document in front.
+    ///
+    /// Refused while it keeps no history.
+    #[command(name = "preview.edit.redo", effect = control,
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
+              example(args = "{}"))]
+    fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        if !replay(session, false)? {
+            return Err(refuse(
+                &codes::NOTHING_TO_REDO,
+                t3dd_base::message!("nothing to redo"),
+            ));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn edit_redo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Make a box over the middle of the floor, and choose it.
+    #[command(name = "preview.entity.create", effect = control, errors(codes::MAKING),
+              example(args = "{}"))]
+    fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        session.editor.made += 1;
+        let values = EntityValues::newborn(session.editor.made + 1);
+        let entity = session.swarm.create(&values).map_err(|_| {
+            refuse(
+                &t3dd_command::codes::INTERNAL,
+                t3dd_base::message!("the world refused the entity"),
+            )
+        })?;
+        session.editor.history.record(Edit::Made(values, entity));
+        session.editor.chosen = Some(entity);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn entity_create_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Remove the entity chosen.
+    #[command(name = "preview.entity.remove", effect = control,
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
+              example(args = "{}"))]
+    fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let values = session
+            .swarm
+            .remove(entity)
+            .ok()
+            .flatten()
+            .ok_or_else(entity_gone)?;
+        session.editor.history.record(Edit::Removed(values, entity));
+        session.editor.chosen = None;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn entity_remove_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Give an entity a colour: one step of undo.
+    #[command(name = "preview.colour.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
+    fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let (entity, from, to) = recolouring(session, args)?;
+        if to == from {
+            return Ok(NoResult::default());
+        }
+        session.swarm.paint(entity, to);
+        session
+            .editor
+            .history
+            .record(Edit::Recoloured(entity, from, to));
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn colour_set_plan(args: &ColourArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show an entity in a colour during a gesture, or while the picker of its colour is open.
+    ///
+    /// No step of undo: the end of the gesture gives its colour by `preview.colour.set`.
+    #[command(name = "preview.colour_shown.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
+    fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let (entity, from, to) = recolouring(session, args)?;
+        if to != from {
+            session.swarm.paint(entity, to);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn colour_show_plan(args: &ColourArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// The tool of the mouse in the view: move the entity chosen along its axes (on), or choose
+    /// (off).
+    #[command(name = "preview.tool.set", effect = control, example(args = r#"{"on": true}"#))]
+    fn tool_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.moving = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn tool_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Open the root of the tree of the scene, its entities shown under it (on), or fold it.
+    #[command(name = "preview.scene_root.set", effect = control,
+              example(args = r#"{"on": false}"#))]
+    fn scene_root_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.scene_open = args.on;
+        editor.tree_first = 0;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scene_root_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Choose an entity.
+    #[command(name = "preview.selection.set", effect = control, errors(codes::GONE),
+              example(args = r#"{"index": 1, "generation": 1}"#))]
+    fn selection_set(
+        args: &EntityArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let entity = handle(args)?;
+        let session = session(ctx)?;
+        if session.swarm.read(entity).is_none() {
+            return Err(entity_gone());
+        }
+        session.editor.chosen = Some(entity);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn selection_set_plan(args: &EntityArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Choose nothing.
+    #[command(name = "preview.selection.clear", effect = control, example(args = "{}"))]
+    fn selection_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.chosen = None;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn selection_clear_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put an entity at a point while a gesture drags it.
+    ///
+    /// The gesture ends with `preview.entity.move`, its one step of undo.
+    #[command(name = "preview.position.set", effect = control,
+              errors(codes::MAKING, codes::GONE),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
+    fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let entity = handle(&args.entity)?;
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        if !session
+            .swarm
+            .place(entity, Vec3::new(args.x, args.y, args.z))
+        {
+            return Err(entity_gone());
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn position_set_plan(args: &PlaceArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Move an entity from a point to another: one step of undo.
+    #[command(name = "preview.entity.move", effect = control,
+              errors(codes::MAKING, codes::GONE),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "from_x": 0.0, "from_y": 0.5, "from_z": 0.0, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
+    fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let entity = handle(&args.entity)?;
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        let from = Vec3::new(args.from_x, args.from_y, args.from_z);
+        if !session
+            .swarm
+            .place(entity, Vec3::new(args.to_x, args.to_y, args.to_z))
+        {
+            return Err(entity_gone());
+        }
+        let to = session
+            .swarm
+            .read(entity)
+            .map_or(from, |values| values.position.at);
+        session.editor.history.record(Edit::Moved(entity, from, to));
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn entity_move_plan(args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show an entity in the view, or hide it.
+    ///
+    /// One step of undo; none when it is so already. Hidden, it is chosen no more; undoing shows
+    /// it and chooses it again.
+    #[command(name = "preview.visibility.set", effect = control,
+              errors(codes::MAKING, codes::GONE),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
+    fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let entity = handle(&args.entity)?;
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+        // As it stands already: no step, so that undoing never gives it the other state; hidden,
+        // it is chosen no more all the same.
+        if values.visibility.shown == args.shown {
+            if !args.shown && session.editor.chosen == Some(entity) {
+                session.editor.chosen = None;
+            }
+            return Ok(NoResult::default());
+        }
+        if !session.swarm.show(entity, args.shown) {
+            return Err(entity_gone());
+        }
+        // What is hidden is chosen no more, in the same step: nothing then frames, removes or
+        // hides again an entity no one sees; undoing shows it and chooses it again.
+        if !args.shown && session.editor.chosen == Some(entity) {
+            session.editor.chosen = None;
+        }
+        session
+            .editor
+            .history
+            .record(Edit::Shown(entity, args.shown));
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn visibility_set_plan(args: &ShowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show the entity chosen in the view (`on`), or hide it, as `preview.visibility.set` does.
+    #[command(name = "preview.visibility.set_chosen", effect = control,
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
+              example(args = r#"{"on": false}"#))]
+    fn visibility_set_chosen(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let args = ShowArgs {
+            entity: super::entity_args(entity),
+            shown: args.on,
+        };
+        visibility_set(&args, ctx)
+    }
+    #[plan]
+    fn visibility_set_chosen_plan(
+        args: &SwitchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Give an entity a name.
+    ///
+    /// Its spaces at both ends are left out; past the longest name, it is cut. The same name
+    /// again changes nothing; one step of undo otherwise.
+    #[command(name = "preview.entity_name.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_NAME),
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
+    fn entity_name_set(
+        args: &NameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let entity = handle(&args.entity)?;
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        let words = cut_name(args.name.trim());
+        if words.is_empty() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("a name is needed"),
+            ));
+        }
+        let from = session
+            .swarm
+            .read(entity)
+            .map(|values| values.naming)
+            .ok_or_else(entity_gone)?;
+        let Some(to) = session.names.naming(words) else {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("no more names can be kept"),
+            ));
+        };
+        if to != from {
+            session.swarm.name(entity, to);
+            session
+                .editor
+                .history
+                .record(Edit::Renamed(entity, from, to));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn entity_name_set_plan(args: &NameArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// `words` within the longest name, cut on a letter.
+    fn cut_name(words: &str) -> &str {
+        let mut end = words.len().min(crate::swarm::NAME_BYTES);
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        &words[..end]
+    }
+
+    /// Open a panel, or close it.
+    #[command(name = "preview.panel.set", effect = control,
+              example(args = r#"{"panel": 4, "open": true}"#))]
+    fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(panel) = PanelId::of(args.panel) {
+            editor.set_open(panel, args.open);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_set_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Move a panel to a zone, at a rank among the icons of that zone on its rail.
+    ///
+    /// Open, it opens there. Past the zones, the panel moves to a window of its own, open, at
+    /// the place and the size given (finite, the size above zero); its icon stays where it comes
+    /// back.
+    #[command(name = "preview.panel.move", effect = control, errors(codes::BAD_FRAME),
+              example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
+    fn panel_move(
+        args: &PanelMoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let Some(panel) = PanelId::of(args.panel) else {
+            return Ok(NoResult::default());
+        };
+        if u64::from(args.zone) == super::DETACHED {
+            let frame = crate::layout::Frame {
+                x: f64::from(args.x),
+                y: f64::from(args.y),
+                width: f64::from(args.width),
+                height: f64::from(args.height),
+            };
+            let finite = [frame.x, frame.y, frame.width, frame.height]
+                .iter()
+                .all(|value| value.is_finite());
+            if !finite || frame.width <= 0.0 || frame.height <= 0.0 {
+                return Err(refuse(
+                    &codes::BAD_FRAME,
+                    t3dd_base::message!("a window of its own needs a place and a size"),
+                ));
+            }
+            // Out of its zone first: the panel open there in turn, if it was, closes.
+            if editor.layout.window(panel).is_none() {
+                editor.set_open(panel, false);
+            }
+            editor.layout.detach(panel, frame);
+            editor.set_open(panel, true);
+        } else if let Some(zone) = PanelZone::of(args.zone) {
+            let open = editor.open(panel);
+            editor.set_open(panel, false);
+            let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
+            editor.layout.place(panel, zone, rank);
+            if open {
+                editor.set_open(panel, true);
+            }
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_move_plan(args: &PanelMoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put a panel's icon on its rail, or take it off (the panel closes; the menu Window keeps
+    /// it).
+    #[command(name = "preview.panel_rail.set", effect = control,
+              example(args = r#"{"panel": 4, "open": false}"#))]
+    fn panel_rail(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(panel) = PanelId::of(args.panel) {
+            if !args.open {
+                editor.set_open(panel, false);
+            }
+            editor.layout.set_railed(panel, args.open);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_rail_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show a panel: its icon back on its rail if it was taken off, the panel open in its zone.
+    #[command(name = "preview.panel.open", effect = control,
+              example(args = r#"{"panel": 4, "open": true}"#))]
+    fn panel_show(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(panel) = PanelId::of(args.panel) {
+            editor.layout.set_railed(panel, true);
+            editor.set_open(panel, true);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_show_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
+    #[command(name = "preview.layout.restore", effect = control, example(args = "{}"))]
+    fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.reset_layout();
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn layout_reset_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Hide every panel of the main window so that the view takes its room, or give them back.
+    ///
+    /// The rails, the header and the status bar stay, and a panel in a window of its own stays
+    /// open there. Given back, the panels are those open before, as they were: one opened
+    /// meanwhile closes. Asked as it stands, nothing changes.
+    #[command(name = "preview.view_maximized.set", effect = control,
+              example(args = r#"{"on": true}"#))]
+    fn view_maximized_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if args.on != editor.maximized() {
+            editor.toggle_maximized();
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn view_maximized_set_plan(
+        args: &SwitchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Scroll the tree of the scene by lines of a wheel.
+    ///
+    /// A line is `editor.wheel_rows` rows, three by default.
+    #[command(name = "preview.scroll.move", effect = control,
+              example(args = r#"{"lines": -1.0}"#))]
+    fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
+        let moved =
+            super::wheel_rows(args.lines, session.settings.editor().wheel_rows).round() as i64;
+        let first = i64::try_from(session.editor.tree_first)
+            .unwrap_or(0)
+            .saturating_add(moved);
+        session.editor.tree_first = usize::try_from(first.max(0))
+            .unwrap_or(0)
+            .min(rows.saturating_sub(1));
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scroll_move_plan(args: &ScrollArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Keep only what holds these words in a panel: its search.
+    ///
+    /// The search of the tree of the scene shows the tree from its first row again.
+    #[command(name = "preview.filter.set", effect = control,
+              example(args = r#"{"panel": 1, "words": "light"}"#))]
+    fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(filter) = usize::try_from(args.panel)
+            .ok()
+            .and_then(|place| editor.filters.get_mut(place))
+        {
+            filter.clear();
+            filter.push_str(&args.words);
+        }
+        let tree = crate::ui::search_of(PanelId::SceneTree).map(u32::from);
+        if tree == Some(args.panel) {
+            editor.tree_first = 0;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn filter_set_plan(args: &FilterArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show only the lines of these levels and subjects in the log.
+    ///
+    /// A bit by level, a bit by subject; none set in a family keeps the whole family. The lines
+    /// stay: only what the log shows changes.
+    #[command(name = "preview.log_filter.set", effect = control,
+              example(args = r#"{"levels": 6, "topics": 0}"#))]
+    fn log_filter_set(
+        args: &LogFilterArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.log_levels = args.levels;
+        editor.log_topics = args.topics;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn log_filter_set_plan(
+        args: &LogFilterArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Clear every line of the log; its filters stay as they are.
+    #[command(name = "preview.log.clear", effect = control, example(args = "{}"))]
+    fn log_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.log_cleared = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn log_clear_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Go back, or forward, to a step of the history of the document in front.
+    ///
+    /// Its row in the history: 0 the oldest the history reaches (the scene as it opened, or the
+    /// oldest step kept), then a row an edit, the oldest first. The scene then stands on it, every
+    /// edit after it undone, every one up to it done, as many undos or redos as that takes, each
+    /// played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
+    /// or for a row the history does not hold.
+    #[command(name = "preview.history_step.set", effect = control,
+              errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
+              example(args = r#"{"row": 0}"#))]
+    fn history_go(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        let (done, undone) = session.editor.history.depths();
+        let wanted = usize::try_from(args.row)
+            .ok()
+            .filter(|row| *row <= done + undone)
+            .ok_or_else(|| {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no such step in the history"),
+                )
+            })?;
+        for _ in wanted..done {
+            replay(session, true)?;
+        }
+        for _ in done..wanted {
+            replay(session, false)?;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn history_go_plan(args: &RowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Forget every step of undo and redo of the scene: this cannot be undone.
+    ///
+    /// The scene stays as it is, but nothing before can be undone. Of the class that loses
+    /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
+    /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
+    /// forget.
+    #[command(name = "preview.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
+              example(args = "{}"))]
+    fn history_clear(_args: &NoArgs, ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+        let history = &mut session_in(ctx.world()?)?.editor.history;
+        if history.depths() == (0, 0) {
+            return Err(refuse(
+                &codes::NOTHING_TO_UNDO,
+                t3dd_base::message!("the history is empty"),
+            ));
+        }
+        history.clear();
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn history_clear_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Choose a folder of the files of the project.
+    #[command(name = "preview.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
+    fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.folder = Some(args.row);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn folder_set_plan(args: &RowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Open a branch of the folders of the file browser (on), or fold it.
+    ///
+    /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
+    #[command(name = "preview.folder_branch.set", effect = control, errors(codes::UNKNOWN),
+              example(args = r#"{"branch": 1, "on": false}"#))]
+    fn folder_branch_set(
+        args: &BranchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let place = usize::try_from(args.branch).unwrap_or(usize::MAX);
+        let open = editor.folders_open.get_mut(place).ok_or_else(|| {
+            refuse(
+                &codes::UNKNOWN,
+                t3dd_base::message!("no branch of this number"),
+            )
+        })?;
+        *open = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn folder_branch_set_plan(
+        args: &BranchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Sort the files from Z to A (on), or from A to Z.
+    #[command(name = "preview.sort.set", effect = control, example(args = r#"{"on": true}"#))]
+    fn sort_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.descending = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn sort_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Count the readout image by image (on), or over a window of time.
+    ///
+    /// The way of counting is kept with the layout, for the next launch.
+    #[command(name = "preview.readout.set", effect = control, example(args = r#"{"on": true}"#))]
+    fn readout_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.readout = if args.on {
+            crate::readout::ReadoutMode::Image
+        } else {
+            crate::readout::ReadoutMode::Period
+        };
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn readout_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Fill the screen with the window, or give it back its size.
+    #[command(name = "preview.fullscreen.set", effect = control,
+              example(args = r#"{"on": true}"#))]
+    fn fullscreen_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.fullscreen = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn fullscreen_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Open the window of settings.
+    #[command(name = "preview.settings.open", effect = control, example(args = "{}"))]
+    fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        // Asked again while open, the window comes to the front: never a second one.
+        editor.settings_front = editor.settings_open;
+        editor.settings_open = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn settings_open_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Close the window of settings.
+    #[command(name = "preview.settings.close", effect = control, example(args = "{}"))]
+    fn settings_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.settings_open = false;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn settings_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Open a window of the editor, or close it.
+    ///
+    /// By its number: 0 the modules, 1 a new document, 2 the licences, 3 about the editor. Asked
+    /// again while open, the window comes to the front: never a second one.
+    #[command(name = "preview.window.set", effect = control,
+              example(args = r#"{"window": 0, "open": true}"#))]
+    fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(kind) = WindowKind::of(args.window) {
+            let place = kind.index();
+            editor.windows_front[place] = args.open && editor.windows[place];
+            editor.windows[place] = args.open;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn window_set_plan(args: &WindowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Switch a module of the engine on or off, for the whole project.
+    #[command(name = "preview.module.set", effect = control, errors(codes::UNKNOWN),
+              example(args = r#"{"module": 0, "on": false}"#))]
+    fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let place = usize::try_from(args.module).unwrap_or(usize::MAX);
+        let module = editor.modules.get_mut(place).ok_or_else(|| {
+            refuse(
+                &codes::UNKNOWN,
+                t3dd_base::message!("no module of this number"),
+            )
+        })?;
+        *module = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Switch a part of the scene on or off.
+    ///
+    /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
+    /// place of its section among those of the properties of the scene.
+    #[command(name = "preview.scene_part.set", effect = control, errors(codes::UNKNOWN),
+              example(args = r#"{"part": 3, "on": true}"#))]
+    fn scene_part_set(args: &PartArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        if crate::panels::part_title(args.part).is_none() {
+            return Err(refuse(
+                &codes::UNKNOWN,
+                t3dd_base::message!("no part of the scene of this number"),
+            ));
+        }
+        let editor = &mut session(ctx)?.editor;
+        let bit = 1 << args.part;
+        if args.on {
+            editor.parts |= bit;
+        } else {
+            editor.parts &= !bit;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scene_part_set_plan(args: &PartArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Give a setting a value.
+    ///
+    /// A setting of the engine is written in its registry, in the source of the session; a line
+    /// of example of the window of settings, in the values of example.
+    #[command(name = "preview.setting.set", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "history.max_steps", "value": "128"}"#))]
+    fn setting_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .set_setting(&args.name, &args.value)
+            .map_err(setting_refused)?;
+        Ok(NoResult::default())
+    }
+
+    /// The answer of a setting's refusal: its code says why.
+    fn setting_refused(refusal: Refusal) -> CommandError {
+        match refusal {
+            Refusal::Unknown => refuse(
+                &codes::SETTING_UNKNOWN,
+                t3dd_base::message!("no setting has this name"),
+            ),
+            Refusal::Fixed => refuse(
+                &codes::SETTING_FIXED,
+                t3dd_base::message!("the files of the project set this setting, not the editor"),
+            ),
+            Refusal::Unfit => refuse(
+                &codes::SETTING_REFUSED,
+                t3dd_base::message!("the setting does not take this value"),
+            ),
+            Refusal::Shown(setting) => refuse(
+                &codes::SETTING_UNKNOWN,
+                t3dd_base::message!(
+                    "this line of the window shows the setting {setting}: write it by that name",
+                    setting = setting
+                ),
+            ),
+        }
+    }
+    #[plan]
+    fn setting_set_plan(args: &SettingArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put a setting back to its default.
+    ///
+    /// What the session wrote to it is cleared.
+    #[command(name = "preview.setting.clear", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "history.max_steps"}"#))]
+    fn setting_reset(
+        args: &SettingNameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .reset_setting(&args.name)
+            .map_err(setting_refused)?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn setting_reset_plan(
+        args: &SettingNameArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Give a place of the shortcut of an action a combination of keys, or empty it.
+    ///
+    /// The action by its number on the page of the shortcuts, the place 0 or 1, the keys as the
+    /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none), or `default` to give the place back its
+    /// keys by default (keys the same as those by default are a combination given, read by the
+    /// sign its key types). The keys pressed play it from the next press, and the menus write
+    /// them. Keys a row of the menus of the system keeps (its own, or those a field of text
+    /// edits with) are refused: the system would play that row. A way of the flight takes a key
+    /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
+    /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
+    /// place changes.
+    #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
+              example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
+    fn shortcut_set(
+        args: &ShortcutArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let keys = args.keys.trim();
+        let action = usize::try_from(args.action)
+            .ok()
+            .and_then(|rank| super::BOUND.get(rank).copied());
+        // Both would leave the client believing the place holds the keys it gave.
+        if args.default && !keys.is_empty() {
+            return Err(refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!("keys and their default both given: one or the other"),
+            ));
+        }
+        let held = if args.default {
+            super::Held::Default
+        } else if keys.is_empty() {
+            super::Held::Given(None)
+        } else {
+            // Keys no press makes would leave the place unplayable.
+            let combination = super::read_combination(keys).ok_or_else(|| {
+                refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!("these keys write no combination a key pressed makes"),
+                )
+            })?;
+            // A row of the menus of the system plays them first: the place would never play.
+            if crate::sysmenu::kept_by_bar(combination).is_some() {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!("a row of the menus of the system keeps these keys"),
+                ));
+            }
+            // Shift and Option held while it flies would make them another key.
+            if action.is_some_and(|action| !super::may_hold(action, combination)) {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!(
+                        "a way of the flight takes a key alone: a letter, or a key of a name"
+                    ),
+                ));
+            }
+            super::Held::Given(Some(combination))
+        };
+        let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
+        let changed = match action {
+            Some(action) => session(ctx)?.shortcuts.set(action, slot, held),
+            None => false,
+        };
+        Ok(if changed {
+            Applied::Done
+        } else {
+            Applied::Unchanged
+        })
+    }
+    #[plan]
+    fn shortcut_set_plan(args: &ShortcutArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made
+    /// again has a new handle). The entity chosen follows what is played.
+    fn play_back(session: &mut Session, edit: Edit, undo: bool) -> Result<Edit, CommandError> {
+        let gone = || {
+            refuse(
+                &codes::GONE,
+                t3dd_base::message!("the entity of the edit is gone"),
+            )
+        };
+        let editor = &mut session.editor;
+        let swarm = &mut session.swarm;
+        Ok(match (edit, undo) {
+            (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
+                swarm.remove(entity).map_err(|_| gone())?;
+                if editor.chosen == Some(entity) {
+                    editor.chosen = None;
+                }
+                if undo {
+                    Edit::Made(values, entity)
+                } else {
+                    Edit::Removed(values, entity)
+                }
+            }
+            (Edit::Removed(values, old), true) | (Edit::Made(values, old), false) => {
+                let entity = swarm.create(&values).map_err(|_| gone())?;
+                editor.history.rename(old, entity);
+                editor.chosen = Some(entity);
+                if undo {
+                    Edit::Removed(values, entity)
+                } else {
+                    Edit::Made(values, entity)
+                }
+            }
+            (Edit::Moved(entity, from, to), undo) => {
+                if !swarm.place(entity, if undo { from } else { to }) {
+                    return Err(gone());
+                }
+                editor.chosen = Some(entity);
+                Edit::Moved(entity, from, to)
+            }
+            (Edit::Recoloured(entity, from, to), undo) => {
+                if !swarm.paint(entity, if undo { from } else { to }) {
+                    return Err(gone());
+                }
+                editor.chosen = Some(entity);
+                Edit::Recoloured(entity, from, to)
+            }
+            (Edit::Shown(entity, shown), undo) => {
+                let visible = shown != undo;
+                if !swarm.show(entity, visible) {
+                    return Err(gone());
+                }
+                // Shown again, it is chosen, as an edit played back chooses its entity; hidden,
+                // it is chosen no more.
+                if visible {
+                    editor.chosen = Some(entity);
+                } else if editor.chosen == Some(entity) {
+                    editor.chosen = None;
+                }
+                Edit::Shown(entity, shown)
+            }
+            (Edit::Renamed(entity, from, to), undo) => {
+                if !swarm.name(entity, if undo { from } else { to }) {
+                    return Err(gone());
+                }
+                editor.chosen = Some(entity);
+                Edit::Renamed(entity, from, to)
+            }
+        })
+    }
+}
+
+/// The lines of the wheel that scroll the tree of the scene down by `rows` rows, a line being
+/// `rows_per_line` rows (`editor.wheel_rows`): what [`Action::Scroll`] carries when the tree
+/// scrolled by itself (its wheel, its bar, its keys).
+pub(crate) fn wheel_lines(rows: i64, rows_per_line: f32) -> f32 {
+    -(rows as f32) / rows_per_line
+}
+
+/// The rows `lines` lines of the wheel scroll the tree of the scene down by, a line being
+/// `rows_per_line` rows (`editor.wheel_rows`): what the wheel turned over the tree scrolls it,
+/// the inverse of [`wheel_lines`].
+pub(crate) fn wheel_rows(lines: f32, rows_per_line: f32) -> f32 {
+    -lines * rows_per_line
+}
+
+/// What the window asks of the registry: a command and its arguments, named the window's way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Action {
+    /// Stop the world, or start it again, as it stands.
+    TogglePause,
+    /// Ten times more boxes in the swarm, or fewer.
+    MoreBoxes,
+    FewerBoxes,
+    /// The camera back where it started.
+    CameraBack,
+    /// The camera turned, raised, brought closer.
+    Camera(f32, f32, f32),
+    /// The head of the camera turned across and up where it stands, then walked forward along
+    /// the floor ([`crate::space::Camera::look`]).
+    Look(f32, f32, f32),
+    /// The camera flown: the ways forward, right and up, weighed, and the metres along their sum.
+    Fly(f32, f32, f32, f32),
+    /// The camera slid in the plane of its view, metres right and up.
+    Slide(f32, f32),
+    /// The speed of the camera, in metres a second.
+    CameraSpeed(f32),
+    /// Close the editor.
+    Quit,
+    Undo,
+    Redo,
+    /// A box made, chosen.
+    CreateBox,
+    /// The entity chosen removed.
+    Remove,
+    /// An entity given a colour: its red, green and blue.
+    Colour(EntityHandle, Rgb),
+    /// An entity shown in a colour during a gesture, no step of undo.
+    ColourShown(EntityHandle, Rgb),
+    /// The tool that chooses, or the tool that moves.
+    ToolSelect,
+    ToolMove,
+    /// Point the camera at an entity.
+    Frame(EntityHandle),
+    /// Point the camera at the entity chosen.
+    FrameChosen,
+    /// Choose an entity, or none.
+    Choose(EntityHandle),
+    ChooseNone,
+    /// An entity put at a point during a gesture.
+    Place(EntityHandle, Vec3),
+    /// An entity moved from a point to another, one step of undo.
+    Move(EntityHandle, Vec3, Vec3),
+    /// An entity shown or hidden.
+    Show(EntityHandle, bool),
+    /// The entity chosen hidden.
+    HideChosen,
+    /// A panel opened or closed.
+    Panel(PanelId, bool),
+    /// A panel moved to a zone, at a rank among its icons.
+    PanelMove(PanelId, PanelZone, u32),
+    /// A panel's icon put on its rail, or taken off.
+    PanelRail(PanelId, bool),
+    /// A panel shown: back on its rail, open.
+    PanelShow(PanelId),
+    /// A panel moved to a window of its own, at that place and size on the screens, in points.
+    PanelDetach(PanelId, crate::layout::Frame),
+    /// Every panel back where it lay at the opening.
+    ResetLayout,
+    /// Every panel of the main window hidden for the view, or given back.
+    Maximize(bool),
+    /// The key and the row of the menu of [`Self::Maximize`]: played as the other state of what
+    /// the editor shows ([`Self::now`]); alone, it hides.
+    ToggleMaximize,
+    /// The tree scrolled by lines of a wheel.
+    Scroll(f32),
+    /// The root of the tree of the scene opened, or folded.
+    SceneOpen(bool),
+    /// A folder of the files chosen, by its row.
+    Folder(u32),
+    /// A branch of the column of folders opened, or folded, by its number.
+    FolderBranch(u32, bool),
+    /// The files sorted from Z to A, or from A to Z.
+    Sort(bool),
+    /// The readout of the header counted image by image, or over a window of time.
+    ReadoutPerImage(bool),
+    /// The window of settings opened, or closed.
+    Settings(bool),
+    /// The window in the full screen of the system, or out of it.
+    FullScreen(bool),
+    /// A window of the editor opened, or closed.
+    Window(WindowKind, bool),
+    /// A module of the engine, by its place, switched on or off.
+    Module(u32, bool),
+    /// A part of the scene (its sky, its sun, its fog…), by the place of its section among those
+    /// of the properties of the scene, switched on or off.
+    Part(u32, bool),
+    /// The log keeps the lines of these levels and of these subjects (a bit each; none: all).
+    LogFilter(u32, u32),
+    /// Every line of the log cleared.
+    ClearLog,
+    /// Every step of undo and redo forgotten.
+    ClearHistory,
+    /// The scene back, or forward, to the row of the history of this number (0: before every
+    /// edit kept; then just after the edit of that rank).
+    HistoryGo(u32),
+    /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
+    /// [`SLOTS`]) given a combination, emptied, or given back its keys by default.
+    Shortcut(u32, u32, Held),
+}
+
+/// The arguments of `entity` and of the colour of red, green and blue `colour`.
+fn colour_args(entity: EntityHandle, [red, green, blue]: Rgb) -> Box<dyn Reflect> {
+    Box::new(ColourArgs {
+        entity: entity_args(entity),
+        red: u32::from(red),
+        green: u32::from(green),
+        blue: u32::from(blue),
+    })
+}
+
+/// The number an argument gives the place `place` (of a panel, a zone, a window).
+fn number(place: usize) -> u32 {
+    u32::try_from(place).unwrap_or_default()
+}
+
+/// The arguments of `panel` and of its switch `open`.
+fn panel_args(panel: PanelId, open: bool) -> Box<dyn Reflect> {
+    Box::new(PanelArgs {
+        panel: number(panel.index()),
+        open,
+    })
+}
+
+/// The arguments of `entity`.
+pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
+    let raw = entity.raw();
+    EntityArgs {
+        index: raw.index(),
+        generation: raw.generation().get(),
+    }
+}
+
+impl Action {
+    /// The name of its command and its arguments; `paused` says whether the world stands
+    /// still (the pause starts it again then).
+    pub(crate) fn request(self, paused: bool) -> (&'static str, Box<dyn Reflect>) {
+        let none = || -> Box<dyn Reflect> { Box::new(t3dd_command::NoArgs::default()) };
+        let switch = |on| -> Box<dyn Reflect> { Box::new(SwitchArgs { on }) };
+        let camera = |across, up, closer| -> Box<dyn Reflect> {
+            Box::new(CameraArgs { across, up, closer })
+        };
+        match self {
+            Self::TogglePause if paused => ("preview.world.resume", none()),
+            Self::TogglePause => ("preview.world.pause", none()),
+            Self::MoreBoxes => ("preview.swarm.add", none()),
+            Self::FewerBoxes => ("preview.swarm.remove", none()),
+            Self::CameraBack => ("preview.camera.restore", none()),
+            Self::Camera(across, up, closer) => ("preview.camera.move", camera(across, up, closer)),
+            Self::Look(across, up, forward) => (
+                "preview.camera.move_head",
+                Box::new(LookArgs {
+                    across,
+                    up,
+                    forward,
+                }),
+            ),
+            Self::Fly(forward, right, rise, metres) => (
+                "preview.camera.step",
+                Box::new(FlyArgs {
+                    forward,
+                    right,
+                    rise,
+                    metres,
+                }),
+            ),
+            Self::Slide(right, up) => (
+                "preview.camera.move_across",
+                Box::new(SlideArgs { right, up }),
+            ),
+            Self::CameraSpeed(speed) => ("preview.camera_speed.set", Box::new(SpeedArgs { speed })),
+            Self::Quit => ("preview.app.close", none()),
+            Self::Undo => ("preview.edit.undo", none()),
+            Self::Redo => ("preview.edit.redo", none()),
+            Self::CreateBox => ("preview.entity.create", none()),
+            Self::Remove => ("preview.entity.remove", none()),
+            Self::Colour(entity, colour) => ("preview.colour.set", colour_args(entity, colour)),
+            Self::ColourShown(entity, colour) => {
+                ("preview.colour_shown.set", colour_args(entity, colour))
+            }
+            Self::ToolSelect => ("preview.tool.set", switch(false)),
+            Self::ToolMove => ("preview.tool.set", switch(true)),
+            Self::Frame(entity) => ("preview.camera_target.set", Box::new(entity_args(entity))),
+            Self::FrameChosen => ("preview.camera_target.set_chosen", none()),
+            Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
+            Self::ChooseNone => ("preview.selection.clear", none()),
+            Self::Place(entity, at) => (
+                "preview.position.set",
+                Box::new(PlaceArgs {
+                    entity: entity_args(entity),
+                    x: at.x,
+                    y: at.y,
+                    z: at.z,
+                }),
+            ),
+            Self::Move(entity, from, to) => (
+                "preview.entity.move",
+                Box::new(MoveArgs {
+                    entity: entity_args(entity),
+                    from_x: from.x,
+                    from_y: from.y,
+                    from_z: from.z,
+                    to_x: to.x,
+                    to_y: to.y,
+                    to_z: to.z,
+                }),
+            ),
+            Self::Show(entity, shown) => (
+                "preview.visibility.set",
+                Box::new(ShowArgs {
+                    entity: entity_args(entity),
+                    shown,
+                }),
+            ),
+            Self::HideChosen => ("preview.visibility.set_chosen", switch(false)),
+            Self::Panel(panel, open) => ("preview.panel.set", panel_args(panel, open)),
+            Self::PanelMove(panel, zone, rank) => (
+                "preview.panel.move",
+                Box::new(PanelMoveArgs {
+                    panel: number(panel.index()),
+                    zone: number(zone.index()),
+                    rank,
+                    ..PanelMoveArgs::default()
+                }),
+            ),
+            Self::PanelDetach(panel, frame) => (
+                "preview.panel.move",
+                Box::new(PanelMoveArgs {
+                    panel: number(panel.index()),
+                    zone: u32::try_from(DETACHED).unwrap_or(u32::MAX),
+                    rank: 0,
+                    x: frame.x as f32,
+                    y: frame.y as f32,
+                    width: frame.width as f32,
+                    height: frame.height as f32,
+                }),
+            ),
+            Self::PanelRail(panel, open) => ("preview.panel_rail.set", panel_args(panel, open)),
+            Self::PanelShow(panel) => ("preview.panel.open", panel_args(panel, true)),
+            Self::ResetLayout => ("preview.layout.restore", none()),
+            Self::Maximize(on) => ("preview.view_maximized.set", switch(on)),
+            Self::ToggleMaximize => ("preview.view_maximized.set", switch(true)),
+            Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
+            Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
+            Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
+            Self::FolderBranch(branch, on) => (
+                "preview.folder_branch.set",
+                Box::new(BranchArgs { branch, on }),
+            ),
+            Self::Sort(on) => ("preview.sort.set", switch(on)),
+            Self::ReadoutPerImage(on) => ("preview.readout.set", switch(on)),
+            Self::Settings(true) => ("preview.settings.open", none()),
+            Self::Settings(false) => ("preview.settings.close", none()),
+            Self::FullScreen(on) => ("preview.fullscreen.set", switch(on)),
+            Self::Window(kind, open) => (
+                "preview.window.set",
+                Box::new(WindowArgs {
+                    window: number(kind.index()),
+                    open,
+                }),
+            ),
+            Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
+            Self::Part(part, on) => ("preview.scene_part.set", Box::new(PartArgs { part, on })),
+            Self::LogFilter(levels, topics) => (
+                "preview.log_filter.set",
+                Box::new(LogFilterArgs { levels, topics }),
+            ),
+            Self::ClearLog => ("preview.log.clear", none()),
+            Self::ClearHistory => ("preview.history.clear", none()),
+            Self::HistoryGo(row) => ("preview.history_step.set", Box::new(RowArgs { row })),
+            Self::Shortcut(action, slot, held) => (
+                "preview.shortcut.set",
+                Box::new(ShortcutArgs {
+                    action,
+                    slot,
+                    keys: match held {
+                        Held::Given(Some(combination)) => combination_words(combination),
+                        Held::Given(None) | Held::Default => String::new(),
+                    },
+                    default: held == Held::Default,
+                }),
+            ),
+        }
+    }
+
+    /// The words of its row in a menu, and of its button.
+    pub(crate) fn label(self) -> Label {
+        match self {
+            Self::TogglePause => Label::PauseWorld,
+            Self::MoreBoxes => Label::MoreCubes,
+            Self::FewerBoxes => Label::FewerCubes,
+            Self::CameraBack => Label::CameraBack,
+            Self::Camera(_, _, closer) if closer > 0.0 => Label::CameraCloser,
+            Self::Camera(_, _, closer) if closer < 0.0 => Label::CameraFarther,
+            Self::Camera(across, _, _) if across > 0.0 => Label::TurnLeft,
+            Self::Camera(across, _, _) if across < 0.0 => Label::TurnRight,
+            Self::Camera(_, up, _) if up < 0.0 => Label::TurnDown,
+            Self::Camera(..) => Label::TurnUp,
+            Self::Look(..) => Label::CameraLook,
+            Self::Fly(forward, ..) if forward > 0.0 => Label::FlyForward,
+            Self::Fly(forward, ..) if forward < 0.0 => Label::FlyBack,
+            Self::Fly(_, right, ..) if right > 0.0 => Label::FlyRight,
+            Self::Fly(_, right, ..) if right < 0.0 => Label::FlyLeft,
+            Self::Fly(_, _, rise, _) if rise > 0.0 => Label::FlyUp,
+            Self::Fly(_, _, rise, _) if rise < 0.0 => Label::FlyDown,
+            Self::Fly(..) => Label::CameraFly,
+            Self::Slide(..) => Label::CameraSlide,
+            Self::CameraSpeed(_) => Label::RowFlySpeed,
+            Self::Quit => Label::Quit,
+            Self::Undo => Label::Undo,
+            Self::Redo => Label::Redo,
+            Self::CreateBox => Label::NewCube,
+            Self::Remove => Label::Delete,
+            Self::Colour(..) | Self::ColourShown(..) => Label::FieldColour,
+            Self::ToolSelect => Label::ToolSelect,
+            Self::ToolMove => Label::ToolMove,
+            Self::Frame(_) => Label::MenuFrame,
+            Self::FrameChosen => Label::FrameSelection,
+            Self::Choose(_) => Label::ChooseEntity,
+            Self::ChooseNone => Label::ChooseNone,
+            Self::Place(..) | Self::Move(..) => Label::MoveAlong,
+            Self::Show(..) => Label::ToggleShown,
+            Self::HideChosen => Label::MenuHide,
+            Self::Panel(panel, _)
+            | Self::PanelMove(panel, ..)
+            | Self::PanelRail(panel, _)
+            | Self::PanelShow(panel)
+            | Self::PanelDetach(panel, _) => panel_title(panel),
+            Self::ResetLayout => Label::MenuResetLayout,
+            Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
+            Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
+            Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
+            Self::Sort(_) => Label::SortFolders,
+            Self::ReadoutPerImage(_) => Label::ReadoutSwitch,
+            Self::Settings(_) => Label::SetTitle,
+            Self::FullScreen(_) => Label::FullScreen,
+            Self::Window(kind, _) => window_row(kind),
+            Self::Module(..) => Label::ModulesTitle,
+            Self::Part(part, _) => {
+                crate::panels::part_title(part).unwrap_or(Label::PanelProperties)
+            }
+            Self::LogFilter(..) => Label::LogFilterHelp,
+            Self::ClearLog => Label::LogClear,
+            Self::ClearHistory => Label::HistoryClear,
+            Self::HistoryGo(_) => Label::PanelHistory,
+            Self::Shortcut(action, ..) => usize::try_from(action)
+                .ok()
+                .and_then(|rank| BOUND.get(rank))
+                .map_or(Label::PageShortcuts, |bound| bound.label()),
+        }
+    }
+
+    /// The action with each distance of the camera within `most` metres each way
+    /// (`editor.camera.travel_most_m`): a step of a gesture of the window is cut there, never
+    /// refused (a command called by its name, longer, is refused: `TOO_FAR`).
+    pub(crate) fn within_travel(self, most: f64) -> Self {
+        // The largest single precision distance that is not past `most` as the command compares
+        // it, in double precision.
+        let mut most_f32 = most as f32;
+        while f64::from(most_f32) > most {
+            most_f32 = most_f32.next_down();
+        }
+        let most = most_f32;
+        let cut = |metres: f32| metres.clamp(-most, most);
+        match self {
+            Self::Fly(forward, right, rise, metres) => Self::Fly(forward, right, rise, cut(metres)),
+            Self::Look(across, up, forward) => Self::Look(across, up, cut(forward)),
+            Self::Slide(right, up) => Self::Slide(cut(right), cut(up)),
+            other => other,
+        }
+    }
+
+    /// The action as a key plays it: a step of the camera turned by `editor.key_turn` and
+    /// brought closer by `editor.key_steps`; any other as it is.
+    pub(crate) fn stepped(self, editor: &crate::settings::EditorSettings) -> Self {
+        match self {
+            Self::Camera(across, up, closer) => Self::Camera(
+                across * editor.key_turn,
+                up * editor.key_turn,
+                closer * editor.key_steps,
+            ),
+            other => other,
+        }
+    }
+
+    /// The call that gives the place `slot` of the shortcut of `action` what `held` says, by
+    /// their numbers; none for an action no key plays.
+    pub(crate) fn shortcut_of(action: Self, slot: usize, held: Held) -> Option<Self> {
+        let rank = u32::try_from(bound_rank(action)?).ok()?;
+        Some(Self::Shortcut(rank, u32::try_from(slot).ok()?, held))
+    }
+}
+
+/// The words of the row of a menu that opens the window `kind`.
+pub(crate) fn window_row(kind: WindowKind) -> Label {
+    match kind {
+        WindowKind::Modules => Label::MenuModules,
+        WindowKind::NewDocument => Label::MenuNewDocument,
+        WindowKind::Licences => Label::Licences,
+        WindowKind::About => Label::MenuAbout,
+    }
+}
+
+/// The title of `panel`.
+pub(crate) const fn panel_title(panel: PanelId) -> Label {
+    match panel {
+        PanelId::Palette => Label::PanelPlace,
+        PanelId::SceneTree => Label::PanelOutline,
+        PanelId::Properties => Label::PanelProperties,
+        PanelId::Files => Label::PanelFiles,
+        PanelId::Log => Label::PanelLog,
+        PanelId::Generation => Label::PanelGeneration,
+        PanelId::Library => Label::PanelLibrary,
+        PanelId::Quality => Label::PanelQuality,
+        PanelId::GameSetup => Label::PanelGameSetup,
+        PanelId::Problems => Label::PanelProblems,
+        PanelId::History => Label::PanelHistory,
+    }
+}
+
+/// A key that plays an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyMatch {
+    /// A key of this name, under any layout of the keyboard.
+    Named(NamedKey),
+    /// A key that gives this sign, under the layout of the keyboard, without Command, Control
+    /// nor Option (Shift may be what types it): a chord of those is another shortcut.
+    Sign(&'static str),
+    /// The key at this place of the keyboard, without Command, Control, Option nor Shift: a chord
+    /// of those is another shortcut (Shift and F follow what is chosen, F alone frames it).
+    Place(KeyCode),
+    /// The key at this place, with Command held (and not Shift).
+    CommandPlace(KeyCode),
+    /// The key at this place, with Command and Shift held.
+    CommandShiftPlace(KeyCode),
+    /// The key at this place, with Shift held and neither Command, Control nor Option.
+    ShiftPlace(KeyCode),
+}
+
+impl KeyMatch {
+    /// Whether the key `logical`, at `physical`, pressed with `modifiers`, is this one.
+    fn matches(self, logical: &Key, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
+        let command = modifiers.super_key();
+        let chord = command || modifiers.control_key() || modifiers.alt_key();
+        match self {
+            Self::Named(name) => *logical == Key::Named(name),
+            Self::Sign(sign) => {
+                !chord && matches!(logical, Key::Character(text) if text.as_str() == sign)
+            }
+            Self::Place(code) => {
+                !chord && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+            }
+            Self::CommandPlace(code) => {
+                command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+            }
+            Self::CommandShiftPlace(code) => {
+                command && modifiers.shift_key() && physical == PhysicalKey::Code(code)
+            }
+            Self::ShiftPlace(code) => {
+                modifiers.shift_key() && !chord && physical == PhysicalKey::Code(code)
+            }
+        }
+    }
+}
+
+/// A combination of keys, as a capture reads it and as a shortcut keeps it.
+pub(crate) type Combination = (t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods);
+
+/// Fixed (structure): the places of the shortcut of an action, side by side on the page of the
+/// shortcuts.
+pub(crate) const SLOTS: usize = 2;
+
+/// A step of the camera a key plays, each way: one `editor.key_turn` across or up, one
+/// `editor.key_steps` closer ([`Action::stepped`]). No key plays them by default (the letters of
+/// the left hand fly the camera while a button holds it, and are the tools' otherwise): the page
+/// of the shortcuts gives them one.
+const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
+/// Fixed (math): a step of the camera to the right.
+const TURN_RIGHT: Action = Action::Camera(-1.0, 0.0, 0.0);
+const TURN_UP: Action = Action::Camera(0.0, 1.0, 0.0);
+/// Fixed (math): a step of the camera down.
+const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
+const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
+/// Fixed (math): a step of the camera farther.
+const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
+
+/// Fixed (math): the shortcuts of the flight of the camera, each a way and its action: a flight
+/// that way, of no length (the flight measures its steps at each image, `navigation.rs`). Their
+/// keys fly while a button of the mouse holds the flight, and are no command's then
+/// ([`KeyContext::Flight`]).
+const FLY_WAYS: [(Way, Action); 6] = [
+    (Way::Forward, Action::Fly(1.0, 0.0, 0.0, 0.0)),
+    (Way::Back, Action::Fly(-1.0, 0.0, 0.0, 0.0)),
+    (Way::Left, Action::Fly(0.0, -1.0, 0.0, 0.0)),
+    (Way::Right, Action::Fly(0.0, 1.0, 0.0, 0.0)),
+    (Way::Up, Action::Fly(0.0, 0.0, 1.0, 0.0)),
+    (Way::Down, Action::Fly(0.0, 0.0, -1.0, 0.0)),
+];
+
+/// The keys of each action the session plays by default, and the place of its shortcut each
+/// fills, read in this order: **the one place they are written**. The menus of the system, the
+/// tooltips and the page of the shortcuts read them through the shortcuts of the session; a row of
+/// a menu the engine cannot play yet writes its own key beside it in `shell::MENUS`, which no key
+/// here ever takes (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo
+/// and redo, Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types
+/// with fn; §5.1-5.3, profile `studio`: F frames, H hides, V chooses, G moves; W or ↑, S or ↓, A
+/// or ←, D or →, E and Q fly while a button holds the flight). A key and its other forms (the same
+/// key named, or at its place, or on the keypad) fill one place: a place given another combination
+/// drops them all.
+const KEYS: &[(KeyMatch, Action, usize)] = &[
+    (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
+    (
+        KeyMatch::CommandPlace(KeyCode::Comma),
+        Action::Settings(true),
+        0,
+    ),
+    (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo, 0),
+    (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo, 0),
+    (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone, 0),
+    (KeyMatch::Named(NamedKey::Backspace), Action::Remove, 0),
+    (KeyMatch::Named(NamedKey::Delete), Action::Remove, 1),
+    (KeyMatch::Place(KeyCode::Backspace), Action::Remove, 0),
+    (KeyMatch::Place(KeyCode::Delete), Action::Remove, 1),
+    (KeyMatch::Place(KeyCode::KeyP), Action::TogglePause, 0),
+    (KeyMatch::Sign("+"), Action::MoreBoxes, 0),
+    (KeyMatch::Sign("="), Action::MoreBoxes, 1),
+    (KeyMatch::Place(KeyCode::NumpadAdd), Action::MoreBoxes, 0),
+    (KeyMatch::Sign("-"), Action::FewerBoxes, 0),
+    (
+        KeyMatch::Place(KeyCode::NumpadSubtract),
+        Action::FewerBoxes,
+        0,
+    ),
+    (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen, 0),
+    (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack, 0),
+    (KeyMatch::Named(NamedKey::Home), Action::CameraBack, 1),
+    (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox, 0),
+    (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect, 0),
+    (KeyMatch::Place(KeyCode::KeyG), Action::ToolMove, 0),
+    (
+        KeyMatch::ShiftPlace(KeyCode::Space),
+        Action::ToggleMaximize,
+        0,
+    ),
+    (KeyMatch::Place(KeyCode::KeyH), Action::HideChosen, 0),
+    (KeyMatch::Place(KeyCode::KeyW), FLY_WAYS[0].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowUp), FLY_WAYS[0].1, 1),
+    (KeyMatch::Place(KeyCode::KeyS), FLY_WAYS[1].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowDown), FLY_WAYS[1].1, 1),
+    (KeyMatch::Place(KeyCode::KeyA), FLY_WAYS[2].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowLeft), FLY_WAYS[2].1, 1),
+    (KeyMatch::Place(KeyCode::KeyD), FLY_WAYS[3].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowRight), FLY_WAYS[3].1, 1),
+    (KeyMatch::Place(KeyCode::KeyE), FLY_WAYS[4].1, 0),
+    (KeyMatch::Place(KeyCode::KeyQ), FLY_WAYS[5].1, 0),
+];
+
+/// How many actions a key plays: as many as [`BOUND_LIST`] writes.
+const BOUND_COUNT: usize = BOUND_LIST.len();
+
+/// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
+/// arguments of `preview.shortcut.set`.
+const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
+const LAST_SLOT: u64 = SLOTS as u64 - 1;
+
+/// Every action a key plays, each once: the lines of the page of the shortcuts, and the numbers
+/// `preview.shortcut.set` and the file of the shortcuts name them by, which never change (an action
+/// added comes last; the steps of the camera keep their numbers, though no key plays them by
+/// default any more).
+pub(crate) const BOUND: [Action; BOUND_COUNT] = match BOUND_LIST.first_chunk() {
+    Some(bound) => *bound,
+    None => panic!("BOUND_LIST holds BOUND_COUNT actions"),
+};
+
+/// The actions of [`BOUND`], written once: their count follows ([`BOUND_COUNT`]).
+const BOUND_LIST: &[Action] = &[
+    Action::Quit,
+    Action::Settings(true),
+    Action::Redo,
+    Action::Undo,
+    Action::ChooseNone,
+    Action::Remove,
+    Action::TogglePause,
+    Action::MoreBoxes,
+    Action::FewerBoxes,
+    Action::FrameChosen,
+    Action::CameraBack,
+    TURN_LEFT,
+    TURN_RIGHT,
+    TURN_UP,
+    TURN_DOWN,
+    CLOSER,
+    FARTHER,
+    Action::CreateBox,
+    Action::ToolSelect,
+    Action::ToolMove,
+    Action::ToggleMaximize,
+    Action::HideChosen,
+    FLY_WAYS[0].1,
+    FLY_WAYS[1].1,
+    FLY_WAYS[2].1,
+    FLY_WAYS[3].1,
+    FLY_WAYS[4].1,
+    FLY_WAYS[5].1,
+];
+
+/// The place of `action` among [`BOUND`], if a key plays it.
+fn bound_rank(action: Action) -> Option<usize> {
+    BOUND.iter().position(|known| *known == action)
+}
+
+/// The combinations by default of the places of the shortcut of `action`: for each place, the
+/// first of its keys a capture reads.
+pub(crate) fn defaults(action: Action) -> [Option<Combination>; SLOTS] {
+    std::array::from_fn(|slot| {
+        KEYS.iter()
+            .filter(|(_, known, place)| *known == action && *place == slot)
+            .find_map(|(key, ..)| key.combination())
+    })
+}
+
+/// The combination of each place of `places`, those at their default reading `defaults`.
+pub(crate) fn held_combinations(
+    places: [Held; SLOTS],
+    defaults: [Option<Combination>; SLOTS],
+) -> [Option<Combination>; SLOTS] {
+    std::array::from_fn(|slot| match places[slot] {
+        Held::Default => defaults[slot],
+        Held::Given(combination) => combination,
+    })
+}
+
+/// Empties each place of `places`, those at their default reading `defaults`, that holds
+/// `combination`, but the place `keep`: the combination taken from the places that held it, as
+/// the page replaces it. Whether a place was emptied.
+pub(crate) fn drop_combination(
+    places: &mut [Held; SLOTS],
+    defaults: [Option<Combination>; SLOTS],
+    combination: Combination,
+    keep: Option<usize>,
+) -> bool {
+    let shown = held_combinations(*places, defaults);
+    let mut dropped = false;
+    for (slot, (place, now)) in places.iter_mut().zip(shown).enumerate() {
+        if Some(slot) != keep && now == Some(combination) {
+            *place = Held::Given(None);
+            dropped = true;
+        }
+    }
+    dropped
+}
+
+/// What a place of the shortcut of an action holds: its keys by default, or a combination given
+/// (none: the place is empty). A combination given is never taken for the default, even when it
+/// writes the same: the keys by default are read at their places on the keyboard, a combination
+/// captured by the sign its key types, and on another layout the two are different keys.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Held {
+    Default,
+    Given(Option<Combination>),
+}
+
+/// The first line of the file of the shortcuts: what it is and the version of its writing. A file
+/// of another version is not read.
+const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 1";
+
+/// The name of the file of the shortcuts, beside that of the layout, in the folder of the
+/// person's preferences of the program: they follow the person in every project.
+pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
+
+/// The shortcuts of the session: what each place of each action a key plays holds, the keys
+/// read in that order, and the words a menu writes for each, written again only when a place
+/// changes (`preview.shortcut.set`).
+pub(crate) struct Shortcuts {
+    held: [[Held; SLOTS]; BOUND_COUNT],
+    words: [t3dd_controls::widgets::Small; BOUND_COUNT],
+    /// How many times a place changed: what shows them reads them again only when it moved.
+    version: u64,
+}
+
+impl Shortcuts {
+    /// Every action with its keys by default.
+    pub(crate) fn new() -> Self {
+        let mut shortcuts = Self {
+            held: [[Held::Default; SLOTS]; BOUND_COUNT],
+            words: [t3dd_controls::widgets::Small::new(); BOUND_COUNT],
+            version: 0,
+        };
+        for rank in 0..BOUND_COUNT {
+            shortcuts.write_words(rank);
+        }
+        shortcuts
+    }
+
+    /// How many times a place changed.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// What each place of the shortcut of `action` holds.
+    pub(crate) fn places(&self, action: Action) -> [Held; SLOTS] {
+        bound_rank(action).map_or([Held::Default; SLOTS], |rank| self.held[rank])
+    }
+
+    /// The combination each place of the shortcut of `action` holds.
+    pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
+        held_combinations(self.places(action), defaults(action))
+    }
+
+    /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,
+    /// or a combination (none: empty). A combination given is taken from every other place that
+    /// holds it, in a context that may be active with this one, as the page replaces it: that
+    /// place is left empty, its other place stays. Its keys by default given back take nothing.
+    /// Whether a place changed.
+    pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
+        self.give(action, slot, held, |_| {})
+    }
+
+    /// [`Self::set`], each other action the combination given is taken from told to `lost`.
+    fn give(
+        &mut self,
+        action: Action,
+        slot: usize,
+        held: Held,
+        mut lost: impl FnMut(Action),
+    ) -> bool {
+        let Some(rank) = bound_rank(action) else {
+            return false;
+        };
+        let Some(place) = self.held[rank].get_mut(slot) else {
+            return false;
+        };
+        let mut changed = *place != held;
+        *place = held;
+        if let Held::Given(Some(combination)) = held {
+            let context = action.context();
+            for (other, holder) in BOUND.into_iter().enumerate() {
+                if !holder.context().meets(context) {
+                    continue;
+                }
+                let keep = (other == rank).then_some(slot);
+                if drop_combination(&mut self.held[other], defaults(holder), combination, keep) {
+                    self.write_words(other);
+                    changed = true;
+                    if other != rank {
+                        lost(holder);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.write_words(rank);
+            self.version += 1;
+        }
+        changed
+    }
+
+    /// The words of the file of the shortcuts: its head, then a line a place not at its keys by
+    /// default: the number of its action ([`BOUND`]), the place, and its keys as the page writes
+    /// them (none: emptied). Its keys by default write nothing: they follow the defaults of a later
+    /// version.
+    pub(crate) fn written(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "{SHORTCUTS_HEAD}");
+        for (rank, places) in self.held.iter().enumerate() {
+            for (slot, held) in places.iter().enumerate() {
+                if let Held::Given(combination) = held {
+                    let words = combination.map(combination_words).unwrap_or_default();
+                    let _ = writeln!(out, "place {rank} {slot} {words}");
+                }
+            }
+        }
+        out
+    }
+
+    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]): every place it
+    /// writes is put first, then each combination given is taken from another place that still
+    /// holds it, as a capture takes it ([`Self::set`]), so that the order of the lines tells
+    /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
+    /// keys, those a row the engine cannot play yet keeps), or one its action may not hold
+    /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
+    /// default. With what was left out, each combination, the action that loses it and why
+    /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
+    /// say. Or what is wrong with the file: a head of another version, an action or a place
+    /// unknown, keys no press makes. Nothing is half read.
+    pub(crate) fn read(text: &str) -> Result<(Self, Vec<LeftOut>), String> {
+        let mut lines = text.lines();
+        if lines.next() != Some(SHORTCUTS_HEAD) {
+            return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
+        }
+        let mut shortcuts = Self::new();
+        let mut left_out = Vec::new();
+        for line in lines {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("place") {
+                return Err(format!("« {line} » is no place"));
+            }
+            let mut number = |most: usize| {
+                words
+                    .next()
+                    .and_then(|word| word.parse::<usize>().ok())
+                    .filter(|number| *number < most)
+                    .ok_or_else(|| format!("« {line} » names no place"))
+            };
+            let (rank, slot) = (number(BOUND_COUNT)?, number(SLOTS)?);
+            let combination = match words.next() {
+                None => None,
+                Some(keys) => Some(
+                    read_combination(keys)
+                        .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
+                ),
+            };
+            // Put as it is read: a file wrong further down is dropped whole all the same.
+            if let Some(combination) = combination {
+                let why = if crate::sysmenu::kept_by_bar(combination).is_some() {
+                    Some(Label::ShortcutLeftOut)
+                } else {
+                    (!may_hold(BOUND[rank], combination)).then_some(Label::ShortcutKeyAlone)
+                };
+                if let Some(why) = why {
+                    left_out.push((combination, BOUND[rank], why));
+                    continue;
+                }
+            }
+            shortcuts.held[rank][slot] = Held::Given(combination);
+        }
+        // Every place put: a combination still held twice is taken from the other place.
+        for rank in 0..BOUND_COUNT {
+            for slot in 0..SLOTS {
+                if let given @ Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
+                    shortcuts.give(BOUND[rank], slot, given, |holder| {
+                        left_out.push((combination, holder, Label::ShortcutLeftOut));
+                    });
+                }
+            }
+            shortcuts.write_words(rank);
+        }
+        Ok((shortcuts, left_out))
+    }
+
+    /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
+    /// plays it.
+    pub(crate) fn words(&self, action: Action) -> Option<&str> {
+        let words = self.words.get(bound_rank(action)?)?.as_str();
+        (!words.is_empty()).then_some(words)
+    }
+
+    /// Writes again the words of the action of place `rank`.
+    fn write_words(&mut self, rank: usize) {
+        let mut words = t3dd_controls::widgets::Small::new();
+        if let Some(combination) = self.combinations(BOUND[rank]).into_iter().flatten().next() {
+            t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+        }
+        self.words[rank] = words;
+    }
+
+    /// The action of the key `logical` (its meaning under the layout of the keyboard),
+    /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key: a
+    /// combination given first, then the keys by default of the places that keep them, in their
+    /// order. A step of the camera is one step each way ([`Action::stepped`]).
+    pub(crate) fn action_of(
+        &self,
+        logical: &Key,
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Action> {
+        let pressed = pressed(logical, modifiers);
+        let played = |action: Action| action.context() != KeyContext::Flight;
+        self.action_where((logical, physical, modifiers), pressed, played)
+    }
+
+    /// The way the key `logical` at `physical`, pressed with `modifiers`, flies the camera, if a
+    /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
+    /// or Control, which make another shortcut. A shortcut of the flight holds a key alone
+    /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
+    /// may be another sign than the key's (on a Mac), never the one given: with Option held, a
+    /// letter is heard only when the key read with no key held (`unheld`, where the system tells
+    /// it) is that letter; else only the keys by default, at their
+    /// places.
+    pub(crate) fn way_of(
+        &self,
+        (logical, unheld): (&Key, &Key),
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Way> {
+        if modifiers.super_key() || modifiers.control_key() {
+            return None;
+        }
+        let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
+        let unheld = pressed(unheld, ModifiersState::empty());
+        let pressed = pressed(logical, plain)
+            .filter(|(key, _)| {
+                !modifiers.alt_key()
+                    || !matches!(key, t3dd_controls::widgets::Key::Letter(_))
+                    || unheld.is_some_and(|(unheld, _)| unheld == *key)
+            })
+            .map(|(key, mods)| (key, mods.with_shift(false)));
+        let flies = |action: Action| action.context() == KeyContext::Flight;
+        let action = self.action_where((logical, physical, plain), pressed, flies)?;
+        FLY_WAYS
+            .iter()
+            .find(|(_, known)| *known == action)
+            .map(|(way, _)| *way)
+    }
+
+    /// The action among those `wanted` keeps whose shortcut the key `logical` at `physical`,
+    /// pressed with `modifiers`, plays: a combination given (`pressed`, as the key makes it) first,
+    /// then the keys by default of the places that keep them, in their order.
+    fn action_where(
+        &self,
+        (logical, physical, modifiers): (&Key, PhysicalKey, ModifiersState),
+        pressed: Option<Combination>,
+        wanted: impl Fn(Action) -> bool,
+    ) -> Option<Action> {
+        if let Some(pressed) = pressed {
+            for (rank, places) in self.held.iter().enumerate() {
+                if wanted(BOUND[rank]) && places.contains(&Held::Given(Some(pressed))) {
+                    return Some(BOUND[rank]);
+                }
+            }
+        }
+        KEYS.iter()
+            .find(|(key, action, slot)| {
+                let kept =
+                    bound_rank(*action).is_some_and(|rank| self.held[rank][*slot] == Held::Default);
+                wanted(*action) && kept && key.matches(logical, physical, modifiers)
+            })
+            .map(|(_, action, _)| *action)
+    }
+}
+
+/// A combination of the file of the shortcuts left out at its reading, the action that loses it,
+/// and why ([`Shortcuts::read`]).
+pub(crate) type LeftOut = (Combination, Action, Label);
+
+/// The combination a key pressed makes, as a capture reads it: a key a control reads, or the
+/// space bar, with the keys held; else the sign it types, alone or with Shift. None with Control
+/// held, which no combination holds.
+fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
+    if modifiers.control_key() {
+        return None;
+    }
+    let mods = mods_of(modifiers);
+    if let Some(key) = control_key(logical, mods) {
+        return Some((key, mods));
+    }
+    match logical {
+        Key::Named(NamedKey::Space) => Some((t3dd_controls::widgets::Key::Space, mods)),
+        Key::Character(text) if !mods.command => t3dd_controls::widgets::single_key(text),
+        _ => None,
+    }
+}
+
+/// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight a key
+/// alone, a letter that has a capital or a key of a name (an arrow, Space). Shift (faster) and
+/// Option stay held while the camera flies, and Shift makes of a sign without a capital another
+/// one no layout tells beforehand (`1` types `!` here, another sign elsewhere): the key given
+/// would no longer be the key pressed, nor tell one way from another. What the page and the log
+/// say of a key refused ([`Label::ShortcutKeyAlone`]) names that rule.
+pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
+    action.context() != KeyContext::Flight
+        || (mods == t3dd_controls::widgets::Mods::NONE
+            && match key {
+                t3dd_controls::widgets::Key::Letter(letter) => {
+                    t3dd_controls::widgets::capital_letter(letter) != letter
+                }
+                _ => true,
+            })
+}
+
+/// Whether a key pressed makes `combination` ([`pressed`]): a shortcut given it can play. Not a
+/// letter with Option and without Command (the key types another sign), nor a sign with Shift
+/// that types another (Shift and 1 type `!`).
+fn pressable((key, mods): Combination) -> bool {
+    use t3dd_controls::widgets::Key as Read;
+    let mut modifiers = ModifiersState::empty();
+    modifiers.set(ModifiersState::SHIFT, mods.shift);
+    modifiers.set(ModifiersState::SUPER, mods.command);
+    modifiers.set(ModifiersState::ALT, mods.alt);
+    let mut sign = [0; UTF8_MOST];
+    let logical = match key {
+        Read::Letter(letter) => {
+            let typed = if mods.shift {
+                t3dd_controls::widgets::capital_letter(letter)
+            } else {
+                letter
+            };
+            Key::Character(typed.encode_utf8(&mut sign).into())
+        }
+        Read::Space => Key::Named(NamedKey::Space),
+        named => match named_key(named) {
+            Some(name) => Key::Named(name),
+            None => return false,
+        },
+    };
+    pressed(&logical, modifiers) == Some((key, mods))
+}
+
+/// The name on the keyboard of `key`, a key of a name a control reads ([`NAMED_KEYS`]).
+pub(crate) fn named_key(key: t3dd_controls::widgets::Key) -> Option<NamedKey> {
+    NAMED_KEYS
+        .iter()
+        .find(|(_, read)| *read == key)
+        .map(|(name, _)| *name)
+}
+
+/// Whether the shortcuts of the session play `action`: then its keys are theirs, never those a
+/// table writes beside it.
+pub(crate) fn plays(action: Action) -> bool {
+    bound_rank(action).is_some()
+}
+
+/// Fixed (structure): the keys of a name a control reads, by their names on the keyboard.
+const NAMED_KEYS: [(NamedKey, t3dd_controls::widgets::Key); 14] = [
+    (NamedKey::Enter, t3dd_controls::widgets::Key::Enter),
+    (NamedKey::Escape, t3dd_controls::widgets::Key::Escape),
+    (NamedKey::Tab, t3dd_controls::widgets::Key::Tab),
+    (NamedKey::Backspace, t3dd_controls::widgets::Key::Backspace),
+    (NamedKey::Delete, t3dd_controls::widgets::Key::Delete),
+    (NamedKey::ArrowLeft, t3dd_controls::widgets::Key::Left),
+    (NamedKey::ArrowRight, t3dd_controls::widgets::Key::Right),
+    (NamedKey::ArrowUp, t3dd_controls::widgets::Key::Up),
+    (NamedKey::ArrowDown, t3dd_controls::widgets::Key::Down),
+    (NamedKey::Home, t3dd_controls::widgets::Key::Home),
+    (NamedKey::End, t3dd_controls::widgets::Key::End),
+    (NamedKey::PageUp, t3dd_controls::widgets::Key::PageUp),
+    (NamedKey::PageDown, t3dd_controls::widgets::Key::PageDown),
+    (NamedKey::F2, t3dd_controls::widgets::Key::Rename),
+];
+
+/// The key of a name a control reads whose name on the keyboard is `name` (`Enter`, `Home`), if
+/// one is ([`NAMED_KEYS`]).
+pub(crate) fn key_named(name: &str) -> Option<t3dd_controls::widgets::Key> {
+    NAMED_KEYS
+        .iter()
+        .find(|(named, _)| format!("{named:?}") == name)
+        .map(|(_, key)| *key)
+}
+
+/// The modifiers as the controls read them.
+pub(crate) fn mods_of(modifiers: ModifiersState) -> t3dd_controls::widgets::Mods {
+    t3dd_controls::widgets::Mods::NONE
+        .with_shift(modifiers.shift_key())
+        .with_command(modifiers.super_key())
+        .with_alt(modifiers.alt_key())
+        .with_control(modifiers.control_key())
+}
+
+/// The key `logical` as a control reads it, if it is one it reads.
+pub(crate) fn control_key(
+    logical: &Key,
+    mods: t3dd_controls::widgets::Mods,
+) -> Option<t3dd_controls::widgets::Key> {
+    match logical {
+        Key::Named(name) => NAMED_KEYS
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, read)| *read),
+        // Shift held writes the letter in capitals: its small case, as a capture keeps it.
+        Key::Character(text) if mods.command => Some(t3dd_controls::widgets::Key::Letter(
+            t3dd_controls::widgets::small_letter(text.chars().next()?),
+        )),
+        _ => None,
+    }
+}
+
+/// The combination the words `words` write, as the page of the shortcuts writes one: the signs
+/// of the keys held, then the key, its name or its letter ([`KEY_WORDS`]); none for words that
+/// write none, or keys no press makes ([`pressable`]), which a shortcut given them never plays.
+fn read_combination(words: &str) -> Option<Combination> {
+    let [shift, command, option] = KEY_WORDS.mods;
+    let mut mods = t3dd_controls::widgets::Mods::NONE;
+    let mut rest = words;
+    loop {
+        if let Some(after) = rest.strip_prefix(option) {
+            mods = mods.with_alt(true);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(shift) {
+            mods = mods.with_shift(true);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(command) {
+            mods = mods.with_command(true);
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    let key = match KEY_WORDS.keys.iter().find(|(_, name)| *name == rest) {
+        Some((key, _)) => *key,
+        None => {
+            let mut letters = rest.chars();
+            let letter = letters.next()?;
+            if letters.next().is_some() {
+                return None;
+            }
+            t3dd_controls::widgets::Key::Letter(t3dd_controls::widgets::small_letter(letter))
+        }
+    };
+    pressable((key, mods)).then_some((key, mods))
+}
+
+/// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
+/// reads them back).
+pub(crate) fn combination_words(combination: Combination) -> String {
+    let mut words = t3dd_controls::widgets::Small::new();
+    t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+    words.as_str().to_owned()
+}
+
+/// The sign, in small case, of the key at the place of the keyboard named `name` (`KeyQ`,
+/// `Digit1`, `Comma`), if it is a letter, a digit or the comma.
+pub(crate) fn place_sign(name: &str) -> Option<char> {
+    if name == "Comma" {
+        return Some(',');
+    }
+    let rest = name
+        .strip_prefix("Key")
+        .or_else(|| name.strip_prefix("Digit"))?;
+    let mut chars = rest.chars();
+    let first = chars.next()?.to_ascii_lowercase();
+    chars.next().is_none().then_some(first)
+}
+
+impl KeyMatch {
+    /// The combination of this key as a control reads it (a letter or a sign, a named key, the
+    /// keys held), if it has one: what the capture of a shortcut shows.
+    fn combination(self) -> Option<(t3dd_controls::widgets::Key, t3dd_controls::widgets::Mods)> {
+        use t3dd_controls::widgets::{Key as Pressed, Mods};
+        let place = |code: KeyCode| place_sign(&format!("{code:?}"));
+        let (key, mods) = match self {
+            Self::Named(name) => (control_key(&Key::Named(name), Mods::NONE)?, Mods::NONE),
+            Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
+            Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
+            Self::CommandPlace(code) => {
+                (Pressed::Letter(place(code)?), Mods::NONE.with_command(true))
+            }
+            Self::CommandShiftPlace(code) => (
+                Pressed::Letter(place(code)?),
+                Mods::NONE.with_command(true).with_shift(true),
+            ),
+            Self::ShiftPlace(KeyCode::Space) => (Pressed::Space, Mods::NONE.with_shift(true)),
+            Self::ShiftPlace(code) => (Pressed::Letter(place(code)?), Mods::NONE.with_shift(true)),
+        };
+        Some((key, mods))
+    }
+}
+
+/// The names of the keys held (Shift, Command, Option) and of the keys that are not a letter, as
+/// the capture of a shortcut writes them (the signs of the keyboards of the style).
+pub(crate) const KEY_WORDS: t3dd_controls::widgets::KeyWords<'static> =
+    t3dd_controls::widgets::KeyWords {
+        mods: ["⇧", "⌘", "⌥"],
+        keys: &[
+            (t3dd_controls::widgets::Key::Escape, "Esc"),
+            (t3dd_controls::widgets::Key::Delete, "⌦"),
+            (t3dd_controls::widgets::Key::Backspace, "⌫"),
+            (t3dd_controls::widgets::Key::Home, "↖"),
+            (t3dd_controls::widgets::Key::End, "↘"),
+            (t3dd_controls::widgets::Key::Enter, "↩"),
+            (t3dd_controls::widgets::Key::Tab, "⇥"),
+            (t3dd_controls::widgets::Key::Left, "←"),
+            (t3dd_controls::widgets::Key::Right, "→"),
+            (t3dd_controls::widgets::Key::Up, "↑"),
+            (t3dd_controls::widgets::Key::Down, "↓"),
+            (t3dd_controls::widgets::Key::PageUp, "⇞"),
+            (t3dd_controls::widgets::Key::PageDown, "⇟"),
+            (t3dd_controls::widgets::Key::Rename, "F2"),
+            (t3dd_controls::widgets::Key::Space, "␣"),
+        ],
+    };
+
+/// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
+/// in the editor (its parent); or while a button of the mouse holds the flight of the camera, when
+/// the keys of the flight are the camera's and no command's: it meets no other, so that a letter
+/// flies then and plays a command of the view otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyContext {
+    Everywhere,
+    View,
+    Flight,
+}
+
+impl KeyContext {
+    /// Fixed (structure): every context.
+    pub(crate) const ALL: [Self; 3] = [Self::Everywhere, Self::View, Self::Flight];
+
+    /// The context it lies in, if any.
+    pub(crate) fn parent(self) -> Option<Self> {
+        match self {
+            Self::Everywhere | Self::Flight => None,
+            Self::View => Some(Self::Everywhere),
+        }
+    }
+
+    /// Whether a key of this context and one of `other` may both be active: the same context, or
+    /// one lies in the other.
+    fn meets(self, other: Self) -> bool {
+        self == other || self.lies_in(other) || other.lies_in(self)
+    }
+
+    /// Whether it lies in `other`, at any depth.
+    pub(crate) fn lies_in(self, other: Self) -> bool {
+        let mut up = self.parent();
+        while let Some(context) = up {
+            if context == other {
+                return true;
+            }
+            up = context.parent();
+        }
+        false
+    }
+}
+
+impl Action {
+    /// Where its key plays: what acts on the view (the camera, the tools, the world, what is
+    /// chosen in the scene) in the 3D view; the rest everywhere in the editor. The one list the
+    /// keys heard and the page of the shortcuts read.
+    pub(crate) fn context(self) -> KeyContext {
+        match self {
+            Self::Camera(..)
+            | Self::Look(..)
+            | Self::Slide(..)
+            | Self::CameraSpeed(_)
+            | Self::CameraBack
+            | Self::ToolSelect
+            | Self::ToolMove
+            | Self::TogglePause
+            | Self::MoreBoxes
+            | Self::FewerBoxes
+            | Self::Remove
+            | Self::FrameChosen
+            | Self::HideChosen
+            | Self::CreateBox
+            | Self::ToggleMaximize => KeyContext::View,
+            Self::Fly(..) => KeyContext::Flight,
+            _ => KeyContext::Everywhere,
+        }
+    }
+
+    /// Whether it acts on what is chosen in the scene: removes it, frames it, hides it, chooses
+    /// nothing instead. Its key plays from every panel of the editor of the scene (`hand.rs`).
+    pub(crate) fn acts_on_chosen(self) -> bool {
+        matches!(
+            self,
+            Self::Remove | Self::FrameChosen | Self::HideChosen | Self::ChooseNone
+        )
+    }
+
+    /// Whether it can play with the scene in front or not (`in_front`) and something chosen in it
+    /// or not (`chosen`): **the one rule** its key, its row of a menu and its button of the view
+    /// read. What acts on what is chosen, while the scene is in front and something is chosen in
+    /// it; the rest of the view while the scene is in front; any other always (undo and redo say
+    /// themselves why they refuse; their rows also want a step: [`Self::has_work`]).
+    pub(crate) fn key_heard(self, in_front: bool, chosen: bool) -> bool {
+        if self.acts_on_chosen() {
+            return in_front && chosen;
+        }
+        match self.context() {
+            KeyContext::Everywhere => true,
+            KeyContext::View | KeyContext::Flight => in_front,
+        }
+    }
+
+    /// Whether its row of a menu has anything to do with `editor` as it stands: greyed otherwise
+    /// (charte §7.1). The rule of [`Self::key_heard`], undo and redo besides wanting a step to undo
+    /// or to redo.
+    pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
+        // Heard everywhere: undo and redo want the history they refuse without, and a step.
+        let ready = || preview::history_ready(editor).is_ok();
+        match self {
+            Self::Undo => ready() && editor.history.depths().0 > 0,
+            Self::Redo => ready() && editor.history.depths().1 > 0,
+            _ if self.waits(editor) => false,
+            _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
+        }
+    }
+
+    /// Whether it waits, its command refusing it for now: what edits the world while one is
+    /// being made ([`crate::session::Editor::edits_refused`]).
+    pub(crate) fn waits(self, editor: &crate::session::Editor) -> bool {
+        self.waits_for(editor.edits_refused()).is_some()
+    }
+
+    /// [`Self::waits`], `refused` saying why what edits the world is refused for now, if it is:
+    /// why it waits, if it does. For what holds that much of the editor (the bars of tools over
+    /// the view, the palette).
+    pub(crate) fn waits_for(self, refused: Option<Label>) -> Option<Label> {
+        refused.filter(|_| self.edits_the_world())
+    }
+
+    /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]) that
+    /// `session` as it stands accepts ([`preview::boxes_asked`]): what is typed in the fields that
+    /// edit the world is validated before it is called, as leaving them does, so that the world
+    /// refuses none of it; a world refused validates nothing.
+    pub(crate) fn asks_world(self, session: &crate::session::Session) -> bool {
+        match self {
+            Self::MoreBoxes => preview::boxes_asked(session, true).is_ok(),
+            Self::FewerBoxes => preview::boxes_asked(session, false).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// Whether its command edits the world, and so is refused while a world is being made: the
+    /// history played back too.
+    fn edits_the_world(self) -> bool {
+        matches!(
+            self,
+            Self::Undo
+                | Self::Redo
+                | Self::HistoryGo(_)
+                | Self::MoreBoxes
+                | Self::FewerBoxes
+                | Self::CreateBox
+                | Self::Remove
+                | Self::HideChosen
+                | Self::Colour(..)
+                | Self::ColourShown(..)
+                | Self::Place(..)
+                | Self::Move(..)
+                | Self::Show(..)
+        )
+    }
+
+    /// The action as it plays with `editor` as it stands: a switch of what the editor shows
+    /// flips it.
+    pub(crate) fn now(self, editor: &crate::session::Editor) -> Self {
+        match self {
+            Self::ToggleMaximize => Self::Maximize(!editor.maximized()),
+            other => other,
+        }
+    }
+}
+
+/// What played a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Key,
+    Button,
+    Menu,
+    Mouse,
+}
+
+impl Source {
+    fn label(self) -> Label {
+        match self {
+            Self::Key => Label::ByKey,
+            Self::Button => Label::ByButton,
+            Self::Menu => Label::ByMenu,
+            Self::Mouse => Label::ByMouse,
+        }
+    }
+}
+
+/// The most lines the log keeps (`editor.log_lines`, at most): the room of the lists that show
+/// them.
+pub(crate) const LOG_ROOM: usize = *crate::settings::EditorSettings::LOG_LINES_RANGE.end() as usize;
+
+/// Fixed (structure): the parts of a line noted in the log: its head, its words, its end.
+pub(crate) const NOTE_PARTS: usize = 3;
+
+/// Fixed (structure): the first room of a line of the log, in bytes: it grows past it.
+const LINE_BYTES: usize = 160;
+
+/// How grave a line of the log is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogLevel {
+    /// What was done.
+    Info,
+    /// What was done, but may surprise.
+    Warning,
+    /// What failed: a command refused.
+    Error,
+}
+
+impl LogLevel {
+    /// Fixed (structure): every level, in the order of the menu of the log and of the bits of its
+    /// filter.
+    pub(crate) const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
+
+    /// Its name, as the menu of the log writes it.
+    pub(crate) const fn label(self) -> Label {
+        match self {
+            Self::Info => Label::LevelInfo,
+            Self::Warning => Label::LevelWarning,
+            Self::Error => Label::LevelError,
+        }
+    }
+}
+
+/// What a line of the log is about: what the person acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogTopic {
+    /// The document open: its entities, the view of it, the world it plays.
+    Document,
+    /// The files of the project and their folders.
+    Library,
+    /// What is brought into the project.
+    Import,
+    /// The project itself.
+    Project,
+    /// What is generated.
+    Generation,
+    /// A game running.
+    Game,
+    /// What an assistant does.
+    Assistant,
+    /// The editor itself: its panels, its windows, its settings.
+    Shell,
+}
+
+impl LogTopic {
+    /// Fixed (structure): every subject, in the order of the menu of the log and of the bits of its
+    /// filter.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Document,
+        Self::Library,
+        Self::Import,
+        Self::Project,
+        Self::Generation,
+        Self::Game,
+        Self::Assistant,
+        Self::Shell,
+    ];
+
+    /// Its name, as the menu of the log writes it.
+    pub(crate) const fn label(self) -> Label {
+        match self {
+            Self::Document => Label::TopicDocument,
+            Self::Library => Label::TopicLibrary,
+            Self::Import => Label::TopicImport,
+            Self::Project => Label::TopicProject,
+            Self::Generation => Label::TopicGeneration,
+            Self::Game => Label::TopicGame,
+            Self::Assistant => Label::TopicAssistant,
+            Self::Shell => Label::TopicShell,
+        }
+    }
+
+    /// The subject of the command `name` (`preview.<what>.<verb>`): by what it acts on.
+    pub(crate) fn of_command(name: &str) -> Self {
+        let what = name.split('.').nth(1).unwrap_or_default();
+        match what {
+            "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
+            | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
+            | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => {
+                Self::Document
+            }
+            "folder" | "folder_branch" | "sort" => Self::Library,
+            "module" => Self::Project,
+            _ => Self::Shell,
+        }
+    }
+}
+
+/// Whether the filter `chosen` (a bit by place; none set: all) keeps the value at `place`.
+fn kept(chosen: u32, place: usize) -> bool {
+    chosen == 0 || chosen & t3dd_controls::widgets::bit(place) != 0
+}
+
+/// A line of the log: the command, what played it, its answer; how grave it is and what it is
+/// about.
+#[derive(Debug)]
+pub(crate) struct LogLine {
+    pub(crate) text: String,
+    pub(crate) level: LogLevel,
+    pub(crate) topic: LogTopic,
+}
+
+impl LogLine {
+    /// A line not written yet, its room reserved.
+    fn reserved() -> Self {
+        Self {
+            text: String::with_capacity(LINE_BYTES),
+            level: LogLevel::Info,
+            topic: LogTopic::Shell,
+        }
+    }
+
+    /// Whether the log shows it when it keeps the levels `levels` and the subjects `topics` (a
+    /// bit each; none: all) and holds the words `searched` (none: all). The bit of a level or a
+    /// subject is its rank of declaration, the order of its `ALL`.
+    pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
+        kept(levels, self.level as usize)
+            && kept(topics, self.topic as usize)
+            && t3dd_controls::widgets::holds(&self.text, searched)
+    }
+}
+
+/// The log of the commands played and their answers, newest last: what the panel « Journal de
+/// sortie » shows. Its lines are reserved once and written again in place.
+#[derive(Debug)]
+pub(crate) struct Log {
+    lines: Vec<LogLine>,
+    /// The next line to write, and how many are written.
+    next: usize,
+    count: usize,
+    /// The sources of the calls waiting for their answers, in their order, and whether each is a
+    /// step of a gesture ([`Self::sent`]).
+    sources: std::collections::VecDeque<(Source, bool)>,
+    /// Changed since read: the panel paints again.
+    pub(crate) version: u64,
+    /// The count of the lines a filter keeps, with the version and the filter it was counted
+    /// for ([`Self::kept_count`]).
+    counted: std::cell::Cell<Option<(CountedFor, usize)>>,
+}
+
+/// What a count of the lines of the log was counted for: the version of the log, and the levels
+/// and the subjects of the filter ([`Log::kept_count`]).
+type CountedFor = (u64, (u32, u32));
+
+impl Log {
+    /// An empty log that keeps the last `lines` lines (`editor.log_lines`), one at least and
+    /// [`LOG_ROOM`] at most.
+    pub(crate) fn new(lines: usize) -> Self {
+        let lines = lines.clamp(1, LOG_ROOM);
+        Self {
+            lines: (0..lines).map(|_| LogLine::reserved()).collect(),
+            next: 0,
+            count: 0,
+            sources: std::collections::VecDeque::with_capacity(lines),
+            version: 0,
+            counted: std::cell::Cell::new(None),
+        }
+    }
+
+    /// An empty log that keeps the lines `editor` says.
+    pub(crate) fn of(editor: &crate::settings::EditorSettings) -> Self {
+        Self::new(Self::lines_of(editor))
+    }
+
+    /// The lines `editor` says a log keeps (`editor.log_lines`).
+    fn lines_of(editor: &crate::settings::EditorSettings) -> usize {
+        usize::try_from(editor.log_lines).unwrap_or(LOG_ROOM)
+    }
+
+    /// How many lines it keeps.
+    fn room(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Keeps from now the lines `editor` says ([`Self::resize`]): read after each command, at
+    /// no cost while the setting stands.
+    pub(crate) fn follow(&mut self, editor: &crate::settings::EditorSettings) {
+        self.resize(Self::lines_of(editor));
+    }
+
+    /// Keeps the last `lines` lines from now (`editor.log_lines`), one at least and
+    /// [`LOG_ROOM`] at most: the newest written that fit stay, in their order. Nothing when it
+    /// keeps that many already; else a reservation, once per change of the setting.
+    fn resize(&mut self, lines: usize) {
+        let lines = lines.clamp(1, LOG_ROOM);
+        let room = self.room();
+        if lines == room {
+            return;
+        }
+        // The oldest written first, then those not written.
+        self.lines
+            .rotate_left((self.next + room - self.count) % room);
+        let kept = self.count.min(lines);
+        self.lines.drain(..self.count - kept);
+        self.lines.resize_with(lines, LogLine::reserved);
+        self.count = kept;
+        self.next = kept % lines;
+        while self.sources.len() > lines {
+            self.sources.pop_front();
+        }
+        self.version += 1;
+    }
+
+    /// A call of the command `name` by `source` was sent; `step`, a step of a gesture: a move of
+    /// the pointer that turns, slides or walks the camera, a turn of the wheel, an image of a
+    /// flight, an entity put or shown in a colour while a drag or a choice of a colour lasts. A
+    /// put back (a colour given up, a drag left) is no step. Refused at once (`refused`, its
+    /// answer), it is written now, in `language`, the calls waiting left as they are; else it
+    /// waits for its answer at the boundary ([`Self::answered`]).
+    pub(crate) fn sent(
+        &mut self,
+        (name, source, step): (&str, Source, bool),
+        refused: Option<&Envelope>,
+        language: Language,
+    ) {
+        if let Some(envelope) = refused {
+            // Refused: nothing was lost.
+            self.write((name, false), envelope, (source, step), language);
+            return;
+        }
+        if self.sources.len() == self.room() {
+            self.sources.pop_front();
+        }
+        self.sources.push_back((source, step));
+    }
+
+    /// Writes the answer `envelope` of the command `name` of the oldest call waiting, in
+    /// `language`; done, a command that loses something for good (`for_good`,
+    /// [`crate::session::Host::loses_for_good`]) says that it cannot be undone (DEC-270).
+    pub(crate) fn answered(
+        &mut self,
+        (name, for_good): (&str, bool),
+        envelope: &Envelope,
+        language: Language,
+    ) {
+        let called = self.sources.pop_front().unwrap_or((Source::Mouse, false));
+        self.write((name, for_good), envelope, called, language);
+    }
+
+    /// Writes the answer `envelope` of the command `name` called by `source`, a step of a
+    /// gesture or not (`step`), in `language`; done, one that loses something for good
+    /// (`for_good`) says that it cannot be undone. The step of a gesture done writes nothing: one
+    /// a pointer move or an image of a flight would fill the log and paint its panel again at
+    /// every image.
+    fn write(
+        &mut self,
+        (name, for_good): (&str, bool),
+        envelope: &Envelope,
+        (source, step): (Source, bool),
+        language: Language,
+    ) {
+        let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        if !refused && step {
+            return;
+        }
+        let level = if refused {
+            LogLevel::Error
+        } else {
+            LogLevel::Info
+        };
+        let text = self.start(level, LogTopic::of_command(name));
+        let _ = write!(text, "{name} · {} · ", source.label().text(language));
+        match envelope.error_code() {
+            None => {
+                text.push_str(Label::Done.text(language));
+                if for_good && envelope.status == Status::Done {
+                    let _ = write!(text, " · {}", Label::CannotBeUndone.text(language));
+                }
+            }
+            Some(code) => {
+                let label = REFUSALS
+                    .iter()
+                    .find(|(known, _)| **known == code)
+                    .map(|(_, label)| *label);
+                match label {
+                    Some(label) => text.push_str(label.text(language)),
+                    None => text.push_str(code.as_str()),
+                }
+            }
+        }
+        self.written();
+    }
+
+    /// Writes a line of `parts` parted by a dot, of `level`, about `topic`: what the editor did
+    /// without a command (a box of the system answered).
+    pub(crate) fn noted(
+        &mut self,
+        parts: [&str; NOTE_PARTS],
+        (level, topic): (LogLevel, LogTopic),
+    ) {
+        let text = self.start(level, topic);
+        for (rank, part) in parts.iter().enumerate() {
+            if rank > 0 {
+                text.push_str(" · ");
+            }
+            text.push_str(part);
+        }
+        self.written();
+    }
+
+    /// The words of the next line, emptied, the line made of `level` and about `topic`.
+    fn start(&mut self, level: LogLevel, topic: LogTopic) -> &mut String {
+        let line = &mut self.lines[self.next];
+        line.text.clear();
+        line.level = level;
+        line.topic = topic;
+        &mut line.text
+    }
+
+    /// The line begun by [`Self::start`] is written: the next one follows, and the panel paints
+    /// again.
+    fn written(&mut self) {
+        self.next = (self.next + 1) % self.room();
+        self.count = (self.count + 1).min(self.room());
+        self.version += 1;
+    }
+
+    /// Clears every line: the log is empty again; the calls still waiting for their answers are
+    /// kept.
+    pub(crate) fn clear(&mut self) {
+        self.next = 0;
+        self.count = 0;
+        self.version += 1;
+    }
+
+    /// The lines written, oldest first.
+    pub(crate) fn lines(&self) -> impl DoubleEndedIterator<Item = &LogLine> + Clone {
+        let room = self.room();
+        let start = (self.next + room - self.count) % room;
+        (0..self.count).map(move |offset| &self.lines[(start + offset) % room])
+    }
+
+    /// The lines written the levels and the subjects of `filter` keep ([`LogLine::shown`], no
+    /// words searched), oldest first.
+    pub(crate) fn kept(
+        &self,
+        filter: (u32, u32),
+    ) -> impl DoubleEndedIterator<Item = &LogLine> + Clone {
+        self.lines().filter(move |line| line.shown(filter, ""))
+    }
+
+    /// How many lines `filter` keeps ([`Self::kept`]): counted again only once a line was
+    /// written or cleared, or for another filter, never at each image while nothing changes.
+    pub(crate) fn kept_count(&self, filter: (u32, u32)) -> usize {
+        let at = (self.version, filter);
+        if let Some((counted, count)) = self.counted.get()
+            && counted == at
+        {
+            return count;
+        }
+        let count = self.kept(filter).count();
+        self.counted.set(Some((at, count)));
+        count
+    }
+
+    /// The last line written, if any.
+    pub(crate) fn last(&self) -> Option<&LogLine> {
+        let room = self.room();
+        (self.count > 0).then(|| &self.lines[(self.next + room - 1) % room])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The action of a key by the shortcuts by default.
+    fn key_action(
+        logical: &Key,
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Action> {
+        Shortcuts::new().action_of(logical, physical, modifiers)
+    }
+
+    /// The registry and the session of the preview over the world of the opening.
+    fn opened() -> (crate::session::Host, crate::session::Session) {
+        crate::test_kit::opened(0)
+    }
+
+    #[test]
+    fn keys_give_their_actions_and_escape_chooses_nothing() {
+        let none = ModifiersState::empty();
+        let escape = Key::Named(NamedKey::Escape);
+        let elsewhere = PhysicalKey::Code(KeyCode::Escape);
+        assert_eq!(
+            key_action(&escape, elsewhere, none),
+            Some(Action::ChooseNone)
+        );
+        let q = Key::Character("q".into());
+        let q_place = PhysicalKey::Code(KeyCode::KeyQ);
+        assert_eq!(
+            key_action(&q, q_place, ModifiersState::SUPER),
+            Some(Action::Quit)
+        );
+        assert_eq!(key_action(&q, q_place, none), None);
+        let z = Key::Character("z".into());
+        let z_place = PhysicalKey::Code(KeyCode::KeyZ);
+        assert_eq!(
+            key_action(&z, z_place, ModifiersState::SUPER),
+            Some(Action::Undo)
+        );
+        assert_eq!(
+            key_action(&z, z_place, ModifiersState::SUPER | ModifiersState::SHIFT),
+            Some(Action::Redo)
+        );
+        // Z alone is the way the view draws, which the engine has not yet: nothing.
+        assert_eq!(key_action(&z, z_place, none), None);
+    }
+
+    /// The letters of the profile `studio`: V chooses, G moves, F frames, H hides; R, S, L, M
+    /// (pivot, scale, space of the handles, snapping), which the engine has not yet, play nothing,
+    /// nor do the letters that fly the camera while a button holds it (W, A, S, D, Q, E). Shift and
+    /// a letter is another shortcut.
+    #[test]
+    fn the_letters_of_the_tools_are_those_of_the_profile_studio() {
+        let none = ModifiersState::empty();
+        let press = |letter: &str, code, held| {
+            key_action(
+                &Key::Character(letter.into()),
+                PhysicalKey::Code(code),
+                held,
+            )
+        };
+        assert_eq!(press("v", KeyCode::KeyV, none), Some(Action::ToolSelect));
+        assert_eq!(press("g", KeyCode::KeyG, none), Some(Action::ToolMove));
+        assert_eq!(press("f", KeyCode::KeyF, none), Some(Action::FrameChosen));
+        assert_eq!(press("h", KeyCode::KeyH, none), Some(Action::HideChosen));
+        for (letter, code) in [
+            ("r", KeyCode::KeyR),
+            ("s", KeyCode::KeyS),
+            ("l", KeyCode::KeyL),
+            ("m", KeyCode::KeyM),
+            ("w", KeyCode::KeyW),
+            ("a", KeyCode::KeyA),
+            ("d", KeyCode::KeyD),
+            ("q", KeyCode::KeyQ),
+            ("e", KeyCode::KeyE),
+            ("x", KeyCode::KeyX),
+        ] {
+            assert_eq!(press(letter, code, none), None, "{letter}");
+        }
+        assert_eq!(press("F", KeyCode::KeyF, ModifiersState::SHIFT), None, "⇧F");
+        assert_eq!(press("G", KeyCode::KeyG, ModifiersState::SHIFT), None, "⇧G");
+    }
+
+    /// A step of the camera given a key moves it by the steps its settings give, as the session
+    /// plays it.
+    #[test]
+    fn a_key_given_to_the_camera_turns_and_brings_closer_by_its_settings() {
+        let (mut host, mut session) = opened();
+        for (name, value) in [("editor.key_turn", "0.25"), ("editor.key_steps", "2")] {
+            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.setting.set", &json),
+                None
+            );
+        }
+        let letter = |sign: char| {
+            (
+                t3dd_controls::widgets::Key::Letter(sign),
+                t3dd_controls::widgets::Mods::NONE,
+            )
+        };
+        for (step, sign) in [(TURN_LEFT, 'j'), (TURN_DOWN, 'k'), (FARTHER, 'u')] {
+            assert!(
+                session
+                    .shortcuts
+                    .set(step, 0, Held::Given(Some(letter(sign))))
+            );
+        }
+        let press = |sign: &str, code| {
+            let logical = Key::Character(sign.into());
+            session.key_action(&logical, PhysicalKey::Code(code), ModifiersState::empty())
+        };
+        assert_eq!(
+            press("j", KeyCode::KeyJ),
+            Some(Action::Camera(0.25, 0.0, 0.0))
+        );
+        assert_eq!(
+            press("k", KeyCode::KeyK),
+            Some(Action::Camera(0.0, -0.25, 0.0))
+        );
+        assert_eq!(
+            press("u", KeyCode::KeyU),
+            Some(Action::Camera(0.0, 0.0, -2.0))
+        );
+        assert_eq!(press("n", KeyCode::KeyN), Some(Action::CreateBox));
+    }
+
+    /// A shortcut changed by its command plays from the next press, as the window plays it after
+    /// a capture; keys that write no combination are refused.
+    #[test]
+    fn a_shortcut_set_by_its_command_plays_and_keys_that_write_none_are_refused() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo).and_then(|rank| u32::try_from(rank).ok()) else {
+            panic!("a key plays undo");
+        };
+        let combination = (
+            t3dd_controls::widgets::Key::Letter('u'),
+            t3dd_controls::widgets::Mods::NONE.with_command(true),
+        );
+        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
+        assert!(host.call(name, args).is_none(), "{name} taken");
+        host.boundary(&mut session);
+        let status = host.answer().map(|envelope| envelope.status);
+        assert_eq!(status, Some(Status::Done));
+        let u = Key::Character("u".into());
+        let u_place = PhysicalKey::Code(KeyCode::KeyU);
+        assert_eq!(
+            session.key_action(&u, u_place, ModifiersState::SUPER),
+            Some(Action::Undo)
+        );
+        assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
+        // The same again changes nothing, and says so.
+        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
+        assert!(host.call(name, args).is_none(), "{name} taken");
+        host.boundary(&mut session);
+        let status = host.answer().map(|envelope| envelope.status);
+        assert_eq!(status, Some(Status::Unchanged));
+        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘⌘?!"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            Some(codes::BAD_KEYS)
+        );
+        let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
+        assert!(host.call_json("preview.shortcut.set", &past).is_some());
+    }
+
+    /// Keys a row of the menus of the system keeps, its own or those a field of text edits with,
+    /// are refused: the system would play that row, never the shortcut; the place is unchanged.
+    #[test]
+    fn a_shortcut_is_never_given_keys_a_row_of_the_menus_keeps() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo) else {
+            panic!("a key plays undo");
+        };
+        for keys in ["⌘I", "⌘C", "⇧⌘S", "⌘↩"] {
+            let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        assert_eq!(
+            session.shortcuts.places(Action::Undo),
+            [Held::Default; SLOTS]
+        );
+        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+    }
+
+    /// A way of the flight takes a key alone: keys held with it (Option and ↑, Shift and I) or a
+    /// sign Shift makes another (`1`) are refused, the place unchanged, for Option or Shift held
+    /// while it flies would play another way; ↑ given to the flight back flies back, Option held,
+    /// never forward.
+    #[test]
+    fn a_way_of_the_flight_is_given_a_key_alone_and_flies_that_way_alone() {
+        use crate::navigation::Way;
+        let (mut host, mut session) = opened();
+        let back = FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
+            let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
+        let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "↑"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+        let up = Key::Named(NamedKey::ArrowUp);
+        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        for held in [
+            ModifiersState::empty(),
+            ModifiersState::ALT,
+            ModifiersState::SHIFT,
+        ] {
+            assert_eq!(
+                session.shortcuts.way_of((&up, &up), up_place, held),
+                Some(Way::Back),
+                "{held:?}"
+            );
+        }
+    }
+
+    /// Keys given with their default are refused, the place unchanged: the client would believe
+    /// the place holds them. The default alone is taken.
+    #[test]
+    fn a_shortcut_given_keys_and_its_default_together_is_refused() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo) else {
+            panic!("a key plays undo");
+        };
+        let given = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &given),
+            None
+        );
+        let held = session.shortcuts.places(Action::Undo);
+        let both = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘J", "default": true}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &both),
+            Some(codes::BAD_KEYS)
+        );
+        assert_eq!(session.shortcuts.places(Action::Undo), held, "unchanged");
+        let default = format!(r#"{{"action": {undo}, "slot": 0, "keys": " ", "default": true}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &default),
+            None
+        );
+        assert_eq!(
+            session.shortcuts.places(Action::Undo),
+            [Held::Default; SLOTS]
+        );
+    }
+
+    /// Keys no press makes are refused (a letter with Option alone types another sign; Shift and
+    /// 1 type `!`); the space bar, alone or held with others, is a key a shortcut is given; every
+    /// key by default is one a press makes.
+    #[test]
+    fn a_shortcut_is_given_only_keys_a_press_makes() {
+        let (mut host, mut session) = opened();
+        let Some(pause) = bound_rank(Action::TogglePause) else {
+            panic!("a key plays the pause");
+        };
+        for keys in ["⌥P", "⇧1"] {
+            let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "␣"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+        let space = Key::Named(NamedKey::Space);
+        let place = PhysicalKey::Code(KeyCode::Space);
+        assert_eq!(
+            session.key_action(&space, place, ModifiersState::empty()),
+            Some(Action::TogglePause)
+        );
+        for action in BOUND {
+            for combination in defaults(action).into_iter().flatten() {
+                assert!(pressable(combination), "{action:?}: {combination:?}");
+            }
+        }
+        let option_p = (
+            t3dd_controls::widgets::Key::Letter('p'),
+            t3dd_controls::widgets::Mods::NONE,
+        );
+        assert!(!pressable((option_p.0, option_p.1.with_alt(true))));
+        assert!(pressable((
+            option_p.0,
+            option_p.1.with_alt(true).with_command(true)
+        )));
+    }
+
+    /// A sign that makes more or fewer boxes plays alone or with Shift; with Command, Control or
+    /// Option it is another shortcut (the zoom of an application), never a world made again.
+    #[test]
+    fn a_sign_held_with_command_control_or_option_makes_no_world() {
+        let sign = |text: &str, code| (Key::Character(text.into()), PhysicalKey::Code(code));
+        let (minus, minus_place) = sign("-", KeyCode::Minus);
+        let (plus, plus_place) = sign("+", KeyCode::Equal);
+        let (equal, equal_place) = sign("=", KeyCode::Equal);
+        assert_eq!(
+            key_action(&minus, minus_place, ModifiersState::empty()),
+            Some(Action::FewerBoxes)
+        );
+        assert_eq!(
+            key_action(&plus, plus_place, ModifiersState::SHIFT),
+            Some(Action::MoreBoxes)
+        );
+        for held in [
+            ModifiersState::SUPER,
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+        ] {
+            assert_eq!(key_action(&minus, minus_place, held), None, "{held:?}");
+            assert_eq!(key_action(&equal, equal_place, held), None, "{held:?}");
+            assert_eq!(
+                key_action(&plus, plus_place, held | ModifiersState::SHIFT),
+                None,
+                "{held:?}"
+            );
+        }
+    }
+
+    /// The menu of a row of the tree writes a shortcut beside each line: those of its live lines
+    /// play them (F2 is the tree's own, read by its rows), those of its greyed lines play nothing.
+    #[test]
+    fn the_shortcuts_of_the_menu_of_a_row_play_its_live_lines_and_nothing_for_the_greyed() {
+        let none = ModifiersState::empty();
+        let place = |sign: &str, code| (Key::Character(sign.into()), PhysicalKey::Code(code));
+        let (f, f_place) = place("f", KeyCode::KeyF);
+        assert_eq!(key_action(&f, f_place, none), Some(Action::FrameChosen));
+        let delete = Key::Named(NamedKey::Delete);
+        assert_eq!(
+            key_action(&delete, PhysicalKey::Code(KeyCode::Delete), none),
+            Some(Action::Remove)
+        );
+        let command = ModifiersState::SUPER;
+        let shift = ModifiersState::SHIFT;
+        let greyed = [
+            ("x", KeyCode::KeyX, command),
+            ("c", KeyCode::KeyC, command),
+            ("v", KeyCode::KeyV, command),
+            ("d", KeyCode::KeyD, command),
+            ("g", KeyCode::KeyG, command),
+            ("g", KeyCode::KeyG, command | shift),
+            (
+                "d",
+                KeyCode::KeyD,
+                ModifiersState::CONTROL | ModifiersState::ALT,
+            ),
+            ("d", KeyCode::KeyD, command | shift),
+            ("a", KeyCode::KeyA, command | shift),
+            ("b", KeyCode::KeyB, command),
+            ("/", KeyCode::Slash, none),
+            ("p", KeyCode::KeyP, command | shift),
+        ];
+        for (sign, code, held) in greyed {
+            let (key, at) = place(sign, code);
+            assert_eq!(key_action(&key, at, held), None, "{sign} with {held:?}");
+        }
+        let end = Key::Named(NamedKey::End);
+        assert_eq!(
+            key_action(&end, PhysicalKey::Code(KeyCode::End), none),
+            None
+        );
+    }
+
+    #[test]
+    fn the_keys_on_what_is_chosen_are_heard_only_on_the_scene_with_something_chosen() {
+        for action in [Action::Remove, Action::FrameChosen] {
+            assert!(action.key_heard(true, true), "{action:?}");
+            assert!(
+                !action.key_heard(true, false),
+                "{action:?} with none chosen"
+            );
+            assert!(!action.key_heard(false, true), "{action:?} off the scene");
+        }
+        assert!(Action::Undo.key_heard(false, false));
+        assert!(Action::CameraBack.key_heard(true, false));
+    }
+
+    #[test]
+    fn a_key_of_the_view_is_heard_only_on_the_scene_as_the_page_of_the_shortcuts_says() {
+        // Every command a key plays on the view, those on what is chosen among them.
+        for action in BOUND {
+            let heard_off_the_scene = action.key_heard(false, true);
+            let of_the_scene =
+                action.context() != KeyContext::Everywhere || action.acts_on_chosen();
+            assert_eq!(heard_off_the_scene, !of_the_scene, "{action:?}");
+        }
+        // Choosing nothing acts on what is chosen in the scene: off the scene, nothing to do.
+        assert!(!Action::ChooseNone.key_heard(false, true));
+        assert!(Action::ChooseNone.key_heard(true, true));
+        // Removing what is chosen plays on the view.
+        assert_eq!(Action::Remove.context(), KeyContext::View);
+        assert_eq!(Action::CameraBack.context(), KeyContext::View);
+        assert_eq!(Action::Undo.context(), KeyContext::Everywhere);
+    }
+
+    /// The rank of `action`'s kind among the kinds of actions: the match has no `_`, so a kind
+    /// added does not build until it has its rank, and the test below then wants it in its list.
+    fn kind_rank(action: Action) -> usize {
+        match action {
+            Action::TogglePause => 0,
+            Action::MoreBoxes => 1,
+            Action::FewerBoxes => 2,
+            Action::CameraBack => 3,
+            Action::Camera(..) => 4,
+            Action::Quit => 5,
+            Action::Undo => 6,
+            Action::Redo => 7,
+            Action::CreateBox => 8,
+            Action::Remove => 9,
+            Action::Colour(..) => 10,
+            Action::ColourShown(..) => 11,
+            Action::ToolSelect => 12,
+            Action::ToolMove => 13,
+            Action::Frame(_) => 14,
+            Action::FrameChosen => 15,
+            Action::Choose(_) => 16,
+            Action::ChooseNone => 17,
+            Action::Place(..) => 18,
+            Action::Move(..) => 19,
+            Action::Show(..) => 20,
+            Action::Panel(..) => 21,
+            Action::PanelMove(..) => 22,
+            Action::PanelRail(..) => 23,
+            Action::PanelShow(_) => 24,
+            Action::PanelDetach(..) => 25,
+            Action::ResetLayout => 26,
+            Action::Maximize(_) => 27,
+            Action::ToggleMaximize => 28,
+            Action::Scroll(_) => 29,
+            Action::SceneOpen(_) => 30,
+            Action::Folder(_) => 31,
+            Action::FolderBranch(..) => 32,
+            Action::Sort(_) => 33,
+            Action::ReadoutPerImage(_) => 34,
+            Action::Settings(_) => 35,
+            Action::FullScreen(_) => 36,
+            Action::Window(..) => 37,
+            Action::Module(..) => 38,
+            Action::Part(..) => 39,
+            Action::LogFilter(..) => 40,
+            Action::ClearLog => 41,
+            Action::ClearHistory => 42,
+            Action::Shortcut(..) => 43,
+            Action::Look(..) => 44,
+            Action::Fly(..) => 45,
+            Action::Slide(..) => 46,
+            Action::CameraSpeed(_) => 47,
+            Action::HideChosen => 48,
+            Action::HistoryGo(_) => 49,
+        }
+    }
+
+    /// How many kinds of actions [`kind_rank`] ranks.
+    const ACTION_KINDS: usize = 50;
+
+    /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
+    fn one_of_each_action() -> Vec<Action> {
+        let entity = EntityHandle::DANGLING;
+        let frame = crate::layout::Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        vec![
+            Action::TogglePause,
+            Action::MoreBoxes,
+            Action::FewerBoxes,
+            Action::CameraBack,
+            Action::Camera(0.1, 0.0, 0.0),
+            Action::Quit,
+            Action::Undo,
+            Action::Redo,
+            Action::CreateBox,
+            Action::Remove,
+            Action::Colour(entity, [1, 2, 3]),
+            Action::ColourShown(entity, [1, 2, 3]),
+            Action::ToolSelect,
+            Action::ToolMove,
+            Action::Frame(entity),
+            Action::FrameChosen,
+            Action::Choose(entity),
+            Action::ChooseNone,
+            Action::Place(entity, Vec3::ZERO),
+            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Show(entity, false),
+            Action::Panel(PanelId::Log, true),
+            Action::PanelMove(PanelId::Log, PanelZone::LowEndSecond, 0),
+            Action::PanelRail(PanelId::Log, false),
+            Action::PanelShow(PanelId::Log),
+            Action::PanelDetach(PanelId::Log, frame),
+            Action::ResetLayout,
+            Action::Maximize(true),
+            Action::ToggleMaximize,
+            Action::FullScreen(true),
+            Action::Scroll(1.0),
+            Action::SceneOpen(false),
+            Action::Folder(0),
+            Action::FolderBranch(1, false),
+            Action::Sort(true),
+            Action::ReadoutPerImage(false),
+            Action::Settings(true),
+            Action::Settings(false),
+            Action::Window(WindowKind::Modules, true),
+            Action::Module(0, false),
+            Action::Part(3, true),
+            Action::LogFilter(0b100, 0b1),
+            Action::ClearLog,
+            Action::ClearHistory,
+            Action::Shortcut(0, 0, Held::Default),
+            Action::Look(0.1, 0.0, 1.0),
+            Action::Fly(1.0, 0.0, 0.0, 0.5),
+            Action::Slide(1.0, 0.0),
+            Action::CameraSpeed(8.0),
+            Action::HideChosen,
+            Action::HistoryGo(0),
+        ]
+    }
+
+    /// A world is asked by the actions that say so and by those alone, when the session accepts
+    /// it: the rule by which what is typed is validated before the world is called is the rule of
+    /// the commands. A world refused (no box to remove, one being made) validates nothing.
+    #[test]
+    fn a_world_is_asked_by_the_actions_that_say_so_alone() {
+        let mut refused = 0;
+        for (boxes, making) in [(crate::swarm::BASE_ENTITIES, false), (0, false), (0, true)] {
+            for action in one_of_each_action() {
+                let (mut host, mut session) = crate::test_kit::opened(boxes);
+                session.editor.making = making.then_some(boxes);
+                let asks = action.asks_world(&session);
+                let (name, args) = action.request(false);
+                if host.call(name, args).is_none() {
+                    host.boundary(&mut session);
+                }
+                let asked = session.editor.asked_world.is_some();
+                assert_eq!(asked, asks, "{action:?}, {boxes} boxes, making: {making}");
+                refused += usize::from(!asked && matches!(action, Action::FewerBoxes));
+            }
+        }
+        assert_eq!(
+            refused, 2,
+            "fewer boxes refused with none and while a world is made"
+        );
+    }
+
+    #[test]
+    fn every_action_names_a_command_of_the_set() {
+        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+        let mut listed = [false; ACTION_KINDS];
+        for action in one_of_each_action() {
+            listed[kind_rank(action)] = true;
+            for paused in [false, true] {
+                let (name, _) = action.request(paused);
+                assert!(names.contains(&name), "{name}");
+            }
+        }
+        for (rank, listed) in listed.into_iter().enumerate() {
+            assert!(listed, "the kind of action of rank {rank} is listed");
+        }
+    }
+
+    /// An entity hidden already and hidden again changes nothing: no step, so undoing never shows
+    /// it when it was hidden before.
+    #[test]
+    fn hiding_an_entity_hidden_already_is_no_step_and_undoing_gives_back_what_it_was() {
+        let (mut host, mut session) = opened();
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, _| {
+            first = first.or(Some(entity));
+        });
+        let (Ok(()), Some(entity)) = (walked, first) else {
+            panic!("an entity in the world");
+        };
+        let mut play = |session: &mut crate::session::Session, action: Action| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        let shown = |session: &mut crate::session::Session| {
+            session
+                .swarm
+                .read(entity)
+                .map(|values| values.visibility.shown)
+        };
+        assert_eq!(shown(&mut session), Some(true));
+        play(&mut session, Action::Show(entity, false));
+        assert_eq!(
+            play(&mut session, Action::Show(entity, false)),
+            Some(Status::Done)
+        );
+        assert_eq!(session.editor.history.depths(), (1, 0), "one step");
+        play(&mut session, Action::Undo);
+        assert_eq!(shown(&mut session), Some(true), "shown, as before the step");
+        play(&mut session, Action::Redo);
+        assert_eq!(shown(&mut session), Some(false));
+    }
+
+    /// More boxes never means fewer: a swarm at `editor.most_boxes` or past it (from `--swarm`)
+    /// refuses; under it, the swarm grows by `editor.growth`, up to that bound.
+    #[test]
+    fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let boxes = session.swarm.swarm();
+        let mut play = |session: &mut crate::session::Session, setting: (&str, u64)| {
+            let (name, value) = setting;
+            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
+            let set = (&mut host, &mut *session);
+            assert_eq!(code_of(set, "preview.setting.set", &json), None);
+            session.editor.asked_world = None;
+            let code = code_of((&mut host, &mut *session), "preview.swarm.add", "{}");
+            (code, session.editor.asked_world)
+        };
+        assert_eq!(
+            play(&mut session, ("editor.most_boxes", boxes - 1)),
+            (Some(codes::AT_BOUND), None),
+            "past the bound: refused, never fewer boxes"
+        );
+        assert_eq!(
+            play(&mut session, ("editor.most_boxes", boxes * 5)),
+            (None, Some(boxes * 5)),
+            "up to the bound"
+        );
+        assert_eq!(
+            play(&mut session, ("editor.growth", 2)),
+            (None, Some(boxes * 2)),
+            "by the growth"
+        );
+    }
+
+    /// What is called before a world, within the same image, is applied before it, by the same
+    /// boundary, while no rule refuses it: the name, the colour and the position typed, validated
+    /// as the world is called, are all kept, each a step of undo, and the world is asked after
+    /// them.
+    #[test]
+    fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        while host.answer().is_some() {}
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
+            panic!("the box made is there");
+        };
+        let to = from + Vec3::ONE;
+        let named = NameArgs {
+            entity: entity_args(entity),
+            name: "Lamp".to_owned(),
+        };
+        assert!(
+            host.call("preview.entity_name.set", Box::new(named))
+                .is_none()
+        );
+        for action in [
+            Action::Colour(entity, [255, 0, 0]),
+            Action::Move(entity, from, to),
+            Action::MoreBoxes,
+        ] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        assert_eq!(codes, [None; 4], "none refused");
+        assert!(
+            session.editor.asked_world.is_some(),
+            "the world asked after"
+        );
+        let Some(values) = session.swarm.read(entity) else {
+            panic!("the box is there");
+        };
+        assert_eq!(values.position.at, to);
+        let tint = [values.tint.red, values.tint.green, values.tint.blue];
+        assert_eq!(tint, [255, 0, 0]);
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, session.names.all());
+        assert_eq!(name, "Lamp");
+        assert_eq!(session.editor.history.depths(), (4, 0), "a step each");
+    }
+
+    /// A world asked is refused to what comes after it within the same image, as a world being
+    /// made: a second world asked, the other way, an edit of the world, all applied at the one
+    /// boundary of that image. The first is the one made.
+    #[test]
+    fn a_world_asked_refuses_what_follows_it_in_the_same_image() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let boxes = session.swarm.swarm();
+        let calls = [
+            "preview.swarm.add",
+            "preview.swarm.add",
+            "preview.swarm.remove",
+            "preview.entity.create",
+        ];
+        for name in calls {
+            assert!(host.call_json(name, "{}").is_none(), "{name} taken");
+        }
+        assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
+        let codes: Vec<_> = std::iter::from_fn(|| host.answer())
+            .map(|envelope| envelope.error_code())
+            .collect();
+        let refused = Some(codes::MAKING);
+        assert_eq!(
+            codes,
+            [None, refused, refused, refused],
+            "the first taken, a second, the other way and an edit refused"
+        );
+        assert_eq!(
+            session.editor.asked_world,
+            Some(boxes.saturating_mul(session.settings.editor().growth)),
+            "the first is the one asked"
+        );
+    }
+
+    /// A line of the wheel is `editor.wheel_rows` rows of the tree.
+    #[test]
+    fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let json = r#"{"name": "editor.wheel_rows", "value": "1"}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.setting.set", json),
+            None
+        );
+        let scroll = r#"{"lines": -2.0}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.scroll.move", scroll),
+            None
+        );
+        assert_eq!(session.editor.tree_first, 2);
+        assert_eq!(wheel_lines(2, 1.0), -2.0, "what the tree sends back");
+        // The wheel turned over the tree scrolls it the rows of its setting, and the lines the
+        // tree sends back are those turned.
+        let rows_per_line = 10.0;
+        assert_eq!(wheel_rows(-1.0, rows_per_line), 10.0);
+        let rows = wheel_rows(-1.0, rows_per_line) as i64;
+        assert_eq!(wheel_lines(rows, rows_per_line), -1.0);
+    }
+
+    /// A log keeps the lines `editor.log_lines` gives it, the last ones.
+    #[test]
+    fn a_log_keeps_the_count_of_lines_it_was_given() {
+        let mut log = Log::new(8);
+        let about = (LogLevel::Info, LogTopic::Shell);
+        for rank in 0..10 {
+            log.noted(["line", &rank.to_string(), "kept"], about);
+        }
+        assert_eq!(log.lines().count(), 8);
+        assert_eq!(
+            log.lines().next().map(|line| line.text.as_str()),
+            Some("line · 2 · kept")
+        );
+        // Given fewer lines, it keeps the newest, in their order, and writes on after them.
+        let texts =
+            |log: &Log| -> Vec<String> { log.lines().map(|line| line.text.clone()).collect() };
+        log.resize(3);
+        assert_eq!(
+            texts(&log),
+            ["line · 7 · kept", "line · 8 · kept", "line · 9 · kept"]
+        );
+        log.noted(["line", "10", "kept"], about);
+        assert_eq!(
+            texts(&log).first().map(String::as_str),
+            Some("line · 8 · kept")
+        );
+        // Given more, it keeps them all and fills the room before it drops one.
+        log.resize(5);
+        log.noted(["line", "11", "kept"], about);
+        log.noted(["line", "12", "kept"], about);
+        assert_eq!(texts(&log).len(), 5);
+        assert_eq!(
+            texts(&log).first().map(String::as_str),
+            Some("line · 8 · kept")
+        );
+        assert_eq!(
+            texts(&log).last().map(String::as_str),
+            Some("line · 12 · kept")
+        );
+    }
+
+    /// The count of lines of the log set from a terminal takes effect at once: the window gives
+    /// it to the log as soon as the setting changes.
+    #[test]
+    fn the_lines_of_the_log_follow_their_setting_at_once() {
+        let (mut host, mut session) = opened();
+        let mut log = Log::new(LOG_ROOM);
+        let json = r#"{"name": "editor.log_lines", "value": "16"}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.setting.set", json),
+            None
+        );
+        log.follow(session.settings.editor());
+        assert_eq!(log.room(), 16);
+    }
+
+    /// The tree scrolled by a count of lines past any number stays within its rows.
+    #[test]
+    fn a_scroll_past_any_number_of_lines_stops_at_the_last_row() {
+        let (mut host, mut session) = opened();
+        let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
+        assert!(rows > 1, "{rows} rows");
+        session.editor.tree_first = 1;
+        let (name, args) = Action::Scroll(-1e30).request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        assert_eq!(session.editor.tree_first, rows - 1);
+    }
+
+    /// Typing in a search shows the tree from its first row again only for the tree's own.
+    #[test]
+    fn typing_in_a_search_moves_the_tree_back_to_its_top_only_for_the_tree_s_search() {
+        let (mut host, mut session) = opened();
+        let Some(tree) = crate::ui::search_of(PanelId::SceneTree) else {
+            panic!("the tree has a search");
+        };
+        for place in 0..crate::session::SEARCH_COUNT {
+            session.editor.tree_first = 1;
+            let args = FilterArgs {
+                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                words: "a".to_owned(),
+            };
+            assert!(host.call("preview.filter.set", Box::new(args)).is_none());
+            host.boundary(&mut session);
+            let top = place == usize::from(tree);
+            assert_eq!(session.editor.tree_first == 0, top, "search {place}");
+        }
+    }
+
+    /// The code `name` answers the arguments `json` with, sent as a terminal sends them, once
+    /// applied on `session`; none when it is done.
+    fn code_of(
+        (host, session): (&mut crate::session::Host, &mut crate::session::Session),
+        name: &str,
+        json: &str,
+    ) -> Option<t3dd_base::ErrorCode> {
+        if let Some(refused) = host.call_json(name, json) {
+            panic!("{name} {json}, refused at once: {:?}", refused.status);
+        }
+        assert_eq!(host.boundary(session), 1, "{name} is applied");
+        let Some(envelope) = host.answer() else {
+            panic!("{name} answers");
+        };
+        envelope.error_code()
+    }
+
+    /// The declaration of the command `name`.
+    fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
+        match preview::SET.commands.iter().find(|decl| decl.name == name) {
+            Some(decl) => decl,
+            None => panic!("{name} is a command of the set"),
+        }
+    }
+
+    /// The last value each bounded argument admits is taken as a terminal sends it, and the one
+    /// past it is refused at once: the bounds follow the lists the numbers name (the panels, the
+    /// zones and the window of its own past them, the windows, the searches, the levels and the
+    /// subjects of the log, a channel of a colour).
+    #[test]
+    fn the_last_number_of_each_list_is_taken_from_a_terminal_and_the_next_is_refused_at_once() {
+        use crate::session::{PANEL_COUNT, SEARCH_COUNT, WINDOW_KINDS, ZONE_COUNT};
+        let (mut host, mut session) = opened();
+        let levels = (1 << LogLevel::ALL.len()) - 1;
+        let topics = (1 << LogTopic::ALL.len()) - 1;
+        let channel = u32::from(u8::MAX);
+        let colour = |red: u32| {
+            format!(
+                r#"{{"entity": {{"index": 1, "generation": 1}}, "red": {red}, "green": 0, "blue": 0}}"#
+            )
+        };
+        // Each: a command, its arguments at their last values, then past them.
+        let cases = [
+            (
+                "preview.panel.set",
+                format!(r#"{{"panel": {}, "open": true}}"#, PANEL_COUNT - 1),
+                format!(r#"{{"panel": {PANEL_COUNT}, "open": true}}"#),
+            ),
+            (
+                "preview.panel.move",
+                format!(r#"{{"panel": 0, "zone": {}, "rank": 0}}"#, ZONE_COUNT - 1),
+                format!(r#"{{"panel": {PANEL_COUNT}, "zone": 0, "rank": 0}}"#),
+            ),
+            (
+                "preview.panel.move",
+                format!(
+                    r#"{{"panel": 1, "zone": {ZONE_COUNT}, "x": 10, "y": 20, "width": 300, "height": 400}}"#
+                ),
+                format!(r#"{{"panel": 1, "zone": {}, "rank": 0}}"#, ZONE_COUNT + 1),
+            ),
+            (
+                "preview.window.set",
+                format!(r#"{{"window": {}, "open": true}}"#, WINDOW_KINDS - 1),
+                format!(r#"{{"window": {WINDOW_KINDS}, "open": true}}"#),
+            ),
+            (
+                "preview.filter.set",
+                format!(r#"{{"panel": {}, "words": "light"}}"#, SEARCH_COUNT - 1),
+                format!(r#"{{"panel": {SEARCH_COUNT}, "words": "light"}}"#),
+            ),
+            (
+                "preview.log_filter.set",
+                format!(r#"{{"levels": {levels}, "topics": {topics}}}"#),
+                format!(r#"{{"levels": {}, "topics": 0}}"#, levels + 1),
+            ),
+            (
+                "preview.log_filter.set",
+                format!(r#"{{"levels": 0, "topics": {topics}}}"#),
+                format!(r#"{{"levels": 0, "topics": {}}}"#, topics + 1),
+            ),
+            (
+                "preview.colour_shown.set",
+                colour(channel),
+                colour(channel + 1),
+            ),
+        ];
+        for (name, last, past) in &cases {
+            assert!(
+                host.call_json(name, past).is_some(),
+                "{name} {past}: refused at once"
+            );
+            assert!(host.call_json(name, last).is_none(), "{name} {last}: taken");
+            assert_eq!(host.boundary(&mut session), 1, "{name} {last}: applied");
+            while host.answer().is_some() {}
+        }
+        let editor = &session.editor;
+        assert_eq!(
+            editor.layout.zone(PanelId::Palette),
+            PanelZone::ALL[ZONE_COUNT - 1]
+        );
+        let frame = crate::layout::Frame {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        assert_eq!(editor.layout.window(PanelId::SceneTree), Some(frame));
+        assert!(editor.windows[WINDOW_KINDS - 1], "the last window opens");
+        // Past the zones without a size: no window, said.
+        let bare = format!(r#"{{"panel": 2, "zone": {ZONE_COUNT}}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.panel.move", &bare),
+            Some(codes::BAD_FRAME)
+        );
+        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
+    }
+
+    /// Each refusal answers with the code that says why, one its command declares (the catalogue
+    /// MCP and UTCP read), and one the log has words for.
+    #[test]
+    fn every_refusal_answers_with_a_code_its_command_declares_and_the_log_has_words_for() {
+        let (mut host, mut session) = opened();
+        let mut shaped = None;
+        let mut bare = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            let slot = if seen.kind.has_shape() {
+                &mut shaped
+            } else {
+                &mut bare
+            };
+            slot.get_or_insert(entity_args(entity));
+        });
+        let (Ok(()), Some(shaped), Some(bare)) = (walked, shaped, bare) else {
+            panic!("an entity with a shape and one without");
+        };
+        let entity = |args: EntityArgs| {
+            format!(
+                r#"{{"index": {}, "generation": {}}}"#,
+                args.index, args.generation
+            )
+        };
+        let fixed = session
+            .settings
+            .names()
+            .find(|name| {
+                session
+                    .settings
+                    .key(name)
+                    .is_some_and(|key| session.settings.source(key).is_none())
+            })
+            .map(str::to_owned);
+        let Some(fixed) = fixed else {
+            panic!("a setting only the files of the project set");
+        };
+        let cases: Vec<(&str, String, &t3dd_base::ErrorCode)> = vec![
+            (
+                "preview.module.set",
+                r#"{"module": 99, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.scene_part.set",
+                r#"{"part": 30, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.folder_branch.set",
+                r#"{"branch": 9, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.setting.set",
+                r#"{"name": "no.such", "value": "1"}"#.to_owned(),
+                &codes::SETTING_UNKNOWN,
+            ),
+            (
+                "preview.setting.set",
+                format!(r#"{{"name": "{fixed}", "value": "?"}}"#),
+                &codes::SETTING_FIXED,
+            ),
+            (
+                "preview.setting.set",
+                r#"{"name": "history.max_steps", "value": "many"}"#.to_owned(),
+                &codes::SETTING_REFUSED,
+            ),
+            (
+                "preview.setting.clear",
+                r#"{"name": "no.such"}"#.to_owned(),
+                &codes::SETTING_UNKNOWN,
+            ),
+            (
+                "preview.setting.clear",
+                format!(r#"{{"name": "{fixed}"}}"#),
+                &codes::SETTING_FIXED,
+            ),
+            (
+                "preview.selection.set",
+                r#"{"index": 99999, "generation": 1}"#.to_owned(),
+                &codes::GONE,
+            ),
+            (
+                "preview.camera_target.set_chosen",
+                "{}".to_owned(),
+                &codes::NONE_CHOSEN,
+            ),
+            (
+                "preview.entity.remove",
+                "{}".to_owned(),
+                &codes::NONE_CHOSEN,
+            ),
+            (
+                "preview.edit.undo",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_UNDO,
+            ),
+            (
+                "preview.edit.redo",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_REDO,
+            ),
+            (
+                "preview.history.clear",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_UNDO,
+            ),
+            ("preview.swarm.remove", "{}".to_owned(), &codes::AT_BOUND),
+            (
+                "preview.entity_name.set",
+                format!(r#"{{"entity": {}, "name": "  "}}"#, entity(shaped)),
+                &codes::NO_NAME,
+            ),
+            (
+                "preview.colour.set",
+                format!(
+                    r#"{{"entity": {}, "red": 1, "green": 2, "blue": 3}}"#,
+                    entity(bare)
+                ),
+                &codes::NO_SHAPE,
+            ),
+        ];
+        for (name, json, code) in &cases {
+            let answered = code_of((&mut host, &mut session), name, json);
+            assert_eq!(answered, Some(**code), "{name} {json}");
+            assert!(decl(name).errors.contains(code), "{name} declares {code:?}");
+        }
+        // While a world is made, no edit.
+        session.editor.making = Some(1);
+        let making = [
+            ("preview.swarm.add", "{}".to_owned()),
+            (
+                "preview.visibility.set",
+                format!(r#"{{"entity": {}, "shown": false}}"#, entity(shaped)),
+            ),
+            (
+                "preview.entity_name.set",
+                format!(r#"{{"entity": {}, "name": "Table"}}"#, entity(shaped)),
+            ),
+        ];
+        for (name, json) in &making {
+            let answered = code_of((&mut host, &mut session), name, json);
+            assert_eq!(answered, Some(codes::MAKING), "{name} {json}");
+            assert!(decl(name).errors.contains(&&codes::MAKING), "{name}");
+        }
+        // Every code a command declares has its words in the log.
+        for decl in preview::SET.commands {
+            for code in decl.errors {
+                assert!(
+                    REFUSALS.iter().any(|(known, _)| known == code),
+                    "{}: {code:?} has words",
+                    decl.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_the_log_is_about_what_its_command_acts_on() {
+        assert_eq!(
+            LogTopic::of_command("preview.entity.create"),
+            LogTopic::Document
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.camera.move"),
+            LogTopic::Document
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.folder.set"),
+            LogTopic::Library
+        );
+        // Undoing, redoing, forgetting the steps and the parts of the scene act on the document;
+        // the modules on the project.
+        for name in [
+            "preview.edit.undo",
+            "preview.edit.redo",
+            "preview.history.clear",
+            "preview.scene_part.set",
+            "preview.scene_root.set",
+        ] {
+            assert_eq!(LogTopic::of_command(name), LogTopic::Document, "{name}");
+        }
+        assert_eq!(
+            LogTopic::of_command("preview.module.set"),
+            LogTopic::Project
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.camera_speed.set"),
+            LogTopic::Document
+        );
+        assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
+    }
+
+    /// Forgetting the history cannot be undone (DEC-270): its command is of the class that loses
+    /// something for good, which a call by name (terminal, MCP) has a person agree to first, as
+    /// the alert of the window does; done, its line of the log says it cannot be undone. A command
+    /// undone by a step does not.
+    #[test]
+    fn forgetting_the_history_is_declared_for_good_and_says_so_once_done() {
+        let (mut host, mut session) = opened();
+        let mut log = Log::new(LOG_ROOM);
+        let french = Language::French;
+        let undone = Label::CannotBeUndone.text(french);
+        for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            let Some(done) = host.answer() else {
+                panic!("{name} answers");
+            };
+            assert_eq!(done.status, Status::Done, "{name}");
+            assert_eq!(host.loses_for_good(&done), for_good, "{name}");
+            log.sent((name, Source::Mouse, false), None, french);
+            log.answered((name, host.loses_for_good(&done)), &done, french);
+            let said = log
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(undone));
+            assert_eq!(said, for_good, "{name}");
+        }
+    }
+
+    /// A step of a gesture done writes no line of the log; the same command called as no step
+    /// (an entity put back where a drag left it, a colour given up) writes one, and a step
+    /// refused does too. A call refused at once is written by its own source, those that wait
+    /// keeping theirs.
+    #[test]
+    fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let mut answer = |action: Action, making: Option<u64>| {
+            session.editor.making = making;
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            match host.answer() {
+                Some(envelope) => (name, envelope),
+                None => panic!("{name} answers"),
+            }
+        };
+        let mut log = Log::new(LOG_ROOM);
+        let (name, done) = answer(Action::Place(entity, Vec3::X), None);
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
+        let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
+        log.sent((name, Source::Mouse, false), None, Language::French);
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 1, "put back");
+        let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.answered((name, false), &refused, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
+        // A call refused at once while steps wait: written by its own source; the steps that wait
+        // keep theirs and, done, write nothing.
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.sent((name, Source::Key, false), Some(&refused), Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "refused at once");
+        let by_key = Source::Key.label().text(Language::French);
+        assert!(
+            log.lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(by_key))
+        );
+        log.answered((name, false), &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
+    }
+
+    /// The count of the lines a filter keeps is counted once, then read while the log and the
+    /// filter stand; a line written, the log cleared, another filter, count again.
+    #[test]
+    fn the_count_of_the_lines_a_filter_keeps_is_counted_again_only_once_it_changed() {
+        let mut log = Log::new(LOG_ROOM);
+        let import = LogTopic::Import;
+        log.noted(["a", "1", "b"], (LogLevel::Info, import));
+        log.noted(["c", "2", "d"], (LogLevel::Error, import));
+        let failures = (t3dd_controls::widgets::bit(2), 0);
+        assert_eq!(log.kept_count(failures), 1);
+        // A line changed behind the log's back is not seen: the count is read, not counted.
+        log.lines[0].level = LogLevel::Error;
+        assert_eq!(log.kept_count(failures), 1, "read again, not counted");
+        assert_eq!(log.kept_count((0, 0)), 2, "another filter counts again");
+        log.noted(["e", "3", "f"], (LogLevel::Info, import));
+        assert_eq!(log.kept_count(failures), 2, "a line written counts again");
+        assert_eq!(log.kept_count((0, 0)), 3);
+        log.clear();
+        assert_eq!(log.kept_count((0, 0)), 0, "cleared");
+    }
+
+    #[test]
+    fn the_log_shows_the_lines_its_levels_its_subjects_and_its_search_keep() {
+        let line = LogLine {
+            text: "preview.entity.create · par bouton · fait".to_owned(),
+            level: LogLevel::Warning,
+            topic: LogTopic::Library,
+        };
+        // None set in a family keeps it whole.
+        assert!(line.shown((0, 0), ""));
+        assert!(line.shown((0b010, 0), ""), "its level kept");
+        assert!(!line.shown((0b101, 0), ""), "its level dropped");
+        assert!(line.shown((0, 0b10), ""), "its subject kept");
+        assert!(!line.shown((0, 0b01), ""), "its subject dropped");
+        assert!(
+            line.shown((0, 0), "  ENTITY "),
+            "the search, trimmed, in any case"
+        );
+        assert!(!line.shown((0, 0), "folder"));
+        // The bit of a level or a subject is its place in its list.
+        for (place, level) in LogLevel::ALL.into_iter().enumerate() {
+            assert_eq!(level as usize, place, "{level:?}");
+        }
+        for (place, topic) in LogTopic::ALL.into_iter().enumerate() {
+            assert_eq!(topic as usize, place, "{topic:?}");
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.history.depths(), (1, 0));
+        let editor = &session.editor;
+        assert!(Action::Undo.has_work(editor) && !Action::Redo.has_work(editor));
+        // The box made is chosen: what acts on it has work.
+        for action in [
+            Action::Remove,
+            Action::FrameChosen,
+            Action::HideChosen,
+            Action::ChooseNone,
+        ] {
+            assert!(action.has_work(editor), "{action:?}");
+        }
+        // The welcome, or another document, in front: Undo has nothing to act on, and says so.
+        assert!(session.editor.history.set_in_front(false));
+        let editor = &session.editor;
+        for action in [
+            Action::Undo,
+            Action::Remove,
+            Action::ToolMove,
+            Action::CreateBox,
+        ] {
+            assert!(!action.has_work(editor), "{action:?}");
+        }
+        assert!(Action::Quit.has_work(editor) && Action::Settings(true).has_work(editor));
+        for name in ["preview.edit.undo", "preview.edit.redo"] {
+            let refused = code_of((&mut host, &mut session), name, "{}");
+            assert_eq!(refused, Some(codes::NO_HISTORY), "{name}");
+        }
+        assert_eq!(
+            session.editor.history.depths(),
+            (1, 0),
+            "nothing undone out of sight"
+        );
+        // The scene in front again: undone; nothing more to undo, a step to redo.
+        session.editor.history.set_in_front(true);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.edit.undo", "{}"),
+            None
+        );
+        let editor = &session.editor;
+        assert!(!Action::Undo.has_work(editor) && Action::Redo.has_work(editor));
+        assert!(!Action::ChooseNone.has_work(editor), "nothing chosen");
+        assert!(!Action::HideChosen.has_work(editor));
+        // A world being made: redo is refused, and its row says it by the same rule.
+        session.editor.making = Some(1);
+        assert!(
+            !Action::Redo.has_work(&session.editor),
+            "greyed while making"
+        );
+        let refused = code_of((&mut host, &mut session), "preview.edit.redo", "{}");
+        assert_eq!(refused, Some(codes::MAKING));
+    }
+
+    /// While a world is being made, every row whose command edits the world is greyed, by the
+    /// rule its command refuses with, and its key waits by the same rule: none is live and then
+    /// refused.
+    #[test]
+    fn what_edits_the_world_is_greyed_while_one_is_being_made() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        session.editor.making = Some(1);
+        let edits = [
+            Action::MoreBoxes,
+            Action::FewerBoxes,
+            Action::CreateBox,
+            Action::Remove,
+            Action::HideChosen,
+            Action::Colour(entity, [1, 2, 3]),
+            Action::ColourShown(entity, [1, 2, 3]),
+            Action::Place(entity, Vec3::ZERO),
+            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Show(entity, false),
+            Action::HistoryGo(0),
+        ];
+        for action in BOUND.into_iter().chain(edits) {
+            let live = action.has_work(&session.editor);
+            let (name, args) = action.request(false);
+            let code = match host.call(name, args) {
+                Some(envelope) => envelope.error_code(),
+                None => {
+                    host.boundary(&mut session);
+                    host.answer().and_then(|envelope| envelope.error_code())
+                }
+            };
+            if code == Some(codes::MAKING) {
+                assert!(!live, "{action:?} live, then refused");
+                // Its key, its button of the view and the palette read the same rule.
+                assert!(
+                    action.waits(&session.editor),
+                    "{action:?} played, then refused"
+                );
+            }
+            session.editor.making = Some(1);
+            session.editor.closing = false;
+        }
+    }
+
+    /// Hiding an entity hidden already makes no step, and chooses it no more all the same.
+    #[test]
+    fn hiding_an_entity_hidden_already_chooses_it_no_more() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        assert!(session.swarm.show(entity, false), "hidden from outside");
+        let steps = session.editor.history.depths();
+        let (name, args) = Action::HideChosen.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths(), steps, "no step");
+    }
+
+    /// H hides what is chosen and chooses nothing, in one step: F, Delete and H then have nothing
+    /// to act on; undoing shows it and chooses it again.
+    #[test]
+    fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let shown = |session: &mut crate::session::Session| {
+            session
+                .swarm
+                .read(entity)
+                .map(|values| values.visibility.shown)
+        };
+        let steps = session.editor.history.depths().0;
+        play(Action::HideChosen, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths().0, steps + 1, "one step");
+        for action in [Action::HideChosen, Action::FrameChosen, Action::Remove] {
+            assert!(!action.has_work(&session.editor), "{action:?}");
+        }
+        play(Action::Undo, &mut session);
+        assert_eq!(shown(&mut session), Some(true));
+        assert_eq!(session.editor.chosen, Some(entity), "chosen again");
+        play(Action::Redo, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None);
+    }
+
+    /// Backspace removes what is chosen as Delete does, from a panel of the scene (the properties)
+    /// as from the view, never from the file browser, and Cmd+Z gives the entity back.
+    #[test]
+    fn backspace_removes_what_is_chosen_from_the_properties_and_undo_gives_it_back() {
+        use crate::hand::{Hand, Pressed};
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let made = session.swarm.entities();
+        let backspace = (
+            Key::Named(NamedKey::Backspace),
+            PhysicalKey::Code(KeyCode::Backspace),
+        );
+        let pressed = session.key_action(&backspace.0, backspace.1, ModifiersState::empty());
+        assert_eq!(pressed, Some(Action::Remove));
+        let browser = Hand::after_press(Pressed::Panel(Some(PanelId::Files)));
+        assert!(!browser.hears(Action::Remove), "kept by the browser");
+        let properties = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
+        assert!(properties.hears(Action::Remove), "from the properties");
+        let editor = &session.editor;
+        assert!(Action::Remove.key_heard(editor.history.in_front(), editor.chosen.is_some()));
+        play(Action::Remove, &mut session);
+        assert_eq!(session.swarm.entities(), made - 1, "removed");
+        play(Action::Undo, &mut session);
+        assert_eq!(session.swarm.entities(), made, "given back");
+    }
+
+    /// Each command of the camera does what it says with what it is given: its head turned and
+    /// walked, flown, slid, its speed set within its bounds, each as the camera's own move with
+    /// those values; a flight given no way is refused and moves nothing; the entity chosen hidden
+    /// by its command, refused with none chosen.
+    #[test]
+    fn the_camera_walks_flies_and_slides_and_the_entity_chosen_hides_by_their_commands() {
+        let (mut host, mut session) = opened();
+        let mut expected = session.editor.camera;
+        /// A call of a command of the camera: its name, its arguments, and the camera's own move.
+        type Call = (&'static str, &'static str, fn(&mut crate::space::Camera));
+        let calls: [Call; 4] = [
+            (
+                "preview.camera.move_head",
+                r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#,
+                |camera| camera.look(0.1, 0.0, 1.0),
+            ),
+            (
+                "preview.camera.step",
+                r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#,
+                |camera| camera.fly((1.0, 0.0, 0.0), 2.0),
+            ),
+            (
+                "preview.camera.move_across",
+                r#"{"right": 1.0, "up": 0.0}"#,
+                |camera| camera.slide(1.0, 0.0),
+            ),
+            ("preview.camera_speed.set", r#"{"speed": 8.0}"#, |camera| {
+                camera.set_speed(8.0)
+            }),
+        ];
+        for (name, json, moved) in calls {
+            let before = session.editor.camera;
+            assert_eq!(
+                code_of((&mut host, &mut session), name, json),
+                None,
+                "{name}"
+            );
+            moved(&mut expected);
+            assert_ne!(session.editor.camera, before, "{name} changed it");
+            assert_eq!(session.editor.camera, expected, "{name} as asked");
+        }
+        let nowhere = r#"{"forward": 0.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.camera.step", nowhere),
+            Some(codes::NO_WAY)
+        );
+        assert_eq!(session.editor.camera, expected, "nothing moved");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "preview.visibility.set_chosen",
+                r#"{"on": false}"#
+            ),
+            Some(codes::NONE_CHOSEN)
+        );
+        assert_eq!(session.editor.camera.speed(), 8.0);
+        assert!(
+            host.call_json("preview.camera_speed.set", r#"{"speed": 0.1}"#)
+                .is_some()
+        );
+        assert!(
+            host.call_json("preview.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_step_of_the_history_chosen_brings_the_scene_back_or_forward_to_just_after_it() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            let made = session.swarm.entities();
+            (status, session.editor.history.depths(), made)
+        };
+        let (_, _, before) = play(Action::CreateBox);
+        let opening = before - 1;
+        play(Action::CreateBox);
+        play(Action::CreateBox);
+        // Back to just after the first: two undone.
+        let (status, depths, made) = play(Action::HistoryGo(1));
+        assert_eq!((status, depths), (Some(Status::Done), (1, 2)));
+        assert_eq!(made, opening + 1, "the two last boxes undone");
+        // Forward to the last: both redone.
+        let (_, depths, made) = play(Action::HistoryGo(3));
+        assert_eq!((depths, made), ((3, 0), opening + 3));
+        // The row it stands on: nothing changes.
+        assert_eq!(play(Action::HistoryGo(3)).1, (3, 0));
+        // The first row: the scene as it opened, every edit undone.
+        let (_, depths, made) = play(Action::HistoryGo(0));
+        assert_eq!((depths, made), ((0, 3), opening));
+        let (status, depths, _) = play(Action::HistoryGo(4));
+        assert_ne!(status, Some(Status::Done), "no such row: refused");
+        assert_eq!(depths, (0, 3));
+    }
+
+    #[test]
+    fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            (status, session.editor.history.depths())
+        };
+        let (status, depths) = play(Action::CreateBox);
+        assert_eq!((status, depths), (Some(Status::Done), (1, 0)));
+        assert_eq!(play(Action::CreateBox).1, (2, 0));
+        assert_eq!(play(Action::Undo).1, (1, 1), "a step to undo, one to redo");
+        let (status, depths) = play(Action::ClearHistory);
+        assert_eq!(status, Some(Status::Done));
+        assert_eq!(depths, (0, 0), "nothing to undo nor to redo");
+        let (status, _) = play(Action::ClearHistory);
+        assert_ne!(status, Some(Status::Done), "nothing to clear: refused");
+    }
+
+    #[test]
+    fn a_part_of_the_scene_is_switched_by_its_command_which_refuses_a_section_with_no_switch() {
+        let (mut host, mut session) = opened();
+        // The sun is off at the opening, the light of the sky on.
+        let (sun, sky_light) = (1 << 3, 1 << 4);
+        assert_eq!(session.editor.parts & (sun | sky_light), sky_light);
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                return refused.status;
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            assert!(status.is_some(), "{name} answers");
+            status.unwrap_or(Status::Done)
+        };
+        assert_eq!(play(Action::Part(3, true)), Status::Done);
+        assert_eq!(play(Action::Part(4, false)), Status::Done);
+        // The scene has no switch, nor has a place past the sections.
+        assert_ne!(play(Action::Part(0, true)), Status::Done);
+        assert_ne!(play(Action::Part(99, true)), Status::Done);
+        assert_eq!(session.editor.parts & (sun | sky_light), sun);
+    }
+
+    #[test]
+    fn the_filters_of_the_log_its_clearing_and_every_search_are_commands_of_the_registry() {
+        let (mut host, mut session) = opened();
+        let mut play = |name: &str, args: Box<dyn Reflect>| {
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            assert_eq!(status, Some(Status::Done), "{name} is done");
+            session.editor.log_cleared
+        };
+        let (name, args) = Action::LogFilter(0b100, 0b10).request(false);
+        play(name, args);
+        let (name, args) = Action::ClearLog.request(false);
+        assert!(play(name, args), "the window is asked to clear the log");
+        for place in 0..crate::session::SEARCH_COUNT {
+            let args = FilterArgs {
+                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                words: "light".to_owned(),
+            };
+            play("preview.filter.set", Box::new(args));
+        }
+        assert_eq!(
+            (session.editor.log_levels, session.editor.log_topics),
+            (0b100, 0b10)
+        );
+        assert!(session.editor.filters.iter().all(|words| words == "light"));
+    }
+
+    #[test]
+    fn a_panel_opened_takes_the_focus_for_its_part_and_the_last_closed_lets_it_go() {
+        // `07-panneaux.md`: the button of a panel open whose part has the focus is in the accent.
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            host.call(name, args);
+            host.boundary(session);
+        };
+        assert_eq!(
+            session.editor.focused, None,
+            "nothing has it at the opening"
+        );
+        play(Action::Panel(PanelId::Quality, true), &mut session);
+        assert!(session.editor.focused_open(PanelId::Quality));
+        assert!(
+            session.editor.focused_open(PanelId::SceneTree),
+            "the column takes it as one"
+        );
+        assert!(!session.editor.focused_open(PanelId::Palette));
+        play(Action::Panel(PanelId::SceneTree, false), &mut session);
+        assert!(session.editor.focused_open(PanelId::Quality), "one is left");
+        play(Action::Panel(PanelId::Quality, false), &mut session);
+        assert_eq!(session.editor.focused, None, "the last closed lets it go");
+    }
+
+    #[test]
+    fn a_panel_moved_lands_in_its_zone_open_if_it_was_and_the_layout_of_the_opening_comes_back() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            assert_eq!(host.boundary(session), 1, "{name} applied");
+        };
+        let editor = |session: &crate::session::Session| {
+            let editor = &session.editor;
+            (
+                editor.layout.zone(PanelId::Palette),
+                editor.open(PanelId::Palette),
+            )
+        };
+        // Open, it opens in its new zone and closes the panel that stood there.
+        play(
+            Action::PanelMove(PanelId::Palette, PanelZone::RightBottom, 0),
+            &mut session,
+        );
+        assert_eq!(editor(&session), (PanelZone::RightBottom, true));
+        assert!(
+            !session.editor.open(PanelId::Properties),
+            "the zone taken in turn"
+        );
+        assert_eq!(
+            session.editor.open_in(PanelZone::Left),
+            None,
+            "its old zone empty"
+        );
+        // Closed, it moves on paper alone.
+        play(Action::Panel(PanelId::Palette, false), &mut session);
+        play(
+            Action::PanelMove(PanelId::Palette, PanelZone::LowEnd, 0),
+            &mut session,
+        );
+        assert_eq!(editor(&session), (PanelZone::LowEnd, false));
+        // Taken off its rail, it closes; shown again by its row of the menu, it is back and open.
+        play(
+            Action::PanelMove(PanelId::Log, PanelZone::LeftBottom, 0),
+            &mut session,
+        );
+        play(Action::Panel(PanelId::Log, true), &mut session);
+        play(Action::PanelRail(PanelId::Log, false), &mut session);
+        assert!(!session.editor.layout.railed(PanelId::Log));
+        assert!(!session.editor.open(PanelId::Log));
+        play(Action::PanelShow(PanelId::Log), &mut session);
+        assert!(session.editor.layout.railed(PanelId::Log) && session.editor.open(PanelId::Log));
+        assert_eq!(
+            session.editor.layout.zone(PanelId::Log),
+            PanelZone::LeftBottom
+        );
+        // The layout of the opening: places, sizes, the panels open.
+        session.editor.layout.sizes.left = 500.0;
+        play(Action::ResetLayout, &mut session);
+        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
+        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
+        // Moved to a window of its own: open there, out of its zone (the panel next in turn may
+        // open there), its icon where it stood; moved again, its window follows.
+        let frame = crate::layout::Frame {
+            x: 120.0,
+            y: 90.0,
+            width: 320.0,
+            height: 480.0,
+        };
+        play(
+            Action::PanelDetach(PanelId::Properties, frame),
+            &mut session,
+        );
+        let editor = &session.editor;
+        assert_eq!(editor.layout.window(PanelId::Properties), Some(frame));
+        assert!(editor.open(PanelId::Properties));
+        assert_eq!(editor.open_in(PanelZone::RightBottom), None);
+        assert_eq!(
+            crate::shell::rail_origin(&editor.layout, PanelId::Properties),
+            (PanelZone::RightBottom, 0)
+        );
+        play(Action::Panel(PanelId::Quality, true), &mut session);
+        assert!(session.editor.open(PanelId::Properties), "its window stays");
+        let moved = crate::layout::Frame { x: 400.0, ..frame };
+        play(
+            Action::PanelDetach(PanelId::Properties, moved),
+            &mut session,
+        );
+        assert_eq!(
+            session.editor.layout.window(PanelId::Properties),
+            Some(moved)
+        );
+        // Its window closed: back on its rail, closed; detached again, then moved to a zone:
+        // back in that zone, open there.
+        play(Action::Panel(PanelId::Properties, false), &mut session);
+        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
+        assert!(!session.editor.open(PanelId::Properties));
+        assert!(
+            session.editor.open(PanelId::Quality),
+            "the zone kept its own"
+        );
+        play(
+            Action::PanelDetach(PanelId::Properties, frame),
+            &mut session,
+        );
+        play(
+            Action::PanelMove(PanelId::Properties, PanelZone::RightBottom, 0),
+            &mut session,
+        );
+        let editor = &session.editor;
+        assert_eq!(editor.layout.window(PanelId::Properties), None);
+        assert_eq!(
+            editor.open_in(PanelZone::RightBottom),
+            Some(PanelId::Properties)
+        );
+        // The layout of the opening puts every window back.
+        play(Action::PanelDetach(PanelId::Log, frame), &mut session);
+        play(Action::ResetLayout, &mut session);
+        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
+    }
+
+    #[test]
+    fn every_panel_of_the_main_window_hides_for_the_view_and_comes_back_as_it_was() {
+        let (mut host, mut session) = opened();
+        // As the window plays it: a switch flips what the editor shows.
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.now(&session.editor).request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            assert_eq!(host.boundary(session), 1, "{name} applied");
+        };
+        let frame = crate::layout::Frame {
+            x: 40.0,
+            y: 60.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        // The log in a window of its own stays open there; every panel in a zone hides.
+        play(Action::PanelDetach(PanelId::Log, frame), &mut session);
+        let before = session.editor.panels;
+        play(Action::ToggleMaximize, &mut session);
+        let editor = &session.editor;
+        assert!(editor.maximized());
+        assert!(
+            PanelZone::ALL
+                .into_iter()
+                .all(|zone| editor.open_in(zone).is_none())
+        );
+        assert!(editor.open(PanelId::Log), "its window stays");
+        assert_eq!(
+            editor.panels_kept(),
+            before,
+            "the file keeps what comes back"
+        );
+        // A panel opened meanwhile closes when the others come back, as they were.
+        play(Action::Panel(PanelId::History, true), &mut session);
+        assert!(session.editor.maximized(), "still for the view");
+        play(Action::ToggleMaximize, &mut session);
+        assert!(!session.editor.maximized());
+        assert_eq!(session.editor.panels, before);
+        // By its key, Shift and Space; Space alone is no shortcut of it.
+        let space = (
+            Key::Named(NamedKey::Space),
+            PhysicalKey::Code(KeyCode::Space),
+        );
+        assert_eq!(
+            key_action(&space.0, space.1, ModifiersState::SHIFT),
+            Some(Action::ToggleMaximize)
+        );
+        assert_eq!(key_action(&space.0, space.1, ModifiersState::empty()), None);
+        // The layout of the opening ends it.
+        play(Action::ToggleMaximize, &mut session);
+        play(Action::ResetLayout, &mut session);
+        assert!(!session.editor.maximized());
+        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
+    }
+
+    #[test]
+    fn the_camera_frames_an_entity_by_its_command_and_refuses_one_gone() {
+        let (mut host, mut session) = opened();
+        // An entity away from where the camera looks at the start.
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.at != crate::space::Camera::start().target() && first.is_none() {
+                first = Some((entity, seen.at));
+            }
+        });
+        let (Ok(()), Some((entity, at))) = (walked, first) else {
+            panic!("an entity away from the target");
+        };
+        for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
+            let (name, args) = Action::Frame(target).request(false);
+            host.call(name, args);
+            host.boundary(&mut session);
+            let status = host.answer().map(|envelope| envelope.status);
+            assert_eq!(status == Some(Status::Done), !refused, "{status:?}");
+        }
+        assert_eq!(session.editor.camera.target(), at);
+        assert_eq!(
+            LogTopic::of_command("preview.camera_target.set"),
+            LogTopic::Document
+        );
+    }
+
+    /// The camera put back where it started keeps the field of view of the bar and the shape of
+    /// the view: a frame asked in the same batch frames as one asked alone, never on the square
+    /// view of the start.
+    #[test]
+    fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
+        let (mut host, mut session) = opened();
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.kind.has_shape() && first.is_none() {
+                first = Some(entity);
+            }
+        });
+        let (Ok(()), Some(entity)) = (walked, first) else {
+            panic!("an entity with a shape");
+        };
+        // A view twice as high as wide, a field of view of 70 degrees.
+        let lensed = || {
+            let mut camera = crate::space::Camera::start();
+            camera.set_lens(70_f32.to_radians(), 0.5);
+            camera
+        };
+        let mut play = |session: &mut crate::session::Session, actions: &[Action]| {
+            for action in actions {
+                let (name, args) = action.request(false);
+                host.call(name, args);
+            }
+            host.boundary(session);
+        };
+        session.editor.camera = lensed();
+        session.editor.camera.frame(Vec3::ZERO, Vec3::ONE);
+        play(&mut session, &[Action::CameraBack, Action::Frame(entity)]);
+        let after_back = session.editor.camera;
+        session.editor.camera = lensed();
+        play(&mut session, &[Action::Frame(entity)]);
+        assert_eq!(after_back, session.editor.camera);
+    }
+
+    #[test]
+    fn the_camera_frames_the_entity_chosen_by_its_command_and_refuses_with_none_chosen() {
+        let (mut host, mut session) = opened();
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.at != crate::space::Camera::start().target() && first.is_none() {
+                first = Some((entity, seen.at));
+            }
+        });
+        let (Ok(()), Some((entity, at))) = (walked, first) else {
+            panic!("an entity away from the target");
+        };
+        let mut frame = |session: &mut crate::session::Session| {
+            let (name, args) = Action::FrameChosen.request(false);
+            host.call(name, args);
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        session.editor.chosen = None;
+        assert_ne!(frame(&mut session), Some(Status::Done), "none chosen");
+        assert_eq!(
+            session.editor.camera.target(),
+            crate::space::Camera::start().target()
+        );
+        session.editor.chosen = Some(entity);
+        assert_eq!(frame(&mut session), Some(Status::Done));
+        assert_eq!(session.editor.camera.target(), at);
+    }
+
+    #[test]
+    fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
+        let (mut host, mut session) = opened();
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            first = first.or(Some((entity, seen.naming)));
+        });
+        let (Ok(()), Some((entity, before))) = (walked, first) else {
+            panic!("an entity in the world");
+        };
+        use crate::session::Session;
+        let mut play = |session: &mut Session, name: &str| {
+            let args = NameArgs {
+                entity: entity_args(entity),
+                name: name.to_owned(),
+            };
+            host.call("preview.entity_name.set", Box::new(args));
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        let name_of = |session: &mut Session| {
+            let mut name = String::new();
+            if let Some(values) = session.swarm.read(entity) {
+                crate::panels::write_name(&mut name, values.naming, session.names.all());
+            }
+            name
+        };
+        assert_eq!(play(&mut session, "  Table "), Some(Status::Done));
+        assert_eq!(
+            name_of(&mut session),
+            "Table",
+            "its spaces at the ends left out"
+        );
+        assert_eq!(
+            session.editor.history.steps().count(),
+            1,
+            "one step of undo"
+        );
+        // The same name again: nothing more to undo.
+        play(&mut session, "Table");
+        assert_eq!(session.editor.history.steps().count(), 1);
+        // Spaces alone are no name.
+        assert_ne!(play(&mut session, "   "), Some(Status::Done));
+        assert_eq!(name_of(&mut session), "Table");
+        // Past the longest name, cut on a letter.
+        let long = "é".repeat(crate::swarm::NAME_BYTES);
+        play(&mut session, &long);
+        assert_eq!(name_of(&mut session).len(), crate::swarm::NAME_BYTES);
+        // A name of the scene is one of the scene's: no name kept for it.
+        let kept = session.names.all().len();
+        play(&mut session, "Floor");
+        assert_eq!(session.names.all().len(), kept);
+        // Undone three times: the name it had.
+        for _ in 0..3 {
+            let (name, args) = Action::Undo.request(false);
+            host.call(name, args);
+            host.boundary(&mut session);
+        }
+        let after = session.swarm.read(entity).map(|values| values.naming);
+        assert_eq!(after, Some(before));
+    }
+
+    #[test]
+    fn a_log_cleared_is_empty_and_writes_again_from_its_start() {
+        let mut log = Log::new(LOG_ROOM);
+        let about = (LogLevel::Error, LogTopic::Import);
+        log.noted(["a", "1", "b"], about);
+        log.noted(["c", "2", "d"], about);
+        let version = log.version;
+        log.clear();
+        assert_eq!(log.lines().count(), 0);
+        assert!(log.last().is_none());
+        assert!(log.version > version, "the panel paints again");
+        log.noted(["e", "3", "f"], about);
+        assert_eq!(
+            log.lines()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["e · 3 · f"]
+        );
+        assert_eq!(log.last().map(|line| (line.level, line.topic)), Some(about));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::{
+        Action, BOUND, BOUND_COUNT, Held, KEYS, SLOTS, Shortcuts, bound_rank, combination_words,
+        control_key, defaults, mods_of, read_combination,
+    };
+    use crate::labels::Label;
+    use t3dd_controls::widgets::{Key, Mods};
+    use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+    #[test]
+    fn a_shortcut_is_read_as_the_capture_shows_it() {
+        let command = Mods::NONE.with_command(true);
+        assert_eq!(
+            defaults(Action::Quit),
+            [Some((Key::Letter('q'), command)), None]
+        );
+        assert_eq!(
+            defaults(Action::Redo),
+            [Some((Key::Letter('z'), command.with_shift(true))), None]
+        );
+        assert_eq!(
+            defaults(Action::ChooseNone),
+            [Some((Key::Escape, Mods::NONE)), None]
+        );
+    }
+
+    #[test]
+    fn a_command_of_two_keys_has_both_places_filled_each_once() {
+        // Backspace and Delete both remove, Backspace first, the key every keyboard has; their
+        // places on the keyboard are not read twice.
+        assert_eq!(
+            defaults(Action::Remove),
+            [
+                Some((Key::Backspace, Mods::NONE)),
+                Some((Key::Delete, Mods::NONE))
+            ]
+        );
+    }
+
+    /// Every action a key plays by default is listed once on the page of the shortcuts, and has a
+    /// combination it captures; the steps of the camera are listed with none (the letters of the
+    /// left hand fly the camera while a button holds it).
+    #[test]
+    fn every_action_a_key_plays_is_listed_once_with_a_combination() {
+        for (index, action) in BOUND.iter().enumerate() {
+            assert_eq!(bound_rank(*action), Some(index), "{action:?} listed once");
+            let keyed = KEYS.iter().any(|(_, known, _)| known == action);
+            let step = matches!(action, Action::Camera(..));
+            assert_eq!(keyed, !step, "{action:?}");
+            assert_eq!(defaults(*action) != [None, None], !step, "{action:?}");
+        }
+        for (_, action, _) in KEYS {
+            assert!(bound_rank(*action).is_some(), "{action:?}");
+        }
+    }
+
+    /// Every combination the page captures is written in its words and read back the same: the
+    /// arguments of `preview.shortcut.set`.
+    #[test]
+    fn a_combination_written_in_its_words_reads_back_the_same() {
+        for action in BOUND {
+            for combination in defaults(action).into_iter().flatten() {
+                let words = combination_words(combination);
+                assert_eq!(read_combination(&words), Some(combination), "{words}");
+            }
+        }
+        let held = Mods::NONE.with_command(true).with_alt(true);
+        assert_eq!(read_combination("⌥⌘U"), Some((Key::Letter('u'), held)));
+        assert_eq!(read_combination("Esc"), Some((Key::Escape, Mods::NONE)));
+        assert_eq!(read_combination("⌘"), None, "keys held alone");
+        assert_eq!(read_combination("two"), None);
+        // A letter whose capitals are not one letter that gives it back (German, Turkish, Greek)
+        // is written as it is, and reads back the same.
+        for typed in ["ß", "ı", "ς", "é", "U", "!"] {
+            let Some(captured) = t3dd_controls::widgets::single_key(typed) else {
+                panic!("{typed} is one key");
+            };
+            for combination in [captured, (captured.0, Mods::NONE.with_command(true))] {
+                let words = combination_words(combination);
+                assert_eq!(
+                    read_combination(&words),
+                    Some(combination),
+                    "{typed}: {words}"
+                );
+            }
+        }
+    }
+
+    /// A letter held with Command and Shift comes in capitals: its shortcut captured as the page
+    /// writes it plays, and the capture reads it in its small case, the case the words read back.
+    #[test]
+    fn a_letter_held_with_command_and_shift_plays_the_shortcut_given_it() {
+        let mut shortcuts = Shortcuts::new();
+        let Some(undo) = read_combination("⇧⌘U") else {
+            panic!("⇧⌘U writes a combination");
+        };
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(undo))));
+        let capital = Logical::Character("U".into());
+        let held = ModifiersState::SUPER | ModifiersState::SHIFT;
+        assert_eq!(
+            shortcuts.action_of(&capital, PhysicalKey::Code(KeyCode::KeyU), held),
+            Some(Action::Undo)
+        );
+        assert_eq!(control_key(&capital, mods_of(held)), Some(undo.0));
+        // Redo, held by default with Command and Shift, is the one a capture of ⇧⌘Z meets.
+        let redo = control_key(&Logical::Character("Z".into()), mods_of(held));
+        assert_eq!(
+            redo.map(|key| (key, mods_of(held))),
+            defaults(Action::Redo)[0]
+        );
+    }
+
+    /// A combination given plays its action, and the keys it replaces no longer do; given back
+    /// its default, the keys by default play again (Delete in each of its forms). The words of
+    /// the menus follow, written once from the signs of the page.
+    #[test]
+    fn a_shortcut_given_plays_from_the_next_press_and_its_old_keys_no_longer() {
+        let mut shortcuts = Shortcuts::new();
+        let u = Logical::Character("u".into());
+        let z = Logical::Character("z".into());
+        let (u_place, z_place) = (
+            PhysicalKey::Code(KeyCode::KeyU),
+            PhysicalKey::Code(KeyCode::KeyZ),
+        );
+        let command = ModifiersState::SUPER;
+        assert_eq!(
+            shortcuts.action_of(&z, z_place, command),
+            Some(Action::Undo)
+        );
+        assert_eq!(shortcuts.words(Action::Undo), Some("⌘Z"));
+        let version = shortcuts.version();
+        let undo_u = (Key::Letter('u'), Mods::NONE.with_command(true));
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(undo_u))));
+        assert!(
+            shortcuts.version() > version,
+            "what shows them reads them again"
+        );
+        assert_eq!(
+            shortcuts.action_of(&u, u_place, command),
+            Some(Action::Undo)
+        );
+        assert_eq!(shortcuts.action_of(&z, z_place, command), None);
+        assert_eq!(shortcuts.words(Action::Undo), Some("⌘U"));
+        // Backspace, the key a menu writes beside removing: emptied, neither its name nor its
+        // place removes any more, and the menu writes Delete, its other place.
+        let backspace = Logical::Named(NamedKey::Backspace);
+        let backspace_place = PhysicalKey::Code(KeyCode::Backspace);
+        let none = ModifiersState::empty();
+        assert_eq!(shortcuts.words(Action::Remove), Some("⌫"));
+        assert!(shortcuts.set(Action::Remove, 0, Held::Given(None)));
+        assert_eq!(shortcuts.action_of(&backspace, backspace_place, none), None);
+        assert_eq!(
+            shortcuts.words(Action::Remove),
+            Some("⌦"),
+            "its other place"
+        );
+        // Its default again: every form of the key plays.
+        assert!(shortcuts.set(Action::Remove, 0, Held::Default));
+        assert_eq!(
+            shortcuts.action_of(&backspace, backspace_place, none),
+            Some(Action::Remove)
+        );
+        assert!(
+            !shortcuts.set(Action::Remove, 0, Held::Default),
+            "as it stands: no change"
+        );
+        // The escape key is written by the signs of the page, in every language.
+        assert_eq!(shortcuts.words(Action::ChooseNone), Some("Esc"));
+        assert!(bound_rank(Action::ClearLog).is_none());
+        assert_eq!(shortcuts.words(Action::ClearLog), None);
+    }
+
+    /// The shortcuts written in their file read back the same, place by place: given, emptied,
+    /// a combination taken from another action; their keys by default write nothing. A file of
+    /// another version, an action or a place unknown, keys no press makes: nothing is read.
+    #[test]
+    fn the_shortcuts_written_in_their_file_read_back_the_same() {
+        let mut shortcuts = Shortcuts::new();
+        assert_eq!(shortcuts.written().lines().count(), 1, "the head alone");
+        let command = Mods::NONE.with_command(true);
+        let ss = (Key::Letter('ß'), command.with_shift(true));
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(ss))));
+        assert!(shortcuts.set(
+            Action::Undo,
+            1,
+            Held::Given(Some((Key::Backspace, Mods::NONE)))
+        ));
+        assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
+        let words = shortcuts.written();
+        let (read, _) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        for action in BOUND {
+            assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
+            assert_eq!(read.words(action), shortcuts.words(action), "{action:?}");
+        }
+        for wrong in [
+            words.replacen("shortcuts 1", "shortcuts 9", 1),
+            format!("{words}place {BOUND_COUNT} 0 P\n"),
+            format!("{words}place 0 {SLOTS} P\n"),
+            format!("{words}place 0 0 ⌥P\n"),
+            format!("{words}nothing\n"),
+        ] {
+            assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// A file written before the keys of the tools gave R (free then, now kept by the row that
+    /// pivots) to the pause, and G to the undo: R is left out, the pause keeps P; G is taken from
+    /// the tool that moves, which no key plays then; both are told, with the action that loses
+    /// them. The menu and the keyboard say the same.
+    #[test]
+    fn a_file_of_earlier_keys_reads_as_a_capture_gives_them() {
+        let pause = bound_rank(Action::TogglePause).unwrap_or(usize::MAX);
+        let undo = bound_rank(Action::Undo).unwrap_or(usize::MAX);
+        let head = super::SHORTCUTS_HEAD;
+        let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert_eq!(read.places(Action::TogglePause), [Held::Default; SLOTS]);
+        assert_eq!(read.combinations(Action::Undo)[1], Some(letter('g')));
+        assert_eq!(read.combinations(Action::ToolMove), [None, None]);
+        assert_eq!(
+            left_out,
+            [
+                (letter('r'), Action::TogglePause, Label::ShortcutLeftOut),
+                (letter('g'), Action::ToolMove, Label::ShortcutLeftOut)
+            ]
+        );
+        let g = (
+            Logical::Character("g".into()),
+            PhysicalKey::Code(KeyCode::KeyG),
+        );
+        assert_eq!(
+            read.action_of(&g.0, g.1, ModifiersState::empty()),
+            Some(Action::Undo)
+        );
+    }
+
+    /// A combination moved from an action to another, the first one emptied, reads back without
+    /// a word for the log, whatever the order of their lines: only a combination still held twice
+    /// is told.
+    #[test]
+    fn a_combination_moved_to_another_action_reads_back_untold() {
+        let first = BOUND[0];
+        let Some((moved, keys)) = BOUND.into_iter().skip(1).find_map(|action| {
+            let keys = defaults(action)[0]?;
+            (action.context().meets(first.context()) && crate::sysmenu::kept_by_bar(keys).is_none())
+                .then_some((action, keys))
+        }) else {
+            panic!("an action after the first with keys of its own");
+        };
+        let mut shortcuts = Shortcuts::new();
+        assert!(shortcuts.set(first, 0, Held::Given(Some(keys))));
+        assert_eq!(
+            shortcuts.places(moved)[0],
+            Held::Given(None),
+            "taken from it"
+        );
+        let words = shortcuts.written();
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        assert_eq!(left_out, [], "nothing to tell: {words}");
+        for action in BOUND {
+            assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
+        }
+    }
+
+    /// A file that gives a way of the flight keys held with a key (Option and ↑) leaves them out,
+    /// the place keeping its keys by default, and says so: the flight takes a key alone.
+    #[test]
+    fn a_file_giving_the_flight_keys_held_with_a_key_leaves_them_out() {
+        let back = super::FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        let words = format!("{}\nplace {rank} 0 ⌥↑\n", super::SHORTCUTS_HEAD);
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let option_up = (Key::Up, Mods::NONE.with_alt(true));
+        assert_eq!(left_out, [(option_up, back, Label::ShortcutKeyAlone)]);
+        assert_eq!(read.places(back), [Held::Default; SLOTS]);
+    }
+
+    /// A letter given to a way of the flight is not heard with Option held where it types another
+    /// sign with it (a Mac): never another way; the keys by default fly at their places. Where
+    /// Alt types the letter itself (Windows, Linux), it is heard; where the system does not say
+    /// the key under Alt, it is not.
+    #[test]
+    fn a_letter_given_to_the_flight_is_heard_with_option_held_only_where_it_types_that_letter() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert!(shortcuts.set(back, 0, Held::Given(Some(letter('å')))));
+        assert!(shortcuts.set(left, 0, Held::Given(Some(letter('a')))));
+        // Option and A type å on a Mac.
+        let option_a = Logical::Character("å".into());
+        let a = Logical::Character("a".into());
+        let a_place = PhysicalKey::Code(KeyCode::KeyA);
+        let alt = ModifiersState::ALT;
+        assert_eq!(shortcuts.way_of((&option_a, &a), a_place, alt), None);
+        let none = ModifiersState::empty();
+        assert_eq!(shortcuts.way_of((&a, &a), a_place, none), Some(Way::Left));
+        let w = Logical::Character("∑".into());
+        let w_plain = Logical::Character("w".into());
+        let w_place = PhysicalKey::Code(KeyCode::KeyW);
+        assert_eq!(
+            shortcuts.way_of((&w, &w_plain), w_place, alt),
+            Some(Way::Forward)
+        );
+        // Alt and A type a on Windows and Linux: the letter given flies.
+        assert_eq!(shortcuts.way_of((&a, &a), a_place, alt), Some(Way::Left));
+    }
+
+    /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
+    /// forward by default, Shift and Option held or not, never with Command or Control; out of a
+    /// flight W plays no command; a key given to a way flies it, Shift held, and W no more; a
+    /// letter of the flight given to a command of the view takes nothing from the flight.
+    #[test]
+    fn the_keys_of_the_flight_are_shortcuts_heard_without_command_nor_control() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let w_key = Logical::Character("w".into());
+        let up_key = Logical::Named(NamedKey::ArrowUp);
+        let w = ((&w_key, &w_key), PhysicalKey::Code(KeyCode::KeyW));
+        let up = ((&up_key, &up_key), PhysicalKey::Code(KeyCode::ArrowUp));
+        let none = ModifiersState::empty();
+        let forward = super::FLY_WAYS[0].1;
+        assert!(BOUND.contains(&forward), "on the page of the shortcuts");
+        assert_eq!(
+            defaults(forward),
+            [
+                Some((Key::Letter('w'), Mods::NONE)),
+                Some((Key::Up, Mods::NONE))
+            ]
+        );
+        for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), Some(Way::Forward));
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), Some(Way::Forward));
+        }
+        for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), None, "{held:?}");
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), None, "{held:?}");
+        }
+        assert_eq!(shortcuts.action_of(&w_key, w.1, none), None, "no command");
+        // I given to the flight forward: I flies, Shift held too; W no more.
+        let Some(i) = t3dd_controls::widgets::single_key("i") else {
+            panic!("i is one key");
+        };
+        assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
+        let capital = Logical::Character("I".into());
+        let small = Logical::Character("i".into());
+        let i_place = PhysicalKey::Code(KeyCode::KeyI);
+        assert_eq!(
+            shortcuts.way_of((&capital, &small), i_place, ModifiersState::SHIFT),
+            Some(Way::Forward)
+        );
+        assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
+        // S given to the tool that moves: the flight keeps it.
+        let Some(s) = t3dd_controls::widgets::single_key("s") else {
+            panic!("s is one key");
+        };
+        assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(Some(s))));
+        let s_key = (
+            Logical::Character("s".into()),
+            PhysicalKey::Code(KeyCode::KeyS),
+        );
+        assert_eq!(
+            shortcuts.way_of((&s_key.0, &s_key.0), s_key.1, none),
+            Some(Way::Back)
+        );
+        assert_eq!(
+            shortcuts.action_of(&s_key.0, s_key.1, none),
+            Some(Action::ToolMove)
+        );
+    }
+
+    /// A combination given by the command is taken from the place that held it, as the page
+    /// replaces it: two actions never show one key; the other place of that action stays, and its
+    /// keys by default given back take nothing.
+    #[test]
+    fn a_combination_given_is_taken_from_the_place_that_held_it() {
+        let mut shortcuts = Shortcuts::new();
+        let Some(p) = t3dd_controls::widgets::single_key("p") else {
+            panic!("p is one key");
+        };
+        assert_eq!(shortcuts.combinations(Action::TogglePause)[0], Some(p));
+        assert!(shortcuts.set(Action::CreateBox, 0, Held::Given(Some(p))));
+        assert_eq!(shortcuts.combinations(Action::TogglePause), [None, None]);
+        assert_eq!(shortcuts.words(Action::TogglePause), None);
+        let press = (
+            Logical::Character("p".into()),
+            PhysicalKey::Code(KeyCode::KeyP),
+        );
+        let none = ModifiersState::empty();
+        assert_eq!(
+            shortcuts.action_of(&press.0, press.1, none),
+            Some(Action::CreateBox)
+        );
+        // Backspace, the first place of removing, taken by the undo: Delete stays.
+        let backspace = (Key::Backspace, Mods::NONE);
+        assert!(shortcuts.set(Action::Undo, 1, Held::Given(Some(backspace))));
+        assert_eq!(
+            shortcuts.combinations(Action::Remove),
+            [None, defaults(Action::Remove)[1]]
+        );
+        // Removing given its defaults back: the undo keeps Backspace too.
+        assert!(shortcuts.set(Action::Remove, 0, Held::Default));
+        assert_eq!(shortcuts.combinations(Action::Undo)[1], Some(backspace));
+    }
+
+    /// A letter captured is the sign its key types, never taken for the key by default at a
+    /// place that writes the same: on a French keyboard, quitting captured on the key marked Q
+    /// (the place of A) plays on that key, and no longer on the place of Q, marked A.
+    #[test]
+    fn a_letter_captured_like_its_default_plays_on_the_key_that_types_it() {
+        let mut shortcuts = Shortcuts::new();
+        let typed = (Key::Letter('q'), Mods::NONE.with_command(true));
+        assert_eq!(Some(typed), defaults(Action::Quit)[0], "the same words");
+        assert!(shortcuts.set(Action::Quit, 0, Held::Given(Some(typed))));
+        assert_eq!(shortcuts.places(Action::Quit)[0], Held::Given(Some(typed)));
+        let command = ModifiersState::SUPER;
+        // The key marked Q, at the place of A, types q.
+        let marked_q = (
+            Logical::Character("q".into()),
+            PhysicalKey::Code(KeyCode::KeyA),
+        );
+        assert_eq!(
+            shortcuts.action_of(&marked_q.0, marked_q.1, command),
+            Some(Action::Quit)
+        );
+        // The key marked A, at the place of Q, which quit by default: no longer.
+        let marked_a = (
+            Logical::Character("a".into()),
+            PhysicalKey::Code(KeyCode::KeyQ),
+        );
+        assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
+    }
+
+    /// A step of a gesture longer than the farthest the camera goes at once is cut there, so that
+    /// a slow image never leaves the camera stuck on refusals (finding 15).
+    #[test]
+    fn a_step_of_a_gesture_past_the_travel_of_the_camera_is_cut_not_refused() {
+        let most = 10.0;
+        assert_eq!(
+            Action::Fly(1.0, 0.0, 0.0, 25.0).within_travel(most),
+            Action::Fly(1.0, 0.0, 0.0, 10.0)
+        );
+        assert_eq!(
+            Action::Slide(-40.0, 3.0).within_travel(most),
+            Action::Slide(-10.0, 3.0)
+        );
+        assert_eq!(
+            Action::Look(0.1, 0.0, 12.0).within_travel(most),
+            Action::Look(0.1, 0.0, 10.0)
+        );
+        // A bound no single precision number holds: the cut stays under it, as the command
+        // compares it, never a hair past (finding B1).
+        let most = 1.1_f64;
+        let Action::Fly(.., cut) = Action::Fly(1.0, 0.0, 0.0, 5.0).within_travel(most) else {
+            panic!("a flight");
+        };
+        assert!(f64::from(cut) <= most, "{cut} past {most}");
+        let Action::Slide(back, _) = Action::Slide(-5.0, 0.0).within_travel(most) else {
+            panic!("a slide");
+        };
+        assert!(f64::from(back.abs()) <= most, "{back} past {most}");
+    }
+}
