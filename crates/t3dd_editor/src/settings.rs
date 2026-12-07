@@ -369,13 +369,14 @@ pub(crate) struct PresentSettings {
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) display_margin_ms: u64,
 
-    /// The sendings again an update of the screen read past its deadline still gets when the
-    /// queue is busy (another window submitting at the same moment): the screen shows its image
-    /// at its next update at worst, so it is not put off at the first refusal (editeur.md,
-    /// amendment 5). Each is a turn of the thread yielded, a few microseconds.
+    /// The sendings again, at most, an update of the screen read past its deadline still gets when
+    /// the queue is busy (another window submitting at the same moment): the screen shows its
+    /// image at its next update at worst, so it is not put off at the first refusal (editeur.md,
+    /// amendments 5 and 6). Each follows a wait for the token, woken by the window that gives it
+    /// back; all of them fit in one `busy_wait_most_us` past the deadline.
     #[reflect(range(0..=1000), unit = "count(sendings)", editor(title = "Sendings again of a late image", category = "rendering"))]
     #[setting(default = 8, machine = none,
-              origin = "to_measure: by reasoning for now, the queue is held only for a few calls that never wait; a few turns yielded let the other window's submission end, far under a period of the screen; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
+              origin = "to_measure: by reasoning for now, each sending again follows the token given back by another window, one window woken per token: a few let the windows that wait take it in turn, all within one longest wait for the queue past the deadline; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) late_busy_retries: u32,
@@ -383,12 +384,13 @@ pub(crate) struct PresentSettings {
     /// The longest one wait of a thread of presentation for the token of the queue lasts, in
     /// microseconds, when another window holds it: the thread waits parked, woken by the window
     /// that gives the token back, and sends again at this bound at the latest (a holder that wakes
-    /// nobody), or at the deadline of its image if it comes first (editeur.md, amendment 6).
+    /// nobody), or at the deadline of its image if it comes first; an update read late sends all
+    /// its sendings again within one such bound past its deadline (editeur.md, amendment 6).
     #[reflect(range(50..=100_000), unit = "us", editor(title = "Longest wait for the queue", category = "rendering"))]
     #[setting(default = 2000, machine = none,
               origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes; a quarter of a period of a screen at 120 Hz; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
-              takes_effect = reload(host, reason = "the device is opened once"))]
+              takes_effect = reload(host, reason = "the editor applies its settings at the opening only"))]
     pub(crate) busy_wait_most_us: u64,
 
     /// How long the end of the device waits for the GPU to finish, in milliseconds.

@@ -5,14 +5,19 @@
 //! a time; another is refused at once by `gpu.queue_busy` (`docs/design/gpu.md` §10, invariant 6).
 //! A thread refused does not turn in place: it waits on a word, the count of the submissions
 //! accepted, parked, and the thread whose submission was accepted, the token given back, raises
-//! the word and wakes the threads that wait. Each wait is bounded (`editor.present.busy_wait_most_us`,
-//! and the deadline of the image): a wake that never comes (a holder that is no thread of
-//! presentation) costs one sending again per bound, never a spin.
+//! the word and wakes **one** thread that waits: the token serves one at a time, and waking them
+//! all would have all but one refused again, as many sendings as the square of the windows. A
+//! thread woken that does not take the token (it gives way, or puts its image off) wakes the next.
+//! Each wait is bounded (`editor.present.busy_wait_most_us`, and the deadline of the image): a wake
+//! that never comes (a holder that is no thread of presentation) costs one sending again per bound,
+//! never a spin.
 //!
 //! No wake is lost: a thread reads the word before it submits; refused, it says it waits, then
 //! reads the word again before it parks. The thread that gave the token back raises the word, then
-//! reads who waits. Either the waiter sees the word raised, or the giver sees the waiter, and an
+//! reads who waits. Either the waiter sees the word raised, or the giver sees a waiter, and an
 //! `unpark` made before the `park` makes it return at once. All four are sequentially consistent.
+//! A waiter the giver did not pick sleeps on: the one it picked sends, and gives the token back
+//! in turn, or wakes the next.
 //!
 //! No lock: the list of the threads is replaced whole when a thread joins or leaves (off the
 //! images), and read without a lock by the giver, only when a thread waits.
@@ -47,6 +52,27 @@ pub(crate) struct TokenWait {
     most: Duration,
 }
 
+/// A thread of presentation among those of its queue: it leaves them when it is dropped, its
+/// thread ended or not (a panic included), so that none is woken for a thread gone.
+#[derive(Debug)]
+pub(crate) struct Joined {
+    wait: Arc<TokenWait>,
+    waiter: Arc<Waiter>,
+}
+
+impl Joined {
+    /// The thread, as it waits for the token.
+    pub(crate) fn waiter(&self) -> &Waiter {
+        &self.waiter
+    }
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.wait.leave(&self.waiter);
+    }
+}
+
 /// How a wait for the token ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Waited {
@@ -69,9 +95,10 @@ impl TokenWait {
         }
     }
 
-    /// The calling thread joins the threads of the queue. Off the images: the list is made again,
-    /// and the first read of the list on this thread is made here.
-    pub(crate) fn join(&self) -> Arc<Waiter> {
+    /// The calling thread joins the threads of the queue, until the place given is dropped. Off
+    /// the images: the list is made again, and the first read of the list on this thread is made
+    /// here.
+    pub(crate) fn join(self: &Arc<Self>) -> Joined {
         let waiter = Arc::new(Waiter {
             thread: std::thread::current(),
             waits: AtomicBool::new(false),
@@ -81,12 +108,16 @@ impl TokenWait {
             threads.push(Arc::clone(&waiter));
             threads
         });
-        waiter
+        Joined {
+            wait: Arc::clone(self),
+            waiter,
+        }
     }
 
-    /// `waiter` leaves the threads of the queue; the threads waiting are woken, so that none waits
-    /// on a thread gone. Off the images: the list is made again.
-    pub(crate) fn leave(&self, waiter: &Arc<Waiter>) {
+    /// `waiter` leaves the threads of the queue; a thread that waits is woken, should the wake
+    /// given to the one leaving have been its; the word is not raised, no token was given back.
+    /// Off the images: the list is made again.
+    fn leave(&self, waiter: &Arc<Waiter>) {
         self.threads.rcu(|threads| {
             threads
                 .iter()
@@ -94,7 +125,12 @@ impl TokenWait {
                 .cloned()
                 .collect::<Vec<_>>()
         });
-        self.give_back();
+        self.pass_on();
+    }
+
+    /// The longest one wait lasts (`editor.present.busy_wait_most_us`).
+    pub(crate) fn most(&self) -> Duration {
+        self.most
     }
 
     /// The word, read before a submission: a wait after its refusal ends once the word moved.
@@ -105,28 +141,43 @@ impl TokenWait {
         self.given_back.load(Ordering::SeqCst)
     }
 
-    /// A submission was accepted, the token given back: the word raised, and the threads that
-    /// wait woken.
+    /// A submission was accepted, the token given back: the word raised, and one thread that
+    /// waits woken ([`Self::pass_on`]).
     ///
     /// Cost: one atomic addition and one read; when a thread waits, the list read without a lock
-    /// and one `unpark` per thread that waits. No allocation.
+    /// up to the first that waits, and one `unpark`. No allocation.
     pub(crate) fn give_back(&self) {
         self.given_back.fetch_add(1, Ordering::SeqCst);
+        self.pass_on();
+    }
+
+    /// Wakes the first thread that waits, if one does: after a token given back, or by a thread
+    /// woken that did not take it (it gave way, or put its image off), so that the wake goes on to
+    /// the next. A thread woken whose word has not moved parks again.
+    ///
+    /// Cost: one atomic read; when a thread waits, the list read without a lock up to the first
+    /// that waits, and one `unpark`. No allocation.
+    pub(crate) fn pass_on(&self) {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
-        for waiter in self.threads.load().iter() {
-            if waiter.waits.load(Ordering::SeqCst) {
-                waiter.thread.unpark();
-            }
+        if let Some(waiter) = self
+            .threads
+            .load()
+            .iter()
+            .find(|waiter| waiter.waits.load(Ordering::SeqCst))
+        {
+            waiter.thread.unpark();
         }
     }
 
-    /// Waits, parked, for the token, refused after the word read `seen`: until the word moves,
-    /// until `until` or the bound of one wait (`most`) from now, whichever is first, or until
-    /// `give_way` says the thread is asked something else. A wake for anything else parks again,
-    /// and costs no sending; the caller reads every source of its thread after this, a wake meant
-    /// for them being taken here.
+    /// Waits, parked, for the token, refused after the word read `seen`: until `give_way` says
+    /// the thread is asked something else (read first, so that it never sends again then), until
+    /// the word moves, or until `until` or the bound of one wait (`most`) from now, whichever is
+    /// first; at once when `until` is past. A wake for anything else parks again, and costs no
+    /// sending; the caller reads every source of its thread after this, a wake meant for them
+    /// being taken here. A thread that gives way after a wake passes it on
+    /// ([`Self::pass_on`]).
     ///
     /// Cost: a few atomic operations; one `park` per wake. No allocation.
     pub(crate) fn wait(
@@ -137,17 +188,15 @@ impl TokenWait {
         give_way: impl Fn() -> bool,
     ) -> Waited {
         let now = Instant::now();
-        let bound = now.checked_add(self.most).unwrap_or(now);
-        // A deadline past (a late update still sending): the bound alone.
-        let end = if until > now { until.min(bound) } else { bound };
+        let end = until.min(now.checked_add(self.most).unwrap_or(now));
         waiter.waits.store(true, Ordering::SeqCst);
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let waited = loop {
-            if self.word() != seen {
-                break Waited::GivenBack;
-            }
             if give_way() {
                 break Waited::GaveWay;
+            }
+            if self.word() != seen {
+                break Waited::GivenBack;
             }
             let now = Instant::now();
             if now >= end {
@@ -164,6 +213,12 @@ impl TokenWait {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
+    }
+
+    /// The threads of the queue, for the tests.
+    #[cfg(test)]
+    pub(crate) fn threads_count(&self) -> usize {
+        self.threads.load().len()
     }
 }
 
@@ -182,7 +237,7 @@ mod tests {
     #[test]
     fn a_waiter_is_woken_by_the_token_given_back() {
         let wait = Arc::new(TokenWait::new(PATIENCE));
-        let waiter = wait.join();
+        let joined = wait.join();
         let seen = wait.word();
         let giver = {
             let wait = Arc::clone(&wait);
@@ -193,57 +248,71 @@ mod tests {
             })
         };
         let began = Instant::now();
-        let waited = wait.wait(&waiter, seen, began + PATIENCE, || false);
+        let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || false);
         assert_eq!(waited, Waited::GivenBack);
         assert!(began.elapsed() < PATIENCE, "the wake was lost");
         assert!(giver.join().is_ok());
         assert_eq!(wait.waiting.load(Ordering::SeqCst), 0);
-        assert!(!waiter.waits.load(Ordering::SeqCst));
+        assert!(!joined.waiter.waits.load(Ordering::SeqCst));
     }
 
     /// A token given back between the read of the word and the wait: no park at all.
     #[test]
     fn a_token_given_back_before_the_wait_is_not_waited_for() {
-        let wait = TokenWait::new(PATIENCE);
-        let waiter = wait.join();
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let joined = wait.join();
         let seen = wait.word();
         wait.give_back();
         let began = Instant::now();
         assert_eq!(
-            wait.wait(&waiter, seen, began + PATIENCE, || false),
+            wait.wait(joined.waiter(), seen, began + PATIENCE, || false),
             Waited::GivenBack
         );
         assert!(began.elapsed() < SHORT * 100);
     }
 
     /// No wake: the wait ends at its bound, or at the deadline when it comes first; a deadline
-    /// past waits the bound alone.
+    /// past ends it at once.
     #[test]
     fn a_wait_never_outlasts_its_bound_nor_the_deadline() {
-        let wait = TokenWait::new(SHORT);
-        let waiter = wait.join();
+        let wait = Arc::new(TokenWait::new(SHORT));
+        let joined = wait.join();
         let seen = wait.word();
         let began = Instant::now();
         assert_eq!(
-            wait.wait(&waiter, seen, began + PATIENCE, || false),
+            wait.wait(joined.waiter(), seen, began + PATIENCE, || false),
             Waited::Bound
         );
         let waited = began.elapsed();
         assert!(waited >= SHORT && waited < PATIENCE, "{waited:?}");
-        let long = TokenWait::new(PATIENCE);
-        let waiter = long.join();
+        let long = Arc::new(TokenWait::new(PATIENCE));
+        let long_joined = long.join();
         let began = Instant::now();
         assert_eq!(
-            long.wait(&waiter, long.word(), began + SHORT, || false),
+            long.wait(long_joined.waiter(), long.word(), began + SHORT, || false),
             Waited::Bound
         );
         assert!(began.elapsed() < PATIENCE);
         let began = Instant::now();
         assert_eq!(
-            wait.wait(&waiter, wait.word(), began, || false),
+            long.wait(long_joined.waiter(), long.word(), began, || false),
             Waited::Bound
         );
-        assert!(began.elapsed() >= SHORT);
+        assert!(began.elapsed() < PATIENCE, "a deadline past waited");
+    }
+
+    /// The fault: a thread asked to end or to lend as the token was given back sent again before
+    /// it gave way. Asked something else, it gives way first, the token given back or not.
+    #[test]
+    fn a_wait_gives_way_before_it_sends_again() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let joined = wait.join();
+        let seen = wait.word();
+        wait.give_back();
+        assert_eq!(
+            wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || true),
+            Waited::GaveWay
+        );
     }
 
     /// A thread asked to end or to lend, woken for it, gives way at once.
@@ -255,11 +324,11 @@ mod tests {
         let waiting = {
             let (wait, asked) = (Arc::clone(&wait), Arc::clone(&asked));
             std::thread::spawn(move || {
-                let waiter = wait.join();
+                let joined = wait.join();
                 let seen = wait.word();
                 let _ = ready.send(());
                 let began = Instant::now();
-                let waited = wait.wait(&waiter, seen, began + PATIENCE, || {
+                let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || {
                     asked.load(Ordering::Acquire)
                 });
                 (waited, began.elapsed())
@@ -276,26 +345,76 @@ mod tests {
         assert!(took < PATIENCE, "{took:?}");
     }
 
-    /// A thread that leaves wakes those that wait, and is no longer woken.
+    /// A thread that leaves, its place dropped, is no longer woken, and gives back no token.
     #[test]
-    fn a_thread_that_leaves_wakes_the_waiters_and_is_forgotten() {
-        let wait = TokenWait::new(PATIENCE);
+    fn a_thread_that_leaves_is_forgotten() {
+        let wait = Arc::new(TokenWait::new(PATIENCE));
         let first = wait.join();
         let second = wait.join();
-        assert_eq!(wait.threads.load().len(), 2);
+        assert_eq!(wait.threads_count(), 2);
         let seen = wait.word();
-        wait.leave(&second);
-        assert_eq!(wait.threads.load().len(), 1);
-        assert_ne!(wait.word(), seen, "the waiters woken");
-        assert!(Arc::ptr_eq(&wait.threads.load()[0], &first));
+        drop(second);
+        assert_eq!(wait.threads_count(), 1);
+        assert_eq!(
+            wait.word(),
+            seen,
+            "a token given back by a thread that left"
+        );
+        assert!(Arc::ptr_eq(&wait.threads.load()[0], &first.waiter));
+    }
+
+    /// One thread woken per token given back: the first that waits, the others sleep on.
+    #[test]
+    fn a_token_given_back_wakes_the_first_that_waits_only() {
+        /// Fixed (count): the threads that wait.
+        const THREADS: usize = 3;
+        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let seen = wait.word();
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let wait = Arc::clone(&wait);
+                std::thread::spawn(move || {
+                    let joined = wait.join();
+                    let waited =
+                        wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || false);
+                    // Its place kept: a thread that leaves passes a wake on.
+                    (waited, joined)
+                })
+            })
+            .collect();
+        assert!(wait_for(|| wait.waiting() == THREADS), "all wait");
+        // Each parked, past its last read of the word, before the first token comes back.
+        std::thread::sleep(SHORT * 10);
+        for left in (0..THREADS).rev() {
+            wait.give_back();
+            assert!(wait_for(|| wait.waiting() == left), "one woken");
+            // The others sleep on, the word moved: none is woken but by the next token.
+            std::thread::sleep(SHORT);
+            assert_eq!(wait.waiting(), left, "more than one woken for one token");
+        }
+        for thread in threads {
+            assert!(matches!(thread.join(), Ok((Waited::GivenBack, _))));
+        }
+    }
+
+    /// Waits for `done`, at most [`PATIENCE`].
+    fn wait_for(done: impl Fn() -> bool) -> bool {
+        let began = Instant::now();
+        while !done() {
+            if began.elapsed() > PATIENCE {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
     }
 
     /// The token given back, a thread waiting, and a wait to its bound: no allocation.
     #[test]
     fn giving_the_token_back_and_a_wait_allocate_nothing() {
-        let wait = TokenWait::new(SHORT);
-        let waiter = wait.join();
-        waiter.waits.store(true, Ordering::SeqCst);
+        let wait = Arc::new(TokenWait::new(SHORT));
+        let joined = wait.join();
+        joined.waiter.waits.store(true, Ordering::SeqCst);
         wait.waiting.fetch_add(1, Ordering::SeqCst);
         // The first read of the list on this thread was made by `join`.
         let counted = allocation_counter::measure(|| {
@@ -304,7 +423,9 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         let counted = allocation_counter::measure(|| {
-            let _ = wait.wait(&waiter, wait.word(), Instant::now(), || false);
+            let _ = wait.wait(joined.waiter(), wait.word(), Instant::now() + SHORT, || {
+                false
+            });
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }
