@@ -111,24 +111,14 @@ impl LateChoice {
 
 // ----- the rules ---------------------------------------------------------------------------
 
-/// A folder under the folder of data of the user; empty where the system gives none.
-fn under_data_dir(view: &FactView<'_>, folder: &str) -> SettingValue {
-    let path = view
-        .text(USER_DATA_DIR)
-        .map(|data| PathBuf::from(data).join(folder))
-        .and_then(|path| path.to_str().map(str::to_owned))
-        .unwrap_or_default();
-    SettingValue::Text(path.into_boxed_str())
-}
-
 /// `persist.backup_dir`: `t3dd/backup` under the folder of data of the user.
 fn backup_dir(view: &FactView<'_>) -> SettingValue {
-    under_data_dir(view, d::BACKUP_SUBDIR)
+    view.folder_under(USER_DATA_DIR, d::BACKUP_SUBDIR)
 }
 
 /// `job.checkpoint_dir`: `t3dd/jobs` under the folder of data of the user.
 fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
-    under_data_dir(view, d::CHECKPOINT_SUBDIR)
+    view.folder_under(USER_DATA_DIR, d::CHECKPOINT_SUBDIR)
 }
 
 /// `history.max_total_bytes`: its share of the memory allowed to the process.
