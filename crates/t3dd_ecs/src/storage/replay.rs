@@ -9,9 +9,10 @@
 use core::any::Any;
 
 use t3dd_base::FieldPath;
-use t3dd_reflect::{Reflect, resolve_mut, value_as_mut};
+use t3dd_reflect::{Reflect, resolve_mut};
 
 use crate::deferred::hooks::RemovedRowSink;
+use crate::deferred::values::swap_entity;
 use crate::entity::EntityHandle;
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
@@ -296,18 +297,16 @@ fn replay_op(
 }
 
 /// Writes `handle` in the field at `path` of `value`, a field of the kind `entity_ref` (the
-/// plan checked the path on the type: `leads_to_entity`), and returns the entity it held: one
-/// walk of the path to compare and to write. `None` when the value does not have that field
-/// now (an enumeration in another variant, a list too short, an optional value empty):
-/// nothing is written.
+/// plan checked the path on the type: `leads_to_entity`), an `EntityHandle` or a `RawHandle`,
+/// and returns the entity it held: one walk of the path to compare and to write. `None` when
+/// the value does not have that field now (an enumeration in another variant, a list too
+/// short, an optional value empty): nothing is written.
 pub(crate) fn set_entity(
     value: &mut dyn Reflect,
     path: &FieldPath,
     handle: EntityHandle,
 ) -> Option<EntityHandle> {
-    let field = resolve_mut(value, path).ok()?;
-    let slot = value_as_mut::<EntityHandle>(field)?;
-    Some(core::mem::replace(slot, handle))
+    swap_entity(resolve_mut(value, path).ok()?, &mut |_| handle)
 }
 
 /// A sink of removed rows and the detached column it reads them in: the slot of one store.
