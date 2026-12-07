@@ -16,9 +16,9 @@ use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
 
-use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::fixed::{TaskKind, TaskPayload};
 use crate::lane::{Lane, LaneSpec};
-use crate::participant::{Poster, Shared, TaskError, post};
+use crate::participant::{Shared, TaskError, post_fixed_outside};
 use crate::priming::{Priming, PrimingSpec};
 use crate::queue::Band;
 use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
@@ -142,14 +142,7 @@ impl TaskOpener {
         payload: TaskPayload,
         band: Band,
     ) -> Result<(), TaskError> {
-        post(
-            &*self.shared()?,
-            PooledTask::Fixed { kind, payload },
-            band,
-            TaskTraits::default(),
-            Poster::Outside,
-        )
-        .map(drop)
+        post_fixed_outside(&*self.shared()?, kind, payload, band)
     }
 
     /// Arms a timer, as `Scheduler::arm_timer`.

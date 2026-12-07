@@ -21,7 +21,7 @@ use t3dd_topology::{
 
 use super::attached::{AttachedRole, AttachedThread, attach, attach_player};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
-use super::post::{Placed, Poster, post, post_to_inbox};
+use super::post::{Placed, Poster, post, post_fixed_outside, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
@@ -1417,14 +1417,7 @@ impl Scheduler {
         payload: TaskPayload,
         band: Band,
     ) -> Result<(), TaskError> {
-        post(
-            &self.shared,
-            PooledTask::Fixed { kind, payload },
-            band,
-            TaskTraits::default(),
-            Poster::Outside,
-        )
-        .map(drop)
+        post_fixed_outside(&self.shared, kind, payload, band)
     }
 
     /// Posts a task of fixed payload in the inbox of the attached thread `to`: it runs it
