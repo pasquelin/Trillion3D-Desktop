@@ -862,8 +862,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::owned;
-    use bench_runner::test_support::{self, cpu_level};
+    use bench_runner::test_support::{self, cpu_level, owned};
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {

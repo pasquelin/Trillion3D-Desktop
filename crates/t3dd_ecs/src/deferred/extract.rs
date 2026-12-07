@@ -1103,7 +1103,6 @@ mod counts {
 /// selection, to place it and read its links, and in `Move` once more as it leaves.
 #[cfg(test)]
 mod tests {
-    use crate::test_support::types_of;
     use core::sync::atomic::Ordering;
 
     use t3dd_reflect::Reflect;
@@ -1114,6 +1113,7 @@ mod tests {
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
     use crate::registry::rules::test_facts;
+    use crate::test_support::types_of;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsRules, EntityHandle,
         ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,

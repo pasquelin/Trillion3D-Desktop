@@ -202,10 +202,9 @@ impl SceneDocumentSettings {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, StableId};
-
-    use t3dd_settings::{SettingValue, SettingsBuilder, SettingsError, SettingsRegistry};
-
     use t3dd_reflect::{NumericRange, Reflected, TypeDesc};
+    use t3dd_settings::test_support::{common_value as value, project_file};
+    use t3dd_settings::{SettingValue, SettingsBuilder, SettingsError, SettingsRegistry};
 
     use super::*;
     use crate::compose::{CatalogLimits, ComposeError, DocumentCatalog, ResolveLimits};
@@ -213,8 +212,6 @@ mod tests {
     use crate::document::{DocumentKey, DocumentLimits};
     use crate::format::syntax::{SourceTree, SyntaxReader};
     use crate::index::{DocumentFiles, DocumentIndex};
-
-    use t3dd_settings::test_support::{common_value as value, project_file};
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 

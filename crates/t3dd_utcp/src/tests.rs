@@ -1,13 +1,13 @@
 //! The manual of a catalogue written by hand: the template of each tool, the protocols it
 //! names, its inputs and outputs, its texts, and the refusals.
 
-use crate::test_support::asked;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde_json::{Value, json};
 use t3dd_command::{CommandError, SCHEMA_DIALECT, codes};
 
 use crate::manual::{ARGS_FIELD, ARGS_PLACEHOLDER};
+use crate::test_support::asked;
 use crate::{
     ClientSystem, HttpEndpoint, PROGRAM, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet,
     UNIX_INHERITED_VARIABLES, UTCP_VERSION, UtcpEndpoints, WINDOWS_INHERITED_VARIABLES,

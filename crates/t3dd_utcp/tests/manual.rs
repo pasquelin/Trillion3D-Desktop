@@ -11,7 +11,6 @@
 //!   absent module is one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use t3dd_utcp::test_support::asked;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
@@ -20,6 +19,7 @@ use t3dd_command::{
     RegistryBuilder, ShippedOutput, command_args, command_result, command_set, envelope_schema,
     nested_schema,
 };
+use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;

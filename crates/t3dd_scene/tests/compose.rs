@@ -15,9 +15,9 @@ mod documents;
 mod files;
 
 use core::num::NonZeroU32;
-use t3dd_ecs::test_support::types_of;
 
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
 use t3dd_scene::compose::{
     CatalogLimits, ComposeError, CompositionGraph, CompositionSources, DetachPlan, DetachSources,

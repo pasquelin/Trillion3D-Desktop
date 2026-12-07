@@ -28,11 +28,11 @@ mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_ecs::test_support::types_of;
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
     GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
