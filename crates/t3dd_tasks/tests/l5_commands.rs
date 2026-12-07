@@ -7,7 +7,6 @@ mod l5_calls;
 mod l5_common;
 mod l5_events;
 mod l5_graphs;
-mod l5_topics;
 mod poll;
 mod probe_nudge;
 
@@ -38,7 +37,6 @@ use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
-use l5_topics::topics;
 
 /// The topology of `description`.
 fn given(description: TopologyDescription) -> CpuTopology {
@@ -667,8 +665,12 @@ fn throttle_events_follow_the_fact() {
     let mut events = ThrottleEvents::new(&registry);
     // Nobody listens: nothing is built, nothing is emitted.
     assert!(!events.observe(&registry, &reading(Some(true))));
-    let topics = topics(&registry, &["task.throttled", "task.unthrottled"]);
-    assert!(registry.subscribe(SourceId::live(3), &topics).is_some());
+    let (_topics, _sorter) = listen(
+        &registry,
+        &["task.throttled", "task.unthrottled"],
+        SourceId::live(3),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     let mut events = ThrottleEvents::new(&registry);
     assert!(
         !events.observe(&registry, &reading(Some(false))),

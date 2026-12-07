@@ -5,7 +5,6 @@
 //! tells a change in fixed words.
 
 mod l5_common;
-mod l5_topics;
 
 use t3dd_base::NanoDuration;
 use t3dd_command::SourceId;
@@ -13,7 +12,7 @@ use t3dd_tasks::{Count, TaskEvents, ThrottleEvents, ThrottleReading};
 
 use l5_common::bound::within;
 use l5_common::{one_level, quiet, registry, start};
-use l5_topics::topics;
+use t3dd_command::test_support::listen;
 
 /// A reading of the probe that says `throttled`.
 fn reading(throttled: Option<bool>) -> ThrottleReading {
@@ -35,9 +34,13 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
 fn throttle_events_allocate_nothing() {
     within(|| {
         let registry = registry(None);
-        let topics = topics(&registry, &["task.throttled", "task.unthrottled"]);
         // A subscriber: the queues of the topics are made now, before the count.
-        assert!(registry.subscribe(SourceId::live(1), &topics).is_some());
+        let (_topics, _sorter) = listen(
+            &registry,
+            &["task.throttled", "task.unthrottled"],
+            SourceId::live(1),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let mut events = ThrottleEvents::new(&registry);
         let (calm, bridled, absent) = (reading(Some(false)), reading(Some(true)), reading(None));
         let mut emitted = 0_u32;
@@ -66,15 +69,16 @@ fn state_topics_pump_allocates_nothing() {
         let mut config = quiet();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(None);
-        let topics = topics(
+        let (_topics, _sorter) = listen(
             &registry,
             &[
                 "task.workers.changed",
                 "task.overflowed",
                 "task.system_suspended",
             ],
-        );
-        assert!(registry.subscribe(SourceId::live(2), &topics).is_some());
+            SourceId::live(2),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);
         // A change made before the count: the pump tells it inside the count.
         config.frame_workers = Count::Set(1);
