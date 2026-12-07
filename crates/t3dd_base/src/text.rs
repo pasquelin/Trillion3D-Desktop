@@ -304,6 +304,38 @@ mod tests {
         }
     }
 
+    /// Every byte written as its two lowercase digits, the high one first, then read back by
+    /// `hex_digit_value`; any other byte, upper case among them, is refused.
+    #[test]
+    fn hex_written_and_read_back() {
+        let mut bytes = [0u8; 256];
+        for (slot, byte) in bytes.iter_mut().zip(u8::MIN..=u8::MAX) {
+            *slot = byte;
+        }
+        let mut out = [0u8; 256 * HEX_DIGITS_PER_BYTE];
+        write_hex(&bytes, &mut out);
+        let (pairs, rest) = out.as_chunks::<HEX_DIGITS_PER_BYTE>();
+        assert!(rest.is_empty());
+        for (&byte, &[high, low]) in bytes.iter().zip(pairs) {
+            let digit = |value: u8| char::from_digit(u32::from(value), 16);
+            assert_eq!(
+                (Some(char::from(high)), Some(char::from(low))),
+                (digit(byte >> 4), digit(byte & 0x0f)),
+                "{byte}"
+            );
+            let read = hex_digit_value(high)
+                .zip(hex_digit_value(low))
+                .map(|(h, l)| (h << 4) | l);
+            assert_eq!(read, Some(byte));
+        }
+        // Every byte but `0` to `9` and `a` to `f` refused, `A` to `F` among them.
+        for refused in
+            (u8::MIN..=u8::MAX).filter(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(b))
+        {
+            assert_eq!(hex_digit_value(refused), None, "{refused}");
+        }
+    }
+
     #[test]
     fn hexadecimal_written_and_read_back() {
         assert_eq!((HEX_DIGITS_64, HEX_DIGITS_128, DECIMAL_BASE), (16, 32, 10));
