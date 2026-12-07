@@ -267,6 +267,13 @@ impl PublishedCopies {
         &self.refused
     }
 
+    /// Forgets the refusals of the birth, their room given back: what an owner that keeps the
+    /// copies past their reading does once it has read them (a world, which keeps its copies
+    /// to its end).
+    pub fn forget_refused(&mut self) {
+        self.refused = Vec::new();
+    }
+
     /// Takes the refusals of a birth, those `refused` holds from `from` on.
     pub(crate) fn take_refused(
         &mut self,
@@ -298,10 +305,10 @@ impl PublishedCopies {
         self.sets.iter().flatten().map(|copy| &**copy)
     }
 
-    /// Takes the copies, to insert them as the resources of a world: indexed by the rank of
-    /// their set in the registry, the rank `TrackDelta::set_rank` gives, so that the world
-    /// applies its buffers at step 1c by that rank, without a search. A set the context does
-    /// not receive is `None`.
+    /// Takes the copies, indexed by the rank of their set in the registry, the rank
+    /// `TrackDelta::set_rank` gives, for an owner that ranges them itself (`reglages.md` §4); a
+    /// set the context does not receive is `None`. A world keeps the whole `PublishedCopies`
+    /// instead, and applies its buffers at step 1c through `apply_run`.
     pub fn into_sets(self) -> Vec<Option<Box<dyn SettingSetValue>>> {
         self.sets
     }
@@ -363,9 +370,9 @@ impl PublishedCopies {
     }
 
     /// Clears the changed fields of the sets a buffer changed since the last call, and only
-    /// those: done by an owner that keeps these copies itself, an output stage at the start of
-    /// each image, before the buffers of its mailbox (a world keeps its own copies, and their
-    /// own marks). Nothing when nothing changed, whatever the count of sets.
+    /// those: done by the owner that keeps these copies, an output stage at the start of each
+    /// image before the buffers of its mailbox, a world at step 1c before the buffer of its
+    /// version. Nothing when nothing changed, whatever the count of sets.
     pub fn clear_changed(&mut self) {
         for at in self.touched.drain(..) {
             if let Some(changed) = self.changed.get_mut(at) {
