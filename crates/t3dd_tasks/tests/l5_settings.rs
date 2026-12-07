@@ -23,8 +23,8 @@ use t3dd_collections::ContentHash;
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::{
     Address, CombinationError, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
-    Lookup, ParsedSettingsFile, ReloadTarget, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, SettingsBuilder, SettingsRegistry, TakesEffect, synthetic_machines,
+    Lookup, ParsedSettingsFile, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
+    SettingsBuilder, SettingsRegistry, synthetic_machines,
 };
 use t3dd_tasks::{
     Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskPerfHintSettings,
@@ -154,30 +154,6 @@ fn every_task_set_enters_the_registry() {
     }
     // The cache of the graphs is no setting (amendment 16 point 5).
     assert!(!declared(&registry, "task.graph_cache_entries"));
-}
-
-/// The class of the timekeeper is asked once, when its thread is made at the start of the
-/// scheduler: its description says it takes effect when the host reloads, never sooner.
-#[test]
-fn the_class_of_the_timekeeper_takes_effect_at_the_reload_of_the_host() {
-    let Some(setting) = TaskSettings::DECL
-        .settings
-        .iter()
-        .find(|setting| setting.name == "task.timekeeper_class")
-    else {
-        panic!("task.timekeeper_class is declared");
-    };
-    assert!(
-        matches!(
-            setting.takes_effect,
-            TakesEffect::Reload {
-                target: ReloadTarget::Host,
-                ..
-            }
-        ),
-        "task.timekeeper_class takes effect at the reload of the host, not {:?}",
-        setting.takes_effect
-    );
 }
 
 #[test]

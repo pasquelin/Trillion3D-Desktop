@@ -398,7 +398,12 @@ impl SchedulerControl {
             )
         };
         let epochs_before = epochs(&shared.tunables);
+        let timekeeper_before = shared.tunables.timekeeper_class.load(Ordering::Relaxed);
         tune(&shared.tunables, config, &resolved);
+        if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before {
+            // The thread of the timekeeper takes its new class at once, woken for it.
+            crate::sleep::wake_timekeeper(shared);
+        }
         if perf_hint_before != config.perf_hint {
             // `task.perf_hint` at once: off closes the session, on
             // reopens it, by its owner, woken for it.
@@ -705,6 +710,10 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
     tunables
         .attached_class
         .store(class_index(config.conductor_class), Ordering::Relaxed);
+    // The class of the thread of the timekeeper: it compares it with its own at each wake.
+    tunables
+        .timekeeper_class
+        .store(class_index(config.timekeeper_class), Ordering::Relaxed);
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -1047,6 +1056,7 @@ impl Scheduler {
                 max_dedicated: AtomicU32::new(0),
                 class: core::array::from_fn(|_| AtomicU8::new(0)),
                 attached_class: AtomicU8::new(0),
+                timekeeper_class: AtomicU8::new(0),
                 class_epoch: AtomicU64::new(0),
                 placement: AtomicU8::new(0),
                 placement_epoch: AtomicU64::new(0),

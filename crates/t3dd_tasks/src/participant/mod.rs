@@ -394,7 +394,8 @@ pub(crate) struct CreationRules {
     pub(crate) inbox_slots: u32,
     /// `task.service.timer_slack_us` (lot L4, amendment 21 point 14).
     pub(crate) service_timer_slack_us: u32,
-    /// `task.timekeeper_class`: the class the thread of the timekeeper is made with.
+    /// `task.timekeeper_class`: the class the thread of the timekeeper is made with, the one in
+    /// force when it is made; it takes a later one at its next wake.
     pub(crate) timekeeper_class: ThreadClass,
 }
 
@@ -457,6 +458,10 @@ pub(crate) struct Tunables {
     /// `task.conductor_class`, by its place in `ThreadClass::ALL`: the conductor and the
     /// attached threads that participate.
     pub(crate) attached_class: AtomicU8,
+    /// `task.timekeeper_class`, by its place in `ThreadClass::ALL`: the thread of the
+    /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
+    /// (a)).
+    pub(crate) timekeeper_class: AtomicU8,
     /// Moved by each change of class: a worker poses its class again at its next rest, an
     /// attached thread at its next call.
     pub(crate) class_epoch: AtomicU64,
@@ -489,6 +494,11 @@ impl Tunables {
     /// The class of the conductor and of the attached threads that participate.
     pub(crate) fn attached_class(&self) -> ThreadClass {
         class_at(self.attached_class.load(Ordering::Relaxed))
+    }
+
+    /// The class of the thread of the timekeeper.
+    pub(crate) fn timekeeper_class(&self) -> ThreadClass {
+        class_at(self.timekeeper_class.load(Ordering::Relaxed))
     }
 
     /// The placement of the workers.

@@ -401,8 +401,9 @@ impl AttachedThread {
     /// on; any other ends it, and every keeper of time sleeps until its deadline itself again
     /// (`TimekeeperEnd`, dropped by the thread after this attachment). It leaves at the stop,
     /// which waits for it.
-    pub(crate) fn keep_the_time(&mut self) {
+    pub(crate) fn keep_the_time(&mut self, class: ThreadClass) {
         let shared = Arc::clone(&self.shared);
+        let mut class = class;
         let Some(place) = self.place else {
             return;
         };
@@ -414,7 +415,7 @@ impl AttachedThread {
         loop {
             let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
                 frontier.let_go();
-                self.keep_time_turns(&shared, place);
+                self.keep_time_turns(&shared, place, &mut class);
             }));
             let Err(payload) = turned else {
                 break;
@@ -425,14 +426,22 @@ impl AttachedThread {
         }
     }
 
-    /// The turns of the timekeeper at participant `place`, until the stop.
-    fn keep_time_turns(&mut self, shared: &Shared, place: usize) {
+    /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
+    /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
+    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a)).
+    fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut ThreadClass) {
+        let thread_place = self.thread_place;
         let Some(arena) = self.arena.as_mut() else {
             return;
         };
         loop {
             if shared.stopping.load(Ordering::Acquire) {
                 return;
+            }
+            let wanted = shared.tunables.timekeeper_class();
+            if wanted != *class {
+                *class = wanted;
+                let _read_back = super::take_class(shared, thread_place, wanted);
             }
             let now = shared.clock.now();
             match shared.sleep.deadline() {

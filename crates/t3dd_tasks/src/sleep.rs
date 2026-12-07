@@ -543,7 +543,7 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
             let attached = crate::participant::attach_timekeeper(shared, at);
             let _ = told.send(());
             if let Ok(mut attached) = attached {
-                attached.keep_the_time();
+                attached.keep_the_time(class);
             }
         }),
     );

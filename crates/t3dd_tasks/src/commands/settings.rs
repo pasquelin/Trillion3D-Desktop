@@ -1039,12 +1039,12 @@ pub struct TaskSettings {
     pub conductor_class: FrameClass,
 
     /// The class of the thread of the timekeeper, which sleeps until the deadline of the timers
-    /// and fires what is due; read when the thread is made, once, with the first worker of
-    /// service (at the start of the host, or when a first one is added).
+    /// and fires what is due. The thread is made with the first worker of service (at the start
+    /// of the host, or when a first one is added), at the class in force then; a change in play
+    /// is taken at its next wake.
     #[setting(default = DedicatedClass::Standard, machine = none,
               origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it",
-              sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the thread of the timekeeper is made once, with the first worker of service"))]
+              sources = "project", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
     /// The cap of the spinning before sleep, a fraction of the period of the image aimed at.

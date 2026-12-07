@@ -2477,6 +2477,73 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// `task.timekeeper_class` changed in play is taken by the thread of the timekeeper at its
+    /// next wake (`ordonnanceur.md` amendment 38 point 6 (a)): posed, read back and listed.
+    #[test]
+    fn the_timekeeper_takes_a_new_class_at_its_next_wake() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(|_| {}, Box::new(crate::threads::NativeThreads))?;
+        assert!(until(|| scheduler
+            .shared
+            .sleep
+            .timekeeper_place()
+            .is_some()));
+        assert_eq!(
+            timekeeper_listed(&scheduler).map(|record| record.requested),
+            Some(t3dd_topology::ThreadClass::Standard)
+        );
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
+        scheduler.apply(&config, &topology)?;
+        // A deadline posed wakes it too: its class is taken at that wake, never later.
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.far_due",
+            module: t3dd_base::ModuleName("test"),
+            kind: &NOTHING_DUE,
+            payload: TaskPayload::default(),
+            first_due: t3dd_base::Nanos(scheduler.shared.clock.now().0 + nanos(FAR_DUE)),
+            period: None,
+            tolerance_ns: Some(0),
+        })?;
+        assert!(
+            until(|| timekeeper_listed(&scheduler)
+                .is_some_and(|record| record.requested == t3dd_topology::ThreadClass::Economy)),
+            "the timekeeper took the class changed in play"
+        );
+        Ok(())
+    }
+
+    /// A thread of the timekeeper born in play, with a first worker of service added, takes the
+    /// class in force then, not the one of the start (`ordonnanceur.md` amendment 38 point 6
+    /// (a)).
+    #[test]
+    fn a_timekeeper_born_in_play_takes_the_class_in_force() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(
+            |config| config.service_workers = Count::Set(0),
+            Box::new(crate::threads::NativeThreads),
+        )?;
+        assert!(
+            timekeeper_listed(&scheduler).is_none(),
+            "no timekeeper without a worker of service"
+        );
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
+        scheduler.apply(&config, &topology)?;
+        assert!(
+            until(|| timekeeper_listed(&scheduler)
+                .is_some_and(|record| record.requested == t3dd_topology::ThreadClass::Economy)),
+            "the timekeeper born in play took the class in force"
+        );
+        Ok(())
+    }
+
     /// How many times `CountedTimekeeper` was asked the thread of the timekeeper.
     static TIMEKEEPER_SPAWNS: AtomicU64 = AtomicU64::new(0);
 
