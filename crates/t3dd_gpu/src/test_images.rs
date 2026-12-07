@@ -3,10 +3,10 @@
 //! shared between crates): its encoding by blocks on the frame workers, then its submission, run
 //! from the thread of the test, written once.
 //!
-//! Exception (1) of the rule, as in `t3dd_topology::test_support`: under
+//! Exception (4) of the rule (docs/design/gpu.md amendment 39, draft): under
 //! `cfg(any(test, feature = "test-support"))` alone, without the barrier of the debug assertions,
-//! because the tests of `t3dd_gpu_metal` may build it under the profile `bridge-alloc`, which
-//! turns the debug assertions off to count the allocations.
+//! because the tests of `t3dd_gpu_metal` build it under the profile `bridge-alloc`, which turns
+//! the debug assertions off to count the allocations.
 
 use std::sync::Arc;
 

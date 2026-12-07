@@ -189,7 +189,9 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
   mesure sans assertions (`gpu.md` amendement 33 ligne 6 (b)) ; (3) l'option `conformance` de
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
-  sous le profil `bridge-alloc`, sans assertions. Toute autre exception se demande
+  sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
+  `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
+  le même profil (`gpu.md` amendement 39, brouillon). Toute autre exception se demande
   par un amendement qui dit pourquoi les deux barrières ne peuvent pas tenir.
 
 ## Lints et format

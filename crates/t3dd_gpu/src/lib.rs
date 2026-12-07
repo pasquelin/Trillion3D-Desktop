@@ -78,7 +78,7 @@ mod tape {
 }
 #[cfg(test)]
 mod test_support;
-// The graph of the images the tests of the crate and of its backends run (exception (1) of the
+// The graph of the images the tests of the crate and of its backends run (exception (4) of the
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_images;
