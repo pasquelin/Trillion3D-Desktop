@@ -37,6 +37,7 @@ mod math_api;
 mod math_usage;
 mod process;
 mod provenance;
+mod rust_text;
 mod settings;
 mod settings_coverage;
 #[cfg(test)]
