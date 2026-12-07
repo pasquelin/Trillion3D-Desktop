@@ -986,6 +986,21 @@ impl Drop for RuledDoneOnDrop {
     }
 }
 
+/// Stops the engine of its registry when dropped, unless the module that reads the rules of its
+/// world is done: the thread that asks its service ends the run whatever ends it, a panic
+/// included.
+struct RuledStopOnDrop(Arc<Registry>);
+
+impl Drop for RuledStopOnDrop {
+    fn drop(&mut self) {
+        if !RULED_DONE.swap(true, Ordering::Relaxed) {
+            let _stop = self
+                .0
+                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        }
+    }
+}
+
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
@@ -1090,13 +1105,11 @@ fn ecs_rules_reach_every_world() {
     let _done = RuledDoneOnDrop;
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
+        let stopper = RuledStopOnDrop(commands);
         let mut patience = Patience::new();
-        while !RULED_DONE.load(Ordering::Relaxed) && !patience.spent(&commands) {
+        while !RULED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
             requester.request();
             std::thread::sleep(RULED_ASK_EVERY);
-        }
-        if !RULED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = commands.call(&mut person(), CallRequest::json("engine.stop", "{}"));
         }
     });
     let run = engine
@@ -1135,13 +1148,20 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
 /// host plays images): on a machine under load, the system may keep them from a core for tens of
 /// seconds, the engine owing nothing meanwhile. The time a worker of service is awake — at work,
-/// or woken and waiting for a core — is the machine's; only the time every one of them sleeps,
-/// the engine with nothing left to do, counts against `DRIVER_LIMIT`.
+/// or woken and waiting for a core — is the machine's; only the time none of them is, the engine
+/// with nothing left to do, counts against `DRIVER_LIMIT`.
+///
+/// Only the workers of service are read: the conductor, the workers of the frame and the
+/// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
+/// core: a dated work it holds back meanwhile counts as rest, and a wait that owes such a work
+/// alone may fail after `DRIVER_LIMIT` on a machine under load.
 struct Patience {
     /// When the wait began.
     began: std::time::Instant,
     /// When the engine was last looked at.
     looked: std::time::Instant,
+    /// Whether the engine rested at the last look.
+    rested_at_last_look: bool,
     /// The time the engine rested since the wait began.
     rested: std::time::Duration,
 }
@@ -1153,18 +1173,21 @@ impl Patience {
         Self {
             began: now,
             looked: now,
+            rested_at_last_look: false,
             rested: std::time::Duration::ZERO,
         }
     }
 
     /// Whether the wait is spent: the engine of `registry` rested `DRIVER_LIMIT` since it began,
-    /// or it lasted `DRIVER_HANG`. The time since the last look counts as rest when every worker
-    /// of service sleeps now.
+    /// or it lasted `DRIVER_HANG`. The time since the last look counts as rest only when the
+    /// engine rested at both ends of it.
     fn spent(&mut self, registry: &Registry) -> bool {
+        let rests = engine_rests(registry);
         let now = std::time::Instant::now();
-        if engine_rests(registry) {
+        if rests && self.rested_at_last_look {
             self.rested += now.duration_since(self.looked);
         }
+        self.rested_at_last_look = rests;
         self.looked = now;
         self.rested > DRIVER_LIMIT || now.duration_since(self.began) > DRIVER_HANG
     }
@@ -1179,18 +1202,22 @@ impl Patience {
     }
 }
 
-/// Whether the engine of `registry` rests: every worker of service asleep or held by the test
-/// (`HELD_BY_THE_TEST`), or its scheduler gone (the engine stopped).
+/// Whether the engine of `registry` rests: of the workers of service alive, as `task.worker.list`
+/// lists them, none at work or searching beyond those the test holds (`HELD_BY_THE_TEST`); or its
+/// scheduler stopping or gone, which the list refuses. A worker gone or leaving is not counted.
 fn engine_rests(registry: &Registry) -> bool {
-    scheduler_of(registry).map_or(true, |scheduler| {
-        let status = scheduler.status();
-        let held = HELD_BY_THE_TEST.load(Ordering::Acquire);
-        t3dd_tasks::Family::ALL
-            .iter()
-            .position(|family| *family == t3dd_tasks::Family::Service)
-            .and_then(|service| status.asleep.get(service))
-            .is_none_or(|asleep| asleep.saturating_add(held) >= status.counts.service)
-    })
+    let Some(list) = answer(registry, "task.worker.list", r#"{"family":"service"}"#) else {
+        return true;
+    };
+    let Some(workers) = list["result"]["workers"].as_array() else {
+        return true;
+    };
+    let awake = workers
+        .iter()
+        .filter(|worker| worker["state"] == "running" || worker["state"] == "searching")
+        .count();
+    let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
+    awake <= held
 }
 
 /// Waits until `holds` says true of `registry`, its patience spent at most (`Patience`); `what`
