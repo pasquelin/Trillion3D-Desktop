@@ -40,9 +40,10 @@ use crate::model::identity::{
 };
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
-    SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
+    SIMULATED_BUDGET_BYTES, simulated_profile,
 };
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
+use crate::test_support::BELOW;
 
 /// What a test gives back: a failure is said by its message.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -64,21 +65,9 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// The track of the tests.
 const TRACK: TrackId = TrackId::from_raw(0);
 
-/// What an adapter under the floor misses in these tests, and why.
-const BELOW: FloorVerdict = FloorVerdict::Below {
-    missing: "gpu.family.apple7",
-    reason: "Mac with an Intel processor (family Mac2)",
-};
-
 /// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
 fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
-    simulated_adapter(
-        AdapterId(id),
-        kind,
-        floor,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"))
+    crate::test_support::adapter(id, kind, floor, ApiFamily::Vulkan)
 }
 
 /// The reference backend over `adapters`, boxed.
