@@ -85,7 +85,8 @@ struct MeasureShared {
     /// The topology changed since the last measure was posted, a post was refused, or none could
     /// be posted without a worker of the frame: one is due.
     due: AtomicBool,
-    /// That the measure waits for the calibrated wake was said: once, until it is posted.
+    /// That the measure waits for two workers of the frame and a cost of a wake was said: once,
+    /// until it is given.
     wait_said: AtomicBool,
     /// The topology the scheduler runs on, as the start and the job of `task.*` told it: the one
     /// a measure is made on. Taken by them and by the task of the measure, never by an image.
@@ -117,6 +118,9 @@ impl TopologyFollow {
             .topology
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = topology;
+        // The measure the process kept was made on the topology before: replaced, never given
+        // again.
+        *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.due.store(true, Ordering::SeqCst);
         self.shared.board.raise(ModuleDemand::WORK);
     }
@@ -184,26 +188,31 @@ impl PropagationMeasure {
                 board,
             }),
         };
-        let inputs = &measure.shared.inputs;
-        let kept = MEASURED
+        if measure.post(scheduler) {
+            // The measure kept, handed at the return of the lot of the main track the work asks.
+            measure.shared.board.raise(ModuleDemand::WORK);
+        }
+        Ok(measure)
+    }
+
+    /// The measure the process keeps for this machine, these chunks and this placement, if any.
+    fn kept(&self) -> Option<PropagationCosts> {
+        let inputs = &self.shared.inputs;
+        let topology = self
+            .shared
+            .topology
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        MEASURED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|kept| {
-                kept.topology.same_machine(topology)
+                kept.topology.same_machine(&topology)
                     && kept.chunks == ChunkShape::of(&inputs.rules)
                     && kept.spatial == inputs.spatial
             })
-            .map(|kept| kept.costs);
-        match kept {
-            Some(costs) => {
-                // Handed at the return of the lot of the main track the work asks.
-                super::put_last(&measure.shared.out, costs);
-                measure.shared.board.raise(ModuleDemand::WORK);
-            }
-            None => measure.post(scheduler),
-        }
-        Ok(measure)
+            .map(|kept| kept.costs)
     }
 
     /// What the job of `task.*` tells of the topology.
@@ -215,16 +224,12 @@ impl PropagationMeasure {
 
     /// At the return of a lot of the main track: a measure due posted, unless one is in flight,
     /// which then posts it at the return after its end. One atomic load when none is due.
-    /// Whether it waits for the wake the scheduler calibrates on its workers of the frame now,
-    /// which the facade asks again later without a lot of its own.
-    pub(crate) fn post_due(&self, scheduler: &Scheduler) -> bool {
+    pub(crate) fn post_due(&self, scheduler: &Scheduler) {
         let shared = &self.shared;
         if shared.due.load(Ordering::SeqCst) && !shared.in_flight.load(Ordering::SeqCst) {
             shared.due.store(false, Ordering::SeqCst);
-            self.post(scheduler);
-            return shared.due.load(Ordering::SeqCst) && scheduler.wake_calibration_pending();
+            let _handed = self.post(scheduler);
         }
-        false
     }
 
     /// The measure not yet handed to the conductor, once: one atomic load when none waits.
@@ -232,28 +237,33 @@ impl PropagationMeasure {
         self.shared.out.pop()
     }
 
-    /// Posts the task of the measure on the workers of the frame, only once they are two or
-    /// more (`Scheduler::frame_shares_work`) and their wake is calibrated (`wake_cost`): with
-    /// fewer, the propagation stays in series and the conductor never takes the measure; while
-    /// the wake is calibrated, the calibration plays on the same two workers. Not now: said
-    /// once, the measure stays due, posted at a later return of a lot of the main track — the
-    /// facade asks again while the wake is being calibrated, and the job of `task.*` when the
+    /// Gives the conductor a measure, once the workers of the frame are two or more
+    /// (`Scheduler::frame_shares_work`) and the wake, calibrated at the start, is known
+    /// (`wake_cost`): the one the process keeps for this machine, put in the passage at once —
+    /// whether it was, which a lot then hands —, or one posted on the workers of the frame. With
+    /// fewer workers the propagation stays in series and the conductor would drop the measure;
+    /// without a cost of a wake, it never completes it: said once, the measure stays due, given
+    /// at a later return of a lot of the main track, which the job of `task.*` asks when the
     /// workers of the frame come. A post refused for a full shelf is said and due again.
-    fn post(&self, scheduler: &Scheduler) {
+    fn post(&self, scheduler: &Scheduler) -> bool {
         if !scheduler.frame_shares_work() || scheduler.wake_cost().is_none() {
             self.shared.due.store(true, Ordering::SeqCst);
             if !self.shared.wait_said.swap(true, Ordering::SeqCst) {
                 t3dd_journal::journal!(
                     info,
                     "engine",
-                    "the costs of the propagation are not measured yet: fewer than two workers of the frame, or their wake not calibrated yet"
+                    "the costs of the propagation are not measured: fewer than two workers of the frame, or no cost of a wake"
                 );
             }
-            return;
+            return false;
+        }
+        if let Some(costs) = self.kept() {
+            super::put_last(&self.shared.out, costs);
+            return true;
         }
         self.shared.wait_said.store(false, Ordering::SeqCst);
         if self.shared.in_flight.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let shared = Arc::clone(&self.shared);
         let posted = scheduler.spawn_boxed(
@@ -273,6 +283,7 @@ impl PropagationMeasure {
                 refused.to_string()
             );
         }
+        false
     }
 }
 

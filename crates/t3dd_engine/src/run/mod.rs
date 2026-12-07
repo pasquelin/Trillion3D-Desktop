@@ -968,6 +968,15 @@ mod tests {
         }
     }
 
+    /// A folder of a test, removed when the test ends, failed or not.
+    struct RemovedFolder(std::path::PathBuf);
+
+    impl Drop for RemovedFolder {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// Fixed (test): the short runs of a host with fewer than two workers of the frame, read for
     /// a measure that must not come.
     const FEW_RUNS: u32 = 5;
@@ -975,7 +984,7 @@ mod tests {
     /// A host started without a worker of the frame measures the costs of the propagation once
     /// workers of the frame come in play (`task.frame_workers` from 0 to 2): the measure stayed
     /// due, a later return of a lot of the main track posts it, and the conductor completes it
-    /// with the wake the scheduler calibrates then.
+    /// with the wake the scheduler calibrated at its start, without a worker of the frame.
     #[test]
     fn a_measure_waits_for_the_workers_of_the_frame() {
         measured_once_the_frame_shares_work(0);
@@ -992,17 +1001,19 @@ mod tests {
     /// A host started with `first` workers of the frame, fewer than two: no measure is made
     /// while they are, nor any cost given to the conductor; then `task.frame_workers` written at
     /// 2 in play: the measure is made once, handed, and completed by the conductor with the two
-    /// workers and the wake calibrated then.
+    /// workers and the wake calibrated at the start.
     fn measured_once_the_frame_shares_work(first: u32) {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
         let _any_world = AnyWorld::measured();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-costs-workers-{}", std::process::id()));
+        // A folder of its own for each case, removed whatever ends the test.
+        let folder = RemovedFolder(
+            std::env::temp_dir().join(format!("t3dd-costs-workers-{first}-{}", std::process::id())),
+        );
         // In the file of the project, which a value of the session written in play wins over.
         let mut launch = launch_in(
-            &folder,
+            &folder.0,
             Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = {first}\n"
             )),
@@ -1046,7 +1057,7 @@ mod tests {
             ),
         );
         // Measured, handed to the conductor, and completed by it with the wake the scheduler
-        // calibrates once the workers of the frame came.
+        // calibrated at its start.
         let costs = run_until_costs(&mut engine);
         // The write of the setting answered, in success.
         let answer = match ticket {
@@ -1073,13 +1084,12 @@ mod tests {
             given_alone, None,
             "no cost given with {first} worker of the frame"
         );
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(super::costs::MEASURES.load(Ordering::SeqCst), before + 1);
         assert_eq!(
             costs.workers, 2,
             "completed by the workers of the frame come"
         );
-        assert!(costs.wake_ns > 0.0, "with the wake calibrated in play");
+        assert!(costs.wake_ns > 0.0, "with the wake calibrated at the start");
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

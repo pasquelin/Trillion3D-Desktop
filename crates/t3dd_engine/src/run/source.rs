@@ -919,13 +919,8 @@ impl ServiceSource for FacadeServices {
         self.post_task_values();
         if !self.stopping {
             self.pressure.follow(false);
-            // A measure due that waits for the wake the scheduler calibrates: asked again after
-            // `engine.post_retry_us`, without a lot of its own until then.
-            if main_back
-                && let Some(measure) = &self.measure
-                && measure.post_due(&self.scheduler)
-            {
-                self.arm_retry();
+            if main_back && let Some(measure) = &self.measure {
+                measure.post_due(&self.scheduler);
             }
         }
         // At the very end of the return of the main lot: a bit raised from now on wakes the

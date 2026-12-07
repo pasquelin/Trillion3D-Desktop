@@ -842,13 +842,22 @@ pub(crate) fn apply_task_values(
                 "the scheduler kept its configuration: {}",
                 refused.to_string()
             );
-            if with_read {
+            // Taken all the same before the failure: the pump runs on it from now on. When it
+            // is the topology read again, nothing is left to give: its wait ends, as on success.
+            let read_taken = with_read && after.same_machine(&topology) && changed;
+            if read_taken {
+                if pump
+                    .out
+                    .move_topology(TopologyWait::Given, TopologyWait::None)
+                {
+                    pump.upkeep.topology_read = None;
+                }
+            } else if with_read {
                 let _moved = pump
                     .out
                     .move_topology(TopologyWait::Given, TopologyWait::Refused);
             }
             if changed {
-                // Taken all the same before the failure: the pump runs on it from now on.
                 pump.upkeep.topology = after.clone();
             }
             changed.then_some(after)
