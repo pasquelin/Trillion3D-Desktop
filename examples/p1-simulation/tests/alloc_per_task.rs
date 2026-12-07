@@ -1,10 +1,14 @@
 //! Criterion C-2, task by task (`docs/design/core.md` §12): once warmed up, no task of an image of
 //! the example allocates. The counting allocator of `t3dd_alloc` is the global allocator of this
-//! program, given to the probe of the scheduler once warmed up; the probe reads the count around
-//! each task and names a task whose count moved (`task.probe.status`). The threads outside the
-//! image — the services of the background, the door of the commands — are not counted; the probe
-//! of the throttling, whose verdicts change a fact the registry publishes, is turned off by
-//! setting for this test only, as the global guard turns it off.
+//! program, given to the probe of the scheduler once warmed up; the probe reads the count of the
+//! whole process around each task and names a task whose count moved (`task.probe.status`). So
+//! that an allocation of another thread is not counted for a task of the image, the image is
+//! played on one participant, as the probe asks: one worker of the frame (`task.frame_workers` at
+//! 1), the conductor posting the image and sleeping until it ends. A task of the service, on a worker of its own, is probed too
+//! and named if it allocates. The services of the background, out of every task, are turned off
+//! by setting for this test only, as the global guard turns them off: the reading of the
+//! pressure, and the probe of the throttling, whose verdicts change a fact the registry
+//! publishes.
 
 mod common;
 
@@ -56,14 +60,24 @@ static PRESENT: [&PresentModule; 1] = [&ENTRY];
 #[test]
 fn no_task_of_an_image_allocates() {
     let folder = Folder::new();
-    let (engine, commands) = started(&folder, &PRESENT, &["--set=task.throttle.probe=off"]);
+    let (engine, commands) = started(
+        &folder,
+        &PRESENT,
+        &[
+            "--set=task.frame_workers=1",
+            "--set=memory.pressure.poll_interval_ms=0",
+            "--set=task.throttle.probe=off",
+        ],
+    );
     drop(commands);
     run_to_its_stop(engine);
     let status = STATUS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| panic!("task.probe.status answered once every image was counted"));
+        .unwrap_or_else(|| {
+            panic!("task.probe.status was queued, or never called: it must answer at once")
+        });
     let result = &status["result"];
     assert_eq!(result["counting"], true, "{status}");
     assert_eq!(

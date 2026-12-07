@@ -335,14 +335,18 @@ struct Series {
 
 impl Series {
     /// A series whose lists hold all its rounds: none grows between two wakes. Latencies are
-    /// kept with the conductor asleep only.
-    fn new(p: &Params, awake: bool) -> Result<Self, String> {
+    /// kept with the conductor asleep only, and never for B1F-store, woken out of the timing.
+    fn new(p: &Params, mechanism: Mechanism, awake: bool) -> Result<Self, String> {
         let rounds = p.wakes.div_ceil(p.round_wakes);
         let size = |n: u64| usize::try_from(n).map_err(|e| e.to_string());
         let wakes = size(p.wakes)?;
         Ok(Series {
             seen: Seen {
-                latencies: Vec::with_capacity(if awake { 0 } else { wakes }),
+                latencies: Vec::with_capacity(if latencies_read(mechanism, awake) {
+                    wakes
+                } else {
+                    0
+                }),
                 ..Seen::default()
             },
             costs: Vec::with_capacity(wakes),
@@ -436,13 +440,20 @@ fn round(
     Ok(())
 }
 
+/// Whether a series reads latencies: a conductor asleep only, and never B1F-store, woken by a
+/// call out of the timing.
+fn latencies_read(mechanism: Mechanism, awake: bool) -> bool {
+    !awake && mechanism != Mechanism::FlagStore
+}
+
 /// The quantile read of each round's latencies: its p99.
 const ROUND_QUANTILE: f64 = 0.99;
 
 /// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
-/// rule of the latency of B1F against B1): each round's latencies sorted apart, a hundred values
-/// or so each at the default; then their median and interquartile range, the two numbers the
-/// noise rule reads. `null` when no latency is read.
+/// rule of the latency of B1F against B1): each round's latencies sorted apart, its p99 decided by
+/// the hundred or so highest of its 10^4 at the default; published in the order of the rounds, so
+/// that a drift from one to the next shows; then their median and interquartile range, the two
+/// numbers the noise rule reads. `null` when no latency is read.
 fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
     let mut p99s = Vec::with_capacity(round_ends.len());
     // One list for every round, sorted apart.
@@ -467,8 +478,9 @@ fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
     if p99s.is_empty() {
         return Value::Null;
     }
-    p99s.sort_unstable_by(f64::total_cmp);
-    let (median, iqr) = stats::median_iqr(&p99s);
+    let mut sorted = p99s.clone();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let (median, iqr) = stats::median_iqr(&sorted);
     json!({ "rounds": p99s.len(), "median": median, "iqr": iqr, "p99s": p99s })
 }
 
@@ -485,7 +497,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             let mut all: Vec<Series> = p
                 .mechanisms
                 .iter()
-                .map(|_| Series::new(&p, awake))
+                .map(|(_, mechanism)| Series::new(&p, *mechanism, awake))
                 .collect::<Result<_, _>>()?;
             let done = |s: &Series| s.costs.len() as u64;
             while all.iter().any(|s| done(s) < p.wakes) {
@@ -497,8 +509,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 }
             }
             for ((id, mechanism), mut s) in p.mechanisms.iter().zip(all) {
-                // B1F-store reads no latency; a conductor awake neither.
-                let latencies_read = !awake && *mechanism != Mechanism::FlagStore;
+                let latencies_read = latencies_read(*mechanism, awake);
                 let per_round = if latencies_read {
                     latency_p99_per_round(&s.seen.latencies, &s.round_ends)
                 } else {
@@ -695,6 +706,28 @@ mod tests {
         assert!(params(&ParamsReader(&with(100))).is_ok());
         assert!(params(&ParamsReader(&with(0))).is_err());
         assert!(params(&ParamsReader(&with(101))).is_err());
+    }
+
+    /// B1F-store keeps no latency: its series reserves none, as a conductor awake.
+    #[test]
+    fn a_series_that_reads_no_latency_reserves_none() {
+        let p = params_for_test(&["B1", "B1F-store"]);
+        let reserved = |m, awake| Series::new(&p, m, awake).map(|s| s.seen.latencies.capacity());
+        assert_eq!(reserved(Mechanism::FlagStore, false), Ok(0));
+        assert_eq!(reserved(Mechanism::Unpark, true), Ok(0));
+        assert!(reserved(Mechanism::Unpark, false).is_ok_and(|n| n >= 20));
+    }
+
+    /// The p99 of each round is published in the order of the rounds, a drift from one to the
+    /// next kept; the median and the interquartile range are read on them sorted.
+    #[test]
+    fn the_p99_of_each_round_keeps_the_order_of_the_rounds() {
+        // Three rounds of one latency each, the slowest first.
+        let read = latency_p99_per_round(&[300, 100, 200], &[1, 2, 3]);
+        assert_eq!(read["p99s"], json!([300.0, 100.0, 200.0]));
+        assert_eq!(read["median"], json!(200.0));
+        assert_eq!(read["rounds"], json!(3));
+        assert_eq!(latency_p99_per_round(&[], &[0]), Value::Null);
     }
 
     #[test]

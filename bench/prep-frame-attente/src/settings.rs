@@ -172,6 +172,20 @@ fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
     Ok(kept_percent)
 }
 
+/// `T3DD_PREP_FRAME_B_WAKES` and `T3DD_PREP_FRAME_B_ROUND_WAKES` as read: whole rounds only, so
+/// that the p99 of each round (`latency_p99_per_round`) is read on as many values in every round;
+/// fewer wakes than a round make one round, whole too.
+fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
+    if wakes > round_wakes && !wakes.is_multiple_of(round_wakes) {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_B_WAKES ({wakes}) must be a multiple of \
+             T3DD_PREP_FRAME_B_ROUND_WAKES ({round_wakes}): a shorter last round would weigh as \
+             much as a whole one in the p99 per round"
+        )));
+    }
+    Ok((wakes, round_wakes))
+}
+
 /// [`TICK_CHANGES`] as `lookup` gives it: by default the setting every bench takes,
 /// `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result publishes the count the bench read; within
 /// the bounds of that setting, or refused by its own name.
@@ -301,12 +315,16 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_B_KEPT_PERCENT,
         1,
     )?)?;
+    let (wakes, round_wakes) = whole_rounds(
+        whole_setting("T3DD_PREP_FRAME_B_WAKES", DEFAULT_B_WAKES, least_wakes)?,
+        whole_setting("T3DD_PREP_FRAME_B_ROUND_WAKES", DEFAULT_B_ROUND_WAKES, 1)?,
+    )?;
     let b = json!({
         "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
         "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
         "conductor_states": names("T3DD_PREP_FRAME_B_CONDUCTOR_STATES", &CONDUCTOR_STATES, &CONDUCTOR_STATES)?,
-        "wakes": whole_setting("T3DD_PREP_FRAME_B_WAKES", DEFAULT_B_WAKES, least_wakes)?,
-        "round_wakes": whole_setting("T3DD_PREP_FRAME_B_ROUND_WAKES", DEFAULT_B_ROUND_WAKES, 1)?,
+        "wakes": wakes,
+        "round_wakes": round_wakes,
         "warmup_wakes": whole_setting("T3DD_PREP_FRAME_B_WARMUP_WAKES", DEFAULT_B_WARMUP_WAKES, 0)?,
         "settle_us": whole_setting("T3DD_PREP_FRAME_B_SETTLE_US", DEFAULT_B_SETTLE_US, 1)?,
         "channel_capacity": whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
@@ -519,6 +537,21 @@ mod tests {
             matches!(&refused, Err((bench_runner::EXIT_USAGE, m)) if m.starts_with(TICK_CHANGES)),
             "{refused:?}"
         );
+    }
+
+    /// A count of wakes that leaves a shorter last round is refused, by the names of both
+    /// settings; whole rounds, the defaults and fewer wakes than one round pass.
+    #[test]
+    fn wakes_that_leave_a_shorter_last_round_are_refused() {
+        let refused = whole_rounds(105_000, DEFAULT_B_ROUND_WAKES);
+        assert!(
+            matches!(&refused, Err(Stop::Usage(m)) if m.contains("T3DD_PREP_FRAME_B_ROUND_WAKES")),
+            "{:?}",
+            refused.map_err(|stop| stop.message().to_owned())
+        );
+        assert!(whole_rounds(DEFAULT_B_WAKES, DEFAULT_B_ROUND_WAKES).is_ok());
+        assert!(whole_rounds(200, 100).is_ok());
+        assert!(whole_rounds(50, DEFAULT_B_ROUND_WAKES).is_ok());
     }
 
     #[test]

@@ -180,9 +180,10 @@ far).
 
 When a panic stops the engine — a node of the engine's own step, a system under
 `task.panic.on_system = "stop"`, or a worker that caught one under the same setting — the
-engine tells `engine.stopped_on_panic` once (where it came from: `template_node`, `system` or
-`worker`, then what panicked and where), writes it to the journal at the level `error`, and
-stops in order; the program then ends in failure. A worker's panic is read at the engine's
+engine tells `engine.stopped_on_panic` once (where it came from as its first word: 0 a node of
+the engine's step, 1 a system, 2 a worker; then what panicked and where), writes it to the
+journal at the level `error`, in clear (`template_node`, `system` or `worker`), and stops in
+order; the program then ends in failure. A worker's panic is read at the engine's
 next service point: a program at rest notices it at its next command or change.
 
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
