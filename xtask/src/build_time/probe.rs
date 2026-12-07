@@ -4,9 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::Options;
 use super::builder::LIBRARY_KINDS;
 use super::layout::Layout;
-use super::{MODIFIED_CRATE_ARGUMENT, Options};
 use crate::error::{Error, Result};
 use crate::workspace::{Member, Workspace};
 
@@ -41,16 +41,6 @@ impl Modification {
     pub(super) fn plan(workspace: &Workspace, options: &Options) -> Result<Self> {
         let name = match &options.modified_crate {
             Some(name) => name.clone(),
-            // Arguments for the build choose what it builds, which the leaf of the plain build
-            // may not be: refused before the machine is held or the tree copied.
-            None if !options.cargo_arguments.is_empty() => {
-                return Err(Error::Usage(format!(
-                    "the measured build is given arguments ({}): name the crate to modify with \
-                     the argument {MODIFIED_CRATE_ARGUMENT}, as the leaf on top of the crate \
-                     graph is read for a plain `cargo build` only",
-                    options.cargo_arguments.join(" ")
-                )));
-            }
             None => super::default_modified_crate(workspace)?,
         };
         let Some((index, member)) = workspace.member(&name) else {
@@ -250,27 +240,14 @@ mod tests {
         Ok(())
     }
 
-    /// With arguments for the measured build and no crate named, the measure refuses (2)
-    /// before anything: the leaf is read for a plain build only.
+    /// With no crate named, the measure reads the leaf of the graph: `app` and `leaf` depend
+    /// on one member each, and `app` comes first by name.
     #[test]
-    fn refuses_to_read_the_leaf_for_a_build_given_arguments() -> Result<()> {
-        let directory = fixture("probe-leaf-arguments")?;
+    fn reads_the_leaf_when_no_crate_is_named() -> Result<()> {
+        let directory = fixture("probe-leaf")?;
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Incremental)?;
         options.modified_crate = None;
-        options.cargo_arguments = vec!["--package".to_owned(), "app".to_owned()];
-        let refused = Modification::plan(&workspace, &options);
-        assert!(
-            matches!(&refused, Err(Error::Usage(message)) if message.contains(MODIFIED_CRATE_ARGUMENT)),
-            "{refused:?}"
-        );
-        assert_eq!(
-            refused.err().map(|error| error.exit_status()),
-            Some(crate::error::EXIT_USAGE)
-        );
-        // Without arguments, the leaf is read: `app` and `leaf` depend on one member each, and
-        // `app` comes first by name.
-        options.cargo_arguments.clear();
         assert_eq!(Modification::plan(&workspace, &options)?.crate_name, "app");
         Ok(())
     }

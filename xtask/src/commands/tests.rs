@@ -937,6 +937,35 @@ fn an_incremental_measure_naming_no_crate_leaves_the_leaf_to_the_measure() -> Re
     Ok(())
 }
 
+/// An incremental measure given arguments for its build and no crate is refused (2) from its
+/// arguments alone: by the dry run of the measure and of the series as by the call, before
+/// anything is read or held; a crate named, or no argument, plans.
+#[test]
+fn a_build_given_arguments_names_its_crate_even_in_a_dry_run() -> Result<()> {
+    let tool = tool()?;
+    for (name, args) in [
+        (
+            "dev.build_time.measure",
+            r#"{"mode": "incremental", "cargo_args": ["--package", "p0-profilage"]}"#,
+        ),
+        (
+            "dev.build_time.run_series",
+            r#"{"name": "s", "mode": "incremental", "cargo_args": ["--package", "p0-profilage"]}"#,
+        ),
+    ] {
+        let planned = dry_run(&tool, name, args)?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
+    }
+    for args in [
+        r#"{"mode": "incremental", "modified_crate": "p0-profilage", "cargo_args": ["--package", "p0-profilage"]}"#,
+        r#"{"mode": "incremental"}"#,
+    ] {
+        let planned = dry_run(&tool, "dev.build_time.measure", args)?;
+        assert_eq!(planned.status, Status::Done, "{args}");
+    }
+    Ok(())
+}
+
 /// What a published command still holds of the home directory is refused in every argument the
 /// replay may hide it in, before anything runs.
 #[test]

@@ -204,8 +204,19 @@ impl MeasureArgs {
         let trials = settings.timed_builds()?;
         let log_read_chunk_bytes = settings.log_chunk()?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
-        if let Some(name) = &self.modified_crate {
-            refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?;
+        match &self.modified_crate {
+            Some(name) => refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?,
+            // Arguments for the build choose what it builds, which the leaf of a plain build may
+            // not be: refused from the arguments alone, by the call and its dry run alike.
+            None if measure == Measure::Incremental && !self.cargo_args.is_empty() => {
+                return Err(Error::Usage(format!(
+                    "the measured build is given arguments ({}): name the crate to modify with \
+                     the argument {MODIFIED_CRATE_ARGUMENT}, as the leaf on top of the crate \
+                     graph is read for a plain `cargo build` only",
+                    self.cargo_args.join(" ")
+                )));
+            }
+            None => {}
         }
         for argument in &self.cargo_args {
             refuse_home_label(CARGO_ARGS_ARGUMENT, argument)?;

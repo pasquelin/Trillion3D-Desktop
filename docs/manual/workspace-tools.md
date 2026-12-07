@@ -191,13 +191,14 @@ Notes on the arguments:
 - `modified_crate` and `allow_dependents` are refused but with `incremental`, `seed` but
   with `fresh_tree`.
 - Left out, `modified_crate` is read by the measure from the crate graph of the workspace
-  it measures, never written down: of the default members of the workspace (`crates/*`) on
-  which no crate depends (test-only dependencies aside) and that have a library or a binary
-  to hold the probe function, the one that depends, directly or not, on the most crates;
-  the first by name between equals. The result and its replay command name the crate the
-  measure modified. A workspace where every such crate has a dependent is refused: name
-  the crate. With `cargo_args`, the crate must be named: the leaf is read for a plain
-  `cargo build` only, and the measure refuses before it holds the machine.
+  it measures, never written down: of the default members of that workspace (in this
+  repository, `crates/*`) on which no crate depends (test-only dependencies aside) and that
+  have a library or a binary to hold the probe function, the one that depends, directly or
+  not, on the most crates; the first by name between equals. The result and its replay
+  command name the crate the measure modified. A workspace where every such crate has a
+  dependent is refused: name the crate. With `cargo_args`, the crate must be named: the leaf
+  is read for a plain `cargo build` only, and the command refuses from its arguments alone,
+  its dry run too.
 - `--color` is refused in `cargo_args`: the measure sets the color of the timed builds, with
   `cargo_color`, so that the color of your terminal or of the CI never changes what is
   timed.
