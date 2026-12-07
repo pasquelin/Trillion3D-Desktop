@@ -29,7 +29,7 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_journal", "t3dd_command", "t3dd_
 # modules). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
 # it (docs/regles/07-conventions-rust.md).
-test-support = []
+test-support = ["dep:t3dd_topology", "t3dd_topology/test-support"]
 
 [dependencies]
 # The table of the reasons of the blocks, which only grows and is read without a lock.
@@ -44,6 +44,9 @@ t3dd_journal = { path = "../t3dd_journal" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
+# The machine given to the scheduler of the tests (`test_support`), behind the option
+# `test-support` alone.
+t3dd_topology = { path = "../t3dd_topology", optional = true }
 
 # For the tests only: a machine given rather than read, for the scheduler the preparations of
 # the witness modules run on; the count of the allocations of one thread, for the test that

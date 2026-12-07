@@ -12,13 +12,11 @@ use t3dd_command::{
 };
 use t3dd_gpu::{BackendChoice, GpuSettings};
 use t3dd_module::test_support::{
-    PrepareGiven, host_values, prepare, present_module, scheduler_config,
+    PrepareGiven, host_values, prepare, present_module, test_scheduler,
 };
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
-use t3dd_tasks::{NativeThreads, Scheduler};
-use t3dd_topology::CpuTopology;
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -37,21 +35,11 @@ const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
 const STEPS_PER_SECOND: u32 = 120;
 /// Fixed (test): the dedicated threads the modules may open.
 const MAX_DEDICATED_THREADS: usize = 8;
-/// Fixed (test): the cores of the machine given to the scheduler.
-const CORES: u16 = 4;
-
-/// A scheduler of two workers of frame and one of service, on a machine given rather than read.
-fn scheduler() -> Scheduler {
-    let topology =
-        CpuTopology::given_one_level(CORES).unwrap_or_else(|error| panic!("a topology: {error:?}"));
-    Scheduler::start_with(&scheduler_config(), &topology, Box::new(NativeThreads))
-        .unwrap_or_else(|error| panic!("a scheduler: {error:?}"))
-}
 
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
 fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
-    let scheduler = scheduler();
+    let scheduler = test_scheduler().unwrap_or_else(|error| panic!("{error}"));
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],

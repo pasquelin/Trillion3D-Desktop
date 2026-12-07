@@ -16,7 +16,7 @@ use t3dd_command::{
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{
-    self, PrepareGiven, host_values, present_module, scheduler_config, types_of,
+    self, PrepareGiven, host_values, present_module, test_scheduler, types_of,
 };
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
@@ -28,7 +28,7 @@ use t3dd_settings::{
     EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{NativeThreads, Scheduler};
+use t3dd_tasks::Scheduler;
 
 use super::*;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
@@ -38,7 +38,7 @@ use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
 use crate::settings::RING_RECORDS_LEAST;
-use crate::test_support::{LOOKS, Outcome, given_machine};
+use crate::test_support::{LOOKS, Outcome};
 use t3dd_command::CommandError;
 
 /// The track of the tests.
@@ -75,17 +75,6 @@ const fn present(
 
 /// The module `input` of the game.
 static P_INPUT: PresentModule = present("input", &[], &MODULE);
-
-/// A scheduler of two workers of frame and one of service, on a machine given rather than
-/// read.
-fn scheduler() -> Outcome<Scheduler> {
-    let topology = given_machine(4)?;
-    Ok(Scheduler::start_with(
-        &scheduler_config(),
-        &topology,
-        Box::new(NativeThreads),
-    )?)
-}
 
 /// The host the registries of the commands of the tests serve: a tool, without a window.
 fn host_facts() -> HostFacts {
@@ -232,7 +221,7 @@ static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
@@ -298,7 +287,7 @@ fn host_with_commands(
 
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 2,
         ..InputInjectSettings::default()
@@ -404,7 +393,7 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
 
 #[test]
 fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 3,
         ..InputInjectSettings::default()
@@ -663,7 +652,7 @@ fn running_with_window_of(
     lent: &LentWindow,
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<WithWindow> {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[input, lender],
@@ -965,7 +954,7 @@ static P_STAYS_OFF: PresentModule = present("input", &[], &STAYS_OFF);
 
 #[test]
 fn input_off_costs_nothing() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let threads = scheduler.thread_list().len();
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
@@ -1072,7 +1061,7 @@ static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
     let mut world = test_world(types_of(&host))?;
@@ -1253,7 +1242,7 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
 fn running_with(
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
@@ -2300,7 +2289,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
 
 #[test]
 fn window_ring_opened_only_when_taken() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = test_scheduler()?;
     // A host without the module `window`: the ring of the window is closed, as `input.status`
     // says; a host with `window` present and switched off: open, offered for a later life.
     for (present, window_open) in [

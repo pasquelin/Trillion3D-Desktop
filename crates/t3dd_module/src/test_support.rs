@@ -1,7 +1,7 @@
 //! What the tests of this crate and of the crates whose module runs on a host of the tests share,
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
-//! a module, the settings of the scheduler of a host of the tests, the types the modules of a host
+//! a module, the scheduler of a host of the tests, the types the modules of a host
 //! declare, and the preparation of its modules, each written once.
 
 use core::num::NonZeroUsize;
@@ -11,7 +11,8 @@ use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
-use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
+use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_topology::CpuTopology;
 
 use crate::{
     FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint, ModuleDefinition, ModuleHost,
@@ -77,10 +78,15 @@ pub const fn present_module(
     }
 }
 
-/// The settings of the scheduler of a host of the tests: two workers of frame and one of service,
-/// small stacks.
-pub fn scheduler_config() -> SchedulerConfig {
-    SchedulerConfig {
+/// Fixed (structure): the cores of the machine given to the scheduler of the tests.
+const CORES: u16 = 4;
+
+/// The scheduler of a host of the tests, on a machine of one level given rather than read: two
+/// workers of frame and one of service, small stacks.
+pub fn test_scheduler() -> Result<Scheduler, String> {
+    let topology = CpuTopology::given_one_level(CORES)
+        .map_err(|error| format!("a machine of the tests: {error}"))?;
+    let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
         max_participants: Count::Set(4),
@@ -88,7 +94,9 @@ pub fn scheduler_config() -> SchedulerConfig {
         stack_bytes_service: STACK_BYTES,
         arena_initial_bytes: Some(ARENA_BYTES),
         ..SchedulerConfig::default()
-    }
+    };
+    Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+        .map_err(|error| format!("the scheduler of the tests: {error}"))
 }
 
 /// The types of the world of the tests, as the facade declares them at the launch: the resources

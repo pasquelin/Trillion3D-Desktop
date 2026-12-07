@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::CallSource;
 use t3dd_command::test_support::OneResource;
-use t3dd_module::test_support::{PrepareGiven, host_values, prepare, scheduler_config};
+use t3dd_module::test_support::{PrepareGiven, host_values, prepare, test_scheduler};
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleState, PresentModule,
     RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
@@ -19,8 +19,7 @@ use t3dd_settings::{
     EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{DedicatedRole, NativeThreads, Scheduler, ThreadKind};
-use t3dd_topology::CpuTopology;
+use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -63,17 +62,6 @@ static P_LINK: PresentModule = PresentModule {
         api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
     },
 };
-
-/// A scheduler of two workers of frame and one of service, on a machine given rather than
-/// read.
-fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
-    let topology = CpuTopology::given_one_level(4)?;
-    Ok(Scheduler::start_with(
-        &scheduler_config(),
-        &topology,
-        Box::new(NativeThreads),
-    )?)
-}
 
 /// The settings service of a host whose settings `link.*` are those a registry of settings
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
@@ -122,7 +110,7 @@ impl Hosted {
         world: World,
         settings: SettingsService,
     ) -> Result<Self, Box<dyn Error>> {
-        let scheduler = scheduler()?;
+        let scheduler = test_scheduler()?;
         let clock = MonotonicClock::start();
         let mut host =
             ModuleHost::declare(&[&P_LINK], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
