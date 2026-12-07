@@ -38,6 +38,7 @@ use winit::monitor::MonitorHandle;
 
 use crate::app::Wake;
 use crate::handoff::{Handoff, PresentTimes, Screen, Shown};
+use crate::token_wait::TokenWait;
 use t3dd_controls::canvas::pixel_count;
 
 /// The path of Metal the device is opened on: Metal 3. Under Metal 4, the bridge has a known
@@ -314,18 +315,22 @@ pub(crate) struct Gpu {
     /// The sendings again an update read past its deadline still gets, the queue busy
     /// (`editor.present.late_busy_retries`).
     late_retries: u32,
+    /// The wait of the threads of presentation for the token of its queue, each wait bounded by
+    /// `editor.present.busy_wait_most_us`.
+    token_wait: Arc<TokenWait>,
 }
 
 impl Gpu {
     /// The device of `adapter`, on the path [`API`], and its queue; `wake` wakes the loop of the
     /// main thread for the threads of presentation; each window has `images` images in flight,
     /// one at least, [`IMAGES_IN_FLIGHT_MOST`] at most; an update read past its deadline still
-    /// gets `late_retries` sendings again, the queue busy. Off the images.
+    /// gets `late_retries` sendings again, the queue busy, each wait for its token at most
+    /// `busy_wait_most`. Off the images.
     pub(crate) fn open(
         adapter: &AdapterInfo,
         wake: EventLoopProxy<Wake>,
         (images, assumed_period_ms, late_retries): (usize, f32, u32),
-        (display_margin, close_wait): (Duration, Duration),
+        (display_margin, close_wait, busy_wait_most): (Duration, Duration, Duration),
     ) -> Result<Self, String> {
         let opened = open_device(adapter, close_wait)?;
         let queue = opened
@@ -346,6 +351,7 @@ impl Gpu {
             assumed_period_ms,
             display_margin,
             late_retries,
+            token_wait: Arc::new(TokenWait::new(busy_wait_most)),
         })
     }
 
@@ -493,6 +499,7 @@ impl Presenter {
                 images.saturating_mul(crate::numbers::TWICE_USIZE),
                 gpu.late_retries,
             ),
+            Arc::clone(&gpu.token_wait),
             wake,
         )?;
         let times = SurfaceTimes {
