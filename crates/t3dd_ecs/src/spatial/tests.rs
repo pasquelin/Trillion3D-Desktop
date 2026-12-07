@@ -506,9 +506,9 @@ fn the_plan_looks_up_its_columns_once_per_archetype() -> Result<(), EcsError> {
         // The first run compares nothing: the second compares every column.
         play(&mut world, &share, &mut passes, &[], 0, true)?;
         let step = open_moved_step(&mut world, &made, 1)?;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         let planned = plan_and_run(&mut passes[0], &share, step.start, None);
-        let looked_up = crate::storage::resolutions() - before;
+        let looked_up = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         world.abandon_step();
         seen.push((planned?, looked_up));
         paths.push(chunks_by_path(&world)?);
