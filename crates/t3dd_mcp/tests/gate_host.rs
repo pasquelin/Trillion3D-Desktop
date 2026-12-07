@@ -123,9 +123,6 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
     hosts: HostSet::of(&HostKind::ALL),
 }];
 
-/// The steps per second of the main track of the tests.
-const STEPS_PER_SECOND: u32 = 120;
-
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
 fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
     registry_with(&command_settings())
@@ -189,8 +186,9 @@ struct Boundary {
 impl Boundary {
     /// The main track of `registry`, opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits =
-            PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("steps in a second")?);
+        let limits = PlayLimits::with_rules(
+            NonZeroU32::new(test_host().steps_per_second).ok_or("steps in a second")?,
+        );
         let main = registry
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
@@ -212,7 +210,9 @@ impl Boundary {
                 max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
             }),
             limits,
-            budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
+            budget: BoundaryBudget::with_defaults(
+                1_000_000_000 / u64::from(test_host().steps_per_second),
+            ),
             tick: 0,
             jobs: Arc::default(),
         })

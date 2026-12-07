@@ -3,7 +3,7 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::OneResource;
 use t3dd_command::test_support::test_host;
@@ -485,7 +485,7 @@ fn call_through_the_expansion_allocates_nothing() -> Outcome {
     let mut sink = Sink {
         registry: &registry,
         steps: NoDocuments,
-        ids: IdSource::new(SessionSeed(0xa1), 0)?,
+        ids: IdSource::new(test_host().session_seed, 0)?,
         rank: 0,
         done: 0,
         unchanged: 0,

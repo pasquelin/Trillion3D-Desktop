@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use t3dd_command::test_support::test_host;
 
-use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, SessionSeed, TickIndex};
+use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::persist::StorageLock;
@@ -475,9 +475,6 @@ pub type MainWorld = ResourceList;
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub type Lent = OneResource<SettingsService>;
 
-/// The steps per second of the main track.
-const STEPS_PER_SECOND: u32 = 120;
-
 /// The number of the source the service calls `setting.user.save` by.
 const SAVES_SOURCE: u32 = 90;
 
@@ -635,7 +632,7 @@ impl Host {
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
         let limits = PlayLimits::with_rules(
-            core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+            core::num::NonZeroU32::new(test_host().steps_per_second).ok_or("a rate of steps")?,
         );
         let main = commands.open_track(MAIN_TRACK, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
@@ -667,10 +664,12 @@ impl Host {
                 max_bytes: 1 << 20,
             }),
             limits,
-            budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
+            budget: BoundaryBudget::with_defaults(
+                1_000_000_000 / u64::from(test_host().steps_per_second),
+            ),
             tick: 0,
             waiting: VecDeque::new(),
-            ids: IdSource::new(SessionSeed(0xca11), 1)?,
+            ids: IdSource::new(test_host().session_seed, 1)?,
             record,
             answers: Vec::new(),
             now: Nanos(1_000),

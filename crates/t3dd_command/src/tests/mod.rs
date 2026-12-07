@@ -603,6 +603,7 @@ pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
     HostFacts {
         caller_may_wait,
         session_seed: SessionSeed(0xa1),
+        steps_per_second: STEPS_PER_SECOND,
         project_fingerprint: 0x7e57,
         ..crate::test_support::test_host()
     }
