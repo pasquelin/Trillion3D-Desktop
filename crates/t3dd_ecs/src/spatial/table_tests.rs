@@ -793,7 +793,8 @@ fn page_merge_fill_shapes_the_table() -> Outcome {
     Ok(())
 }
 
-/// The rank at which the system `destroy_ranked` destroys an entity.
+/// The rank at which the system `destroy_ranked` destroys an entity: the tests give it in the
+/// order of the ranks, so that the order of the rows is that of the ranks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
 #[reflect(name = "doomed.rank")]
 struct Doomed {
@@ -803,24 +804,20 @@ struct Doomed {
 /// The types of the ranks of destruction.
 static DOOMED: ComponentSet = crate::component_set!(doomed: Doomed);
 
-/// Destroys every entity that has a rank, by deferred changes, in the order of the ranks: all
-/// in one application.
+/// Destroys every entity that has a rank, by deferred changes, in the order of its rows, which
+/// the tests make the order of the ranks: all in one application. Each row the view gives says
+/// itself (docs/design/ecs.md amendment 35 point 1): the order of the records is that of the
+/// rows, whatever the size of the blocks.
 #[crate::system(module = "doomed", always)]
 fn destroy_ranked(
     mut doomed: Query<'_, &Doomed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    let mut ranked = Vec::new();
     doomed.for_each_chunk(|view| {
-        for (&entity, doomed) in view.entities().iter().zip(view.split()) {
-            ranked.push((doomed.rank, entity));
+        for (_, entity) in view.rows() {
+            deferred.destroy(entity);
         }
-    })?;
-    ranked.sort_unstable();
-    for (_, entity) in ranked {
-        deferred.destroy(entity);
-    }
-    Ok(())
+    })
 }
 
 /// A world of the module `spatial` and of the ranks of destruction, keeping its hierarchy.
@@ -870,8 +867,16 @@ fn a_tree_destroyed_leaves_first_moves_no_more_than_its_size() -> Outcome {
         .max()
         .unwrap_or(0);
     let size = u32::try_from(run.len())?;
+    let mut ranked = Vec::with_capacity(run.len());
     for (at, &(entity, depth)) in run.iter().enumerate() {
-        let rank = (deepest - u32::from(depth)) * size + u32::try_from(at)?;
+        ranked.push((
+            (deepest - u32::from(depth)) * size + u32::try_from(at)?,
+            entity,
+        ));
+    }
+    // Given in the order of the ranks: the rows of the ranked entities follow it.
+    ranked.sort_unstable();
+    for (rank, entity) in ranked {
         world.insert_now(entity, Doomed { rank })?;
     }
     let before = world.hierarchy_status()?;

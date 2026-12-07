@@ -14,7 +14,7 @@ use core::any::Any;
 use core::ops::Range;
 use core::sync::atomic::Ordering;
 
-use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_base::ModuleName;
 use t3dd_tasks::{
     AccessKey, AccessSet, BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec,
     NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
@@ -214,11 +214,7 @@ fn bind_share(
     stamp: u64,
     take: fn(&mut StorageBinding) -> StorageShare,
 ) -> Result<StorageShare, BindError> {
-    let binding = StorageBinding::of_world(binding, world)?;
-    binding
-        .refuse_other_types(stamp)
-        .map_err(|error| BindError { code: error.code() })?;
-    Ok(take(binding))
+    Ok(take(StorageBinding::for_node(binding, world, stamp)?))
 }
 
 /// The version an exclusive node of a step changes the world at: its own (the base of the

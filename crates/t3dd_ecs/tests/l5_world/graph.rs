@@ -40,6 +40,8 @@ mod runner;
 /// `shape.rows` items.
 struct ScriptNode {
     world: WorldId,
+    /// The freeze of the types its keys were found in.
+    stamp: u64,
     writer: WriterId,
     system: u32,
     shape: Shape,
@@ -81,7 +83,7 @@ impl FrameTask for ScriptNode {
                         let mut write = |at: u32| {
                             let item = item_of(self.system, at);
                             let word = drawn(&random, step, item);
-                            deferred.at_row(at - start);
+                            assert_eq!(deferred.at_row(at - start), Ok(()));
                             record(
                                 deferred,
                                 &self.keys,
@@ -101,7 +103,7 @@ impl FrameTask for ScriptNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(StorageBinding::of_world(binding, self.world)?.share());
+        self.share = Some(StorageBinding::for_node(binding, self.world, self.stamp)?.share());
         Ok(())
     }
 }
@@ -128,6 +130,7 @@ fn script_node(
         MODULE,
         NodeKind::Parallel(Box::new(ScriptNode {
             world: world.id(),
+            stamp: world.types().stamp(),
             writer,
             system,
             shape: setup.shape,

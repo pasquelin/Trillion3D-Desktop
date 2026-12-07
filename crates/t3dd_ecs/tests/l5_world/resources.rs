@@ -289,9 +289,9 @@ fn events_keep_the_order_of_the_key_and_count_their_losses() -> Outcome {
         outbox.send(Ping { value: 4 });
     })?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.at_row(5);
+        assert_eq!(deferred.at_row(5), Ok(()));
         deferred.emit(Ping { value: 2 });
-        deferred.at_row(1);
+        assert_eq!(deferred.at_row(1), Ok(()));
         deferred.emit(Ping { value: 1 });
     })?;
     world.enter_node(WorldVersion(12))?;

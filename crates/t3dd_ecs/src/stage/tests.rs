@@ -176,13 +176,17 @@ fn deaf(mut pings: EventInbox<'_, Ping>) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Records one creation at each pass of each block, the movers walked beside: the test of the
-/// allocations runs it step after step, and applies what it recorded out of the measure.
+/// Records one creation at each pass of each block, at the first row of its run of movers (the
+/// row said by the view: docs/design/ecs.md amendment 35 point 1): the test of the allocations
+/// runs it step after step, and applies what it recorded out of the measure.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     let mut movers = movers;
-    deferred.create(&mut ReflectedValues(&[]));
-    movers.for_each(|_| ())
+    movers.for_each_chunk(|view| {
+        if view.rows().next().is_some() {
+            deferred.create(&mut ReflectedValues(&[]));
+        }
+    })
 }
 
 /// The rows `react` walked at its last run.

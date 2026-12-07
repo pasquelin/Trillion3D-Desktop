@@ -19,7 +19,7 @@ use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
 use crate::deferred::lanes::local_handle;
-use crate::deferred::values::replace_references;
+use crate::deferred::values::map_entity_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
@@ -263,7 +263,7 @@ impl SectionType {
             key,
             there,
             source,
-            references: cells.deferred.may_hold_references(key),
+            references: cells.types.may_hold_references(key),
         })
     }
 }
@@ -1023,9 +1023,7 @@ fn localize_row(
         let Some(value) = column.row_mut(row) else {
             continue;
         };
-        let outside = core::cell::Cell::new(0_u32);
-        let made = core::cell::Cell::new(false);
-        replace_references(value, &|handle| {
+        map_entity_references(value, &mut |handle| {
             if handle == EntityHandle::DANGLING {
                 return handle;
             }
@@ -1033,17 +1031,15 @@ fn localize_row(
                 local(handle).and_then(|(section, row)| local_handle(section.raw(), row).ok());
             match local {
                 Some(local) => {
-                    made.set(true);
+                    localized = true;
                     local
                 }
                 None => {
-                    outside.set(outside.get().saturating_add(1));
+                    *dangling = dangling.saturating_add(1);
                     EntityHandle::DANGLING
                 }
             }
         });
-        *dangling = dangling.saturating_add(outside.get());
-        localized |= made.get();
     }
     Ok(localized)
 }

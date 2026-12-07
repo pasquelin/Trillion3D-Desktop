@@ -13,7 +13,8 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, EcsError, EcsRules, EntityHandle, ReflectedValues, SameBits, TypeRegistry, World,
+    Component, EcsError, EcsRules, EntityHandle, FrozenTypes, ReflectedValues, SameBits,
+    TypeRegistry, World,
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
@@ -64,6 +65,17 @@ fn world(l1d: u32) -> Outcome<World> {
 
 /// The same, with the resources of the step (its clock among them) only when `step` says so.
 fn world_with(l1d: u32, step: bool) -> Outcome<World> {
+    let mut world = World::new(
+        &freeze(step)?,
+        &EcsRules::with_rules(facts::test_facts_with_l1d(l1d)),
+    )?;
+    world.keep_hierarchy()?;
+    Ok(world)
+}
+
+/// A freeze of the placement, the display sets, the drift, and the resources of the step when
+/// `step` says so: each call gives another freeze.
+fn freeze(step: bool) -> Outcome<FrozenTypes> {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
@@ -72,13 +84,7 @@ fn world_with(l1d: u32, step: bool) -> Outcome<World> {
     if step {
         types.declare_resources(&STEP_RESOURCES);
     }
-    let types = types.freeze()?;
-    let mut world = World::new(
-        &types,
-        &EcsRules::with_rules(facts::test_facts_with_l1d(l1d)),
-    )?;
-    world.keep_hierarchy()?;
-    Ok(world)
+    Ok(types.freeze()?)
 }
 
 /// A placement at `x` on the first axis, scaled by `scale`, turned by `turn` about the third.
@@ -654,6 +660,34 @@ fn bound_node(world: &World, cases: u32) -> Outcome<(PublishNode, Arc<PublishFee
     t3dd_tasks::FrameTask::bind(&mut node, &mut binding)
         .map_err(|error| format!("bound: {:?}", error.code))?;
     Ok((node, publication.feed()))
+}
+
+/// Node 9 bound directly on a world whose types took new keys since it was built, without the
+/// preparation of the systems that would refuse before it: refused, no share taken
+/// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The half of
+/// node 2 is in the tests of `step/reads.rs`.
+#[test]
+fn frame_nodes_built_for_other_types_are_refused() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let mut publication = Publication::of(
+        world.types(),
+        world.id(),
+        PublishPolicy::EveryStep,
+        core::num::NonZeroU32::MIN,
+    )?
+    .ok_or("a world that publishes")?;
+    let mut old = publication.node.take().ok_or("the node")?;
+    world.rekey(&freeze(true)?)?;
+    let mut binding = world.storage_binding()?;
+    let refused = t3dd_tasks::FrameTask::bind(&mut old, &mut binding)
+        .err()
+        .map(|error| error.code);
+    assert_eq!(refused, Some(t3dd_ecs::codes::TYPES_CHANGED));
+    assert_eq!(world.status()?.storage_shares, 0);
+    drop(binding);
+    let _bound = bound_node(&world, 1)?;
+    assert_eq!(world.status()?.storage_shares, 1);
+    Ok(())
 }
 
 #[test]

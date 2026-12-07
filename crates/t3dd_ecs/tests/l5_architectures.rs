@@ -249,7 +249,7 @@ fn play_step(
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         for (row, &(entity, values)) in (0_u32..).zip(next.iter()) {
-            deferred.at_row(row);
+            assert_eq!(deferred.at_row(row), Ok(()));
             match values {
                 Some((orbit, place, glow)) => {
                     deferred.insert(entity, orbit);
@@ -260,7 +260,10 @@ fn play_step(
             }
         }
         if step.is_multiple_of(BORN_EVERY) {
-            deferred.at_row(t3dd_base::noise::saturated_u32(next.len()));
+            assert_eq!(
+                deferred.at_row(t3dd_base::noise::saturated_u32(next.len())),
+                Ok(())
+            );
             deferred.create(&mut body(seed));
         }
     })?;

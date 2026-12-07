@@ -15,7 +15,7 @@ use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
 use crate::deferred::sent::SentQueue;
-use crate::deferred::values::{ValueQueue, references_by_key};
+use crate::deferred::values::ValueQueue;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
@@ -208,8 +208,12 @@ pub(crate) struct LaneLog {
     pub(crate) commands: Vec<SentQueue>,
     pub(crate) next_pending: u32,
     /// The changes refused when they were recorded (a type of another build, a value refused,
-    /// a pending entity of another block): counted at the plan.
+    /// a pending entity of another block, a row not said in a cut node): counted at the plan.
     pub(crate) refused: u32,
+    /// The records made while no row was said, in a cut node (docs/design/ecs.md amendment 35
+    /// point 1 (d)): refused, counted in `refused` too (a creation by the plan, which refuses
+    /// it), and on their own by the plan (`WorldStatus::rows_unsaid`).
+    pub(crate) rows_unsaid: u32,
     /// The queue of the last command sent: tried first by the next.
     pub(crate) last_command: usize,
     /// The types whose queue of values in the lane took its first value since the lane's
@@ -265,6 +269,7 @@ impl LaneLog {
         }
         self.next_pending = 0;
         self.refused = 0;
+        self.rows_unsaid = 0;
     }
 
     /// The bytes the lane holds.
@@ -460,6 +465,10 @@ pub(crate) struct Writer {
     pub(crate) system: SystemId,
     /// The graph of its node.
     pub(crate) graph: GraphSlot,
+    /// The stable name of the system of its node, set again at each preparation that names
+    /// it; empty for a writer only ever added by hand (`World::add_writer`), which never
+    /// replaces a name a preparation gave.
+    pub(crate) name: &'static str,
     /// The generation of its place: one more each time its writer is retired.
     pub(crate) generation: u32,
     pub(crate) lanes: Vec<Lane>,
@@ -549,10 +558,9 @@ pub(crate) struct DeferredCells {
     pub(crate) store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     /// The sink of the removed rows of each store, by key.
     pub(crate) sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
-    /// Whether the values of each type may hold a reference to an entity, by key.
-    pub(crate) references: Box<[bool]>,
-    /// Whether the values of any type may hold one: a block of a world without any is not
-    /// walked for its pending entities.
+    /// Whether the values of any type may hold a reference to an entity (read of the freeze,
+    /// `FrozenTypes::may_hold_references`): a block of a world without any is not walked for
+    /// its pending entities.
     pub(crate) any_references: bool,
     /// The version the last plan was made at: the rows its nodes of store push are marked at
     /// it.
@@ -575,17 +583,21 @@ pub(crate) struct DeferredCells {
     pub(crate) points_passed: AtomicU64,
 }
 
+/// Whether a value of any type of `types` may hold a reference to an entity, read of the
+/// freeze: one look per type, at the creation of a world or at a rekey.
+fn any_references(types: &FrozenTypes) -> bool {
+    types.keys().any(|key| types.may_hold_references(key))
+}
+
 impl DeferredCells {
-    /// The cells of a world of `types` types of components, whose values hold references when
-    /// `references` says so.
-    pub(crate) fn new(references: Box<[bool]>) -> Self {
-        let types = references.len();
-        let any_references = references.iter().any(|&holds| holds);
+    /// The cells of a world of the types `types`.
+    pub(crate) fn new(types: &FrozenTypes) -> Self {
+        let any_references = any_references(types);
+        let types = types.len();
         Self {
             writers: AtomicRefCell::new(WriterTable::default()),
             store_ops: (0..types).map(|_| AtomicRefCell::new(Vec::new())).collect(),
             sinks: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
-            references,
             any_references,
             version: core::sync::atomic::AtomicU64::new(0),
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
@@ -605,11 +617,6 @@ impl DeferredCells {
         let points = self.points();
         self.points_passed
             .store(points.wrapping_add(1), Ordering::Release);
-    }
-
-    /// Whether the values of the type `key` may hold a reference to an entity.
-    pub(crate) fn may_hold_references(&self, key: ComponentKey) -> bool {
-        self.references.get(key.index()).copied().unwrap_or(false)
     }
 
     /// The bytes the lanes and the steps of the stores hold.
@@ -685,7 +692,8 @@ impl DeferredCells {
 pub(crate) struct RekeyedDeferred {
     store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
-    references: Box<[bool]>,
+    /// Whether the values of any type of the new types may hold a reference to an entity.
+    any_references: bool,
     /// The empty cells of the values and of the events of each lane of each writer, in the
     /// order of the table and of the lanes: they take the queues of that lane.
     lanes: Vec<LaneCells>,
@@ -725,8 +733,8 @@ impl DeferredCells {
                 .any(|ops| ops.try_borrow().map_or(true, |ops| !ops.is_empty()))
     }
 
-    /// The tables by key of `types` (the steps of the stores, the sinks, whether a value holds
-    /// a reference) and the cells of the values and of the events of each lane, empty, made
+    /// The tables by key of `types` (the steps of the stores, the sinks), whether a value of one
+    /// of them may hold a reference, and the cells of the values and of the events of each lane, empty, made
     /// beside the world for its types given new keys (`World::rekey`): its first phase, which
     /// changes nothing. Out of a frame: one allocation per table, and a fixed few per lane.
     pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
@@ -744,7 +752,7 @@ impl DeferredCells {
                 .map(|_| AtomicRefCell::new(Vec::new()))
                 .collect(),
             sinks: (0..components).map(|_| AtomicRefCell::new(None)).collect(),
-            references: references_by_key(types),
+            any_references: any_references(types),
             lanes,
         })
     }
@@ -759,13 +767,12 @@ impl DeferredCells {
         let RekeyedDeferred {
             store_ops,
             sinks,
-            references,
+            any_references,
             lanes,
         } = rekeyed;
         map.take_components(&mut self.store_ops, store_ops);
         map.take_components(&mut self.sinks, sinks);
-        self.any_references = references.iter().any(|&holds| holds);
-        self.references = references;
+        self.any_references = any_references;
         let table = self.writers.get_mut();
         let old_lanes = table
             .writers
@@ -850,14 +857,16 @@ impl World {
     /// graph is bound; a system registered again keeps its writer. The API of low level of the
     /// graph 0; `prepare_systems` (lot L6a) registers the writers of any graph.
     pub fn add_writer(&mut self, system: SystemId) -> Result<WriterId, EcsError> {
-        self.add_graph_writer(GraphSlot::default(), system)
+        self.add_graph_writer(GraphSlot::default(), system, "")
     }
 
-    /// Registers the writer of the node of rank `system` of the graph `graph`, as `add_writer`.
+    /// Registers the writer of the node of rank `system` of the graph `graph`, the system of
+    /// stable name `name`, as `add_writer`.
     pub(crate) fn add_graph_writer(
         &mut self,
         graph: GraphSlot,
         system: SystemId,
+        name: &'static str,
     ) -> Result<WriterId, EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -876,12 +885,20 @@ impl World {
         }
         if let Some((found, generation)) = table.find(graph, system) {
             let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
+            // A name given replaces the one kept; a writer asked again by hand
+            // (`World::add_writer`, no name) keeps the name its preparation gave.
+            if !name.is_empty()
+                && let Some(writer) = table.writers.get_mut(found)
+            {
+                writer.name = name;
+            }
             return Ok(WriterId(index, generation));
         }
         let lanes = table.lanes.max(1);
         let mut writer = Writer {
             system,
             graph,
+            name,
             generation: 0,
             lanes: (0..lanes).map(|_| Lane::new(types, events)).collect(),
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
