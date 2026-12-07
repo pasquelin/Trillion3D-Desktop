@@ -10,7 +10,7 @@ use super::INNER_LIMIT;
 /// the one search the tests share). Waits for drains, never for a time, but the bound.
 pub fn journal_lines_after(after: u64, channel: &str, text: &str) -> usize {
     assert!(settle_within(INNER_LIMIT), "the journal was never drained");
-    count_after(after, channel, text).0
+    count_after(after, Some(channel), text).0
 }
 
 /// Whether the channel `frame` of the journal holds `text` in a record numbered past `after`,

@@ -79,13 +79,14 @@ pub fn settle_within(limit: Duration) -> bool {
     true
 }
 
-/// The records of the channel `channel` numbered past `after` that hold `text`, and what the
+/// The records of the channel `channel` (of every channel when `None`) numbered past `after`
+/// that hold `text`, and what the
 /// read did (its `missed` says the records the history overwrote before they were read). Read
 /// as it stands: a caller that wants every record written before settles first
 /// ([`settle_within`]).
-pub fn count_after(after: u64, channel: &str, text: &str) -> (usize, ReadReport) {
+pub fn count_after(after: u64, channel: Option<&str>, text: &str) -> (usize, ReadReport) {
     let filter = JournalFilter {
-        channel: Some(channel),
+        channel,
         ..JournalFilter::ALL
     };
     let mut search = TextSearch::new(text);

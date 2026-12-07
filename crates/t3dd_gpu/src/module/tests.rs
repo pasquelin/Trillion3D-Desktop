@@ -17,7 +17,6 @@ use t3dd_command::{
 };
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
-use t3dd_journal::test_support::TextSearch;
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -548,33 +547,13 @@ static NO_DRIVER: GpuModule = GpuModule::new(
     None,
 );
 
-/// Fixed (structure): the drains a search of the journal waits for, each one not overlapping
-/// another: the second starts after the first has ended, past any record written before the
-/// search.
-const DRAINS_BEFORE_SEARCH: u32 = 2;
-
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
 pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
-    let start = Instant::now();
-    let mut drained = 0;
-    while drained < DRAINS_BEFORE_SEARCH {
-        if start.elapsed() > WAIT_LIMIT {
-            return Err("the journal was never drained".into());
-        }
-        if t3dd_journal::drain().busy {
-            std::thread::yield_now();
-        } else {
-            drained += 1;
-        }
+    if !t3dd_journal::test_support::settle_within(WAIT_LIMIT) {
+        return Err("the journal was never drained".into());
     }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(channel),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut search = TextSearch::new(text);
-    t3dd_journal::read_after(after, &filter, &mut search);
-    Ok(search.found)
+    Ok(t3dd_journal::test_support::count_after(after, Some(channel), text).0)
 }
 
 /// Fixed (format): the channel of the journal of the host of the modules.

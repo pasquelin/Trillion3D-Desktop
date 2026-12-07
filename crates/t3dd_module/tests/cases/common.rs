@@ -65,7 +65,7 @@ pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
     if !settle_within(WAIT_LIMIT) {
         return Err("the journal was never drained".into());
     }
-    let (found, read) = count_after(after, "module", text);
+    let (found, read) = count_after(after, Some("module"), text);
     if read.missed > 0 {
         return Err(format!("{} records were lost before the search", read.missed).into());
     }
