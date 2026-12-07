@@ -149,7 +149,10 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 fn registry(
     scheduler: &Scheduler,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    registry_of(scheduler, &t3dd_command::test_support::test_command_settings())
+    registry_of(
+        scheduler,
+        &t3dd_command::test_support::test_command_settings(),
+    )
 }
 
 /// A registry of the foundation and of `demo` with `settings`, run by the jobs of
