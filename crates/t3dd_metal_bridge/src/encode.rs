@@ -414,11 +414,53 @@ impl BatchParts {
         Ok(())
     }
 
+    /// Whether `wait`, of a submission these parts are first of, is dropped: a wait towards the
+    /// batch's own queue (a queue folded on another) when the batch began with a cut, which orders
+    /// every pass the queue ran before; else kept, an event wait, right and slower (§3.9).
+    #[inline]
+    fn drops(&self, wait: &NativeWait) -> bool {
+        wait.queue == self.queue && self.native.began_with_cut
+    }
+
+    /// Under Metal 3, the command buffer that holds only the waits of a submission these parts
+    /// are first of, made and written **before the queue's token is taken** (§10 invariant 6):
+    /// Metal makes a command buffer of a queue only once one of the queue is free, and holds the
+    /// calling thread until then (Apple, `makeCommandBuffer()`), a wait that must never hold the
+    /// token, or every other submitter of the queue would be refused by `gpu.queue_busy` while
+    /// the GPU is behind. Made, it is not enqueued: its place in the queue is its commit, under
+    /// the token ([`BatchParts::commit_waits`]). None under Metal 4 (the queue itself waits, under
+    /// the token), and when every wait is dropped. Refused when Metal makes no command buffer
+    /// (`gpu.native_refused`): nothing native was done.
+    ///
+    /// Cost: for a submission that waits, one command buffer made (the pool of the call, P181)
+    /// and one message per wait kept; a submission refused afterwards lets it go uncommitted.
+    fn write_waits(
+        &self,
+        waits: &[NativeWait],
+        events: &QueueEvents,
+    ) -> Result<Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>, BridgeError> {
+        let Parts::Metal3 { queue, .. } = &self.native.parts else {
+            return Ok(None);
+        };
+        if waits.iter().all(|wait| self.drops(wait)) {
+            return Ok(None);
+        }
+        // Given to be released later: the pool of the call (P181).
+        let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
+        for wait in waits.iter().filter(|wait| !self.drops(wait)) {
+            if let Some(other) = events.event(wait.queue) {
+                made.encodeWaitForEvent_value(ProtocolObject::from_ref(other), wait.value);
+            }
+        }
+        Ok(Some(made))
+    }
+
     /// The waits of a submission these parts are first of, before any batch of it is committed
     /// (P74): under Metal 4, the queue waits each, for the command buffers committed after; under
-    /// Metal 3, a command buffer that holds only the waits is committed, and kept by these parts
-    /// until their value. Each wait was checked against this device's queues. The caller holds
-    /// the queue's token.
+    /// Metal 3, `written`, the command buffer that holds only the waits, made before the token
+    /// ([`BatchParts::write_waits`]), is committed, and kept by these parts until their value. A
+    /// wait towards the batch's own queue that is kept is counted (§3.9). Each wait was checked
+    /// against this device's queues. The caller holds the queue's token; nothing here waits.
     ///
     /// The event a wait or a signal names lives until the end of that wait or signal (P184): a
     /// command buffer of Metal 3 is made with retained references, and holds what it names until it
@@ -432,41 +474,25 @@ impl BatchParts {
         waits: &[NativeWait],
         events: &QueueEvents,
         own_waits_kept: &AtomicU64,
-    ) -> Result<(), BridgeError> {
-        // A wait towards the batch's own queue (a queue folded on another): dropped when the batch
-        // began with a cut, which orders every pass the queue ran before; else kept, an event
-        // wait, right and slower, and counted (§3.9).
-        let (own, began_with_cut) = (self.queue, self.native.began_with_cut);
-        let dropped = |wait: &NativeWait| wait.queue == own && began_with_cut;
-        if waits.iter().any(|wait| wait.queue == own && !dropped(wait)) {
+        written: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    ) {
+        if waits
+            .iter()
+            .any(|wait| wait.queue == self.queue && !self.drops(wait))
+        {
             own_waits_kept.fetch_add(1, Ordering::Relaxed);
         }
-        if waits.iter().all(dropped) {
-            return Ok(());
-        }
-        match &mut self.native.parts {
-            Parts::Metal4 { queue, .. } => {
-                for wait in waits.iter().filter(|wait| !dropped(wait)) {
-                    if let Some(other) = events.event(wait.queue) {
-                        queue.waitForEvent_value(ProtocolObject::from_ref(other), wait.value);
-                    }
+        if let Parts::Metal4 { queue, .. } = &self.native.parts {
+            for wait in waits.iter().filter(|wait| !self.drops(wait)) {
+                if let Some(other) = events.event(wait.queue) {
+                    queue.waitForEvent_value(ProtocolObject::from_ref(other), wait.value);
                 }
             }
-            Parts::Metal3 {
-                queue, wait_buffer, ..
-            } => {
-                // Given to be released later: the pool of the call (P181).
-                let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
-                for wait in waits.iter().filter(|wait| !dropped(wait)) {
-                    if let Some(other) = events.event(wait.queue) {
-                        made.encodeWaitForEvent_value(ProtocolObject::from_ref(other), wait.value);
-                    }
-                }
-                made.commit();
-                *wait_buffer = Some(made);
-            }
         }
-        Ok(())
+        if let (Parts::Metal3 { wait_buffer, .. }, Some(made)) = (&mut self.native.parts, written) {
+            made.commit();
+            *wait_buffer = Some(made);
+        }
     }
 
     /// Ends the batch for its commit: its open pass and, under Metal 4, its command buffer.
@@ -2612,11 +2638,14 @@ impl BridgeDevice {
 
     /// Submits `batches`, in their order, on their queue, with the waits of the submission (F18;
     /// P72 to P75): every batch of this device and of one queue, every wait towards a value
-    /// already submitted on its queue (P74, `gpu.wait_not_submitted`); takes the queue's token,
-    /// refused while another holds it (`gpu.queue_busy`). The array of the token holds every run
+    /// already submitted on its queue (P74, `gpu.wait_not_submitted`); under Metal 3, the command
+    /// buffer of the waits made and written, which may wait for a command buffer of the queue to
+    /// free itself, never under the token (§10 invariant 6); takes the queue's token, refused while
+    /// another holds it (`gpu.queue_busy`), which it holds only for calls that never wait. The
+    /// array of the token holds every run
     /// by construction, with no refusal of size: each batch open holds a place of its queue (its
     /// pool's, which its parts hold even past their pool), a pool has one batch open at a time, and
-    /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: a
+    /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: the
     /// command buffer of them, committed first and kept by the first batch); each batch ended;
     /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
     /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable
@@ -2660,13 +2689,20 @@ impl BridgeDevice {
             for &wait in waits {
                 self.timelines().check_wait(wait)?;
             }
+            // Metal 3: the command buffer of the waits, made off the token (§10 invariant 6).
+            let written = match batches.first() {
+                Some(first) if !waits.is_empty() => {
+                    first.parts.write_waits(waits, self.events())?
+                }
+                _ => None,
+            };
             let mut token = self.timelines().take_token(queue)?;
             if !waits.is_empty()
                 && let Some(first) = batches.first_mut()
             {
                 first
                     .parts
-                    .commit_waits(waits, self.events(), self.own_waits_kept())?;
+                    .commit_waits(waits, self.events(), self.own_waits_kept(), written);
             }
             let value = token.next_value();
             let signaled = value.value();
@@ -3530,6 +3566,135 @@ mod tests {
                 "{api:?}"
             );
             stage.pool.discard(batch).must();
+        }
+    }
+
+    /// `metal3_wait_buffer_is_made_off_the_token` (§10 invariant 6, P74): under Metal 3, making the
+    /// command buffer of the waits of a submission waits while its queue has no command buffer
+    /// free (Apple, `makeCommandBuffer()`: it "blocks the calling CPU thread when the queue
+    /// doesn't have any free command buffers"); that making comes before the token of the queue
+    /// is taken, so that a submission held there never makes another refused by
+    /// `gpu.queue_busy`. The queue is filled with command buffers held on the GPU behind a brake;
+    /// a submission with a wait is held making its command buffer of waits; all that time the
+    /// token stays free; the brake released, the submission ends.
+    #[test]
+    fn metal3_wait_buffer_is_made_off_the_token() {
+        use core::sync::atomic::AtomicUsize;
+        use core::time::Duration;
+        use std::time::Instant;
+        /// How long the token is looked at while the submission is held: long against the
+        /// native calls of a submission, short against the delay of a fault.
+        const LOOKED_AT: Duration = Duration::from_millis(300);
+        /// How long the filler stays in one making before the queue is taken as full.
+        const FULL_AFTER: Duration = Duration::from_millis(200);
+        for (_, api) in paths()
+            .into_iter()
+            .filter(|(_, api)| *api == ApiPath::Metal3)
+        {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let (mut pool, mut brake_pool) = (
+                device.create_pool(queue).must(),
+                device.create_pool(queue).must(),
+            );
+            // A value of the queue already submitted, for the wait; the batch that waits for it
+            // opened now, its own command buffer made before the queue is full. Begun without a
+            // cut, its wait towards its own queue is kept: a command buffer of waits is made.
+            let first = send(
+                device,
+                device.open_batch(&mut pool, BatchKind::Frame).must(),
+                &[],
+            );
+            let wait = NativeWait {
+                queue,
+                value: first.value,
+            };
+            wait_done(&opened, queue, first.value);
+            pool.recycle(first.spent).must();
+            let waiting = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let Parts::Metal3 { queue: native, .. } = &waiting.parts.native.parts else {
+                panic!("a batch of Metal 3");
+            };
+            let native = Retained::clone(native);
+            let brake = device.open_batch(&mut brake_pool, BatchKind::Frame).must();
+            let held = brake.hold_on_gpu(device);
+            let braked = send(device, brake, &[]);
+            let (entered, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let (stop, started, ended) = (
+                AtomicBool::new(false),
+                AtomicBool::new(false),
+                AtomicBool::new(false),
+            );
+            let mut busy = 0_u64;
+            let after = std::thread::scope(|scope| {
+                // The filler: command buffers of the queue, each committed behind the brake,
+                // until Metal holds it in a making.
+                let filler = scope.spawn(|| {
+                    while !stop.load(Ordering::Acquire) {
+                        objc2::rc::autoreleasepool(|_| {
+                            entered.fetch_add(1, Ordering::AcqRel);
+                            let buffer = native.commandBuffer().must();
+                            made.fetch_add(1, Ordering::AcqRel);
+                            buffer.commit();
+                        });
+                    }
+                });
+                let filling = Instant::now();
+                let mut last = made.load(Ordering::Acquire);
+                let mut still = Instant::now();
+                loop {
+                    assert!(
+                        filling.elapsed() < crate::common::FAULT_DELAY,
+                        "the queue never filled"
+                    );
+                    let now_made = made.load(Ordering::Acquire);
+                    let inside = entered.load(Ordering::Acquire) > now_made;
+                    if now_made != last || !inside {
+                        last = now_made;
+                        still = Instant::now();
+                    } else if still.elapsed() >= FULL_AFTER {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                // The submission with a wait: held while it makes its command buffer of waits.
+                let submitter = scope.spawn(|| {
+                    let mut batches = vec![waiting];
+                    let mut spent = Vec::with_capacity(1);
+                    started.store(true, Ordering::Release);
+                    let value = device.submit(&mut batches, &[wait], &mut spent).must();
+                    ended.store(true, Ordering::Release);
+                    (value, spent.pop().must())
+                });
+                crate::test_support::wait_until("the submission never started", || {
+                    started.load(Ordering::Acquire)
+                });
+                let looking = Instant::now();
+                while looking.elapsed() < LOOKED_AT {
+                    match device.timelines().take_token(queue) {
+                        Ok(token) => drop(token),
+                        Err(BridgeError::QueueBusy) => busy += 1,
+                        Err(error) => panic!("{error:?}"),
+                    }
+                    std::thread::yield_now();
+                }
+                assert!(
+                    !ended.load(Ordering::Acquire),
+                    "the submission was not held: the queue was not full"
+                );
+                stop.store(true, Ordering::Release);
+                held.setSignaledValue(1);
+                filler.join().must();
+                submitter.join().must()
+            });
+            assert_eq!(
+                busy, 0,
+                "the token was held while the command buffer of the waits was made"
+            );
+            wait_done(&opened, queue, after.0);
+            pool.recycle(after.1).must();
+            brake_pool.recycle(braked.spent).must();
         }
     }
 }
