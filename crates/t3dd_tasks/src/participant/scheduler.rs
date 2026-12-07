@@ -870,6 +870,12 @@ pub(crate) fn worker_ready(shared: &Shared, family: Family) {
 /// The two halves of the roles of the calibration: the pinger in the high half of the word.
 const ROLE_SHIFT: u32 = crate::queue::HALF_WORD;
 
+/// The word of the roles of a calibration between `pinger` and `ponger`, each place plus one so
+/// that 0 says none is asked.
+fn roles_word(pinger: usize, ponger: usize) -> u64 {
+    ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1)
+}
+
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
     let roles = shared.calibration_roles.load(Ordering::Acquire);
@@ -911,8 +917,9 @@ fn ask_wake_calibration(shared: &Shared) {
         return;
     };
     crate::sleep::reset_ball(shared);
-    let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
-    shared.calibration_roles.store(roles, Ordering::Release);
+    shared
+        .calibration_roles
+        .store(roles_word(pinger, ponger), Ordering::Release);
     super::unpark_participant(shared, ponger);
     super::unpark_participant(shared, pinger);
 }
@@ -1214,8 +1221,9 @@ impl Scheduler {
         if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
-            let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
-            shared.calibration_roles.store(roles, Ordering::Release);
+            shared
+                .calibration_roles
+                .store(roles_word(pinger, ponger), Ordering::Release);
         }
         shared.gate_open.store(true, Ordering::Release);
         for place in &workers {

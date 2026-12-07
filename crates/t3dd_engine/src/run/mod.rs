@@ -315,6 +315,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use std::sync::PoisonError;
+    use std::sync::atomic::Ordering;
 
     use t3dd_base::{HostKind, HostProfile};
 
@@ -879,7 +880,6 @@ mod tests {
     /// them again; a second host of the process takes the measure kept, without measuring.
     #[test]
     fn propagation_costs_measured_once_per_topology() {
-        use std::sync::atomic::Ordering;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
         // Until every world holds the module `spatial`, the main world of a host does not
@@ -957,14 +957,14 @@ mod tests {
 
     impl AnyWorld {
         fn measured() -> Self {
-            super::costs::MEASURE_ANY_WORLD.store(true, std::sync::atomic::Ordering::SeqCst);
+            super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
             Self
         }
     }
 
     impl Drop for AnyWorld {
         fn drop(&mut self) {
-            super::costs::MEASURE_ANY_WORLD.store(false, std::sync::atomic::Ordering::SeqCst);
+            super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
         }
     }
 
@@ -974,7 +974,6 @@ mod tests {
     /// with the wake the scheduler calibrates then.
     #[test]
     fn a_measure_waits_for_the_workers_of_the_frame() {
-        use std::sync::atomic::Ordering;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
         let _any_world = AnyWorld::measured();

@@ -163,14 +163,15 @@ impl PropagationMeasure {
                 board,
             }),
         };
+        let inputs = &measure.shared.inputs;
         let kept = MEASURED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|kept| {
                 kept.topology.same_machine(topology)
-                    && kept.rules == rules
-                    && kept.spatial == measure.shared.inputs.spatial
+                    && kept.rules == inputs.rules
+                    && kept.spatial == inputs.spatial
             })
             .map(|kept| kept.costs);
         match kept {
