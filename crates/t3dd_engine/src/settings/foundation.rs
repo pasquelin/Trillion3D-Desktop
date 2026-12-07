@@ -62,11 +62,11 @@ pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
 /// a new game, 120 steps a second (DEC-116), rounded down, taken by the rule while no set
 /// declares `frame.sim.rate_hz`: the rule reads that setting once it is declared.
 pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
-/// Setting bound (engine.service_only.drain_retry_us): a tenth of a millisecond; the floor of
-/// its rule too, so that a lot budget of a microsecond keeps the rule within its bounds.
-pub const DRAIN_RETRY_US_LOWEST: u64 = 100;
-/// Setting bound (engine.service_only.drain_retry_us): a second, as the longest lot.
-pub const DRAIN_RETRY_US_HIGHEST: u64 = US_PER_SECOND;
+/// Setting bound (engine.post_retry_us): a tenth of a millisecond; the floor of its rule too, so
+/// that a lot budget of a microsecond keeps the rule within its bounds.
+pub const POST_RETRY_US_LOWEST: u64 = 100;
+/// Setting bound (engine.post_retry_us): a second, as the longest lot.
+pub const POST_RETRY_US_HIGHEST: u64 = US_PER_SECOND;
 
 /// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
 /// system leaves a program to end before it says it is stuck.
@@ -179,18 +179,18 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(budget)
 }
 
-/// `engine.service_only.drain_retry_us`: the budget of a lot, the time the workers take to
-/// empty a full shelf of the service or a full reserve, never under its lowest bound.
-fn drain_retry_us(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(drain_retry_of(whole(view, LOT_BUDGET_SETTING)))
+/// `engine.post_retry_us`: the budget of a lot, the time the workers take to empty a full shelf
+/// of the service or a full reserve, never under its lowest bound.
+fn post_retry_us(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(post_retry_of(whole(view, LOT_BUDGET_SETTING)))
 }
 
-/// The rule of `engine.service_only.drain_retry_us` on the budget of a lot read, the step of a
-/// new game while none is.
-fn drain_retry_of(lot_budget_us: Option<u64>) -> u64 {
+/// The rule of `engine.post_retry_us` on the budget of a lot read, the step of a new game while
+/// none is.
+fn post_retry_of(lot_budget_us: Option<u64>) -> u64 {
     lot_budget_us
         .unwrap_or(LOT_BUDGET_US_UNTIL_RATE)
-        .clamp(DRAIN_RETRY_US_LOWEST, DRAIN_RETRY_US_HIGHEST)
+        .clamp(POST_RETRY_US_LOWEST, POST_RETRY_US_HIGHEST)
 }
 
 /// `engine.project_dir`: the working folder of the process at its launch (`working_folder`,
@@ -439,6 +439,18 @@ pub struct EngineSettings {
               sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the tracks are made with the role"))]
     pub role: RoleChoice,
+
+    /// The delay after which work the scheduler refused to take is posted again without a lot:
+    /// in a host without a track, a drain of the journal, where the loop decided to sleep; in a
+    /// host with a conductor, a compilation of the graphs of the modules or an application of
+    /// `task.*`. In force at the next refusal, in both hosts.
+    #[reflect(range(POST_RETRY_US_LOWEST..=POST_RETRY_US_HIGHEST), unit = "us")]
+    #[setting(default = derived(post_retry_us, reads = ["engine.service_only.lot_budget_us"]),
+              machine = none,
+              origin = "reasoning: a refusal comes from a full shelf of the service or a full reserve, which the workers empty in the period of a lot; shorter, the host wakes for another refusal",
+              sources = "project, session", writer = author,
+              renamed_from = ["engine.service_only.drain_retry_us"])]
+    pub post_retry_us: u64,
 }
 
 /// The settings `engine.service_only.*`: the loop of a host without a track.
@@ -452,14 +464,6 @@ pub struct ServiceOnlySettings {
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,
-
-    /// The delay after which the loop posts again a drain of the journal the scheduler
-    /// refused where it decided to sleep; in force at its next decision to sleep.
-    #[reflect(range(DRAIN_RETRY_US_LOWEST..=DRAIN_RETRY_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(drain_retry_us, reads = ["engine.service_only.lot_budget_us"]),
-              origin = "reasoning: a refusal comes from a full shelf of the service or a full reserve, which the workers empty in the period of a lot; shorter, the loop wakes for another refusal",
-              sources = "project, session", writer = author)]
-    pub drain_retry_us: u64,
 }
 
 /// The settings `engine.stop.*`: the stop of a host.
@@ -488,6 +492,40 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     ServiceOnlySettings::DECL,
     StopSettings::DECL,
 ];
+
+/// Fixed (structure): the channels the crates of the foundation write, each with the module that
+/// owns it: the facade, the frame, the scheduler, the ECS, the settings, the commands, the host
+/// of the modules, and the journal itself.
+pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
+    ("engine", "engine"),
+    ("frame", "frame"),
+    ("task", "task"),
+    ("ecs", "ecs"),
+    ("setting", "setting"),
+    ("command", "command"),
+    ("module", "module"),
+    (t3dd_journal::JOURNAL_CHANNEL, "journal"),
+];
+
+/// The channels of the journal of a host of `profile`: those of the foundation, at the default
+/// of `journal.level.*` for the host, then `modules`, the channels the modules present declared,
+/// with their own defaults: what the facade freezes before the sets are inscribed, so that each
+/// is a key of `journal.level.*`.
+pub fn journal_channels(
+    profile: HostProfile,
+    modules: &[t3dd_journal::ChannelDeclaration],
+) -> Vec<t3dd_journal::ChannelDeclaration> {
+    let level = journal::level_for_host(profile);
+    FOUNDATION_CHANNELS
+        .iter()
+        .map(|&(name, module)| t3dd_journal::ChannelDeclaration {
+            name,
+            module: t3dd_base::ModuleName(module),
+            level,
+        })
+        .chain(modules.iter().copied())
+        .collect()
+}
 
 /// The keys of `journal.level.*`: the channels the journal holds at the freeze.
 pub fn journal_channel_keys() -> Vec<DeclaredKey> {
@@ -549,15 +587,15 @@ mod tests {
         let facts = t3dd_settings::FactSet::new();
         let view = FactView::of_facts(&facts, &[]);
         assert_eq!(
-            drain_retry_us(&view),
+            post_retry_us(&view),
             SettingValue::Unsigned(LOT_BUDGET_US_UNTIL_RATE)
         );
         for (lot, retry) in [
-            (LOT_BUDGET_US_LOWEST, DRAIN_RETRY_US_LOWEST),
-            (DRAIN_RETRY_US_LOWEST + 1, DRAIN_RETRY_US_LOWEST + 1),
-            (LOT_BUDGET_US_HIGHEST, DRAIN_RETRY_US_HIGHEST),
+            (LOT_BUDGET_US_LOWEST, POST_RETRY_US_LOWEST),
+            (POST_RETRY_US_LOWEST + 1, POST_RETRY_US_LOWEST + 1),
+            (LOT_BUDGET_US_HIGHEST, POST_RETRY_US_HIGHEST),
         ] {
-            assert_eq!(drain_retry_of(Some(lot)), retry, "a lot of {lot} us");
+            assert_eq!(post_retry_of(Some(lot)), retry, "a lot of {lot} us");
         }
     }
 
@@ -568,7 +606,7 @@ mod tests {
     fn the_registry_tries_a_drain_again_after_the_lot_it_reads() {
         for (written, lot, retry) in [
             (None, LOT_BUDGET_US_UNTIL_RATE, LOT_BUDGET_US_UNTIL_RATE),
-            (Some(50), 50, DRAIN_RETRY_US_LOWEST),
+            (Some(50), 50, POST_RETRY_US_LOWEST),
             (Some(20_000), 20_000, 20_000),
         ] {
             let set = written.map(|lot| format!("--set=engine.service_only.lot_budget_us={lot}"));
@@ -578,13 +616,61 @@ mod tests {
                 test.host.settings(),
                 ServiceOnlySettings::DECL,
             );
+            let engine = crate::settings::resolved::<EngineSettings>(
+                test.host.settings(),
+                EngineSettings::DECL,
+            );
             assert_eq!(own.lot_budget_us, lot, "the budget of a lot is read");
-            assert_eq!(own.drain_retry_us, retry, "a lot of {lot} us");
+            assert_eq!(engine.post_retry_us, retry, "a lot of {lot} us");
             assert_eq!(
                 test.host.service_loop().drain_retry.0,
                 retry * NS_PER_US,
                 "the loop takes the delay"
             );
         }
+    }
+
+    /// A host launched with the former name of the delay, `engine.service_only.drain_retry_us`:
+    /// the value goes to `engine.post_retry_us`, and to the loop without a track; the start is
+    /// not refused (`core.md` amendment 35 point 3 (e)).
+    #[test]
+    fn the_post_retry_reads_its_former_name() {
+        let test = crate::service_only::test_host::host(&[
+            "--set=engine.service_only.drain_retry_us=2000",
+        ]);
+        let engine =
+            crate::settings::resolved::<EngineSettings>(test.host.settings(), EngineSettings::DECL);
+        assert_eq!(engine.post_retry_us, 2_000, "the value of the former name");
+        let mut test = test;
+        assert_eq!(
+            test.host.service_loop().drain_retry.0,
+            2_000 * NS_PER_US,
+            "the loop takes it"
+        );
+    }
+
+    /// The channels of the journal are frozen at the start, those of the foundation among them:
+    /// `journal.level.<channel>` is a key, written on the command line, read back resolved, and
+    /// put in force on its channel (`core.md` §3.5).
+    #[test]
+    fn a_key_of_the_journal_levels_is_read() {
+        let test = crate::service_only::test_host::host(&["--set=journal.level.frame=warning"]);
+        let journal = crate::settings::resolved::<JournalSettings>(
+            test.host.settings(),
+            JournalSettings::DECL,
+        );
+        let at = t3dd_journal::channels()
+            .iter()
+            .position(|channel| channel.name() == "frame");
+        let Some(at) = at else {
+            panic!("the channel frame is frozen");
+        };
+        assert_eq!(*journal.level.get(at), LevelChoice::Warning);
+        assert!(
+            t3dd_journal::channels()
+                .iter()
+                .any(|channel| channel.name() == "engine"),
+            "every channel of the foundation is a key"
+        );
     }
 }

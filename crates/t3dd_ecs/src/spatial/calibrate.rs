@@ -335,4 +335,16 @@ impl World {
         self.resource_mut::<HierarchyTable>()?.costs = Some(costs);
         Ok(())
     }
+
+    /// Takes back the costs of the propagation the world was given: as before any measure, its
+    /// propagation goes in series. What a host does when its frame workers no longer share the
+    /// work.
+    ///
+    /// # Errors
+    ///
+    /// The world does not keep its hierarchy (`UnknownType`).
+    pub fn clear_propagation_costs(&mut self) -> Result<(), EcsError> {
+        self.resource_mut::<HierarchyTable>()?.costs = None;
+        Ok(())
+    }
 }

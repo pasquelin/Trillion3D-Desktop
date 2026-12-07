@@ -60,6 +60,7 @@ impl RunningHost {
         let RunningHost {
             mut service_loop,
             grants,
+            agent,
             sets,
             resolved,
             threads,
@@ -68,6 +69,7 @@ impl RunningHost {
         let state = Arc::clone(&service_loop.state);
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
+            agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),
             grants,
             sets,
@@ -98,14 +100,19 @@ impl RunningHost {
         }
         service_loop.run_until(&|_| end.outcome.get().is_some());
         state.serving.store(false, Ordering::Release);
+        // What ended the loop decides the code: a stop asked ends in success, whatever the
+        // server gives back as it stops; a stop on a panic in failure; the end of the server by
+        // what it gave back.
+        let stopped_by = service_loop.stopped_by;
         let report = stop(service_loop, &threads);
-        let code = match end.outcome.get() {
-            Some(Ok(())) => ExitCode::SUCCESS,
-            Some(Err(why)) => {
+        let code = match (stopped_by, end.outcome.get()) {
+            (Some(cause), _) => cause.exit_code(),
+            (None, Some(Ok(()))) => ExitCode::SUCCESS,
+            (None, Some(Err(why))) => {
                 eprintln!("error: the server of the host stopped: {why}");
                 ExitCode::FAILURE
             }
-            None => ExitCode::FAILURE,
+            (None, None) => ExitCode::FAILURE,
         };
         (code, report)
     }

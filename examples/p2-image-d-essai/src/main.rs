@@ -38,8 +38,8 @@ use t3dd_alloc::{
     CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, declare_account, read_machine_memory_facts,
 };
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NS_PER_MS,
-    NanoDuration, SessionSeed, TickIndex,
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NS_PER_MS, NanoDuration, SessionSeed,
+    TickIndex,
 };
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
@@ -61,7 +61,7 @@ use t3dd_module::{
 };
 use t3dd_settings::fact_names::HOST_PROFILE;
 use t3dd_settings::{FactSet, FactValue};
-use t3dd_tasks::{Scheduler, SchedulerConfig, TaskSettings};
+use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig, TaskSettings};
 use t3dd_topology::read_topology;
 
 /// What the example gives back: a failure is said by its message.
@@ -534,7 +534,14 @@ fn start_scheduler(memory: &MachineMemoryFacts) -> Outcome<Scheduler> {
     };
     let line = memory.cache_line_bytes.unwrap_or(CACHE_ALIGNMENT_BYTES);
     let topology = read_topology(line, memory.page_bytes, config.same_level_ratio)?;
-    Ok(Scheduler::start(&config, &topology)?)
+    // On the clock the journal keeps: the scheduler, the host of the modules and the registry
+    // read one origin.
+    Ok(Scheduler::start_on(
+        &config,
+        &topology,
+        Box::new(NativeThreads),
+        t3dd_journal::shared_clock(),
+    )?)
 }
 
 impl Session {
@@ -546,7 +553,7 @@ impl Session {
         let project = options.project.clone();
         let memory = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         let scheduler = start_scheduler(&memory)?;
-        let clock = MonotonicClock::start();
+        let clock = t3dd_journal::shared_clock();
         let declared = ModuleStateSettings::default();
         let values = ModuleHostValues {
             history_records: HISTORY_RECORDS,
@@ -577,6 +584,7 @@ impl Session {
             project_fingerprint: 0,
         };
         let mut builder = RegistryBuilder::new(DIRECTORY, &settings, facts);
+        builder.with_clock(clock);
         let mut types = TypeRegistry::new();
         for (_, declared) in host.declarations() {
             for set in declared.command_sets() {

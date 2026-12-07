@@ -10,155 +10,73 @@ use t3dd_topology::TopologyError;
 /// The codes the core of the scheduler gives; t3dd_topology declares
 /// `task.topology_invalid` and `task.class_refused`.
 pub mod codes {
-    use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The reserve of tasks of fixed payload is full: the poster keeps the task.
-        pub POOL_FULL = "task.pool_full"
-    );
-    t3dd_base::error_code!(
+        pub POOL_FULL = "task.pool_full";
         /// The inbox of an attached thread is full: the poster keeps the task.
-        pub INBOX_FULL = "task.inbox_full"
-    );
-    t3dd_base::error_code!(
+        pub INBOX_FULL = "task.inbox_full";
         /// The global queue of the band is full: refused to the poster, never run on the
         /// spot by a thread that does not serve the band.
-        pub QUEUE_FULL = "task.queue_full"
-    );
-    t3dd_base::error_code!(
+        pub QUEUE_FULL = "task.queue_full";
         /// A blocking task posted in a band of a frame.
-        pub BLOCKING_IN_FRAME_BAND = "task.blocking_in_frame_band"
-    );
-    t3dd_base::error_code!(
+        pub BLOCKING_IN_FRAME_BAND = "task.blocking_in_frame_band";
         /// A blocking task where no worker of service exists (zero threads).
-        pub BLOCKING_WITHOUT_WORKER = "task.blocking_without_worker"
-    );
-    t3dd_base::error_code!(
+        pub BLOCKING_WITHOUT_WORKER = "task.blocking_without_worker";
         /// The provider of threads could not start one.
-        pub THREAD_SPAWN_FAILED = "task.thread_spawn_failed"
-    );
-    t3dd_base::error_code!(
+        pub THREAD_SPAWN_FAILED = "task.thread_spawn_failed";
         /// More threads than the scheduler keeps places for.
-        pub TOO_MANY_THREADS = "task.too_many_threads"
-    );
-    t3dd_base::error_code!(
+        pub TOO_MANY_THREADS = "task.too_many_threads";
         /// The scheduler is stopping.
-        pub STOPPING = "task.stopping"
-    );
-    t3dd_base::error_code!(
+        pub STOPPING = "task.stopping";
         /// An opening asked through the handle of a life of a module that ended: nothing of a
         /// life that ended opens, and what crossed its end is closed again.
-        pub OWNER_REVOKED = "task.owner_revoked"
-    );
-    t3dd_base::error_code!(
+        pub OWNER_REVOKED = "task.owner_revoked";
         /// What was asked does not exist on this platform.
-        pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform"
-    );
-    t3dd_base::error_code!(
+        pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform";
         /// A wait or an attach from inside a task (§3.10): refused at once, never a wait.
-        pub WAIT_INSIDE_TASK = "task.wait_inside_task"
-    );
-    t3dd_base::error_code!(
+        pub WAIT_INSIDE_TASK = "task.wait_inside_task";
         /// A wait or an attach on a worker, outside a task (§3.10): refused at once, never a
         /// wait.
-        pub WAIT_ON_WORKER = "task.wait_on_worker"
-    );
-    t3dd_base::error_code!(
+        pub WAIT_ON_WORKER = "task.wait_on_worker";
         /// Another thread already waits for this task: one waiter per task.
-        pub WAIT_TAKEN = "task.wait_taken"
-    );
-    t3dd_base::error_code!(
+        pub WAIT_TAKEN = "task.wait_taken";
         /// The queue of a lane is full (lot L4): the poster keeps its element.
-        pub LANE_FULL = "task.lane_full"
-    );
-    t3dd_base::error_code!(
+        pub LANE_FULL = "task.lane_full";
         /// Every case of the table of the lanes is taken (`task.max_lanes`).
-        pub LANE_TABLE_FULL = "task.lane_table_full"
-    );
-    t3dd_base::error_code!(
+        pub LANE_TABLE_FULL = "task.lane_table_full";
         /// A lane asked with a capacity past the most this scheduler admits
         /// (`task.max_lane_capacity`, within the address space of the target): no case taken,
         /// nothing allocated.
-        pub LANE_TOO_LARGE = "task.lane_too_large"
-    );
-    t3dd_base::error_code!(
+        pub LANE_TOO_LARGE = "task.lane_too_large";
         /// Every case of the table of the timers is taken (`task.max_timers`).
-        pub TIMER_TABLE_FULL = "task.timer_table_full"
-    );
-    t3dd_base::error_code!(
+        pub TIMER_TABLE_FULL = "task.timer_table_full";
         /// A timer asked with a period of zero (amendment 24 point 6): a period is at least
         /// one nanosecond; a timer of one due gives none.
-        pub TIMER_PERIOD_INVALID = "task.timer_period_invalid"
-    );
-    t3dd_base::error_code!(
+        pub TIMER_PERIOD_INVALID = "task.timer_period_invalid";
         /// Every place of the reserve of the jobs is taken (`task.job_slots`, or the places of
         /// the jobs of the commands).
-        pub JOB_TABLE_FULL = "task.job_table_full"
-    );
-    t3dd_base::error_code!(
+        pub JOB_TABLE_FULL = "task.job_table_full";
         /// A step of a job in steps panicked: the state of the job carries it
         /// (`SteppedJobState::Failed`); no call gives it as an error.
-        pub JOB_PANICKED = "task.job_panicked"
-    );
-    t3dd_base::error_code!(
+        pub JOB_PANICKED = "task.job_panicked";
         /// The task of the reserve waited for panicked: it ended, its place given back.
-        pub TASK_PANICKED = "task.task_panicked"
-    );
-    t3dd_base::error_code!(
+        pub TASK_PANICKED = "task.task_panicked";
         /// The task of the reserve waited for ended, but whether it panicked is no longer kept:
         /// a later task of its place panicked before the wait read it.
-        pub OUTCOME_LOST = "task.outcome_lost"
-    );
-    t3dd_base::error_code!(
+        pub OUTCOME_LOST = "task.outcome_lost";
         /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
         /// or that setting is 0.
-        pub PRIMING_TABLE_FULL = "task.priming_table_full"
-    );
-    t3dd_base::error_code!(
+        pub PRIMING_TABLE_FULL = "task.priming_table_full";
         /// A priming task gave a fault: the fault it gave goes with it.
-        pub PRIMING_FAILED = "task.priming_failed"
-    );
-    t3dd_base::error_code!(
+        pub PRIMING_FAILED = "task.priming_failed";
         /// A priming task panicked.
-        pub PRIMING_PANICKED = "task.priming_panicked"
-    );
-
-    t3dd_base::error_code!(
+        pub PRIMING_PANICKED = "task.priming_panicked";
         /// A configuration written by hand gives a setting outside the range its declaration
         /// admits, or a combination its declaration refuses: `Scheduler::start` and
         /// `Scheduler::apply` refuse it whole, never bring it back.
-        pub SETTING_OUT_OF_RANGE = "task.setting_out_of_range"
-    );
-
-    /// Every code this module declares.
-    pub static ALL: &[&ErrorCode] = &[
-        &POOL_FULL,
-        &INBOX_FULL,
-        &QUEUE_FULL,
-        &BLOCKING_IN_FRAME_BAND,
-        &BLOCKING_WITHOUT_WORKER,
-        &THREAD_SPAWN_FAILED,
-        &TOO_MANY_THREADS,
-        &STOPPING,
-        &OWNER_REVOKED,
-        &UNSUPPORTED_ON_PLATFORM,
-        &WAIT_INSIDE_TASK,
-        &WAIT_ON_WORKER,
-        &WAIT_TAKEN,
-        &LANE_FULL,
-        &LANE_TABLE_FULL,
-        &LANE_TOO_LARGE,
-        &TIMER_TABLE_FULL,
-        &TIMER_PERIOD_INVALID,
-        &JOB_TABLE_FULL,
-        &JOB_PANICKED,
-        &TASK_PANICKED,
-        &OUTCOME_LOST,
-        &PRIMING_TABLE_FULL,
-        &PRIMING_FAILED,
-        &PRIMING_PANICKED,
-        &SETTING_OUT_OF_RANGE,
-    ];
+        pub SETTING_OUT_OF_RANGE = "task.setting_out_of_range";
+    }
 }
 
 /// What the scheduler refused.

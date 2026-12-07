@@ -33,8 +33,8 @@ use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
-    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError,
-    calling_thread,
+    CallingThread, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
+    TaskError, calling_thread, on_conductor_thread,
 };
 use t3dd_topology::ThreadClass;
 
@@ -662,6 +662,15 @@ pub(crate) fn image_thread() -> Option<&'static str> {
     thread.holds_an_image().then(|| thread.name())
 }
 
+/// What the calling thread is to a blocking wait, read once by each call that waits for the
+/// card or the surface: `image_thread`, and on the conductor's thread `Some` too, whatever task
+/// it plays (`frame.md` amendment 34): a task of service it plays as its player submits as a
+/// worker of service does, but never sleeps on the thread the next image depends on. Reads
+/// only, no lock, no allocation.
+pub(crate) fn wait_refused_thread() -> Option<&'static str> {
+    image_thread().or_else(|| on_conductor_thread().then(|| CallingThread::Conductor.name()))
+}
+
 impl Drop for DeviceWatch {
     fn drop(&mut self) {
         let Some(thread) = self.thread.get() else {
@@ -954,13 +963,13 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.unknown_queue`;
-    /// `gpu.wait_not_submitted` for a value past the last submitted on its queue;
-    /// `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is taken;
-    /// `gpu.wait_timed_out` once the deadline passed without the value.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.unknown_queue`; `gpu.wait_not_submitted` for a value past the last submitted on its
+    /// queue; `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is
+    /// taken; `gpu.wait_timed_out` once the deadline passed without the value.
     pub fn wait_until(&self, point: TimelinePoint, timeout: NanoDuration) -> Result<(), GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         let shared = &*self.watch.shared;
@@ -1028,11 +1037,12 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.table_full` at once,
-    /// counted, naming `gpu.wait.max_waiters`, when the box of the threads that wait is full.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.table_full` at once, counted, naming `gpu.wait.max_waiters`, when the box of the
+    /// threads that wait is full.
     pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
-        if let Some(thread) = image_thread() {
+        if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
         }
         let shared = &*self.watch.shared;
@@ -1880,6 +1890,92 @@ pub(crate) mod tests {
             .join()
             .map_err(|_| "the thread of the standard library panicked")?;
         assert_eq!(plain, [None; 4]);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// What a task of service the conductor's thread plays as its player read: its work outside
+    /// an image, and the two waits.
+    type PlayedReading = ([Option<ErrorCode>; 4], Answers);
+
+    /// The device a task of service the conductor plays reads, and what it read.
+    static PLAYED_DEVICE: Mutex<Option<Arc<GpuDevice>>> = Mutex::new(None);
+    static PLAYED_READINGS: Mutex<Vec<PlayedReading>> = Mutex::new(Vec::new());
+
+    fn read_played_by_conductor(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        let device = PLAYED_DEVICE.lock().ok().and_then(|held| held.clone());
+        if let Some(device) = device
+            && let Ok(mut readings) = PLAYED_READINGS.lock()
+        {
+            readings.push((background_work(&device), both_waits(&device)));
+        }
+    }
+
+    static READ_PLAYED_BY_CONDUCTOR: TaskKind = TaskKind {
+        name: "gpu.test.read_played_by_conductor",
+        run: read_played_by_conductor,
+    };
+
+    /// On the conductor's thread, no blocking wait is ever granted, whatever task it plays: a
+    /// task of service it plays as its player while the service has no worker submits outside
+    /// an image as a worker of service does, but its waits are refused, naming the conductor
+    /// (`frame.md` amendment 34).
+    #[test]
+    fn a_task_of_service_the_conductor_plays_submits_but_never_waits() -> Outcome {
+        let topology = CpuTopology::given_one_level(4)?;
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(0),
+            max_participants: Count::Set(4),
+            service_helps_frame: Choice::Off,
+            stack_bytes_frame: 256 << 10,
+            stack_bytes_service: 256 << 10,
+            arena_initial_bytes: Some(64 << 10),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        // The background region opened: a lease passes outside the threads of the image.
+        let _ = device.serve_upload_ring(false);
+        *PLAYED_DEVICE.lock().map_err(|_| "poisoned")? = Some(Arc::clone(&device));
+        let conductor =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let mut player =
+            scheduler.attach_conductor_player("gpu.test.player", CoreOccupancy::Sleeping)?;
+        let to = player.id().ok_or("the player has no identity")?;
+        scheduler.spawn_fixed_to(
+            to,
+            &READ_PLAYED_BY_CONDUCTOR,
+            TaskPayload([0; 4]),
+            Band::Service,
+        )?;
+        let mut taken = Vec::new();
+        let played = until(|| {
+            if player.pump(nanos(PAUSE)).is_err() {
+                return false;
+            }
+            if let Ok(mut held) = PLAYED_READINGS.lock() {
+                taken.append(&mut held);
+            }
+            !taken.is_empty()
+        });
+        drop(player);
+        drop(conductor);
+        *PLAYED_DEVICE.lock().map_err(|_| "poisoned")? = None;
+        assert!(played, "the task of service did not run");
+        for (work, waits) in taken {
+            assert_eq!(
+                work,
+                [None, None, None, Some(codes::WAIT_IN_FRAME)],
+                "the work outside an image passes, the wait is refused"
+            );
+            for answer in waits {
+                let (code, text) = answer.ok_or("a wait passed on the conductor's thread")?;
+                assert_eq!(code, codes::WAIT_IN_FRAME);
+                assert!(text.contains("the conductor"), "{text} names the conductor");
+            }
+        }
         drop(device);
         scheduler.stop();
         Ok(())

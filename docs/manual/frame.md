@@ -75,6 +75,18 @@ awake, and so does a system that asks to be called back. A setting changed wakes
 steps the sleep would skip and says in the journal each one that wrote — a system that
 should have kept its track awake.
 
+## Waiting for the next step
+
+The loop sleeps until its next deadline by the method of `frame.wait.method` (`park`,
+`park_then_spin`, `helper_sleep`, or `futex_deadline` under Linux and Android), spinning the
+last `frame.wait.spin_margin_us` under `park_then_spin`. Changed while the game plays, both take
+effect at the next boundary, when the lot of service of the main track that put them in force
+comes back; a method the system does not carry is refused, said in the journal, and the wait in
+force stays. Without a worker of a family (`task.frame_workers` or `task.service_workers` at
+0), the loop plays that work itself, by slices of at most `frame.wait.play_slice_us`, looking for
+a finished image and for a stop between two; changed in play, the slice also takes effect at the
+next boundary, without making the wait again.
+
 ## Images the system asks for
 
 Some images are needed although no step changed anything: a window shown again, resized,
@@ -132,7 +144,8 @@ t3dd frame track list
 t3dd call frame.track.describe --args '{"track":"0"}'
 ```
 
-Before the first cycle of the loop, and in a host without a frame loop, the three answer
+Every host that runs the frame loop serves the three; a host without a frame loop does not have
+them, and answers `command.not_found`. Before the first cycle of the loop they answer
 `command.unavailable`; a track that no number nor name names gives `frame.unknown_track`.
 
 ## Errors

@@ -1,0 +1,332 @@
+//! Where node S3 puts in force the settings of the foundation in a host with a conductor
+//! (`docs/design/core.md` amendment 25 points 119, 123, 147 and 149): the application of the
+//! foundation the host without a track makes, one path — the memory, the journal, the names,
+//! the values of the commands, writes of values only —; the values of `task.*`, which may make a
+//! thread or take the locks of the scheduler, deposited for the facade, which applies them out
+//! of the lot.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use t3dd_base::NS_PER_US;
+use t3dd_collections::BoundedQueue;
+use t3dd_command::Registry;
+use t3dd_frame::conductor::{WaitChange, WaitMethod};
+use t3dd_frame::settings::FrameWaitSettings;
+use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
+use t3dd_settings::SettingsRegistry;
+use t3dd_tasks::SchedulerConfig;
+
+use super::pressure::PressureOut;
+use crate::settings::apply::{ChangedParts, FoundationInForce};
+use crate::settings::foundation::EngineSettings;
+use crate::settings::{memory_sets, resolved, task_sets};
+use crate::tasks::scheduler_config;
+
+/// The passage of the values of `task.*` from the sink to the facade: one place, the last values
+/// win.
+pub(crate) struct TaskValues(BoundedQueue<SchedulerConfig>);
+
+impl TaskValues {
+    /// An empty passage.
+    pub(crate) fn new() -> Self {
+        Self(BoundedQueue::new(NonZeroUsize::MIN))
+    }
+
+    /// Deposits `config`, in place of the values not yet taken.
+    pub(super) fn put(&self, config: SchedulerConfig) {
+        super::put_last(&self.0, config);
+    }
+
+    /// The last values deposited.
+    pub(crate) fn take(&self) -> Option<SchedulerConfig> {
+        self.0.pop()
+    }
+}
+
+/// The passage of a new wait from node S3 to the facade, which hands it to the conductor at the
+/// return of the lot: one place, the last wait wins; and the word the facade raises when the
+/// conductor refused the wait it was handed.
+pub(crate) struct WaitOut {
+    next: BoundedQueue<WaitChange>,
+    refused: AtomicBool,
+}
+
+impl WaitOut {
+    /// An empty passage.
+    pub(crate) fn new() -> Self {
+        Self {
+            next: BoundedQueue::new(NonZeroUsize::MIN),
+            refused: AtomicBool::new(false),
+        }
+    }
+
+    /// The last wait deposited, once.
+    pub(crate) fn take(&self) -> Option<WaitChange> {
+        self.next.pop()
+    }
+
+    /// The conductor refused the wait it was handed: it keeps the one in force.
+    pub(crate) fn refuse(&self) {
+        self.refused.store(true, Ordering::Release);
+    }
+}
+
+/// The wait of the conductor as node S3 follows it: the one in force, the one deposited last and
+/// not yet known taken, and the passage of the next. `frame.wait.method`,
+/// `frame.wait.spin_margin_us` and `frame.wait.play_slice_us` take effect at a boundary; the
+/// other settings of the wait keep the values the host read when it made its conductor.
+pub(crate) struct WaitFollow {
+    in_force: WaitChange,
+    deposited: Option<WaitChange>,
+    out: Arc<WaitOut>,
+}
+
+impl WaitFollow {
+    /// The wait the conductor was made with, `in_force`, followed through `out`.
+    pub(crate) fn new(in_force: WaitChange, out: Arc<WaitOut>) -> Self {
+        Self {
+            in_force,
+            deposited: None,
+            out,
+        }
+    }
+
+    /// The set `frame.wait` changed in `registry`: followed (`follow`).
+    fn changed(&mut self, registry: &SettingsRegistry) {
+        self.follow(&resolved::<FrameWaitSettings>(
+            registry,
+            FrameWaitSettings::DECL,
+        ));
+    }
+
+    /// The set `frame.wait` reads `read`: a method other than the wait in force, a margin other
+    /// than its own under the method that spins, or another slice of the play, deposits the new
+    /// settings of the wait; nothing else does.
+    /// The wait deposited last is in force from now on unless the conductor refused it: it was
+    /// handed at the return of the lot that deposited it, before this pass.
+    fn follow(&mut self, read: &FrameWaitSettings) {
+        if let Some(deposited) = self.deposited.take()
+            && !self.out.refused.swap(false, Ordering::AcqRel)
+        {
+            self.in_force = deposited;
+        }
+        let wait = &self.in_force.wait;
+        let margin_counts = read.method == WaitMethod::ParkThenSpin;
+        if read.method == wait.method
+            && (!margin_counts || read.spin_margin_us == wait.spin_margin_us)
+            && read.play_slice_us == wait.play_slice_us
+        {
+            return;
+        }
+        let mut next = self.in_force.clone();
+        next.wait.method = read.method;
+        next.wait.spin_margin_us = read.spin_margin_us;
+        next.wait.play_slice_us = read.play_slice_us;
+        super::put_last(&self.out.next, next.clone());
+        self.deposited = Some(next);
+    }
+}
+
+/// The sink of the foundation.
+pub(crate) struct CoreSink {
+    pub(crate) socle: FoundationInForce,
+    pub(crate) commands: Arc<Registry>,
+    pub(crate) board: Arc<ModuleBoard>,
+    pub(crate) task_values: Arc<TaskValues>,
+    pub(crate) resolution_ns: u64,
+    /// Whether the journal writes a file the stop closes, as the last pass left it.
+    pub(crate) journal_file: Arc<AtomicBool>,
+    /// The reading of the pressure: the allowed memory it read last, which the rules of the
+    /// memory are evaluated on, and the passage of the values of `memory.*` to its watcher.
+    pub(crate) pressure: Arc<PressureOut>,
+    /// `engine.post_retry_us`, in nanoseconds, for the facade, which reads it at each refusal.
+    pub(crate) post_retry: Arc<AtomicU64>,
+    /// The energy state passed to the scheduler last, followed on the facts.
+    pub(crate) energy: crate::tasks::EnergyFollower,
+    /// The passage of the pump, which passes a new energy state to the scheduler.
+    pub(crate) upkeep: Arc<crate::tasks::upkeep::UpkeepOut>,
+    /// The wait of the conductor, which a change of `frame.wait.*` makes again at the boundary.
+    pub(crate) wait: WaitFollow,
+}
+
+/// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
+pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
+    resolved::<EngineSettings>(registry, EngineSettings::DECL)
+        .post_retry_us
+        .saturating_mul(NS_PER_US)
+}
+
+impl CoreSettingsSink for CoreSink {
+    fn facts_moved(&mut self, registry: &SettingsRegistry) {
+        // Two reads of facts; a state that changed is deposited for the pump, which passes it
+        // to the scheduler off the image (`core.md` amendment 30 point 2 (d)).
+        if let Some(state) = self.energy.changed(registry.facts()) {
+            self.upkeep.deposit_energy(state);
+        }
+        // The facts of a rereading resolved, none left to settle: the topology read again goes
+        // to the scheduler with a configuration built on the values they resolved (point 2 (c)).
+        if self
+            .upkeep
+            .topology_at_node(registry.next_fact_due().is_none(), false)
+        {
+            self.task_values.put(scheduler_config(
+                registry,
+                &memory_sets(registry),
+                self.resolution_ns,
+            ));
+            self.board.raise(ModuleDemand::TASK_VALUES);
+        }
+    }
+
+    fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
+        let mut parts = ChangedParts::default();
+        let mut wait = false;
+        for &rank in sets {
+            if let Some((set, _, _)) = registry.changed_set(rank) {
+                parts.mark(set);
+                wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
+            }
+        }
+        if wait {
+            self.wait.changed(registry);
+        }
+        if parts.post_retry {
+            self.post_retry
+                .store(post_retry_ns(registry), Ordering::Relaxed);
+        }
+        if !parts.foundation_changed() {
+            return;
+        }
+        self.socle.memory_facts.allowed_bytes = self.pressure.allowed_bytes();
+        let memory = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
+        if let Some(memory) = memory.as_ref().filter(|_| parts.memory) {
+            self.pressure.deposit(self.socle.apply_memory(memory));
+        }
+        self.socle.apply_journal_and_names(registry, parts);
+        // Relaxed: read by the stop, once every lot is back.
+        self.journal_file
+            .store(self.socle.holds_journal_file(), Ordering::Relaxed);
+        if parts.command {
+            self.socle.apply_commands(registry, &self.commands);
+        }
+        if let Some(memory) = memory.as_ref().filter(|_| parts.scheduler) {
+            self.upkeep
+                .deposit_ratio(task_sets(registry).topology.same_level_ratio);
+            // The configuration of a changed set holds the topology read again once the pass
+            // of its facts is over, a refused one too.
+            let _holds = self
+                .upkeep
+                .topology_at_node(registry.next_fact_due().is_none(), true);
+            self.task_values
+                .put(scheduler_config(registry, memory, self.resolution_ns));
+            self.board.raise(ModuleDemand::TASK_VALUES);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use t3dd_frame::conductor::{WaitChange, WaitMethod};
+    use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
+
+    use super::{WaitFollow, WaitOut};
+
+    /// Fixed (test): a margin of the wait that spins, within the bounds of its setting.
+    const SPIN_MARGIN_US: u32 = 100;
+
+    /// The settings of the wait read with `method` and `spin_margin_us`, the others at their
+    /// defaults.
+    fn read(method: WaitMethod, spin_margin_us: u32) -> FrameWaitSettings {
+        FrameWaitSettings {
+            method,
+            spin_margin_us,
+            ..FrameWaitSettings::default()
+        }
+    }
+
+    /// A wait made with a park, followed.
+    fn parked() -> (WaitFollow, Arc<WaitOut>) {
+        let out = Arc::new(WaitOut::new());
+        let follow = WaitFollow::new(
+            WaitChange {
+                wait: read(WaitMethod::Park, 0),
+                helpers: FrameWaitHelperSettings::default(),
+            },
+            Arc::clone(&out),
+        );
+        (follow, out)
+    }
+
+    /// `frame.wait.spin_margin_us` counts only for the wait that spins: changed under a park, it
+    /// deposits no wait; under a park then a spin, it does, and the method that comes to spin
+    /// takes the margin read (`frame.md` §9).
+    #[test]
+    fn a_margin_deposits_a_wait_only_under_the_wait_that_spins() {
+        let (mut follow, out) = parked();
+        follow.follow(&read(WaitMethod::Park, SPIN_MARGIN_US));
+        assert_eq!(out.take(), None, "a margin under a park changes no wait");
+        follow.follow(&read(WaitMethod::ParkThenSpin, SPIN_MARGIN_US));
+        assert_eq!(
+            out.take()
+                .map(|change| (change.wait.method, change.wait.spin_margin_us)),
+            Some((WaitMethod::ParkThenSpin, SPIN_MARGIN_US)),
+            "the wait that spins, with the margin read"
+        );
+        follow.follow(&read(WaitMethod::ParkThenSpin, SPIN_MARGIN_US + 1));
+        assert!(
+            out.take().is_some(),
+            "a margin under the wait that spins changes it"
+        );
+    }
+
+    /// Fixed (test): a slice of the play other than the default, within the bounds of its
+    /// setting.
+    const OTHER_SLICE_US: u32 = 2_000;
+
+    /// A slice of the play changed alone deposits the settings of the wait, the method and the
+    /// margin in force kept, once: read again, it deposits nothing more (`frame.md` amendment 35
+    /// point 5).
+    #[test]
+    fn a_play_slice_alone_deposits_a_change() {
+        let (mut follow, out) = parked();
+        let sliced = FrameWaitSettings {
+            play_slice_us: OTHER_SLICE_US,
+            ..read(WaitMethod::Park, 0)
+        };
+        follow.follow(&sliced);
+        assert_eq!(
+            out.take()
+                .map(|change| (change.wait.method, change.wait.play_slice_us)),
+            Some((WaitMethod::Park, OTHER_SLICE_US)),
+            "the slice alone is deposited, the method in force kept"
+        );
+        follow.follow(&sliced);
+        assert_eq!(out.take(), None, "deposited once");
+    }
+
+    /// A wait the conductor refused is not taken for the wait in force: the method in force read
+    /// again deposits nothing, and the method refused read again is asked again.
+    #[test]
+    fn a_wait_refused_is_not_taken_for_the_wait_in_force() {
+        let (mut follow, out) = parked();
+        follow.follow(&read(WaitMethod::HelperSleep, 0));
+        assert!(out.take().is_some(), "the new wait is handed");
+        out.refuse();
+        follow.follow(&read(WaitMethod::Park, 0));
+        assert_eq!(
+            out.take(),
+            None,
+            "the wait in force read again changes nothing"
+        );
+        follow.follow(&read(WaitMethod::HelperSleep, 0));
+        assert_eq!(
+            out.take().map(|change| change.wait.method),
+            Some(WaitMethod::HelperSleep),
+            "the wait refused read again is asked again"
+        );
+    }
+}

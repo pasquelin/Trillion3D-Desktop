@@ -37,20 +37,16 @@ pub use settings_copy::{CopyRefused, SettingsExtraction, SlotSettings};
 
 /// The codes of the domain `frame` that the publication of the steps gives.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A graph of steps is compiled with fewer cases of publication than the places of the
         /// participants of its scheduler: its publication runs in fewer parts. Information,
         /// said once in the journal.
-        pub PUBLISH_CASES_SHORT = "frame.publish_cases_short"
-    );
-    t3dd_base::error_code!(
+        pub PUBLISH_CASES_SHORT = "frame.publish_cases_short";
         /// A world without the placement or the display sets: its graph of steps holds no
         /// publication. Information, said once in the journal at the assembly.
-        pub PUBLISH_ABSENT = "frame.publish_absent"
-    );
-    t3dd_base::error_code!(
+        pub PUBLISH_ABSENT = "frame.publish_absent";
         /// A world that publishes holds no copy of `frame.publish`, a fault of its
         /// construction: its first step fails, never published under a value made up.
-        pub PUBLISH_SETTINGS_MISSING = "frame.publish_settings_missing"
-    );
+        pub PUBLISH_SETTINGS_MISSING = "frame.publish_settings_missing";
+    }
 }

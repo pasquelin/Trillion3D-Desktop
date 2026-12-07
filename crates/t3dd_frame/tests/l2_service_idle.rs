@@ -72,7 +72,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use crate::commands::{commands_of, test_settings_service};
+use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
@@ -469,13 +469,19 @@ impl Bench {
                 })
             },
         );
-        let registry = Arc::new(commands_of(DIRECTORY, &[&tally::calls::SET, &jobs::SET]));
+        // The registry on the clock of the scheduler, as the facade builds it: the lot dates
+        // its passes, and the facts their maturity, on the clock the conductor reads.
+        let registry = Arc::new(commands_on(
+            Some(rig.scheduler.clock()),
+            DIRECTORY,
+            &[&tally::calls::SET, &jobs::SET],
+        ));
         let jobs = Arc::new(HeldJobs::default());
         assert!(registry.set_runner(Box::new(Holder(Arc::clone(&jobs)))));
         let wake = rig.conductor.wake_handle();
         assert!(registry.set_service_waker(Box::new(ConductorWake(wake.clone()))));
         let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
-        let mut service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+        let mut service = ServiceTemplate::main(Arc::clone(&registry));
         if let Some(fails) = fails {
             service = service.with_node(
                 ServicePlace::BeforeTrim(0),

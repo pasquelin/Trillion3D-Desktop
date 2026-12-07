@@ -1,0 +1,242 @@
+//! The host of the modules at the start of a host with a conductor (`docs/design/core.md` §3.7
+//! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2): born before the sets
+//! of the engine are inscribed, so that the keys of the families of its modules are declared once
+//! with them; its own sets and keys inscribed just after them, before the command line is read;
+//! then, once the registry is frozen, the unit of each `stop_wait` checked and the host born a
+//! second time when a value it reads at its birth is resolved otherwise.
+
+use std::num::NonZeroUsize;
+
+use t3dd_base::{EngineError, HostProfile, ModuleName, MonotonicClock, NS_PER_MS, NanoDuration};
+use t3dd_module::{ModuleHost, ModuleHostValues, ModuleStateSettings};
+use t3dd_reflect::{NumericRange, Unit, desc_of};
+use t3dd_settings::{DeclaredKey, Lookup, SettingSetDecl, SettingsBuilder, SettingsRegistry};
+use t3dd_tasks::TaskSettings;
+
+use crate::boot::ConductorLaunch;
+use crate::boot::error;
+use crate::settings::foundation::{EngineSettings, ModuleSettings};
+use crate::settings::{inscribe, resolved};
+
+/// The module the sets of the host of the modules are inscribed for: the domain of its set.
+const HOST_OF_THE_MODULES: ModuleName = ModuleName(ModuleStateSettings::DECL.domain);
+
+/// The values of the settings the host of the modules reads at its birth, as the registry
+/// resolves them, or as their declarations give them before the freeze.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct BirthReads {
+    history_records: u32,
+    switch_requests_per_module: u32,
+    switch_outcomes_kept: u32,
+    blocked_reasons_kept: u32,
+}
+
+/// The values of the host of the modules, from the sets that give them.
+fn host_values(
+    module: &ModuleSettings,
+    engine: &EngineSettings,
+    state: &ModuleStateSettings,
+    max_dedicated_threads: u32,
+) -> Result<(ModuleHostValues, BirthReads), EngineError> {
+    let count = |name: &str, value: u32| {
+        usize::try_from(value)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(|| error::part("the host of the modules", &format!("{name} is zero")))
+    };
+    let values = ModuleHostValues {
+        history_records: count("module.history_records", module.history_records)?,
+        install_budget_fraction: module.install_budget_fraction,
+        prepare_warn: NanoDuration(
+            u64::from(engine.module_prepare_warn_ms).saturating_mul(NS_PER_MS),
+        ),
+        max_dedicated_threads: usize::try_from(max_dedicated_threads).unwrap_or(usize::MAX),
+        switch_requests_per_module: state.switch_requests_per_module,
+        switch_outcomes_kept: count("module.switch_outcomes_kept", state.switch_outcomes_kept)?,
+        blocked_reasons_kept: usize::try_from(state.blocked_reasons_kept).unwrap_or(usize::MAX),
+    };
+    let reads = BirthReads {
+        history_records: module.history_records,
+        switch_requests_per_module: state.switch_requests_per_module,
+        switch_outcomes_kept: state.switch_outcomes_kept,
+        blocked_reasons_kept: state.blocked_reasons_kept,
+    };
+    Ok((values, reads))
+}
+
+/// The host of the modules born before the freeze, with what its birth read.
+pub(crate) struct DeclaredModules {
+    host: ModuleHost,
+    reads: BirthReads,
+}
+
+impl DeclaredModules {
+    /// The keys of the families of systems of the modules, each with its default: what
+    /// `inscribe_every_set` declares `frame_families` with.
+    pub(crate) fn family_budget_keys(&self) -> Vec<DeclaredKey> {
+        self.host.family_budget_keys()
+    }
+
+    /// The channels of the journal the modules declared, each with its module and its default
+    /// level.
+    pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {
+        self.host
+            .declarations()
+            .flat_map(|(module, declared)| {
+                declared
+                    .channels()
+                    .iter()
+                    .map(move |channel| t3dd_journal::ChannelDeclaration {
+                        name: channel.name,
+                        module,
+                        level: channel.default_level,
+                    })
+            })
+            .collect()
+    }
+}
+
+/// The lowest value `module.switch_requests_per_module` admits, read from the bounds of its
+/// field: the birth before the freeze takes it, so that it never refuses a reserve the resolved
+/// value would admit. The declared default when the field carries no bound.
+fn fewest_switch_requests() -> u32 {
+    let declared = ModuleStateSettings::default().switch_requests_per_module;
+    ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE
+        .decl()
+        .and_then(|setting| setting.path.first())
+        .and_then(|&field| {
+            desc_of::<ModuleStateSettings>()
+                .fields
+                .get(usize::try_from(field).ok()?)
+        })
+        .and_then(|field| match field.range {
+            Some(NumericRange::Unsigned { min, .. }) => u32::try_from(min).ok(),
+            _ => None,
+        })
+        .unwrap_or(declared)
+}
+
+/// The first half of couture A, before the sets of the engine are inscribed: the host of the
+/// modules born on the declared defaults of the settings it reads at its birth —
+/// `module.switch_requests_per_module` at the lowest of its range —. `declare` is pure and brief.
+///
+/// # Errors
+///
+/// The birth of the host refused: a requirement unknown or in a loop, a `declare` that failed,
+/// a name declared twice, the reserve too large.
+pub(crate) fn born_before_freeze(
+    launch: &ConductorLaunch,
+    clock: MonotonicClock,
+) -> Result<DeclaredModules, EngineError> {
+    let state = ModuleStateSettings {
+        switch_requests_per_module: fewest_switch_requests(),
+        ..ModuleStateSettings::default()
+    };
+    let (values, reads) = host_values(
+        &ModuleSettings::default(),
+        &EngineSettings::default(),
+        &state,
+        TaskSettings::default().max_dedicated_threads,
+    )?;
+    let host = ModuleHost::declare(launch.present, launch.directory, values, clock)?;
+    Ok(DeclaredModules { host, reads })
+}
+
+/// The second half of couture A, just after the sets of the engine are inscribed and before the
+/// command line is read, so that a `--set` of a key of a module is known: `ModuleStateSettings`
+/// and its keys (`module.*.initial_state`, one per module present, its default from its manifest
+/// for `profile`), the sets of keys each module declares, then the sets of each module, in the
+/// order of the start.
+///
+/// # Errors
+///
+/// A set of a module refused by the registry.
+pub(crate) fn inscribe_modules(
+    builder: &mut SettingsBuilder,
+    declared: &DeclaredModules,
+    profile: HostProfile,
+) -> Result<(), EngineError> {
+    let host = &declared.host;
+    if let Some(keys) = keyed_by(ModuleStateSettings::DECL) {
+        builder.declare_keys(keys, &host.initial_state_keys(profile));
+    }
+    for (_, declarations) in host.declarations() {
+        for keyed in declarations.keyed_sets() {
+            builder.declare_keys(keyed.name, &keyed.keys);
+        }
+    }
+    inscribe(builder, HOST_OF_THE_MODULES, ModuleStateSettings::DECL)?;
+    for (module, declarations) in host.declarations() {
+        for set in declarations.setting_sets() {
+            inscribe(builder, module, set)?;
+        }
+    }
+    Ok(())
+}
+
+/// The name of the set of keys the settings per key of `set` read; none for a set without one.
+fn keyed_by(set: &'static SettingSetDecl) -> Option<&'static str> {
+    set.settings.iter().find_map(|setting| setting.keys)
+}
+
+/// After the freeze of the registry of settings: the unit of the setting each module names as
+/// the time its threads may take to end (`stop_wait`) checked, in milliseconds; then the host
+/// born a second time on the resolved values when a value it read at its birth is resolved
+/// otherwise — `declare` is pure and brief, and nothing was prepared —, else kept and given the
+/// resolved values.
+///
+/// # Errors
+///
+/// `module.stop_wait_unknown`: a `stop_wait` that names a setting not in milliseconds; the second
+/// birth refused.
+pub(crate) fn born_on_resolved(
+    declared: DeclaredModules,
+    launch: &ConductorLaunch,
+    registry: &SettingsRegistry,
+    clock: MonotonicClock,
+) -> Result<ModuleHost, EngineError> {
+    for (module, declarations) in declared.host.declarations() {
+        if let Some(setting) = declarations.stop_wait_setting() {
+            check_stop_wait_unit(registry, module, setting)?;
+        }
+    }
+    let (values, reads) = host_values(
+        &resolved::<ModuleSettings>(registry, ModuleSettings::DECL),
+        &resolved::<EngineSettings>(registry, EngineSettings::DECL),
+        &resolved::<ModuleStateSettings>(registry, ModuleStateSettings::DECL),
+        resolved::<TaskSettings>(registry, TaskSettings::DECL).max_dedicated_threads,
+    )?;
+    if reads == declared.reads {
+        let mut host = declared.host;
+        host.values_changed(values);
+        return Ok(host);
+    }
+    drop(declared);
+    ModuleHost::declare(launch.present, launch.directory, values, clock)
+}
+
+/// Refuses a `stop_wait` of `module` whose setting is not in milliseconds: the unit lives in the
+/// reflection of its set, which the registry holds. The host refused already a setting none of
+/// the sets of the module declares.
+fn check_stop_wait_unit(
+    registry: &SettingsRegistry,
+    module: ModuleName,
+    setting: &str,
+) -> Result<(), EngineError> {
+    let unit = match registry.decl_index().lookup(setting) {
+        Lookup::Found { key, .. } => registry.field_desc(key).and_then(|leaf| leaf.unit),
+        Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
+    };
+    if unit == Some(Unit::Millisecond) {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        t3dd_module::codes::STOP_WAIT_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} names {setting} as the time its threads may take to end, a setting that is not in milliseconds",
+            module = module.0,
+            setting = setting;
+            hint = "name one of the module's own settings, in milliseconds"
+        ),
+    ))
+}

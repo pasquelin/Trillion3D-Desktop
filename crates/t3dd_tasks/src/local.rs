@@ -1,7 +1,8 @@
 //! A value per participant (§3.18): one cell, alone on its line, for each participant that
-//! may ever exist (`task.max_participants` plus `task.attached_participants_max`), made at
-//! creation; workers added at run time stay under that count, so it never grows. A task
-//! writes its own participant's cell, never contended; a later node, with `&mut`, reduces.
+//! may ever exist (`task.max_participants`, `task.attached_participants_max` and the places
+//! kept), made at creation; workers added at run time stay under that count, so it never
+//! grows. A task writes its own participant's cell, never contended; a later node, with `&mut`,
+//! reduces.
 //!
 //! **Only exact reductions**: sums, minimums, maximums of integers; and, or, exclusive or of
 //! bits; counts; the minimum of a pair (value, block rank). The cell a value lands in

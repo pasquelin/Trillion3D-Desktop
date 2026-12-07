@@ -386,6 +386,11 @@ impl ModuleDemand {
     pub const COMPILED: Self = Self(1 << 4);
     /// Values of the settings of the scheduler wait to be applied.
     pub const TASK_VALUES: Self = Self(1 << 5);
+    /// The bits the facade turns into a lot (`ServiceSource::pending`): only they wake the
+    /// conductor. `RECIPE_READY` and `TASK_VALUES` are raised in a lot or as it comes back,
+    /// and read by that return: they never wake alone, and never keep a wake from coming.
+    pub const ASKS_A_LOT: Self =
+        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0);
 
     /// Whether nothing waits.
     pub const fn is_empty(self) -> bool {
@@ -561,6 +566,9 @@ pub struct ModuleBoard {
     directory: &'static [KnownModule],
     pub(crate) entries: Vec<BoardEntry>,
     demand: AtomicU8,
+    /// Whether the facade lent the host of the modules to a lot (`ModuleBoard::lend`): a lot
+    /// out always wakes the conductor as it comes back, which then reads the word.
+    lent: AtomicBool,
     history: RingReader<ModuleChange>,
     /// The wake of the conductor.
     pub(crate) facts: FactBoard,
@@ -611,6 +619,7 @@ impl ModuleBoard {
             directory,
             entries,
             demand: AtomicU8::new(0),
+            lent: AtomicBool::new(false),
             history,
             facts: FactBoard::default(),
             wanted: AtomicU64::new(0),
@@ -627,7 +636,7 @@ impl ModuleBoard {
     /// conductor.
     #[inline]
     pub fn demand(&self) -> ModuleDemand {
-        ModuleDemand(self.demand.load(Ordering::Acquire))
+        ModuleDemand(self.demand.load(Ordering::SeqCst))
     }
 
     /// Whether node S3 has work: one atomic load of the word of demand.
@@ -636,19 +645,34 @@ impl ModuleBoard {
         self.demand().contains(ModuleDemand::WORK)
     }
 
-    /// Raises the bits `bits` of the word of demand, and wakes the conductor when the word
-    /// was empty: a producer pays one atomic or, and a wake at most once per period of
-    /// service, since the word stays up until the lot that clears it.
+    /// Raises the bits `bits` of the word of demand, and wakes the conductor when `bits` ask
+    /// for a lot (`ModuleDemand::ASKS_A_LOT`), the word asked for none, and the host is not
+    /// lent: a producer pays one atomic or and one load, no wake while the host is lent, at
+    /// most one out of it, since the word stays up until the lot that clears it.
+    ///
+    /// Why no wake is lost: the or, the read of the loan, the write that ends the loan at the
+    /// end of the return of the lot (`lend(false)`) and the read of the word that follows that
+    /// return are sequentially consistent: either this sees the host given back and wakes, or
+    /// that read sees the bit and launches the lot.
     pub fn raise(&self, bits: ModuleDemand) {
-        if self.demand.fetch_or(bits.0, Ordering::AcqRel) == 0 {
+        let before = self.demand.fetch_or(bits.0, Ordering::SeqCst);
+        let asks = ModuleDemand::ASKS_A_LOT.0;
+        if bits.0 & asks != 0 && before & asks == 0 && !self.lent.load(Ordering::SeqCst) {
             self.wake_conductor();
         }
+    }
+
+    /// Says whether the facade lent the host of the modules to a lot: raised as the host
+    /// leaves, lowered at the very end of the return that takes it back. A bit raised while it
+    /// is lent wakes nobody: the lot out wakes the conductor as it comes back. One store.
+    pub fn lend(&self, lent: bool) {
+        self.lent.store(lent, Ordering::SeqCst);
     }
 
     /// Clears the bits `bits` of the word of demand: whether any was up. The facade clears a
     /// bit before it empties what the bit says is ready.
     pub fn take(&self, bits: ModuleDemand) -> bool {
-        self.demand.fetch_and(!bits.0, Ordering::AcqRel) & bits.0 != 0
+        self.demand.fetch_and(!bits.0, Ordering::SeqCst) & bits.0 != 0
     }
 
     /// Says node S3 has work; the conductor is woken only when the word was empty.
@@ -1378,10 +1402,12 @@ mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName};
     use t3dd_collections::SequencedRing;
 
-    use super::{BoardEntry, DeclaredNames, ModuleBoard};
+    use super::{BoardEntry, DeclaredNames, ModuleBoard, ModuleDemand};
     use crate::commands::{name_head, status_of};
     use crate::contract::{PresentModule, RunningModule};
-    use crate::host::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+    use crate::host::test_kit::{
+        NeverPrepared, empty_commands, host_values, present_module, test_world,
+    };
 
     /// A module that is never prepared and declares nothing: the board alone is under test.
     static UNPREPARED: NeverPrepared = NeverPrepared {
@@ -1469,21 +1495,6 @@ mod tests {
         still_asked.sort_unstable();
         assert_eq!(still_asked, ["diamond_aside"]);
         Ok(())
-    }
-
-    /// An empty world, on a machine given rather than read.
-    fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
-        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
-        Ok(t3dd_ecs::World::new(&types, &rules)?)
     }
 
     /// A system of the tests, never built: only its node is under test.
@@ -1860,6 +1871,49 @@ mod tests {
             assert_eq!(writer.join().ok(), Some(0), "the writer allocates nothing");
         });
         Ok(())
+    }
+
+    /// A board with no module: its wakes are counted by the path of the wake itself
+    /// (`wake_conductor`), never by a thread that could return from a park without a wake.
+    fn counted_board() -> ModuleBoard {
+        let history = SequencedRing::new(NonZeroUsize::MIN);
+        let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
+        let switch = super::SwitchBoard {
+            switches: None,
+            outcomes: ring.reader(),
+            reasons: super::ReasonTable::new(1),
+        };
+        ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
+    }
+
+    /// The wakes `board` sent.
+    fn wakes(board: &ModuleBoard) -> u64 {
+        board.facts.wakes_called.load(Ordering::SeqCst)
+    }
+
+    /// A bit raised while the host is lent wakes nobody; the same, once the host is back and
+    /// the word taken, wakes (`core.md` amendment 35 point 2).
+    #[test]
+    fn a_raise_while_lent_wakes_nobody() {
+        let board = counted_board();
+        board.lend(true);
+        board.raise(ModuleDemand::WORK);
+        assert_eq!(wakes(&board), 0, "a raise while lent woke");
+        board.lend(false);
+        assert!(board.take(ModuleDemand::WORK));
+        board.raise(ModuleDemand::WORK);
+        assert_eq!(wakes(&board), 1, "a raise once the host is back");
+    }
+
+    /// A deferred bit left up (`RECIPE_READY`) keeps no wake from coming: the compilation that
+    /// ends wakes (`core.md` amendment 35 point 3 (b)).
+    #[test]
+    fn a_deferred_bit_never_swallows_a_wake() {
+        let board = counted_board();
+        board.raise(ModuleDemand::RECIPE_READY);
+        assert_eq!(wakes(&board), 0, "a deferred bit woke alone");
+        board.raise(ModuleDemand::COMPILED);
+        assert_eq!(wakes(&board), 1, "the compilation ended wakes");
     }
 
     /// The refusal of a blocked module whose capability name was not kept says so, with the

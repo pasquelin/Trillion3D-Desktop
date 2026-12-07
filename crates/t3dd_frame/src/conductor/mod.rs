@@ -27,6 +27,7 @@ mod port;
 mod request;
 mod service;
 mod waiter;
+mod waiter_choice;
 
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
@@ -46,32 +47,31 @@ pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, Setting
 pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
-pub use service::{NoServices, ServiceBundle, ServiceDemand, ServiceSource};
+pub use service::{NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 pub use waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
     WakeCause, WakeHandle,
 };
+pub use waiter_choice::WaitChange;
 
 /// The codes of the domain `frame` that the conductor gives.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The lockstep mode needs an output stage: its images pace its steps.
-        pub LOCKSTEP_NEEDS_OUTPUT = "frame.lockstep_needs_output"
-    );
-    t3dd_base::error_code!(
+        pub LOCKSTEP_NEEDS_OUTPUT = "frame.lockstep_needs_output";
         /// `run_one_image` called on a conductor that owns its loop, or `run` on one a host
         /// drives.
-        pub WRONG_DRIVE = "frame.wrong_drive"
-    );
-    t3dd_base::error_code!(
+        pub WRONG_DRIVE = "frame.wrong_drive";
         /// No output stage has this identifier.
-        pub UNKNOWN_OUTPUT = "frame.unknown_output"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_OUTPUT = "frame.unknown_output";
         /// The scheduler refused what the conductor asked at its start or when a track or a
         /// stage was added: a slot of graph, an installation, the port, a thread.
-        pub SCHEDULER_REFUSED = "frame.scheduler_refused"
-    );
+        pub SCHEDULER_REFUSED = "frame.scheduler_refused";
+        /// `frame.wait.method` names a wait the system of this build does not carry
+        /// (`futex_deadline` outside Linux and Android): the start fails, never another wait
+        /// taken in its place.
+        pub WAIT_METHOD_UNAVAILABLE = "frame.wait_method_unavailable";
+    }
 }
 
 /// The errors of the conductor, built off the frame.

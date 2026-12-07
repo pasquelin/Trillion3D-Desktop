@@ -13,9 +13,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{
-    IdSource, NS_PER_MS, NS_PER_SECOND, NanoDuration, Nanos, PlayerId, TickIndex, TrackId,
-};
+use t3dd_base::{IdSource, NS_PER_MS, NS_PER_SECOND, Nanos, PlayerId, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -2017,12 +2015,12 @@ pub struct GlobalInput<'w> {
     /// entry per call applied, its rank counted in the pass; none at
     /// `session.calls_capacity` 0, which records nothing.
     pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// What remains of the budget of the lot when the pass begins; `None`: no limit. The pass
-    /// counts it from its first element begun, on the registry's clock; a pass where nothing
-    /// begins, or without a budget, reads no clock. The first element of a pass always begins,
-    /// the budget spent or not, so that each pass moves on; what is not begun by its end after
-    /// it stays for the next pass, in its order, nothing lost.
-    pub budget: Option<NanoDuration>,
+    /// The instant the budget of the lot ends, on the registry's clock (`Registry::clock`);
+    /// `None`: no limit. The first element of a pass always begins, the budget spent or not,
+    /// so that each pass moves on, without a read of the clock; each of the others reads it
+    /// once before it begins. What is not begun by the end stays for the next pass, in its
+    /// order, nothing lost.
+    pub budget: Option<Nanos>,
 }
 
 /// What node S2 holds of its own from one pass to the next: the table of the envelopes a
@@ -2057,7 +2055,7 @@ impl GlobalCommands {
         steps: &'w mut dyn StepSink,
         tick: TickIndex,
         record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-        budget: Option<NanoDuration>,
+        budget: Option<Nanos>,
     ) -> GlobalInput<'w> {
         GlobalInput {
             lent,
@@ -2331,9 +2329,9 @@ struct LeftAtHead {
 enum PassBudget {
     /// No limit: no clock is read.
     Unlimited,
-    /// What remains of the budget of the lot, no element begun yet: counted from the first.
-    NotBegun(NanoDuration),
-    /// The end of the budget, counted from the first element begun.
+    /// The end of the budget, no element begun yet: the first begins without a read.
+    NotBegun(Nanos),
+    /// The end of the budget, an element begun: each other reads the clock.
     Until(Nanos),
 }
 
@@ -2414,19 +2412,15 @@ impl<'w> ServicePass<'w> {
 
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
-    /// so that each pass moves on, and the others while the budget of the lot lasts. The end of
-    /// the budget is read from the first element begun: a pass where nothing begins, or a pass
-    /// without a budget, reads no clock.
+    /// so that each pass moves on, and the others while the budget of the lot lasts. The first
+    /// reads no clock, nor a pass without a budget; each other reads it once.
     fn may_begin(&mut self) -> bool {
         if !self.has_room() {
             return false;
         }
         match self.budget {
             PassBudget::Unlimited => {}
-            PassBudget::NotBegun(budget) => {
-                let end = self.registry.clock.now().0.saturating_add(budget.0);
-                self.budget = PassBudget::Until(Nanos(end));
-            }
+            PassBudget::NotBegun(end) => self.budget = PassBudget::Until(end),
             PassBudget::Until(end) => {
                 if self.registry.clock.now() >= end {
                     self.refused_by_room = false;

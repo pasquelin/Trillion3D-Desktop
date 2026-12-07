@@ -632,7 +632,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         .compile(
             &scheduler.graph_compiler(),
             StepTemplate::ordinary(),
-            ServiceTemplate::main(Arc::clone(&commands), scheduler.clock()),
+            ServiceTemplate::main(Arc::clone(&commands)),
             None,
         )?
         .service

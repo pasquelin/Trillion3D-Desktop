@@ -114,6 +114,10 @@ impl FactBox {
 pub(crate) struct FactBoard {
     /// The wake of the conductor, given once by the facade.
     wake: OnceLock<WakeHandle>,
+    /// Tests only: the calls to `wake_conductor`, the one path every wake of the board takes,
+    /// counted whether a wake was given or not.
+    #[cfg(test)]
+    pub(crate) wakes_called: core::sync::atomic::AtomicU64,
 }
 
 impl ModuleBoard {
@@ -125,6 +129,8 @@ impl ModuleBoard {
 
     /// Wakes the conductor, by the wake the facade gave; nothing before it gave one.
     pub(crate) fn wake_conductor(&self) {
+        #[cfg(test)]
+        self.facts.wakes_called.fetch_add(1, Ordering::SeqCst);
         if let Some(wake) = self.facts.wake.get() {
             wake.wake();
         }

@@ -1,0 +1,866 @@
+//! What every host serves of its scheduler, written once (`docs/design/core.md` amendment 30
+//! point 2 (b)): the topics of its state and of its throttling told to the registry of the
+//! commands, the facts it gives back (`cpu.throttled`, `cpu.level_ratio`), and the rereading of
+//! its topology (`task.topology.reread`), whose topology goes to the scheduler once the
+//! registry resolved its facts. The loop of a host without a track serves it at each of its
+//! lots; a host with a conductor, by the task of its pump (`engine.scheduler_upkeep`), off the
+//! image, the topology read given by node S3 and the job of `task.*` (point 2 (c)).
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::Thread;
+
+use t3dd_collections::BoundedQueue;
+use t3dd_command::Registry;
+use t3dd_frame::conductor::WakeHandle;
+use t3dd_module::{ModuleBoard, ModuleDemand};
+use t3dd_settings::{FactSet, SettingsRegistry};
+use t3dd_tasks::{
+    Band, PanicPolicy, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
+    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents,
+};
+use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+
+use super::{SchedulerFacts, scheduler_config};
+use crate::boot::facts::{energy_facts, topology_facts};
+use crate::settings::{memory_sets, task_sets};
+
+/// What a rereading of the topology gives back: the topology and the energy read, or why the
+/// topology could not be read.
+pub(crate) type Reread = Result<(CpuTopology, EnergyState), String>;
+
+/// Where a topology read again stands on its way to the scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopologyWait {
+    /// None waits.
+    None,
+    /// Its facts wait to be pushed to the registry.
+    Facts,
+    /// Its facts are pushed: the next pass resolves them, then the scheduler takes it.
+    Pass,
+    /// Facts the pass left waiting to settle (`setting.fact_settle_ms`): it waits with them,
+    /// without running a lot, which their due wakes.
+    Settling,
+    /// The scheduler refused the configuration that held it: it is given again at the next
+    /// pass that changes a set.
+    Refused,
+    /// In a host with a conductor, the pass of its facts over: the job of `task.*` gives it to
+    /// the scheduler, with the configuration node S3 built on the values they resolved.
+    Given,
+}
+
+impl TopologyWait {
+    /// Fixed (structure): every state, in the order of its word.
+    const ALL: [Self; 6] = [
+        Self::None,
+        Self::Facts,
+        Self::Pass,
+        Self::Settling,
+        Self::Refused,
+        Self::Given,
+    ];
+
+    /// The word of `self`.
+    const fn word(self) -> u8 {
+        self as u8
+    }
+
+    /// The state of `word`; `None` for a word no state writes.
+    fn of_word(word: u8) -> Self {
+        Self::ALL
+            .get(usize::from(word))
+            .copied()
+            .unwrap_or(Self::None)
+    }
+
+    /// Whether the topology read again goes to the scheduler with a configuration built now:
+    /// its facts pushed, and `settled`, none left waiting to settle (`next_fact_due()` empty).
+    pub(crate) fn ready(self, settled: bool) -> bool {
+        matches!(self, Self::Pass | Self::Settling | Self::Refused) && settled
+    }
+}
+
+/// The state of what a host serves of its scheduler: its topics and the facts it gives back,
+/// and the rereading of its topology.
+pub(crate) struct SchedulerUpkeep {
+    throttle: ThrottleEvents,
+    task_events: TaskEvents,
+    facts: SchedulerFacts,
+    /// The topology the scheduler runs on.
+    pub(crate) topology: CpuTopology,
+    /// The rereading of the topology posted and not taken yet.
+    pub(crate) reread: Option<Arc<OnceLock<Reread>>>,
+    /// The topology read again, until the scheduler takes it: `topology` stays the one it runs
+    /// on.
+    pub(crate) topology_read: Option<CpuTopology>,
+    /// Where the topology read again stands on its way to the scheduler.
+    pub(crate) topology_waits: TopologyWait,
+    /// The panics of the workers read last (`TaskEvents::worker_panics`).
+    worker_panics: u64,
+}
+
+/// The words of the last panic a worker caught, when one came since the last pass:
+/// `{place, family, origin, head of the message, panics so far}` (`task.worker_panicked`).
+pub(crate) type WorkerPanic = Option<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>;
+
+/// Fixed (format): the places of the words of a panic of a worker (`task.worker_panicked`).
+const PANIC_PLACE: usize = 0;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_FAMILY: usize = 1;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_ORIGIN: usize = 2;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_MESSAGE: usize = 3;
+
+/// A panic of a worker under `task.panic.on_system = stop` stops the engine in order, its
+/// words those of `task.worker_panicked`.
+pub(crate) fn stop_on_worker_panic(
+    commands: &Registry,
+    words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS],
+) {
+    crate::engine_commands::stop_on_panic(
+        commands,
+        crate::engine_commands::PanicSource::Worker,
+        [
+            words[PANIC_FAMILY],
+            words[PANIC_PLACE],
+            words[PANIC_ORIGIN],
+            words[PANIC_MESSAGE],
+        ],
+    );
+}
+
+impl SchedulerUpkeep {
+    /// The upkeep of `scheduler`, which runs on `topology`, its topics declared in `commands`.
+    pub(crate) fn new(commands: &Registry, scheduler: &Scheduler, topology: CpuTopology) -> Self {
+        let task_events = TaskEvents::new(commands, scheduler);
+        let (worker_panics, _) = task_events.worker_panics(scheduler);
+        Self {
+            throttle: ThrottleEvents::new(commands),
+            task_events,
+            facts: SchedulerFacts::default(),
+            topology,
+            reread: None,
+            topology_read: None,
+            topology_waits: TopologyWait::None,
+            worker_panics,
+        }
+    }
+
+    /// One pass: the reading of the throttling, the topics told, the facts that changed into
+    /// `out`; the words of the last panic of a worker when one came since the last pass, which
+    /// stops the engine under `task.panic.on_system = stop`. Takes the lock of the reading of
+    /// the scheduler: never on the thread of an image.
+    pub(crate) fn serve(
+        &mut self,
+        commands: &Registry,
+        scheduler: &Scheduler,
+        out: &mut Option<FactSet>,
+    ) -> WorkerPanic {
+        let reading = scheduler.throttle_reading();
+        let _told = self.throttle.observe(commands, &reading);
+        let _emitted = self.task_events.observe(commands, scheduler);
+        let (panics, words) = self.task_events.worker_panics(scheduler);
+        let panicked = (panics != self.worker_panics).then_some(words);
+        self.worker_panics = panics;
+        let (throttled, level_ratio) = (self.facts.throttled, self.facts.level_ratio);
+        self.facts.changed(&reading, out);
+        journal_changes(
+            (throttled, level_ratio),
+            (self.facts.throttled, self.facts.level_ratio),
+        );
+        panicked
+    }
+
+    /// Posts the rereading of the topology and of the energy that `task.topology.reread` asked,
+    /// two cores of one level within `ratio`, as a task of the band `Service` that blocks in the
+    /// system: it gives back what it read, then calls `woken`. Nothing while one is posted.
+    pub(crate) fn post_reread(
+        &mut self,
+        scheduler: &Scheduler,
+        ratio: f64,
+        woken: impl FnOnce() + Send + 'static,
+    ) {
+        if self.reread.is_some() {
+            return;
+        }
+        let slot = Arc::new(OnceLock::new());
+        let filled = Arc::clone(&slot);
+        let (line, page) = (self.topology.line_bytes(), self.topology.page_bytes());
+        let posted = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits {
+                blocking: true,
+                ..TaskTraits::default()
+            },
+            Box::new(move |_context| {
+                let read = read_topology(line, page, ratio)
+                    .map(|topology| (topology, read_energy_state()))
+                    .map_err(|refused| refused.to_string());
+                let _first = filled.set(read);
+                // Given back before the wake: who is woken finds the result its own.
+                drop(filled);
+                woken();
+            }),
+        );
+        match posted {
+            Ok(_) => self.reread = Some(slot),
+            Err(refused) => t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the rereading of the topology was not posted: {}",
+                refused.to_string()
+            ),
+        }
+    }
+
+    /// Whether the rereading posted has ended.
+    pub(crate) fn reread_ended(&self) -> bool {
+        self.reread
+            .as_ref()
+            .is_some_and(|slot| slot.get().is_some())
+    }
+
+    /// Takes what the rereading read: its facts into `out`, the topology kept until the
+    /// registry resolved them (`TopologyWait::Facts`). A topology that could not be read is
+    /// said, and the old one kept.
+    pub(crate) fn take_reread(&mut self, out: &mut Option<FactSet>) {
+        let Some(slot) = self.reread.take() else {
+            return;
+        };
+        let read = match Arc::try_unwrap(slot) {
+            Ok(lock) => lock.into_inner(),
+            Err(still_held) => {
+                self.reread = Some(still_held);
+                return;
+            }
+        };
+        match read {
+            Some(Ok((topology, energy))) => {
+                let facts = out.get_or_insert_with(FactSet::new);
+                topology_facts(facts, &topology);
+                energy_facts(facts, &energy);
+                // The scheduler takes it once the registry resolved its facts: the classes
+                // its rules read (the workers of service) are those of the new topology.
+                self.topology_read = Some(topology);
+                self.topology_waits = TopologyWait::Facts;
+            }
+            Some(Err(why)) => t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the topology could not be read again, the one read before is kept: {}",
+                why
+            ),
+            None => {}
+        }
+    }
+
+    /// The facts of the rereading were pushed to the registry: its next pass resolves them.
+    pub(crate) fn facts_pushed(&mut self) {
+        if self.topology_waits == TopologyWait::Facts {
+            self.topology_waits = TopologyWait::Pass;
+        }
+    }
+
+    /// The scheduler took the topology read again: it runs on it.
+    pub(crate) fn topology_taken(&mut self) {
+        if let Some(read) = self.topology_read.take() {
+            self.topology = read;
+        }
+        self.topology_waits = TopologyWait::None;
+    }
+
+    /// Gives the scheduler the topology read again by `apply`, the pass of its facts over and
+    /// `settled`, none left waiting to settle. While facts settle, it waits with them; refused,
+    /// it waits for a pass that changes a set without giving it (`retry`).
+    pub(crate) fn apply_topology_read(
+        &mut self,
+        retry: bool,
+        settled: bool,
+        apply: impl FnOnce(&CpuTopology) -> Result<(), TaskError>,
+    ) {
+        let tries = match self.topology_waits {
+            TopologyWait::Pass | TopologyWait::Settling => true,
+            TopologyWait::Refused => retry,
+            TopologyWait::None | TopologyWait::Facts | TopologyWait::Given => false,
+        };
+        if !tries {
+            return;
+        }
+        if !self.topology_waits.ready(settled) {
+            self.topology_waits = TopologyWait::Settling;
+            return;
+        }
+        let Some(read) = &self.topology_read else {
+            self.topology_waits = TopologyWait::None;
+            return;
+        };
+        match apply(read) {
+            Ok(()) => self.topology_taken(),
+            Err(refused) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the scheduler kept its topology: {}",
+                    refused.to_string()
+                );
+                self.topology_waits = TopologyWait::Refused;
+            }
+        }
+    }
+}
+
+/// Writes to the journal each fact of the scheduler that changed from `before` to `after`: the
+/// registry publishes a version for it, which allocates, so that a change is named where it is
+/// read (`docs/design/core.md` amendment 35 point 9). Nothing is written when nothing changed.
+fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Option<f64>)) {
+    if after.0 != before.0 {
+        t3dd_journal::journal!(
+            info,
+            "task",
+            "the scheduler gives back the fact cpu.throttled: {}",
+            match after.0 {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "absent",
+            }
+        );
+    }
+    if after.1 != before.1 {
+        match after.1 {
+            Some(ratio) => t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler gives back the fact cpu.level_ratio: {}",
+                ratio
+            ),
+            None => t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler gives back the fact cpu.level_ratio: absent"
+            ),
+        }
+    }
+}
+
+/// What the pump of a host with a conductor passes, without a lock: the facts it gives back to
+/// node S3, the energy state node S3 deposits for it, the ratio of the levels node S3 resolved
+/// for a rereading, the state of a rereading node S3 reads, and the wake of the conductor.
+pub(crate) struct UpkeepOut {
+    /// The facts the pump gave back, one place: node S3 takes them.
+    facts: BoundedQueue<FactSet>,
+    /// The facts wait for node S3.
+    facts_waiting: AtomicBool,
+    /// The energy state the facts gave, deposited by node S3, the last wins.
+    energy: BoundedQueue<EnergyState>,
+    /// `task.topology.same_level_ratio` as node S3 resolved it last, its bits.
+    ratio: AtomicU64,
+    /// Where the topology read again stands (`TopologyWait`, its word): the pump writes it,
+    /// node S3 and the facade read it and move it on, the job of `task.*` ends it.
+    topology_waits: AtomicU8,
+    /// A rereading asked or ended waits for the pump: the facade asks a lot for it.
+    reread_waits: AtomicBool,
+    /// The board of the modules, which the pump raises when a topology read again goes to the
+    /// scheduler without a pass.
+    board: Arc<ModuleBoard>,
+    /// Wakes the conductor when facts wait.
+    wake: WakeHandle,
+}
+
+impl UpkeepOut {
+    /// A passage that wakes the conductor by `wake`, the ratio of the levels `ratio`, `board`
+    /// the board of the modules of the host.
+    fn new(wake: WakeHandle, ratio: f64, board: Arc<ModuleBoard>) -> Self {
+        Self {
+            facts: BoundedQueue::new(NonZeroUsize::MIN),
+            facts_waiting: AtomicBool::new(false),
+            energy: BoundedQueue::new(NonZeroUsize::MIN),
+            ratio: AtomicU64::new(ratio.to_bits()),
+            topology_waits: AtomicU8::new(TopologyWait::None.word()),
+            reread_waits: AtomicBool::new(false),
+            board,
+            wake,
+        }
+    }
+
+    /// Whether facts of the pump wait for node S3: one atomic word.
+    pub(crate) fn facts_waiting(&self) -> bool {
+        self.facts_waiting.load(Ordering::Acquire)
+    }
+
+    /// Adds to `into` the facts the pump gave back; those of a rereading taken are then on
+    /// their way to the registry, which resolves them in the pass of this lot.
+    pub(crate) fn take_facts(&self, into: &mut FactSet) {
+        if !self.facts_waiting.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(facts) = self.facts.pop() {
+            for (name, value) in facts.iter() {
+                into.set(name, value.clone());
+            }
+        }
+        let _moved = self.move_topology(TopologyWait::Facts, TopologyWait::Pass);
+    }
+
+    /// Node S3 deposits the energy state the facts gave: passed to the scheduler by the next
+    /// pass of the pump, the last wins.
+    pub(crate) fn deposit_energy(&self, state: EnergyState) {
+        crate::run::put_last(&self.energy, state);
+    }
+
+    /// Node S3 resolved `task.topology.same_level_ratio` to `ratio`: the next rereading reads
+    /// with it.
+    pub(crate) fn deposit_ratio(&self, ratio: f64) {
+        self.ratio.store(ratio.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether a rereading asked or ended waits for the pump: one atomic word.
+    pub(crate) fn reread_waits(&self) -> bool {
+        self.reread_waits.load(Ordering::Acquire)
+    }
+
+    /// A rereading was asked, or ended: the conductor woken, the facade asks a lot, whose return
+    /// posts the pump.
+    fn wants_the_pump(&self) {
+        self.reread_waits.store(true, Ordering::Release);
+        self.wake.wake();
+    }
+
+    /// Takes the wait of a rereading that ended, before the pump is posted: whether one waited.
+    pub(crate) fn take_reread_wait(&self) -> bool {
+        self.reread_waits.swap(false, Ordering::AcqRel)
+    }
+
+    /// The pump was not posted (one in flight may have looked before the rereading ended, or it
+    /// was refused): the rereading still asks a lot.
+    pub(crate) fn reread_still_waits(&self) {
+        self.reread_waits.store(true, Ordering::Release);
+    }
+
+    /// Where the topology read again stands.
+    fn topology_waits(&self) -> TopologyWait {
+        TopologyWait::of_word(self.topology_waits.load(Ordering::Acquire))
+    }
+
+    /// Moves the topology read again from `from` to `to`; whether it stood at `from`.
+    fn move_topology(&self, from: TopologyWait, to: TopologyWait) -> bool {
+        self.topology_waits
+            .compare_exchange(from.word(), to.word(), Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Node S3, its pass over: the topology read again goes to the scheduler with the
+    /// configuration built now when its facts are resolved and `settled`, none left waiting to
+    /// settle (`next_fact_due()` empty); a refused one only with the configuration of a changed
+    /// set (`changed_set`). While its facts settle, it waits with them. Whether the
+    /// configuration built now holds it.
+    pub(crate) fn topology_at_node(&self, settled: bool, changed_set: bool) -> bool {
+        let waits = self.topology_waits();
+        if waits == TopologyWait::Refused && !changed_set {
+            return false;
+        }
+        if waits.ready(settled) {
+            return self.move_topology(waits, TopologyWait::Given);
+        }
+        if waits == TopologyWait::Pass {
+            let _moved = self.move_topology(TopologyWait::Pass, TopologyWait::Settling);
+        }
+        false
+    }
+}
+
+/// What the task of the pump owns: held in a cell of the process, one conductor per process
+/// (`core.md` amendment 25 point 205), which only the tasks of the scheduler, the start and the
+/// stop take.
+struct Pump {
+    upkeep: SchedulerUpkeep,
+    commands: Arc<Registry>,
+    scheduler: Arc<Scheduler>,
+    out: Arc<UpkeepOut>,
+    /// Facts not given back yet: the place of the passage was full.
+    pending: Option<FactSet>,
+    /// The configuration the scheduler took last: a topology read again whose facts move
+    /// nothing in the registry goes to the scheduler with it.
+    in_force: SchedulerConfig,
+}
+
+/// The pump of the host that runs a conductor, while it runs.
+static PUMP: Mutex<Option<Pump>> = Mutex::new(None);
+
+/// A task of the pump is posted and has not ended.
+static PUMP_POSTED: AtomicBool = AtomicBool::new(false);
+
+/// A return of a lot found the pump in flight: the task in flight serves once more before it
+/// ends, so that what came since its pass is not left for a lot that may not come.
+static PUMP_AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// The stop waits for the task in flight: the task that lowers `PUMP_POSTED` wakes
+/// `PUMP_STOPPER`.
+static STOP_WAITS: AtomicBool = AtomicBool::new(false);
+
+/// The thread of the stop that waits for the task in flight: taken by the stop and, only while
+/// it waits, by the task that ends; never a thread of the frame.
+static PUMP_STOPPER: Mutex<Option<Thread>> = Mutex::new(None);
+
+/// For the tests: the next pass of the pump panics.
+#[cfg(test)]
+pub(crate) static PUMP_PANICS_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// The task of the pump.
+pub(crate) static SCHEDULER_UPKEEP: TaskKind = TaskKind {
+    name: "engine.scheduler_upkeep",
+    run: pump,
+};
+
+/// What a host with a conductor gives its pump at the start.
+pub(crate) struct PumpParts<'a> {
+    /// The registry of the commands, whose topics the pump tells.
+    pub(crate) commands: &'a Arc<Registry>,
+    /// The scheduler the pump serves.
+    pub(crate) scheduler: &'a Arc<Scheduler>,
+    /// The registry of the settings, resolved and frozen.
+    pub(crate) settings: &'a SettingsRegistry,
+    /// The topology the scheduler started on.
+    pub(crate) topology: CpuTopology,
+    /// The fact `clock.resolution_ns`.
+    pub(crate) resolution_ns: u64,
+    /// The board of the modules of the host.
+    pub(crate) board: Arc<ModuleBoard>,
+    /// Wakes the conductor.
+    pub(crate) wake: WakeHandle,
+}
+
+/// Puts the pump of a host with a conductor in its cell, on the configuration and the ratio of
+/// the levels the resolved values give, the post of its task forgotten (a host before in the
+/// process may have left it raised); gives its passage.
+pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
+    let PumpParts {
+        commands,
+        scheduler,
+        settings,
+        topology,
+        resolution_ns,
+        board,
+        wake,
+    } = parts;
+    let ratio = task_sets(settings).topology.same_level_ratio;
+    let out = Arc::new(UpkeepOut::new(wake, ratio, board));
+    // `task.topology.reread` asks the pump, at rest too.
+    let asked = Arc::clone(&out);
+    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wants_the_pump()));
+    let upkeep = SchedulerUpkeep::new(commands, scheduler, topology);
+    PUMP_POSTED.store(false, Ordering::Release);
+    *PUMP.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pump {
+        upkeep,
+        commands: Arc::clone(commands),
+        scheduler: Arc::clone(scheduler),
+        out: Arc::clone(&out),
+        pending: None,
+        in_force: scheduler_config(settings, &memory_sets(settings), resolution_ns),
+    });
+    out
+}
+
+/// Posts the task of the pump, unless one is in flight: a task of fixed payload, no allocation,
+/// no lock. Whether it was posted; refused, it is tried at the next return of a lot.
+pub(crate) fn post_pump(scheduler: &Scheduler) -> bool {
+    post_pump_by(|| {
+        scheduler
+            .spawn_fixed(&SCHEDULER_UPKEEP, TaskPayload::default(), Band::Service)
+            .is_ok()
+    })
+}
+
+/// `post_pump`, the post made by `post`: whether it took the task.
+pub(crate) fn post_pump_by(post: impl FnOnce() -> bool) -> bool {
+    // Asked again before the exchange: a task in flight that lowers its flag after this
+    // exchange reads the request (both in the one order of `SeqCst`).
+    PUMP_AGAIN.store(true, Ordering::SeqCst);
+    if PUMP_POSTED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let posted = post();
+    if !posted {
+        // Refused: tried again at the next return of a lot.
+        PUMP_POSTED.store(false, Ordering::Release);
+    }
+    posted
+}
+
+/// For the tests: the topology the pump runs on, read again and refused by the scheduler.
+#[cfg(test)]
+pub(crate) fn trial_refused_read() {
+    let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pump) = cell.as_mut() {
+        pump.upkeep.topology_read = Some(pump.upkeep.topology.clone());
+        pump.out
+            .topology_waits
+            .store(TopologyWait::Refused.word(), Ordering::Release);
+    }
+}
+
+/// For the tests: whether a topology read again waits, and where it stands.
+#[cfg(test)]
+pub(crate) fn read_waits() -> Option<(bool, TopologyWait)> {
+    let cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+    cell.as_ref().map(|pump| {
+        (
+            pump.upkeep.topology_read.is_some(),
+            pump.out.topology_waits(),
+        )
+    })
+}
+
+/// Whether a task of the pump is in flight: for the tests.
+#[cfg(test)]
+pub(crate) fn pump_posted() -> bool {
+    PUMP_POSTED.load(Ordering::Acquire)
+}
+
+/// The stop: the task in flight awaited, asleep until it ends (it holds the cell only while it
+/// runs), then the pump taken from its cell and dropped, with its holds of the registry and of
+/// the scheduler.
+pub(crate) fn stop_pump() {
+    *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current());
+    // `SeqCst` here and in `posted_ended`: either the task that lowers the flag after this store
+    // reads that the stop waits and wakes it, or this load reads the flag lowered. A wake that
+    // comes before the park is kept by the token of the thread.
+    STOP_WAITS.store(true, Ordering::SeqCst);
+    while PUMP_POSTED.load(Ordering::SeqCst) {
+        std::thread::park();
+    }
+    STOP_WAITS.store(false, Ordering::SeqCst);
+    *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let _pump = PUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
+}
+
+/// The stop when no thread plays the task of the pump posted (`task.service_workers` at 0 and
+/// the conductor refused to play it): it is not awaited, said to the journal, its flag lowered
+/// for the next host of the process; the pump taken from its cell and dropped. A task that runs
+/// after all finds the cell empty, and only lowers the flag again.
+pub(crate) fn stop_pump_unplayed() {
+    if PUMP_POSTED.swap(false, Ordering::SeqCst) {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "the task of the pump of the scheduler posted is not awaited at the stop: no thread plays the service"
+        );
+    }
+    let _pump = PUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
+}
+
+/// For the tests: the task of the pump taken as posted ends, as one that ran would.
+#[cfg(test)]
+pub(crate) fn trial_posted_ended() {
+    posted_ended();
+}
+
+/// The task of the pump is no longer in flight: its flag lowered, then the stop woken when it
+/// waits. One atomic load when no stop waits.
+fn posted_ended() {
+    PUMP_POSTED.store(false, Ordering::SeqCst);
+    if STOP_WAITS.load(Ordering::SeqCst)
+        && let Some(stopper) = PUMP_STOPPER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+    {
+        stopper.unpark();
+    }
+}
+
+/// Ends the post of the task of the pump when a pass unwinds: without it, the flag would stay
+/// raised, no pump would be posted again and the stop would wait for ever.
+struct PostedOnUnwind;
+
+impl Drop for PostedOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            posted_ended();
+        }
+    }
+}
+
+/// The body of `SCHEDULER_UPKEEP`: the scheduler served, a rereading asked posted and one ended
+/// taken, the energy deposited passed to it, the facts that changed given back to node S3, the
+/// conductor woken for them.
+fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let _unwind = PostedOnUnwind;
+    loop {
+        PUMP_AGAIN.store(false, Ordering::SeqCst);
+        {
+            let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pump) = cell.as_mut() {
+                #[cfg(test)]
+                assert!(
+                    !PUMP_PANICS_ONCE.swap(false, Ordering::SeqCst),
+                    "the trial pump panics"
+                );
+                pump.serve();
+            }
+        }
+        posted_ended();
+        // A return asked again during the pass, and no task took its place since: once more.
+        if !PUMP_AGAIN.load(Ordering::SeqCst) || PUMP_POSTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+    }
+}
+
+impl Pump {
+    /// One pass of the pump, its cell held.
+    fn serve(&mut self) {
+        let panicked = self
+            .upkeep
+            .serve(&self.commands, &self.scheduler, &mut self.pending);
+        if let Some(words) = panicked
+            && self.in_force.graph.panic_on_system == PanicPolicy::Stop
+        {
+            stop_on_worker_panic(&self.commands, &words);
+        }
+        if self.scheduler.take_reread_request() {
+            let ratio = f64::from_bits(self.out.ratio.load(Ordering::Relaxed));
+            let out = Arc::clone(&self.out);
+            self.upkeep
+                .post_reread(&self.scheduler, ratio, move || out.wants_the_pump());
+        }
+        if self.upkeep.reread_ended() {
+            self.take_reread();
+        }
+        if let Some(state) = self.out.energy.pop() {
+            self.scheduler.set_energy_state(&state);
+        }
+        if let Some(facts) = self.pending.take() {
+            match self.out.facts.push(facts) {
+                Ok(()) => {
+                    // The state of the rereading before the facts: node S3 that takes them
+                    // reads it.
+                    if self.upkeep.topology_waits == TopologyWait::Facts {
+                        self.upkeep.topology_waits = TopologyWait::None;
+                        self.out
+                            .topology_waits
+                            .store(TopologyWait::Facts.word(), Ordering::Release);
+                    }
+                    self.out.facts_waiting.store(true, Ordering::Release);
+                    self.out.wake.wake();
+                }
+                Err(back) => self.pending = Some(back),
+            }
+        }
+    }
+
+    /// Takes the rereading that ended. A topology whose facts are those in force moves nothing
+    /// in the registry, so that no pass of node S3 would give it: it goes to the scheduler at
+    /// once, by the job of `task.*`, with the configuration in force.
+    fn take_reread(&mut self) {
+        self.upkeep.take_reread(&mut self.pending);
+        let Some(read) = &self.upkeep.topology_read else {
+            return;
+        };
+        let (mut now, mut before) = (FactSet::new(), FactSet::new());
+        topology_facts(&mut now, read);
+        topology_facts(&mut before, &self.upkeep.topology);
+        if now == before {
+            self.upkeep.topology_waits = TopologyWait::None;
+            self.out
+                .topology_waits
+                .store(TopologyWait::Given.word(), Ordering::Release);
+            // The job is posted at the return of a lot, which the work raised asks.
+            self.out.board.raise(ModuleDemand::TASK_VALUES);
+            self.out.board.raise(ModuleDemand::WORK);
+        }
+    }
+}
+
+/// The job of `task.*` of a host with a conductor: `config`, the values node S3 deposited, or
+/// none, given to the scheduler by `control`, on the topology it runs on or, once the pass of
+/// its facts is over (`TopologyWait::Given`), on the topology read again, which it then runs on;
+/// with no values, the configuration in force goes with a topology read again, and nothing else
+/// is applied. A refusal is said, and the configuration in force kept; a topology read again
+/// refused waits for the next changed set whose pass finds its facts settled. The topology the
+/// scheduler runs on after the application, when it is another machine than before it or when
+/// the scheduler says it changed what the process may use (`task.topology.changed`): told even
+/// when the application fails after the scheduler took it, never when it took nothing.
+pub(crate) fn apply_task_values(
+    control: &SchedulerControl,
+    config: Option<SchedulerConfig>,
+) -> Option<CpuTopology> {
+    // What to apply, taken under the cell; applied out of it, which may make threads.
+    let (config, topology, with_read) = {
+        let cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+        let pump = cell.as_ref()?;
+        // Only once node S3 gave it, its facts resolved and settled (`topology_at_node`): a
+        // refused one goes again with a changed set through that node, never before its facts
+        // settle.
+        let with_read = pump.out.topology_waits() == TopologyWait::Given;
+        let read = pump.upkeep.topology_read.as_ref().filter(|_| with_read);
+        if config.is_none() && read.is_none() {
+            return None;
+        }
+        let topology = read.unwrap_or(&pump.upkeep.topology).clone();
+        let config = config.unwrap_or(pump.in_force);
+        (config, topology, read.is_some())
+    };
+    // The topology in force read before and after: an application that fails part way (a
+    // growth refused) may have taken it all the same, and one refused before took nothing.
+    let before = control.topology();
+    let applied = control.apply(&config, &topology);
+    let after = control.topology();
+    let changed = !after.same_machine(&before);
+    let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(pump) = cell.as_mut() else {
+        return changed.then_some(after);
+    };
+    match applied {
+        Ok(report) => {
+            pump.in_force = config;
+            if with_read {
+                t3dd_journal::journal!(
+                    info,
+                    "engine",
+                    "the scheduler runs on the topology read again"
+                );
+                pump.upkeep.topology = topology.clone();
+                // A newer rereading taken meanwhile keeps its topology and its state.
+                if pump
+                    .out
+                    .move_topology(TopologyWait::Given, TopologyWait::None)
+                {
+                    pump.upkeep.topology_read = None;
+                }
+            }
+            if changed {
+                pump.upkeep.topology = after.clone();
+            }
+            (changed || report.topology_changed).then_some(after)
+        }
+        Err(refused) => {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the scheduler kept its configuration: {}",
+                refused.to_string()
+            );
+            // Taken all the same before the failure: the pump runs on it from now on. When it
+            // is the topology read again, nothing is left to give: its wait ends, as on success.
+            let read_taken = with_read && after.same_machine(&topology) && changed;
+            if read_taken {
+                if pump
+                    .out
+                    .move_topology(TopologyWait::Given, TopologyWait::None)
+                {
+                    pump.upkeep.topology_read = None;
+                }
+            } else if with_read {
+                let _moved = pump
+                    .out
+                    .move_topology(TopologyWait::Given, TopologyWait::Refused);
+            }
+            if changed {
+                pump.upkeep.topology = after.clone();
+            }
+            changed.then_some(after)
+        }
+    }
+}

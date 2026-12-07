@@ -8,12 +8,14 @@
 //! `frame.sim.rate_hz` and makes them derived defaults, the word `auto` is refused for them: their
 //! empty value is written `{}` in a file and `null` in JSON.
 
-use t3dd_base::NameKey;
+use t3dd_base::{NameKey, Rate};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
+use t3dd_settings::{
+    CombinationError, FactView, SettingRef, SettingSetValue, SettingType, SettingValue, Settings,
+};
 
-use crate::clock::ClockMode;
-use crate::conductor::{MAIN_OUTPUT, room_within_limit};
+use crate::clock::{ClockMode, StepMode};
+use crate::conductor::{MAIN_OUTPUT, WaitMethod, room_within_limit};
 use crate::ring::MIN_RING_SLOTS;
 
 /// Setting bound (frame.sim.max_ticks_per_job): the most steps one lot plays, and the most
@@ -27,6 +29,43 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 /// most steps pending (`frame.pipeline.max_pending_ticks`), whose rule `auto` is
 /// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
+
+/// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
+pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
+
+/// Setting bound (frame.sim.rate_hz): the most steps per second of a track.
+pub const SIM_RATE_HIGHEST: Rate = Rate::whole(1000);
+
+/// Setting default (frame.sim.rate_hz): the steps per second of a new game, the decision of the
+/// maintainer (DEC-116, question 1).
+pub const SIM_RATE_DEFAULT: Rate = Rate::whole(120);
+
+/// Setting default (frame.wait.method): the systems (values of the fact `os`) where the
+/// conductor waits by helpers, `park_timeout` waiting there only in whole milliseconds, until
+/// the boundary crate of their timers exists; every other system parks.
+pub const HELPER_SLEEP_ON: &[&str] = &["windows", "xbox"];
+
+/// Setting default (frame.wait.spin_margin_us): no spin; measured on the measuring machine
+/// (Q-W1, `bench/resultats/P1/prep-frame-attente.json`), no margin from 25 to 500 µs brings
+/// the 99th centile under 50 µs, and 500 µs costs 36 % of a core at a deadline of 1 ms.
+pub const SPIN_MARGIN_US_DEFAULT: u64 = 0;
+
+/// `frame.wait.method`: helpers under the systems that need them, a park everywhere else; a
+/// fact absent names no system, and parks.
+fn wait_method_rule(view: &FactView<'_>) -> SettingValue {
+    let os = view.text(t3dd_settings::fact_names::OS).unwrap_or_default();
+    let method = if HELPER_SLEEP_ON.contains(&os) {
+        WaitMethod::HelperSleep
+    } else {
+        WaitMethod::Park
+    };
+    method.to_value()
+}
+
+/// `frame.wait.spin_margin_us`: no margin on any system until its measure says better.
+fn wait_margin_rule(_view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(SPIN_MARGIN_US_DEFAULT)
+}
 
 /// The settings `frame.*` of the clock of every track.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -128,8 +167,26 @@ pub struct FramePipelineSettings {
 /// The settings `frame.sim.*` that bound catching up and dropping time.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.sim_settings", version = 1, default)]
-#[settings(domain = "frame.sim", group = none)]
+#[settings(domain = "frame.sim", group = none, check = sim_valid)]
 pub struct FrameSimSettings {
+    /// The steps per second of the track: a whole number or an exact fraction (`120`,
+    /// `30000/1001`), from 1 to 1 000; a decimal number is refused, the fraction given as a
+    /// hint. A new rate holds from the first step after the lot of service that takes it.
+    #[reflect(unit = "Hz")]
+    #[setting(default = SIM_RATE_DEFAULT, machine = none,
+              origin = "reasoning: decision of the maintainer, DEC-116 (question 1); C-7 is measured at this rate",
+              scope = track, simulation, sources = "project, platform, scene, session", writer = author,
+              takes_effect = reload(resource("track_clock"), reason = "the step duration changes only with a new anchor"))]
+    pub rate_hz: Rate,
+
+    /// How long a step lasts: `fixed`, the nominal step of the rate, or `variable`, the real
+    /// time elapsed at the speed of the track, one step per image.
+    #[setting(default = StepMode::Fixed, machine = none,
+              origin = "reasoning: an exact replay records only commands and inputs (EX-11)",
+              scope = track, simulation, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub step_mode: StepMode,
+
     /// The real time one lot of catching up covers; the rule `auto` of
     /// `max_ticks_per_job` turns it into steps at the rate of the track.
     #[reflect(range(1..=10000), unit = "ms")]
@@ -166,6 +223,30 @@ pub struct FrameSimSettings {
               scope = track, sources = "project, scene, session", writer = author,
               takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub backlog_lots: u32,
+}
+
+/// The settings a rate outside its bounds puts in cause.
+const RATE_IN_CAUSE: &[&str] = &[setting_name(FrameSimSettings::RATE_HZ)];
+
+/// The check of the set `frame.sim`: the rate within its bounds, which a `Rate` holds in the
+/// check of its set.
+fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match set.read(FrameSimSettings::RATE_HZ.field) {
+        SettingValue::Rate(rate) if !rate_within_bounds(rate) => Err(CombinationError {
+            settings: RATE_IN_CAUSE,
+            reason: "the steps per second of a track lie outside the bounds `setting.describe frame.sim.rate_hz` gives",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, by exact products.
+fn rate_within_bounds(rate: Rate) -> bool {
+    // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
+    // positive.
+    let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
+    cross(SIM_RATE_LOWEST, rate) <= cross(rate, SIM_RATE_LOWEST)
+        && cross(rate, SIM_RATE_HIGHEST) <= cross(SIM_RATE_HIGHEST, rate)
 }
 
 /// The settings `frame.sim.variable.*`: the bounds of a variable step.
@@ -288,6 +369,36 @@ pub struct FrameWaitSettings {
               sources = "platform", writer = author,
               takes_effect = reload(host, reason = "the helpers take their slice when the host builds the waiter"))]
     pub helper_slice_ms: u32,
+
+    /// Without a worker of the frame or of the service, the longest the conductor plays their
+    /// tasks itself in one go, before it looks again at its port and at the stop: a lot that came
+    /// back, or a stop asked, waits at most this long (plus the task in play), even while tasks
+    /// keep coming. Changed in play, it takes effect at the next boundary, without making the
+    /// wait again.
+    #[reflect(range(50..=50000), unit = "us")]
+    #[setting(default = 500, machine = none,
+              origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              sources = "project, platform", writer = author,
+              takes_effect = next_boundary)]
+    pub play_slice_us: u32,
+
+    /// How the conductor waits for its next deadline: `park`, `park_then_spin`, `helper_sleep`
+    /// or `futex_deadline` (Linux and Android). By default, the rule of the system: helpers
+    /// under Windows and Xbox, a park elsewhere. A method the system does not carry is refused
+    /// when the host builds the wait (`frame.wait_method_unavailable`).
+    #[setting(default = derived(wait_method_rule, reads = ["os"]),
+              origin = "to_measure: bench/prep-frame-attente (Q-W1)",
+              sources = "platform", writer = author,
+              takes_effect = next_boundary)]
+    pub method: WaitMethod,
+
+    /// The margin before a deadline the method `park_then_spin` spins over, after its park.
+    #[reflect(range(0..=2000), unit = "us")]
+    #[setting(default = derived(wait_margin_rule, reads = ["os"]),
+              origin = "measure: bench/resultats/P1/prep-frame-attente.json (Q-W1, the measuring machine only): no margin from 25 to 500 us brings the 99th centile under 50 us, and 500 us costs 36 % of a core at a deadline of 1 ms; the other platforms: to_measure",
+              sources = "platform", writer = author,
+              takes_effect = next_boundary)]
+    pub spin_margin_us: u32,
 }
 
 /// Every set of settings the conductor reads, at the values the host resolved; its
@@ -350,9 +461,15 @@ mod tests {
         "frame.wait.helper_slice_ms",
     ];
 
-    /// The nine settings of the clock of a track, and when each takes effect (§9): three at the
-    /// next boundary, five with the ring of the track, one with a new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 9] = [
+    /// The eleven settings of the clock of a track and the three of the wait, and when each
+    /// takes effect (§9): seven at the next boundary, five with the ring of the track, two with a
+    /// new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 14] = [
+        ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
+        ("frame.sim.step_mode", TakesEffectAt::Boundary),
+        ("frame.wait.method", TakesEffectAt::Boundary),
+        ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),
+        ("frame.wait.play_slice_us", TakesEffectAt::Boundary),
         ("frame.time_scale", TakesEffectAt::Boundary),
         (
             "frame.sim.variable.min_step_fraction",
@@ -429,6 +546,9 @@ mod tests {
             at_start, 10,
             "the settings the conductor reads when it is made"
         );
-        assert_eq!(of_the_clock, 9, "the settings of the clock of a track");
+        assert_eq!(
+            of_the_clock, 14,
+            "the settings of the clock of a track and of the wait"
+        );
     }
 }

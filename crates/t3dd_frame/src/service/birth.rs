@@ -281,6 +281,13 @@ pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) -> bool {
     false
 }
 
+/// Takes back from `world` the costs of the propagation it was given: its propagation goes in
+/// series again. A world that does not keep its hierarchy has none to take back: nothing said.
+/// Whether it took them back.
+pub(crate) fn clear_costs(world: &mut World) -> bool {
+    world.clear_propagation_costs().is_ok()
+}
+
 /// The errors of a birth, built off the frame.
 pub(crate) mod errors {
     use t3dd_base::{EngineError, HasErrorCode, message};

@@ -17,6 +17,14 @@ impl OutputId {
     pub const fn to_raw(self) -> u16 {
         self.0
     }
+
+    /// The stage of number `raw`: what a test of the services of a host names; a host takes its
+    /// stages from the conductor as it adds them.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    #[inline]
+    pub const fn from_raw(raw: u16) -> Self {
+        Self(raw)
+    }
 }
 
 /// An image a stage asks for.

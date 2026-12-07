@@ -29,18 +29,14 @@ pub type FrameError = EngineError;
 
 /// The codes of the domain `frame` that tracks give.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// No track has this identifier.
-        pub UNKNOWN_TRACK = "frame.unknown_track"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_TRACK = "frame.unknown_track";
         /// The table of tracks holds `frame.tracks.limit` tracks.
-        pub TRACK_LIMIT = "frame.track_limit"
-    );
-    t3dd_base::error_code!(
+        pub TRACK_LIMIT = "frame.track_limit";
         /// A group that names no track, a track twice, or a track already in a group.
-        pub GROUP_INVALID = "frame.group_invalid"
-    );
+        pub GROUP_INVALID = "frame.group_invalid";
+    }
 }
 
 /// The errors of tracks, built off the frame.

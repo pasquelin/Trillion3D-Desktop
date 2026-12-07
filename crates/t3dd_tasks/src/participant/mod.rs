@@ -12,6 +12,7 @@ mod error;
 mod perf_hint;
 mod post;
 mod rest;
+pub(crate) use rest::gone_at_rest;
 mod scheduler;
 mod take;
 mod throttle;
@@ -32,7 +33,7 @@ use t3dd_topology::{
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
-pub use caller::{CallingThread, calling_thread};
+pub use caller::{CallingThread, calling_thread, on_conductor_thread};
 pub use config::{
     Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
     WakePolicy, probe_age_rule_ms,
@@ -41,14 +42,16 @@ pub use context::{NodeRank, TaskContext};
 pub use error::{SettingNumber, TaskError, codes};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
-    ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
-    SpinCalibration, StopReport, TaskHandle, WorkerCounts,
+    ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
+    SchedulerStatus, SpinCalibration, StopReport, TaskHandle, WorkerCounts,
 };
 pub use throttle::{Hysteresis, ThrottleReading};
 
+pub(crate) use attached::attach_timekeeper;
+pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
-pub(crate) use scheduler::close_frame_run;
+pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
@@ -391,6 +394,9 @@ pub(crate) struct CreationRules {
     pub(crate) inbox_slots: u32,
     /// `task.service.timer_slack_us` (lot L4, amendment 21 point 14).
     pub(crate) service_timer_slack_us: u32,
+    /// `task.timekeeper_class`: the class the thread of the timekeeper is made with, the one in
+    /// force when it is made; it takes a later one at its next wake.
+    pub(crate) timekeeper_class: ThreadClass,
 }
 
 /// The rules the start reads.
@@ -452,6 +458,10 @@ pub(crate) struct Tunables {
     /// `task.conductor_class`, by its place in `ThreadClass::ALL`: the conductor and the
     /// attached threads that participate.
     pub(crate) attached_class: AtomicU8,
+    /// `task.timekeeper_class`, by its place in `ThreadClass::ALL`: the thread of the
+    /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
+    /// (a)).
+    pub(crate) timekeeper_class: AtomicU8,
     /// Moved by each change of class: a worker poses its class again at its next rest, an
     /// attached thread at its next call.
     pub(crate) class_epoch: AtomicU64,
@@ -484,6 +494,11 @@ impl Tunables {
     /// The class of the conductor and of the attached threads that participate.
     pub(crate) fn attached_class(&self) -> ThreadClass {
         class_at(self.attached_class.load(Ordering::Relaxed))
+    }
+
+    /// The class of the thread of the timekeeper.
+    pub(crate) fn timekeeper_class(&self) -> ThreadClass {
+        class_at(self.timekeeper_class.load(Ordering::Relaxed))
     }
 
     /// The placement of the workers.
@@ -717,6 +732,30 @@ impl Shared {
     #[inline]
     pub(crate) fn participant_count(&self) -> usize {
         self.slots.len()
+    }
+
+    /// The place of participant kept for the thread of the timekeeper: the last, out of the
+    /// count of `task.attached_participants_max` (amendment 38).
+    #[inline]
+    pub(crate) fn timekeeper_slot(&self) -> usize {
+        self.slots
+            .len()
+            .saturating_sub(crate::commands::TIMEKEEPER_PLACES as usize)
+    }
+
+    /// The place of participant kept for the conductor's player: just before the place of the
+    /// timekeeper, out of the count of `task.attached_participants_max` (`frame.md` amendment
+    /// 34).
+    #[inline]
+    pub(crate) fn player_slot(&self) -> usize {
+        self.timekeeper_slot()
+            .saturating_sub(crate::commands::CONDUCTOR_PLAYER_PLACES as usize)
+    }
+
+    /// The places of the attached threads: past the workers, before the places kept.
+    #[inline]
+    pub(crate) fn attached_places(&self) -> core::ops::Range<usize> {
+        self.worker_places..self.player_slot()
     }
 
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a

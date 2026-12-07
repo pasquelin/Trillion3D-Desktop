@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
-    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
+    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_COPY_SATURATION_THREADS,
+    MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
 };
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
@@ -43,7 +44,7 @@ use t3dd_settings::{
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
     VersionOut, value_before_freeze,
 };
-use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
+use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 use self::arguments::{Launched, project_folder, read_arguments};
@@ -55,21 +56,28 @@ use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
 use self::folders::read_user_folders;
+use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
+use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
+use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, SAVES_SOURCE, ServiceOnlyLoop, ServiceOnlyWorld,
-    TopologyWait, forget_posted_drain, lot_rate,
+    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
+    forget_posted_drain, lot_rate,
 };
-use crate::settings::apply::{ChangedParts, SocleInForce};
+use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
+use crate::settings::foundation::EngineSettings;
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
 use crate::tasks::{
-    EnergyFollower, FIRST_SAME_LEVEL_RATIO, SchedulerFacts, scheduler_config, start_scheduler,
+    EnergyFollower, FIRST_SAME_LEVEL_RATIO, scheduler_config, start_scheduler,
     topology_after_freeze,
 };
 use crate::working::working_folder;
+use t3dd_base::KnownModule;
+use t3dd_frame::commands::StatusBoard;
+use t3dd_module::{BuildMark, ModuleHost, PresentModule};
 
 /// What the program of a host gives the facade at launch.
 pub struct HostLaunch {
@@ -81,6 +89,20 @@ pub struct HostLaunch {
     pub arguments: Vec<String>,
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
+}
+
+/// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
+/// `EngineBuilder`: the modules present, in the order of the start, the directory of every
+/// module of the engine, the build mark, and the seed of the session when one is given.
+pub(crate) struct ConductorLaunch {
+    /// The modules present, in the order of the start.
+    pub(crate) present: &'static [&'static PresentModule],
+    /// Every module of the engine.
+    pub(crate) directory: &'static [KnownModule],
+    /// The build mark of the program, published with the registry of commands.
+    pub(crate) mark: BuildMark,
+    /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
+    pub(crate) seed: Option<SessionSeed>,
 }
 
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`
@@ -95,10 +117,16 @@ pub enum BootStep {
     FactsRead,
     /// The registry of settings built with every set.
     SetsInscribed,
+    /// The sets and the keys of the modules inscribed, their host born before the sets of the
+    /// engine: a host with a conductor only.
+    ModulesDeclared,
     /// The files read.
     FilesRead,
     /// The registry of settings frozen.
     SettingsFrozen,
+    /// The host of the modules checked, and born again on the resolved values when they differ
+    /// from those of its first birth: a host with a conductor only.
+    ModuleHostBorn,
     /// The facts given by `setting.facts_override` applied.
     FactsGiven,
     /// The facts of the memory read again, the physical memory unread and its setting changed.
@@ -160,6 +188,8 @@ impl MachineReads {
 pub struct RunningHost {
     pub(crate) service_loop: ServiceOnlyLoop,
     pub(crate) grants: LaunchGrants,
+    /// The number of the source of calls of the agent of the server, taken from the registry.
+    pub(crate) agent: u32,
     pub(crate) sets: &'static [&'static SettingSetDecl],
     pub(crate) resolved: Vec<Box<dyn Reflect>>,
     pub(crate) steps: Vec<BootStep>,
@@ -301,7 +331,7 @@ fn player_place(
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
 /// follow.
-fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
+pub(crate) fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
     let mut batch = SettingsBatch::new();
     batch.push(NO_INVOCATION, SettingsEntry::Facts(facts));
     let mut out = VersionOut::new();
@@ -517,19 +547,24 @@ struct Frozen {
     place: Option<UserFilePlace>,
     registry: SettingsRegistry,
     given_device_class: bool,
+    /// The host of the modules of a host with a conductor, born on the resolved values.
+    modules: Option<ModuleHost>,
 }
 
 /// The start up to the freeze of the registry of settings, and the facts given or read again
 /// after it.
 fn freeze(
     launch: &HostLaunch,
+    conductor: Option<&ConductorLaunch>,
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
-    let clock = MonotonicClock::start();
     ThreadStopwatch::calibrate();
-    // The journal keeps the first clock given: a second host of the process shares it.
-    let _first = t3dd_journal::set_clock(clock);
+    // The journal keeps the first clock given, or the one its first record started: the first
+    // host of a process without a record gives the origin, and every host takes the clock the
+    // journal keeps, for its scheduler, its registry, its host of the modules and its wait.
+    let _first = t3dd_journal::set_clock(MonotonicClock::start());
+    let clock = t3dd_journal::shared_clock();
     steps.push(BootStep::Clocks);
     install_hash_seed(drawn_bits());
     steps.push(BootStep::HashSeed);
@@ -541,9 +576,37 @@ fn freeze(
     };
     let mut machine = read_machine(&clock, &host)?;
     steps.push(BootStep::FactsRead);
-    let mut builder = SettingsBuilder::new(&[], launch.kind, launch.profile);
-    inscribe_every_set(&mut builder, launch.sets)?;
+    // Couture A, its first half: the host of the modules born before the sets of the engine, so
+    // that the keys of the families of its modules are declared once, with them.
+    let declared = conductor
+        .map(|conductor| run::born_before_freeze(conductor, clock))
+        .transpose()?;
+    let families = declared
+        .as_ref()
+        .map(DeclaredModules::family_budget_keys)
+        .unwrap_or_default();
+    // The channels of the journal frozen once per process, those of the foundation and of the
+    // modules present, before the sets: each is a key of `journal.level.*`. A second host of the
+    // process keeps the channels of the first.
+    let module_channels = declared
+        .as_ref()
+        .map(DeclaredModules::journal_channels)
+        .unwrap_or_default();
+    let channels = crate::settings::foundation::journal_channels(launch.profile, &module_channels);
+    match t3dd_journal::freeze_channels(&channels) {
+        Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
+        Err(refused) => return Err(error::part("the channels of the journal", &refused)),
+    }
+    let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
+    let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
+    inscribe_every_set(&mut builder, launch.sets, &families)?;
     steps.push(BootStep::SetsInscribed);
+    // Its second half, before the command line is read, so that a `--set` of a key of a module
+    // is known.
+    if let Some(declared) = &declared {
+        run::inscribe_modules(&mut builder, declared, launch.profile)?;
+        steps.push(BootStep::ModulesDeclared);
+    }
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -709,6 +772,14 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
+    let modules = match (declared, conductor) {
+        (Some(declared), Some(conductor)) => {
+            let host = run::born_on_resolved(declared, conductor, &registry, clock)?;
+            steps.push(BootStep::ModuleHostBorn);
+            Some(host)
+        }
+        _ => None,
+    };
     Ok(Frozen {
         clock,
         host,
@@ -719,6 +790,7 @@ fn freeze(
         place,
         registry,
         given_device_class,
+        modules,
     })
 }
 
@@ -744,6 +816,54 @@ pub(crate) fn start_on(
     launch: HostLaunch,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
+    let parts = start_parts(&launch, None, storage_of)?;
+    without_track(launch, parts)
+}
+
+/// What the start common to every host gives once the values of the commands are in force
+/// (`BootStep::CommandValuesApplied`): the parts a host without a track builds its loop on, and
+/// a host with a conductor its conductor.
+pub(crate) struct StartParts {
+    pub(crate) clock: MonotonicClock,
+    pub(crate) commands: Arc<t3dd_command::Registry>,
+    pub(crate) service: SettingsService,
+    pub(crate) saves: CallSource,
+    /// The number of the source of calls of the agent of the server, taken from the registry.
+    pub(crate) agent: u32,
+    pub(crate) scheduler: Arc<Scheduler>,
+    pub(crate) socle: FoundationInForce,
+    pub(crate) energy: EnergyFollower,
+    pub(crate) pressure: PressureWatcher,
+    /// The values of the memory put in force at the start.
+    pub(crate) memory_values: t3dd_alloc::MemorySettingsValues,
+    pub(crate) next_pressure: Option<t3dd_base::Nanos>,
+    pub(crate) record: Option<t3dd_collections::SequencedRing<t3dd_command::CallRecordEntry>>,
+    pub(crate) global: t3dd_command::GlobalCommands,
+    pub(crate) budget: t3dd_command::BoundaryBudget,
+    pub(crate) play: t3dd_command::PlayLimits,
+    pub(crate) base: crate::settings::Foundation,
+    pub(crate) topology: CpuTopology,
+    pub(crate) resolution_ns: u64,
+    pub(crate) reads: MachineReads,
+    pub(crate) state: Arc<HostState>,
+    pub(crate) grants: LaunchGrants,
+    pub(crate) steps: Vec<BootStep>,
+    /// The hold of the waker of the journal, taken at the first step of the start.
+    pub(crate) journal_wake: IdleWakerHold,
+    /// The host of the modules of a host with a conductor, its board published.
+    pub(crate) modules: Option<ModuleHost>,
+    /// The writing end of the board of the conductor, whose reading end is published: a host
+    /// with a conductor only.
+    pub(crate) status_board: Option<Box<StatusBoard>>,
+}
+
+/// The start common to every host, in the order said at the head of this module, up to the
+/// values of the commands in force.
+pub(crate) fn start_parts(
+    launch: &HostLaunch,
+    conductor: Option<&ConductorLaunch>,
+    storage_of: StorageOf,
+) -> Result<StartParts, EngineError> {
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -758,7 +878,8 @@ pub(crate) fn start_on(
         place,
         registry,
         given_device_class,
-    } = freeze(&launch, storage_of, &mut steps)?;
+        modules,
+    } = freeze(launch, conductor, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -781,16 +902,28 @@ pub(crate) fn start_on(
     steps.push(BootStep::CatalogFrozen);
     // The crates of layer 0 take their values before any thread of the scheduler.
     let memory = memory_sets(&registry);
-    let mut socle = SocleInForce::resolved(memory_facts, commands_values.clone());
+    let mut socle = FoundationInForce::resolved(memory_facts, commands_values.clone());
     let memory_values = socle.apply_memory(&memory);
     socle.apply_journal_and_names(&registry, ChangedParts::ALL);
     steps.push(BootStep::LayerZeroApplied);
-    let config = scheduler_config(&registry, &memory, machine.resolution_ns);
-    let scheduler = start_scheduler(&config, &machine.topology)?;
+    let mut config = scheduler_config(&registry, &memory, machine.resolution_ns);
+    // A host with a conductor paces its frame workers on the step of its main track from the
+    // start: `frame.sim.rate_hz` resolved, read once (amendment 29 point 1); the lots of a host
+    // without a track keep their own rate.
+    let main_rate = conductor.map(|_| run::main_rate(&registry));
+    if let Some(rate) = main_rate {
+        config.initial_frame_period = Some(run::step_period(rate));
+    }
+    let scheduler = start_scheduler(&config, &machine.topology, clock)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
-    let seed = SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits));
-    let rate = lot_rate(base.service_only.lot_budget_us);
+    // The seed the program gives, else `id.session_seed`, else the entropy.
+    let seed = conductor
+        .and_then(|conductor| conductor.seed)
+        .unwrap_or_else(|| {
+            SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits))
+        });
+    let rate = main_rate.unwrap_or_else(|| lot_rate(base.service_only.lot_budget_us));
     let state = Arc::new(HostState::new(launch.sets.len()));
     let mut builder = RegistryBuilder::new(
         &[],
@@ -802,31 +935,84 @@ pub(crate) fn start_on(
             capabilities: Capabilities::NONE,
             caller_may_wait: host.caller_may_wait,
             session_seed: seed,
-            // The whole steps of a second of lots: what the registry counts its bounds on.
+            // The whole steps of a second of the main track, or of lots without a track: what
+            // the registry counts its bounds on.
             steps_per_second: rate.num().checked_div(rate.den()).unwrap_or(u32::MAX),
             project_fingerprint: fingerprint(&project),
         },
     );
-    for set in [
+    let base_sets: &[&'static t3dd_command::CommandSet] = &[
         &t3dd_command::CORE_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
-    ] {
+        &FOUNDATION_SET,
+    ];
+    // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
+    // modules and the sets of each module present, in the order of the start.
+    let module_sets = modules.iter().flat_map(|host| {
+        [
+            &t3dd_frame::commands::FRAME_SET,
+            &t3dd_module::commands::SET,
+        ]
+        .into_iter()
+        .chain(
+            host.declarations()
+                .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
+        )
+    });
+    for set in base_sets.iter().copied().chain(module_sets) {
         builder
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
+    // The table of the codes of the host, and the refusal of a code of a module the foundation
+    // holds (point 173), before the registry freezes.
+    let code_table = CodeTable::build(
+        FOUNDATION_LISTS,
+        modules
+            .iter()
+            .flat_map(ModuleHost::declarations)
+            .map(|(module, declared)| (module, declared.codes())),
+    )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
+    // One origin per host: the registry reads its deadlines on the clock of the freeze.
+    builder.with_clock(clock);
+    builder.project(&project_name(&project));
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
+        Box::new(code_table),
+        Box::new(FoundationFacts {
+            machine: machine.memory,
+            allocator: memory_values.allocator.resolve_for_this_target(),
+            device_class: memory_facts.device_class.as_str().to_owned(),
+            clock_resolution_ns: machine.resolution_ns,
+            role: resolved::<EngineSettings>(&registry, EngineSettings::DECL).role,
+            copy_saturation_threads: match registry.facts().get(MEMORY_COPY_SATURATION_THREADS) {
+                FactValue::Unsigned(threads) => Some(*threads),
+                _ => None,
+            },
+        }),
+        Box::new(StopAsk::default()),
     ];
     if let Some(place) = place {
         published.push(Box::new(place));
     }
+    // The reading ends a host with a conductor publishes: the board of its loop, the board of
+    // its modules, its build mark.
+    let status_board = match (&modules, conductor) {
+        (Some(host), Some(conductor)) => {
+            let (board, reader) = StatusBoard::new();
+            published.push(Box::new(reader));
+            published.push(Box::new(host.board()));
+            published.push(Box::new(conductor.mark));
+            Some(Box::new(board))
+        }
+        _ => None,
+    };
     for state in published {
         builder
             .publish(state)
@@ -838,8 +1024,19 @@ pub(crate) fn start_on(
             .map_err(|refused| error::freeze("commands", &refused))?,
     );
     steps.push(BootStep::CommandsFrozen);
+    // The numbers of the two sources of the host, from the registry, just after its freeze: the
+    // saves of the files of the player first, then the agent of the server.
+    let (saves_number, agent) = commands
+        .take_source_number()
+        .zip(commands.take_source_number())
+        .ok_or_else(|| {
+            error::part(
+                "the sources of the host",
+                &"the registry has no number of a source left",
+            )
+        })?;
     commands.set_runner(Box::new(scheduler.job_runner(Arc::downgrade(&commands))));
-    // The main track, without a world.
+    // What the reader of the boundary gives both kinds of host.
     let (budget, play) = (BOUNDARY_READER.read)(
         registry
             .current(CommandSettings::DECL, None)
@@ -849,38 +1046,14 @@ pub(crate) fn start_on(
             .ok_or_else(|| error::part("the main track", &"command.play.* is not inscribed"))?,
         rate,
     );
-    let main = commands
-        .open_track(MAIN_TRACK, &play)
-        .map_err(|refused| error::part("the main track", &refused))?;
-    let mut players = PlayerTable::new(&play)
-        .map_err(|refused| error::part("the table of the players", &refused))?;
-    let _local = players.add(true);
-    let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(&main),
-        players,
-    };
-    let resolved_sets: Vec<Box<dyn Reflect>> = launch
-        .sets
-        .iter()
-        .filter_map(|set| registry.current(set, None))
-        .map(|values| {
-            let copy: Box<dyn Reflect> = values.clone_set();
-            copy
-        })
-        .collect();
     let compiler = registry.profile_compiler();
-    let mut saves = CallSource::interface(SAVES_SOURCE);
+    let mut saves = CallSource::interface(saves_number);
     saves.set_grants(Grants::NONE.grant(Effect::Persist));
     let service = SettingsService::new(registry, compiler, saves.id());
     steps.push(BootStep::ServiceBuilt);
     socle.apply_commands(service.registry(), &commands);
     let energy = EnergyFollower::started(&scheduler, service.registry().facts(), machine.energy);
     steps.push(BootStep::CommandValuesApplied);
-    forget_posted_drain();
-    let waker = Arc::new(LoopWaker::new(&state));
-    commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
-    // The journal wakes the loop of this host asleep, until its hold is let go.
-    journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let total = match service.registry().facts().get(MEMORY_TOTAL_BYTES) {
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
@@ -896,9 +1069,104 @@ pub(crate) fn start_on(
             &"the session has no range of identities left for them",
         )
     })?;
+    // A first drain of the journal here, on the thread of the start, off every image: it makes
+    // the history and enters the rings, the sites and the channels met so far. Left to the first
+    // drain of a worker of service, they would be made at its turn, which on a machine whose low
+    // classes wait for a core comes after the warm-up, inside the steady state (`core.md`
+    // amendment 35 point 9). Busy, another drain makes them at the same moment.
+    let _first_drain = t3dd_journal::drain();
+    Ok(StartParts {
+        clock,
+        commands,
+        service,
+        saves,
+        agent,
+        scheduler,
+        socle,
+        energy,
+        pressure,
+        memory_values,
+        next_pressure,
+        record,
+        global,
+        budget,
+        play,
+        base,
+        topology: machine.topology,
+        resolution_ns: machine.resolution_ns,
+        reads: machine.reads,
+        state,
+        grants: launched.grants,
+        steps,
+        journal_wake,
+        modules,
+        status_board,
+    })
+}
+
+/// The branch of a host without a track: its main track without a world, its table of
+/// players, the copies of the sets of the host, and the loop that serves them, built on the
+/// parts of the common start.
+fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, EngineError> {
+    let StartParts {
+        clock,
+        commands,
+        service,
+        saves,
+        agent,
+        scheduler,
+        socle,
+        energy,
+        pressure,
+        memory_values: _,
+        next_pressure,
+        record,
+        global,
+        budget,
+        play,
+        base,
+        topology,
+        resolution_ns,
+        reads,
+        state,
+        grants,
+        steps,
+        journal_wake,
+        modules: _,
+        status_board: _,
+    } = parts;
+    // The main track, without a world.
+    let main = commands
+        .open_track(MAIN_TRACK, &play)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(&play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
+    let _local = players.add(true);
+    let world = ServiceOnlyWorld {
+        reads: BoundaryReads::new(&main),
+        players,
+    };
+    let resolved_sets: Vec<Box<dyn Reflect>> = launch
+        .sets
+        .iter()
+        .filter_map(|set| service.registry().current(set, None))
+        .map(|values| {
+            let copy: Box<dyn Reflect> = values.clone_set();
+            copy
+        })
+        .collect();
+    forget_posted_drain();
+    let post_retry_us =
+        resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
+    let waker = Arc::new(LoopWaker::new(&state));
+    commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
+    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading.
+    let asked = Arc::clone(&waker);
+    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wake()));
+    // The journal wakes the loop of this host asleep, until its hold is let go.
+    journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
-        throttle: ThrottleEvents::new(&commands),
-        task_events: TaskEvents::new(&commands, &scheduler),
+        upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler, topology),
         commands,
         lent: Lent {
             service,
@@ -914,38 +1182,47 @@ pub(crate) fn start_on(
         budget,
         play,
         lot_budget: ServiceOnlyLoop::duration_of_us(base.service_only.lot_budget_us),
-        drain_retry: ServiceOnlyLoop::duration_of_us(base.service_only.drain_retry_us),
+        drain_retry: ServiceOnlyLoop::duration_of_us(post_retry_us),
         drain_retry_due: None,
+        reads_left: false,
+        stopped_by: None,
         clock,
         waker,
-        facts: SchedulerFacts::default(),
         energy,
         pressure,
         next_pressure,
         socle,
         scheduler,
-        topology: machine.topology,
-        resolution_ns: machine.resolution_ns,
+        resolution_ns,
         state,
         host_sets: launch.sets,
         pending_facts: None,
         flush: false,
         stop_due: None,
         active_since_poll: false,
-        reread: None,
-        topology_read: None,
-        topology_waits: TopologyWait::None,
     };
     Ok(RunningHost {
         service_loop,
-        grants: launched.grants,
+        grants,
+        agent,
         sets: launch.sets,
         resolved: resolved_sets,
         steps,
-        reads: machine.reads,
+        reads,
         threads: Arc::new(Mutex::new(Vec::new())),
         _journal_wake: journal_wake,
     })
+}
+
+/// The name of the project a host runs, as the registry of commands says it (`session.info`, the
+/// announcement of the link): the last part of the path of its folder, what is no text in it
+/// replaced by the character of replacement, as the fingerprint reads the path; empty for a
+/// folder without a name, the root of a file system.
+fn project_name(project: &Path) -> String {
+    project
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The fingerprint of the project: the head of the hash of its folder.
@@ -981,7 +1258,40 @@ fn holder_name(kind: HostKind, profile: HostProfile) -> &'static str {
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
 
-    use super::holder_name;
+    use super::{holder_name, project_name};
+
+    /// The name of a folder that is no text is still a name: what is no text in it is replaced
+    /// by the character of replacement, never an empty name.
+    #[test]
+    fn a_project_name_that_is_no_text_is_replaced() {
+        let folder = no_text_folder();
+        let name = project_name(&folder);
+        assert!(!name.is_empty(), "a name that is no text gave no name");
+        assert!(
+            name.contains(char::REPLACEMENT_CHARACTER),
+            "the name {name} does not carry the character of replacement"
+        );
+        assert!(name.starts_with("game"), "the name {name} lost its text");
+        // A folder with a name in text keeps it whole; the root has none.
+        assert_eq!(project_name(&std::env::temp_dir().join("a-game")), "a-game");
+        assert_eq!(project_name(std::path::Path::new("/")), "");
+    }
+
+    /// A path whose last part is no text: bytes out of UTF-8 on a system of the Unix family.
+    #[cfg(unix)]
+    fn no_text_folder() -> std::path::PathBuf {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = std::ffi::OsStr::from_bytes(b"game\xff");
+        std::env::temp_dir().join(name)
+    }
+
+    /// A path whose last part is no text: half of a pair of UTF-16 under Windows.
+    #[cfg(windows)]
+    fn no_text_folder() -> std::path::PathBuf {
+        use std::os::windows::ffi::OsStringExt as _;
+        let name = std::ffi::OsString::from_wide(&[0x67, 0x61, 0x6d, 0x65, 0xd800]);
+        std::env::temp_dir().join(name)
+    }
 
     /// The name of each host is its kind and its profile, in their text forms.
     #[test]

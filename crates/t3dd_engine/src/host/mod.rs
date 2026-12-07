@@ -164,15 +164,13 @@ impl LaunchGrants {
 /// The name of the scope `admin`, as `--grant` takes it.
 const ADMIN_SCOPE: &str = "admin";
 
-/// Fixed (format): the number of the source of calls of the agent of the server, beside the
-/// source the facade keeps for the writes of the files of the player (`SAVES_SOURCE`).
-const AGENT_SOURCE: u32 = crate::service_only::SAVES_SOURCE + 1;
-
 /// What a server of the host receives: the frozen
 /// registry, the source of calls of an agent, dedicated threads, and the resolved values of
 /// the sets the program passed.
 pub struct ServedBy {
     pub(crate) commands: Arc<Registry>,
+    /// The number of the source of calls of the agent, taken from the registry after its freeze.
+    pub(crate) agent: u32,
     pub(crate) scheduler: Weak<Scheduler>,
     pub(crate) grants: LaunchGrants,
     pub(crate) sets: &'static [&'static SettingSetDecl],
@@ -192,10 +190,10 @@ impl ServedBy {
     /// on top; never `approve`.
     pub fn agent_source(&self, settings: Grants) -> CallSource {
         CallSource::new(
-            AGENT_SOURCE,
+            self.agent,
             CallOrigin::Link,
             self.grants.over(settings),
-            (AuthorKind::Agent, AGENT_SOURCE),
+            (AuthorKind::Agent, self.agent),
             false,
         )
     }

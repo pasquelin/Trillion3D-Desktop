@@ -439,6 +439,8 @@ pub struct RegistryBuilder {
     topics: FastSet<&'static str>,
     time_bases: Vec<Box<dyn TimeBase>>,
     storage: Option<Box<dyn StorageBackend>>,
+    /// The clock of the host, which every deadline of the registry is read on.
+    clock: Option<MonotonicClock>,
     /// The registry this one replaces: its generation, and each name with its own.
     previous: Option<(u64, Vec<(&'static str, u64)>)>,
     /// The states published, one per type.
@@ -463,6 +465,7 @@ impl RegistryBuilder {
             topics: FastSet::default(),
             time_bases: Vec::new(),
             storage: None,
+            clock: None,
             previous: None,
             published: Vec::new(),
         }
@@ -499,6 +502,14 @@ impl RegistryBuilder {
     /// The storage every file goes through; `MemoryStorage` when none is given.
     pub fn with_storage(&mut self, storage: Box<dyn StorageBackend>) -> &mut Self {
         self.storage = Some(storage);
+        self
+    }
+
+    /// The clock of the host: the registry reads its deadlines on it, so that they compare with
+    /// those of the scheduler and of the conductor of the same host (one origin per host). A
+    /// clock started at the freeze when none is given: a registry without a host, in a test.
+    pub fn with_clock(&mut self, clock: MonotonicClock) -> &mut Self {
+        self.clock = Some(clock);
         self
     }
 
@@ -820,7 +831,7 @@ impl RegistryBuilder {
             by_decl,
             player_add,
             player_remove,
-            clock: MonotonicClock::start(),
+            clock: self.clock.unwrap_or_else(MonotonicClock::start),
             #[cfg(test)]
             boundary_clock_advance: AtomicU64::new(0),
             code_ranks: error_codes
@@ -1299,6 +1310,13 @@ impl Registry {
             .iter()
             .map(Box::as_ref)
             .find(|state| Any::type_id(*state) == ty)
+    }
+
+    /// The clock the registry reads its deadlines on (`RegistryBuilder::with_clock`, or one it
+    /// started at its freeze): a copy, the same origin. What the lot of service dates its
+    /// budget on, so that the global pass compares the end of that budget on the same clock.
+    pub fn clock(&self) -> MonotonicClock {
+        self.clock
     }
 
     /// The facts of the host.

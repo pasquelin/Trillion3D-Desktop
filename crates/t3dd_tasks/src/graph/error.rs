@@ -11,131 +11,62 @@ use crate::participant::TaskError;
 
 /// The codes of the graphs.
 pub mod codes {
-    use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The slot is busy: a run of this graph is in flight, its body is read at this
         /// instant, or a signal of a milestone is still to be played — a fault named, never a
         /// wait.
-        pub GRAPH_BUSY = "task.graph_busy"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_BUSY = "task.graph_busy";
         /// The constraints of order of the graph make a cycle.
-        pub GRAPH_CYCLE = "task.graph_cycle"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_CYCLE = "task.graph_cycle";
         /// A node of a band of a frame depends on a node of service or of background.
-        pub GRAPH_BAND_INVERSION = "task.graph_band_inversion"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_BAND_INVERSION = "task.graph_band_inversion";
         /// A constraint of order names a node the graph does not have.
-        pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node";
         /// Past what a reference of a task or the word of a plan holds: 65 534 nodes
         /// (`MOST_NODES`), 65 535 blocks in a plan (`MOST_BLOCKS`), or 4 294 967 294 rows in a
         /// plan (`MOST_ROWS`).
-        pub GRAPH_TOO_LARGE = "task.graph_too_large"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_TOO_LARGE = "task.graph_too_large";
         /// The slot holds no graph, or no longer this one.
-        pub UNKNOWN_GRAPH = "task.unknown_graph"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_GRAPH = "task.unknown_graph";
         /// Past `task.graphs.limit`, or the 16 384 a reference of a task holds.
-        pub TOO_MANY_GRAPHS = "task.too_many_graphs"
-    );
-    t3dd_base::error_code!(
+        pub TOO_MANY_GRAPHS = "task.too_many_graphs";
         /// The input of the run was taken when an exclusive node asked for it.
-        pub INPUT_BUSY = "task.input_busy"
-    );
-    t3dd_base::error_code!(
+        pub INPUT_BUSY = "task.input_busy";
         /// `RepeatStep` or `Finish` given by a node that is not the final one.
-        pub REPEAT_NOT_FINAL = "task.repeat_not_final"
-    );
-    t3dd_base::error_code!(
+        pub REPEAT_NOT_FINAL = "task.repeat_not_final";
         /// The port of end is not registered.
-        pub UNKNOWN_PORT = "task.unknown_port"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_PORT = "task.unknown_port";
         /// An output ranged by block has a case still borrowed.
-        pub OUTPUT_BUSY = "task.output_busy"
-    );
-    t3dd_base::error_code!(
+        pub OUTPUT_BUSY = "task.output_busy";
         /// A block past the cases of the round of an output ranged by block.
-        pub OUTPUT_OUT_OF_RANGE = "task.output_out_of_range"
-    );
-    t3dd_base::error_code!(
+        pub OUTPUT_OUT_OF_RANGE = "task.output_out_of_range";
         /// The inbox of an attached thread cannot hold the nodes bound to it.
-        pub INBOX_TOO_SMALL = "task.inbox_too_small"
-    );
-    t3dd_base::error_code!(
+        pub INBOX_TOO_SMALL = "task.inbox_too_small";
         /// Every place of port of end is taken (`task.ports.max`).
-        pub PORT_TABLE_FULL = "task.port_table_full"
-    );
-    t3dd_base::error_code!(
+        pub PORT_TABLE_FULL = "task.port_table_full";
         /// A node refused its binding, or the body of the graph was shared.
-        pub BIND_FAILED = "task.bind_failed"
-    );
-    t3dd_base::error_code!(
+        pub BIND_FAILED = "task.bind_failed";
         /// A GPU version declared on a node whose determinism is required (DEC-173).
-        pub GPU_VARIANT_ON_DETERMINISTIC_NODE = "task.gpu_variant_on_deterministic_node"
-    );
-    t3dd_base::error_code!(
+        pub GPU_VARIANT_ON_DETERMINISTIC_NODE = "task.gpu_variant_on_deterministic_node";
         /// A node panicked: of the template, or of a system under `task.panic.on_system =
         /// stop` (amendment 12 point 3).
-        pub NODE_PANICKED = "task.node_panicked"
-    );
-    t3dd_base::error_code!(
+        pub NODE_PANICKED = "task.node_panicked";
         /// The system named is not suspended.
-        pub SYSTEM_NOT_SUSPENDED = "task.system_not_suspended"
-    );
-    t3dd_base::error_code!(
+        pub SYSTEM_NOT_SUSPENDED = "task.system_not_suspended";
         /// The attached thread a node is bound to left while the node waited in its inbox.
-        pub BOUND_THREAD_GONE = "task.bound_thread_gone"
-    );
-    t3dd_base::error_code!(
+        pub BOUND_THREAD_GONE = "task.bound_thread_gone";
         /// The list of the bodies replaced and not freed yet is full (`task.graphs.limit`):
         /// the installation or the release is refused rather than drop a body a participant
         /// may still hold.
-        pub GRAPH_RETIRED_FULL = "task.graph_retired_full"
-    );
-    t3dd_base::error_code!(
+        pub GRAPH_RETIRED_FULL = "task.graph_retired_full";
         /// An output ranged by block has fewer cases than a round asks: whoever holds it in
         /// `&mut` makes it grow (distinct from a case borrowed).
-        pub OUTPUT_NEEDS_GROWTH = "task.output_needs_growth"
-    );
-    t3dd_base::error_code!(
+        pub OUTPUT_NEEDS_GROWTH = "task.output_needs_growth";
         /// A milestone signalled with no run of its graph in flight, or signalled already in
         /// this step: one signal per step.
-        pub MILESTONE_REFUSED = "task.milestone_refused"
-    );
-
-    /// Every code this module declares.
-    pub static ALL: &[&ErrorCode] = &[
-        &GRAPH_BUSY,
-        &GRAPH_CYCLE,
-        &GRAPH_BAND_INVERSION,
-        &GRAPH_UNKNOWN_NODE,
-        &GRAPH_TOO_LARGE,
-        &UNKNOWN_GRAPH,
-        &TOO_MANY_GRAPHS,
-        &INPUT_BUSY,
-        &REPEAT_NOT_FINAL,
-        &UNKNOWN_PORT,
-        &OUTPUT_BUSY,
-        &OUTPUT_OUT_OF_RANGE,
-        &INBOX_TOO_SMALL,
-        &PORT_TABLE_FULL,
-        &BIND_FAILED,
-        &GPU_VARIANT_ON_DETERMINISTIC_NODE,
-        &NODE_PANICKED,
-        &SYSTEM_NOT_SUSPENDED,
-        &BOUND_THREAD_GONE,
-        &GRAPH_RETIRED_FULL,
-        &OUTPUT_NEEDS_GROWTH,
-        &MILESTONE_REFUSED,
-    ];
+        pub MILESTONE_REFUSED = "task.milestone_refused";
+    }
 }
 
 /// What the graphs refuse.

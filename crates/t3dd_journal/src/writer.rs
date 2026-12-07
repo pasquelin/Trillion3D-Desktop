@@ -43,6 +43,13 @@ pub fn set_clock(clock: MonotonicClock) -> Result<(), JournalError> {
     CLOCK.set(clock).map_err(|_| JournalError::ClockAlreadySet)
 }
 
+/// The clock the journal keeps, started at its first need when none was given: every host the
+/// facade starts in a process reads it, so that their instants and those of the records share
+/// one origin. A copy, the same origin.
+pub fn shared_clock() -> MonotonicClock {
+    *clock()
+}
+
 /// The clock of the journal.
 pub(crate) fn clock() -> &'static MonotonicClock {
     CLOCK.get_or_init(MonotonicClock::start)
