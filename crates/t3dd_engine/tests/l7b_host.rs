@@ -1204,13 +1204,20 @@ impl Patience {
 
 /// Whether the engine of `registry` rests: of the workers of service alive, as `task.worker.list`
 /// lists them, none at work or searching beyond those the test holds (`HELD_BY_THE_TEST`); or its
-/// scheduler stopping or gone, which the list refuses. A worker gone or leaving is not counted.
+/// scheduler stopping or gone, which the list refuses (`task.stopping`, or `command.unavailable`
+/// for a host that published none). A worker gone or leaving is not counted. Any other answer
+/// fails the test: a wait that could not read the rest would fall back on the clock unseen.
 fn engine_rests(registry: &Registry) -> bool {
-    let Some(list) = answer(registry, "task.worker.list", r#"{"family":"service"}"#) else {
-        return true;
-    };
+    let list = answer(registry, "task.worker.list", r#"{"family":"service"}"#)
+        .unwrap_or_else(|| panic!("task.worker.list answers at once"));
     let Some(workers) = list["result"]["workers"].as_array() else {
-        return true;
+        let code = &list["error"]["code"];
+        if code == "task.stopping" || code == "command.unavailable" {
+            return true;
+        }
+        panic!(
+            "task.worker.list lists the workers of service, or says the scheduler stopped: {list}"
+        );
     };
     let awake = workers
         .iter()
