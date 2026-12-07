@@ -539,11 +539,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // guards fallen, is taken up, and the loop starts again at the top of a turn, its state kept;
     // any other panic gives its place back and goes on, and the thread ends (§3.24 « 1 bis »).
     // Paid at its birth and after each panic only: nothing per task, nothing per turn.
-    let mut frontier = Frontier {
-        counted: crate::diagnostics::panics_counted(),
-        told_at: None,
-        kept: None,
-    };
+    let mut frontier = Frontier::born();
     loop {
         let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             frontier.let_go();
@@ -714,9 +710,9 @@ fn gives_back_and_leaves(
     leave(shared, place, thread_place);
 }
 
-/// The frontier of a worker (§3.24 « 1 bis »): what it keeps from one panic it caught to the
-/// next.
-struct Frontier {
+/// The frontier of a worker (§3.24 « 1 bis »), and of the thread of the timekeeper: what it
+/// keeps from one panic it caught to the next.
+pub(crate) struct Frontier {
     /// The count of the panics of the thread at its last catch; at the birth of the worker,
     /// before its first.
     counted: u64,
@@ -727,8 +723,17 @@ struct Frontier {
 }
 
 impl Frontier {
+    /// The frontier of a thread born now: no panic caught yet.
+    pub(crate) fn born() -> Self {
+        Self {
+            counted: crate::diagnostics::panics_counted(),
+            told_at: None,
+            kept: None,
+        }
+    }
+
     /// Lets go the payload of the panic it took up last, inside the frontier.
-    fn let_go(&mut self) {
+    pub(crate) fn let_go(&mut self) {
         if let Some(payload) = self.kept.take() {
             let_go_payload(payload);
         }
@@ -741,7 +746,7 @@ impl Frontier {
     /// under `task.panic.on_system = stop`. After a panic only.
     #[cold]
     #[inline(never)]
-    fn caught(
+    pub(crate) fn caught(
         &mut self,
         shared: &Shared,
         place: usize,
@@ -2145,6 +2150,54 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// The place that ran `place_noted_due`, plus one.
+    static FIRED_ON: AtomicU64 = AtomicU64::new(0);
+
+    fn place_noted_due(ctx: &TaskContext<'_>, _: TaskPayload) {
+        FIRED_ON.store(
+            u64::try_from(ctx.participant).unwrap_or(u64::MAX - 1) + 1,
+            Ordering::Release,
+        );
+    }
+
+    static PLACE_NOTED_DUE: TaskKind = TaskKind {
+        name: "test.place_noted_due",
+        run: place_noted_due,
+    };
+
+    /// The thread of the timekeeper, attached as a participant, fires what is due itself, on its
+    /// own place: the task of the timers never waits for a worker of service, whatever its class
+    /// (`ordonnanceur.md` amendment 38).
+    #[test]
+    fn the_timekeeper_fires_what_is_due_on_its_own_place() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        assert!(until(|| shared.sleep.timekeeper_place().is_some()));
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.place_noted_due",
+            module: t3dd_base::ModuleName("test"),
+            kind: &PLACE_NOTED_DUE,
+            payload: TaskPayload::default(),
+            first_due: shared.clock.now(),
+            period: None,
+            tolerance_ns: None,
+        })?;
+        assert!(until(|| FIRED_ON.load(Ordering::Acquire) != 0));
+        let fired_on = usize::try_from(FIRED_ON.load(Ordering::Acquire) - 1).ok();
+        assert_eq!(
+            fired_on,
+            shared.sleep.timekeeper_place(),
+            "what was due ran on a worker"
+        );
+        assert!(fired_on.is_some_and(|place| place >= shared.worker_places));
+        Ok(())
+    }
+
     /// The place of the keeper that ran `panicking_due`, plus one.
     static PANICKED_ON: AtomicU64 = AtomicU64::new(0);
     /// Whether `noted_due` ran.
@@ -2175,11 +2228,14 @@ pub(super) mod tests {
     /// A timer that panics on the worker of service that keeps time leaves no mark of the
     /// returning keeper: a deadline that worker poses later, as any poser, wakes a sleeper of
     /// service to keep it — two workers of service asleep, no keeper, and the deadline is kept.
+    /// No place of attached participant: no timekeeper fires what is due, the workers of service
+    /// keep time themselves.
     #[test]
     fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
         let topology = given_machine(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
+        config.attached_participants_max = 0;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(2);
         let scheduler = Scheduler::start(&config, &topology)?;

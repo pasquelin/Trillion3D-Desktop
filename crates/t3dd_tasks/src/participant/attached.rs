@@ -95,6 +95,9 @@ pub struct AttachedThread {
     place: Option<usize>,
     /// Its place in the list of threads.
     thread_place: usize,
+    /// Its listing is given back when it is dropped: all but the thread of the timekeeper, which
+    /// listed itself and gives its listing back as it ends.
+    owns_listing: bool,
     /// Its arena, lent to each task it runs.
     arena: Option<WorkerArena>,
     /// The stage its arena was last reset at.
@@ -136,11 +139,6 @@ pub(crate) fn attach(
         AttachedRole::Participant(name) => name,
     };
     let class = attached_class(shared, role);
-    // Its waits on another thread spin the turns of its scheduler.
-    let spins = shared
-        .tunables
-        .spins_before_yield
-        .load(core::sync::atomic::Ordering::Relaxed);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
@@ -155,16 +153,47 @@ pub(crate) fn attach(
         refusal: None,
         fallback: None,
     })?;
+    attach_enlisted(shared, role, enlisted.at, class, true)
+}
+
+/// Gives the thread of the timekeeper, already listed at `thread_place` with its class, a place
+/// of attached participant, its arena and its inbox, so that it runs what is due itself
+/// (`ordonnanceur.md` amendment 38). Its listing stays its own: given back by the thread as it
+/// ends, a place refused included.
+pub(crate) fn attach_timekeeper(
+    shared: &Arc<Shared>,
+    thread_place: usize,
+) -> Result<AttachedThread, TaskError> {
+    super::caller::refuse_wait(None)?;
+    let role = AttachedRole::Participant(crate::sleep::TIMEKEEPER_THREAD);
+    attach_enlisted(shared, role, thread_place, None, false)
+}
+
+/// Attaches the calling thread, listed at `thread_place`: its class `class` posed and read back
+/// (none: read only), a place of participant when its role runs tasks. `owns_listing`: its
+/// listing is given back when it is dropped.
+fn attach_enlisted(
+    shared: &Arc<Shared>,
+    role: AttachedRole,
+    thread_place: usize,
+    class: Option<ThreadClass>,
+    owns_listing: bool,
+) -> Result<AttachedThread, TaskError> {
+    // Its waits on another thread spin the turns of its scheduler.
+    let spins = shared
+        .tunables
+        .spins_before_yield
+        .load(core::sync::atomic::Ordering::Relaxed);
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
     let spins_name = super::caller::note_attachment(spins, role == AttachedRole::Conductor);
     let read_back = match class {
-        Some(class) => take_class(shared, enlisted.at, class),
+        Some(class) => take_class(shared, thread_place, class),
         None => {
             let read_back = current_thread_class();
             shared
                 .threads
-                .update(enlisted.at, |record| record.read_back = read_back);
+                .update(thread_place, |record| record.read_back = read_back);
             read_back
         }
     };
@@ -177,7 +206,8 @@ pub(crate) fn attach(
         shared: Arc::clone(shared),
         role,
         place: None,
-        thread_place: enlisted.at,
+        thread_place,
+        owns_listing,
         arena: None,
         stage: Stage::now(shared),
         seeker: None,
@@ -232,7 +262,7 @@ pub(crate) fn attach(
     slot.state
         .os_id
         .store(u64::try_from(place).unwrap_or(u64::MAX), Ordering::Release);
-    shared.threads.update(enlisted.at, |record| {
+    shared.threads.update(thread_place, |record| {
         record.participant = Some(ParticipantIndex(place))
     });
     if role == AttachedRole::Main {
@@ -278,6 +308,81 @@ fn attached_class(shared: &Shared, role: AttachedRole) -> Option<ThreadClass> {
 }
 
 impl AttachedThread {
+    /// The loop of the thread of the timekeeper, attached as a participant (`ordonnanceur.md`
+    /// amendment 38): at the class `standard`, it sleeps until the deadline and, once it passed,
+    /// fires what is due itself — the deadline taken, the task of the timers played on its own
+    /// place — then reads the next deadline; without a deadline, it sleeps until told. A body of a
+    /// timer stays short: long work it posts to the workers, which play it at their class. At
+    /// rest, its cache of the graphs is said clean and the priming asked of it played, as a
+    /// worker's at its rest. Behind the frontier of a worker: a panic of a timer taken up, it goes
+    /// on; any other ends it, and every keeper of time sleeps until its deadline itself again. It
+    /// leaves at the stop.
+    pub(crate) fn keep_the_time(&mut self) {
+        let shared = Arc::clone(&self.shared);
+        let Some(place) = self.place else {
+            return;
+        };
+        shared.sleep.set_timekeeper(std::thread::current(), place);
+        let mut frontier = super::worker::Frontier::born();
+        loop {
+            let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                frontier.let_go();
+                self.keep_time_turns(&shared, place);
+            }));
+            let Err(payload) = turned else {
+                break;
+            };
+            if let Err(payload) = frontier.caught(&shared, place, Family::Service, payload) {
+                crate::sleep::timekeeper_leaves(&shared);
+                std::panic::resume_unwind(payload);
+            }
+        }
+        crate::sleep::timekeeper_leaves(&shared);
+    }
+
+    /// The turns of the timekeeper at participant `place`, until the stop.
+    fn keep_time_turns(&mut self, shared: &Shared, place: usize) {
+        let Some(arena) = self.arena.as_mut() else {
+            return;
+        };
+        loop {
+            if shared.stopping.load(Ordering::Acquire) {
+                return;
+            }
+            let now = shared.clock.now();
+            match shared.sleep.deadline() {
+                Some(at) if at <= now => {
+                    if let Some((kind, payload)) = shared.sleep.take_due(now) {
+                        // Its own pose of the next deadline wakes nobody: it reads it at its next
+                        // turn (`Sleep::set_deadline_from`).
+                        super::caller::unmarked_task(|| {
+                            run_due(shared, place, arena, kind, payload);
+                        });
+                        // What the timers wrote in the arena goes (amendment 24 point 1).
+                        arena.end_stage(None);
+                    }
+                }
+                deadline => {
+                    shared
+                        .graphs
+                        .at_rest(shared, place, &mut self.stage.graphs, false);
+                    if super::priming_asked(
+                        shared.slots[place].state.departure.load(Ordering::Acquire),
+                    ) {
+                        super::caller::unmarked_task(|| crate::priming::play_asked(shared, place));
+                        continue;
+                    }
+                    match deadline {
+                        Some(at) => std::thread::park_timeout(core::time::Duration::from_nanos(
+                            at.saturating_since(now).0,
+                        )),
+                        None => std::thread::park(),
+                    }
+                }
+            }
+        }
+    }
+
     /// Its role.
     pub fn role(&self) -> AttachedRole {
         self.role
@@ -856,7 +961,9 @@ impl Drop for AttachedThread {
                 .occupant
                 .store(Occupant::Free as u8, Ordering::Release);
         }
-        shared.threads.release(self.thread_place);
+        if self.owns_listing {
+            shared.threads.release(self.thread_place);
+        }
     }
 }
 

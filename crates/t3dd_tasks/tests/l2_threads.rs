@@ -747,6 +747,9 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
     let topology = one_level(4);
     config.frame_workers = Count::Set(1);
     config.service_workers = Count::Set(0);
+    // The one place of attached participant is the waiter's: no timekeeper fires the timer, the
+    // keepers of time hand it over among themselves.
+    config.attached_participants_max = 1;
     let scheduler = Scheduler::start(&config, &topology)?;
     // A task of a frame, on the frame worker, held until the test lets it go.
     let (started, release) = (

@@ -187,7 +187,8 @@ pub enum ThreadKind {
     Attached(AttachedRole),
     /// A dedicated thread, of a role.
     Dedicated(DedicatedRole),
-    /// The thread of the timekeeper, which sleeps until the deadline of the keeper of time.
+    /// The thread of the timekeeper, which sleeps until the deadline of the keeper of time and
+    /// fires what is due then.
     Timekeeper,
 }
 

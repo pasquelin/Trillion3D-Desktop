@@ -2664,7 +2664,11 @@ mod tests {
     /// due by then — sees the stop as it goes back to work, and leaves without firing it.
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it() {
-        let (scheduler, place) = one_worker_of_service(alone());
+        // No place of attached participant: no timekeeper fires what is due, the worker keeps
+        // time itself.
+        let mut config = alone();
+        config.attached_participants_max = 0;
+        let (scheduler, place) = one_worker_of_service(config);
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);

@@ -928,7 +928,8 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
 
-    /// The attached threads that may take part: the facade, a tool, two tests side by side.
+    /// The attached threads that may take part: the facade, a tool, two tests side by side, the
+    /// thread of the timekeeper, which takes one where one is free.
     #[reflect(range(0..=64), unit = "count(threads)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: the attached threads come from the engine, not from the hardware",

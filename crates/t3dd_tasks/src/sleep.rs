@@ -110,10 +110,13 @@ pub(crate) struct Sleep {
     /// The ball the two workers of the calibration throw.
     ball: CacheAligned<AtomicU32>,
     /// The thread of the timekeeper (amendment 38): it sleeps until the deadline at a class
-    /// whose timers the system does not delay, and wakes the keeper of time then. None before
-    /// it runs, and where the provider gives no thread: the keeper sleeps until its deadline
-    /// itself.
+    /// whose timers the system does not delay, and fires what is due then, on its own place.
+    /// None before it runs, and where the provider gives no thread or no place of attached
+    /// participant is free: the keeper sleeps until its deadline itself.
     timekeeper: std::sync::OnceLock<std::thread::Thread>,
+    /// The place of participant of the timekeeper, plus one; 0 before it runs: its own pose of
+    /// the next deadline wakes nobody, it reads it at its next turn.
+    timekeeper_place: AtomicU64,
     /// Whether the thread of the timekeeper was asked of the provider: once per scheduler.
     timekeeper_asked: core::sync::atomic::AtomicBool,
     /// Tests only: the calls to `hand_over_time`, whether they woke anybody or not.
@@ -135,6 +138,7 @@ impl Sleep {
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
             timekeeper: std::sync::OnceLock::new(),
+            timekeeper_place: AtomicU64::new(0),
             timekeeper_asked: core::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hand_overs: AtomicU64::new(0),
@@ -434,10 +438,11 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
         std::thread::park();
         return false;
     };
-    if let Some(timekeeper) = shared.sleep.timekeeper.get() {
+    if let Some(timekeeper) = shared.sleep.timekeeper() {
         // The timekeeper keeps the deadline, at a class whose timers the system does not
-        // delay: told that a keeper waits, it wakes this one at the deadline (amendment 38).
-        // A worker of service of a low class never sleeps on a timer of its own.
+        // delay, and fires what is due itself (amendment 38): told of the keeper, it reads the
+        // deadline again. A worker of service of a low class never sleeps on a timer of its
+        // own, nor waits for a core to fire a timer.
         timekeeper.unpark();
         std::thread::park();
     } else {
@@ -455,41 +460,10 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
 /// Fixed (structure): the name of the thread of the timekeeper, as `task.thread.list` says it.
 pub(crate) const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
 
-/// The body of the thread of the timekeeper (amendment 38): at the class `standard`, it sleeps
-/// until the deadline while a keeper of time waits for it, wakes that keeper at the deadline,
-/// and does nothing else; without a keeper or a deadline, it sleeps until told. It leaves at
-/// the stop, which wakes it.
-pub(crate) fn keep_the_time(shared: &Shared) {
-    let _ = shared.sleep.timekeeper.set(std::thread::current());
-    loop {
-        if shared.stopping.load(Ordering::Acquire) {
-            return;
-        }
-        let keeper = shared.sleep.keeper.load(Ordering::Acquire);
-        let place = keeper
-            .checked_sub(1)
-            .and_then(|place| usize::try_from(place).ok());
-        match (place, shared.sleep.deadline()) {
-            (Some(place), Some(at)) => {
-                let now = shared.clock.now();
-                if at <= now {
-                    unpark_participant(shared, place);
-                    // Until the next keeper of time, which tells it.
-                    std::thread::park();
-                } else {
-                    std::thread::park_timeout(core::time::Duration::from_nanos(
-                        at.saturating_since(now).0,
-                    ));
-                }
-            }
-            _ => std::thread::park(),
-        }
-    }
-}
-
 /// Starts the thread of the timekeeper, where the provider gives threads: listed with its role
-/// and its class, `standard`, asked and read back. Refused, nothing is lost: each keeper of time
-/// sleeps until its deadline itself, as where no thread exists.
+/// and its class, `standard`, asked and read back, then attached as a participant, so that it
+/// fires what is due itself (amendment 38). Refused, nothing is lost: each keeper of time sleeps
+/// until its deadline itself, as where no thread exists.
 pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
     use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
     use t3dd_topology::{ReadBack, ThreadClass};
@@ -528,12 +502,29 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
             owned
                 .threads
                 .update(at, |record| record.read_back = read_back);
-            keep_the_time(&owned);
+            // A place of attached participant, to fire what is due on: none free, the thread
+            // leaves and every keeper of time sleeps until its deadline itself.
+            if let Ok(mut attached) = crate::participant::attach_timekeeper(&owned, at) {
+                attached.keep_the_time();
+            }
             owned.threads.release(at);
         }),
     );
     if spawned.is_err() {
         shared.threads.release(at);
+    }
+}
+
+/// The thread of the timekeeper leaves, by the stop or a panic it did not take up: from now on
+/// every keeper of time sleeps until its deadline itself, and the keeper that waits for it is
+/// woken to do so.
+pub(crate) fn timekeeper_leaves(shared: &Shared) {
+    shared.sleep.timekeeper_place.store(0, Ordering::Release);
+    // The mark taken off, then the look at the keeper: a worker that becomes keeper reads the
+    // mark after taking its role, so one of the two sees the other.
+    fence(Ordering::SeqCst);
+    if let Some(keeper) = shared.sleep.keeper_mark().checked_sub(1) {
+        unpark_participant(shared, usize::try_from(keeper).unwrap_or(0));
     }
 }
 
@@ -622,6 +613,11 @@ impl Sleep {
         poser: usize,
     ) {
         let mark = u64::try_from(poser).map_or(0, |place| place + 1);
+        if mark != 0 && shared.sleep.timekeeper_place.load(Ordering::Acquire) == mark {
+            // The timekeeper posing from what it fired: it reads the deadline at its next turn.
+            shared.sleep.store_deadline(at);
+            return;
+        }
         if mark == 0 || shared.sleep.returning_keeper.load(Ordering::Relaxed) != mark {
             Self::set_deadline(shared, at);
             return;
@@ -645,6 +641,36 @@ impl Sleep {
     pub(crate) fn mark_returning_keeper(&self, place: Option<usize>) {
         let mark = place.map_or(0, |place| u64::try_from(place).map_or(0, |place| place + 1));
         self.returning_keeper.store(mark, Ordering::Relaxed);
+    }
+
+    /// The place of participant of the thread of the timekeeper, once it runs. For the tests.
+    #[cfg(test)]
+    pub(crate) fn timekeeper_place(&self) -> Option<usize> {
+        let mark = self.timekeeper_place.load(Ordering::Acquire);
+        usize::try_from(mark).ok()?.checked_sub(1)
+    }
+
+    /// The thread of the timekeeper, while it runs: none before, and none once it left.
+    fn timekeeper(&self) -> Option<&std::thread::Thread> {
+        if self.timekeeper_place.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.timekeeper.get()
+    }
+
+    /// The keeper of time, plus one; 0 when none.
+    fn keeper_mark(&self) -> u64 {
+        self.keeper.load(Ordering::Acquire)
+    }
+
+    /// The thread of the timekeeper, attached at participant `place`, takes its role: the
+    /// keepers of time tell it from now on, and its own poses of the deadline wake nobody.
+    pub(crate) fn set_timekeeper(&self, thread: std::thread::Thread, place: usize) {
+        self.timekeeper_place.store(
+            u64::try_from(place).map_or(0, |place| place + 1),
+            Ordering::Release,
+        );
+        let _ = self.timekeeper.set(thread);
     }
 
     /// Becomes the keeper of time if a deadline is set and there is none: the deadline to

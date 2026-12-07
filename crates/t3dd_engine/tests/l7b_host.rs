@@ -2095,6 +2095,13 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_in_economy() {
     a_rest_with_its_sources_costs_at_most_two_waits_at("economy");
 }
 
+/// The same at the class `idle`: the timekeeper, at its own class, fires the reading of the
+/// pressure itself, which waits for no core of the class `idle` (`ordonnanceur.md` amendment 38).
+#[test]
+fn a_rest_with_its_sources_costs_at_most_two_waits_at_idle() {
+    a_rest_with_its_sources_costs_at_most_two_waits_at("idle");
+}
+
 /// The timers armed and those fired of the scheduler of `registry`, as `task.status` says them.
 fn timers(registry: &Registry) -> Result<(u64, u64), String> {
     let status =
