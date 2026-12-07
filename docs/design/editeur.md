@@ -1692,7 +1692,7 @@ Le point 2 de l'amendement 5 se lit désormais « le fil **attend, endormi, que 
 
 ### Amendement 8 — la toile lue par pixels, et le compte des pixels d'une couleur dans les essais, écrits une fois (2026-12-07)
 
-Écrit par la session de la chasse aux doublons, branche `lot/doublons-3`, tour 4 ; **brouillon, à valider par l'agent qui conduit (DEC-233)** ; le numéro 7 est pris par `lot/E2-image-lente`. Amendement de précision : il écrit une fois ce que plusieurs endroits écrivaient chacun ; aucune promesse retirée (DEC-264), aucun réglage nouveau, aucun `unsafe`.
+Écrit par la session de la chasse aux doublons, branche `lot/doublons-3`, tour 4 ; validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après la relecture complète des corrections, la conformité courte de la reprise (aucun écart grave ; ses quatre écarts corrigés à `25a1d3cb3`) et `tools/check.sh` complet passé ; le numéro 7 est pris par `lot/E2-image-lente`. Amendement de précision : il écrit une fois ce que plusieurs endroits écrivaient chacun ; aucune promesse retirée (DEC-264), aucun réglage nouveau, aucun `unsafe`.
 
 - `Canvas::pixels(&self) -> &[Pixel]`, publique : les pixels de la toile, rangée par rangée ; la lecture qu'écrivaient à la main `Glyph::picture` (`widgets/marks.rs`), les essais du texte, de la fonte et de la vue de l'éditeur (`bytes()` coupé en morceaux de quatre). Rien ne change de son coût : la même tranche, sans copie.
 - `widgets::test_kit::count_of(canvas, color)`, dans les aides d'essai de l'amendement 3 : le nombre des pixels d'une couleur ; écrit une fois au lieu de `lit` (essais de `font.rs`) et de `count` (essais de `space.rs` de l'éditeur).
