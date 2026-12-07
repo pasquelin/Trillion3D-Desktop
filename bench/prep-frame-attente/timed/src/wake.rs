@@ -82,7 +82,24 @@ enum Waker<'a> {
     FlagStore(Thread, &'a AtomicBool),
 }
 
-impl Waker<'_> {
+impl<'a> Waker<'a> {
+    /// The waker of `mechanism` for the conductor `thread`.
+    fn of(
+        mechanism: Mechanism,
+        thread: &Thread,
+        sender: SyncSender<()>,
+        pair: &'a (Mutex<bool>, Condvar),
+        flag: &'a AtomicBool,
+    ) -> Self {
+        match mechanism {
+            Mechanism::Unpark => Waker::Unpark(thread.clone()),
+            Mechanism::Channel => Waker::Channel(sender),
+            Mechanism::Condvar => Waker::Condvar(pair),
+            Mechanism::FlaggedUnpark => Waker::Flagged(thread.clone(), flag),
+            Mechanism::FlagStore => Waker::FlagStore(thread.clone(), flag),
+        }
+    }
+
     /// Wakes the conductor — or, for B1F-store, sets its flag only —; false when the wake could
     /// not be given (a full channel). What the series times.
     fn wake(&self) -> bool {
@@ -109,12 +126,10 @@ impl Waker<'_> {
         }
     }
 
-    /// Out of the timing: B1F-store unparks a conductor that sleeps, so that its series ends;
+    /// Out of the timing, the conductor asleep: B1F-store unparks it, so that its series ends;
     /// nothing for the others.
-    fn after_timing(&self, asleep: bool) {
-        if let Waker::FlagStore(thread, _) = self
-            && asleep
-        {
+    fn after_timing(&self) {
+        if let Waker::FlagStore(thread, _) = self {
             thread.unpark();
         }
     }
@@ -377,13 +392,7 @@ fn round(
                 seen,
             )
         });
-        let waker = match mechanism {
-            Mechanism::Unpark => Waker::Unpark(conductor.thread().clone()),
-            Mechanism::Channel => Waker::Channel(sender),
-            Mechanism::Condvar => Waker::Condvar(pair),
-            Mechanism::FlaggedUnpark => Waker::Flagged(conductor.thread().clone(), flag),
-            Mechanism::FlagStore => Waker::FlagStore(conductor.thread().clone(), flag),
-        };
+        let waker = Waker::of(mechanism, conductor.thread(), sender, pair, flag);
         for i in 0..total {
             while shared.ready.0.load(Ordering::Acquire) != i {
                 if conductor.is_finished() {
@@ -408,7 +417,7 @@ fn round(
                 let a = shared.now();
                 let given = waker.wake();
                 let cost = shared.now() - a;
-                waker.after_timing(true);
+                waker.after_timing();
                 (given, cost)
             };
             if i >= p.warmup_wakes {
@@ -427,26 +436,33 @@ fn round(
     Ok(())
 }
 
+/// The quantile read of each round's latencies: its p99.
+const ROUND_QUANTILE: f64 = 0.99;
+
 /// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
 /// rule of the latency of B1F against B1): each round's latencies sorted apart, a hundred values
 /// or so each at the default; then their median and interquartile range, the two numbers the
 /// noise rule reads. `null` when no latency is read.
 fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
     let mut p99s = Vec::with_capacity(round_ends.len());
+    // One list for every round, sorted apart.
+    let mut round = Vec::new();
     let mut begin = 0;
     for &end in round_ends {
-        let mut round: Vec<f64> = latencies
-            .get(begin..end)
-            .unwrap_or_default()
-            .iter()
-            .map(|&x| x as f64)
-            .collect();
+        round.clear();
+        round.extend(
+            latencies
+                .get(begin..end)
+                .unwrap_or_default()
+                .iter()
+                .map(|&x| x as f64),
+        );
         begin = end;
         if round.is_empty() {
             continue;
         }
         round.sort_unstable_by(f64::total_cmp);
-        p99s.push(bench_runner::quantile(&round, 0.99));
+        p99s.push(bench_runner::quantile(&round, ROUND_QUANTILE));
     }
     if p99s.is_empty() {
         return Value::Null;
@@ -625,13 +641,7 @@ mod tests {
                 }
                 // The conductor has seen the announcement; the call comes after it.
                 thread::sleep(Duration::from_millis(20));
-                let waker = match m {
-                    Mechanism::Unpark => Waker::Unpark(conductor.thread().clone()),
-                    Mechanism::Channel => Waker::Channel(sender),
-                    Mechanism::Condvar => Waker::Condvar(pair),
-                    Mechanism::FlaggedUnpark => Waker::Flagged(conductor.thread().clone(), flag),
-                    Mechanism::FlagStore => Waker::FlagStore(conductor.thread().clone(), flag),
-                };
+                let waker = Waker::of(m, conductor.thread(), sender, pair, flag);
                 assert!(waker.wake(), "{m:?}");
                 conductor.join()
             });
