@@ -18,8 +18,9 @@ impl OutputId {
         self.0
     }
 
-    /// The stage of number `raw`: what a host that tells the stages apart by their number, or
-    /// a test of its services, names.
+    /// The stage of number `raw`: what a test of the services of a host names; a host takes its
+    /// stages from the conductor as it adds them.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     #[inline]
     pub const fn from_raw(raw: u16) -> Self {
         Self(raw)

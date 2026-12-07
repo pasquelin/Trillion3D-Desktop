@@ -429,7 +429,8 @@ impl GpuSurface {
     /// # Errors
     ///
     /// Before any call of the realization, nothing taken: `gpu.wait_in_frame` on a thread of the
-    /// image or the conductor's; `gpu.wrong_device` for another device than its own. What the realization refused.
+    /// image or the conductor's; `gpu.wrong_device` for another device than its own. What the
+    /// realization refused.
     pub fn acquire(
         &mut self,
         device: &GpuDevice,

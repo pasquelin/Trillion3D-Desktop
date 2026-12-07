@@ -29,10 +29,11 @@ pub enum CallingThread {
     /// A worker of the frame family, whatever it runs: a task of the image, a step of a job
     /// between two runs, nothing.
     FrameWorker,
-    /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`),
-    /// but while it plays a task of service as its player, without a task of the image inside
-    /// it (`frame.md` amendment 34): that reads `Other`, as a worker of service does, while
-    /// `on_conductor_thread` still reads it, which refuses it a blocking wait.
+    /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`).
+    /// One exception (`frame.md` amendment 34): while that thread plays, as the conductor's
+    /// player, a task of the service and no task of the image runs inside it, it reads `Other`,
+    /// as a worker of the service does. `on_conductor_thread` still says it is the conductor's
+    /// thread, so that a blocking wait stays refused to it.
     Conductor,
     /// A thread that runs now a task of a band of the image (`Band::Urgent`, `Band::Frame`)
     /// without being a frame worker: a worker of service that helps the frame, an attached

@@ -52,10 +52,12 @@ t3dd_module = { path = "../t3dd_module" }
 
 # For the tests only, never in what the crate ships: the counter of the allocations of one
 # thread, for the test that proves a service lot where nothing changes allocates nothing; the
-# reader of the envelopes the tests call commands through.
+# reader of the envelopes the tests call commands through; the aids of the tests of the
+# conductor (an output stage named by its number).
 [dev-dependencies]
 allocation-counter = { workspace = true }
 serde_json = { workspace = true }
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -2,7 +2,7 @@
 //! that read nothing of the conductor, inscribed in every host — a host without a track serves
 //! them too —: `journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`, `engine.stop` and
 //! `profiling.status`. What they read of the host is published with the registry at the start:
-//! the facts of the machine ([`SocleFacts`]), the table of the codes ([`codes::CodeTable`]) and
+//! the facts of the machine ([`FoundationFacts`]), the table of the codes ([`codes::CodeTable`]) and
 //! the request of the stop ([`StopAsk`]).
 
 pub(crate) mod codes;
@@ -21,7 +21,7 @@ use crate::settings::foundation::RoleChoice;
 pub(crate) use set::SET as SOCLE_SET;
 
 /// What the commands of the foundation read of the host, fixed at its start.
-pub(crate) struct SocleFacts {
+pub(crate) struct FoundationFacts {
     /// The facts of the memory of the machine, each with how it was known.
     pub(crate) machine: MachineMemoryFacts,
     /// The global allocator the build installs, as `memory.allocator` chooses it; none when
@@ -258,7 +258,7 @@ mod set {
         MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
         ProfilingStatusResult,
     };
-    use super::{MULTIPLAYER_OPTIONS, SocleFacts, StopAsk, composition, role_name};
+    use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
 
     /// A state the start publishes, or the refusal that says it is missing.
     fn state<'a, T: 'static>(
@@ -306,6 +306,14 @@ mod set {
         )
     }
 
+    /// The handle a word of 64 bits names: its index in the low half, its generation in the high
+    /// half; `None` for a generation of zero, which no handle has.
+    fn handle_of_word(bits: u64) -> Option<RawHandle> {
+        let half = |word: u64| u32::try_from(word & u64::from(u32::MAX)).ok();
+        let generation = core::num::NonZeroU32::new(half(bits >> u32::BITS)?)?;
+        Some(RawHandle::new(half(bits)?, generation))
+    }
+
     /// Read the history of the journal: records formatted, their numbers, the gaps.
     ///
     /// Reads after `after`, or from the mark of reading; keeps the level, the channel, the
@@ -331,12 +339,10 @@ mod set {
         };
         let subject = match (args.subject, args.tick) {
             (Some(_), Some(_)) => return Err(invalid("a subject or a step, not both")),
-            (Some(bits), None) => {
-                let (index, generation) = (bits as u32, (bits >> 32) as u32);
-                let generation = core::num::NonZeroU32::new(generation)
-                    .ok_or_else(|| invalid("a handle has a generation above zero"))?;
-                Some(SubjectFilter::Handle(RawHandle::new(index, generation)))
-            }
+            (Some(bits), None) => Some(SubjectFilter::Handle(
+                handle_of_word(bits)
+                    .ok_or_else(|| invalid("a handle has a generation above zero"))?,
+            )),
             (None, Some(tick)) => Some(SubjectFilter::Tick(TickIndex(tick))),
             (None, None) => None,
         };
@@ -568,7 +574,7 @@ mod set {
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryStatusResult, CommandError> {
-        let facts = state::<SocleFacts>(ctx.registry(), "facts of the machine")?;
+        let facts = state::<FoundationFacts>(ctx.registry(), "facts of the machine")?;
         let status = t3dd_alloc::memory_status(&facts.machine);
         let machine = &status.facts;
         let mut warning = String::new();
@@ -620,7 +626,7 @@ mod set {
         example(args = "{}"),
     )]
     fn memory_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<MemoryInfoResult, CommandError> {
-        let facts = state::<SocleFacts>(ctx.registry(), "facts of the machine")?;
+        let facts = state::<FoundationFacts>(ctx.registry(), "facts of the machine")?;
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
                 command_codes::UNAVAILABLE,
@@ -715,7 +721,7 @@ mod set {
     )]
     fn engine_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<EngineInfoResult, CommandError> {
         let registry = ctx.registry();
-        let facts = state::<SocleFacts>(registry, "facts of the machine")?;
+        let facts = state::<FoundationFacts>(registry, "facts of the machine")?;
         let host = registry.host();
         Ok(EngineInfoResult {
             version: env!("CARGO_PKG_VERSION").to_owned(),

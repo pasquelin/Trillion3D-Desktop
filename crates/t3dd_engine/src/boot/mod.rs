@@ -56,8 +56,8 @@ use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
 use self::folders::read_user_folders;
-use crate::engine_commands::codes::{CodeTable, SOCLE_LISTS};
-use crate::engine_commands::{SOCLE_SET, SocleFacts, StopAsk};
+use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
+use crate::engine_commands::{FoundationFacts, SOCLE_SET, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
@@ -969,7 +969,7 @@ pub(crate) fn start_parts(
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
-        SOCLE_LISTS,
+        FOUNDATION_LISTS,
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
@@ -985,7 +985,7 @@ pub(crate) fn start_parts(
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
         Box::new(code_table),
-        Box::new(SocleFacts {
+        Box::new(FoundationFacts {
             machine: machine.memory,
             allocator: memory_values.allocator.resolve_for_this_target(),
             device_class: memory_facts.device_class.as_str().to_owned(),

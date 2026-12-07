@@ -9,7 +9,7 @@ use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHasher};
 
 /// Every list of codes of the foundation the facade links, with the crate that owns it. The one
 /// place they are named.
-pub(crate) const SOCLE_LISTS: &[(&str, &CodeList)] = &[
+pub(crate) const FOUNDATION_LISTS: &[(&str, &CodeList)] = &[
     ("t3dd_base", &t3dd_base::codes::LIST),
     ("t3dd_alloc", &t3dd_alloc::codes::LIST),
     ("t3dd_collections", &t3dd_collections::codes::LIST),
@@ -40,7 +40,7 @@ pub(crate) const SOCLE_LISTS: &[(&str, &CodeList)] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeOwner {
     /// A crate of the foundation, by its name.
-    Socle(&'static str),
+    Foundation(&'static str),
     /// A module present.
     Module(ModuleName),
 }
@@ -49,7 +49,7 @@ impl CodeOwner {
     /// The name of the owner, as `error.list` says it.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Socle(name) => name,
+            Self::Foundation(name) => name,
             Self::Module(module) => module.0,
         }
     }
@@ -84,7 +84,7 @@ fn description(doc: &str) -> String {
 }
 
 impl CodeTable {
-    /// The table of `socle` and of the codes of `modules`, each module with its own codes.
+    /// The table of `foundation` and of the codes of `modules`, each module with its own codes.
     ///
     /// # Errors
     ///
@@ -92,11 +92,11 @@ impl CodeTable {
     /// module and the crate named: two modules that declare one code are refused before, by the
     /// merge of their declarations.
     pub(crate) fn build<'a>(
-        socle: &[(&'static str, &'static CodeList)],
+        foundation: &[(&'static str, &'static CodeList)],
         modules: impl Iterator<Item = (ModuleName, &'a [&'static ErrorCode])>,
     ) -> Result<Self, EngineError> {
         let mut entries: Vec<CodeEntry> = Vec::new();
-        for &(crate_name, list) in socle {
+        for &(crate_name, list) in foundation {
             for (rank, code) in list.codes.iter().enumerate() {
                 entries.push(CodeEntry {
                     code: **code,
@@ -104,18 +104,18 @@ impl CodeTable {
                         .about
                         .get(rank)
                         .map_or_else(String::new, |doc| description(doc)),
-                    owner: CodeOwner::Socle(crate_name),
+                    owner: CodeOwner::Foundation(crate_name),
                 });
             }
         }
         entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
-        let socle_count = entries.len();
+        let foundation_count = entries.len();
         for (module, codes) in modules {
             for code in codes {
-                let found = entries[..socle_count]
+                let found = entries[..foundation_count]
                     .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
                 if let Ok(rank) = found {
-                    return Err(taken_by_the_socle(**code, module, entries[rank].owner));
+                    return Err(taken_by_the_foundation(**code, module, entries[rank].owner));
                 }
                 entries.push(CodeEntry {
                     code: **code,
@@ -152,7 +152,7 @@ impl CodeTable {
 
 /// The refusal of a code of `module` that the foundation holds: the message of two modules that
 /// declare one name, the crate in place of the first module.
-fn taken_by_the_socle(code: ErrorCode, module: ModuleName, owner: CodeOwner) -> EngineError {
+fn taken_by_the_foundation(code: ErrorCode, module: ModuleName, owner: CodeOwner) -> EngineError {
     EngineError::new(
         t3dd_module::codes::DECLARED_TWICE,
         t3dd_base::message!(

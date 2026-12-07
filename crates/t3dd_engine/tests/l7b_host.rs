@@ -952,12 +952,12 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     }
 }
 
-/// Fixed (test): the services of the module of the tests that reads the rules of its world past which it stops
-/// the engine, the rules never seen.
+/// Fixed (test): the services of the module of the tests that reads the rules of its world past
+/// which it stops the engine, the rules never seen.
 const RULED_SERVES_MOST: u32 = 4_096;
 
-/// Fixed (test): the pause between two requests of the service of the module that reads the rules of its
-/// world.
+/// Fixed (test): the pause between two requests of the service of the module that reads the rules
+/// of its world.
 const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Fixed (test): the share of a step a batch of a service may take, as the tests write it.

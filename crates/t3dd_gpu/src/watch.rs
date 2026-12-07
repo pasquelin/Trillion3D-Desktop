@@ -963,11 +963,11 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.unknown_queue`;
-    /// `gpu.wait_not_submitted` for a value past the last submitted on its queue;
-    /// `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is taken;
-    /// `gpu.wait_timed_out` once the deadline passed without the value.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.unknown_queue`; `gpu.wait_not_submitted` for a value past the last submitted on its
+    /// queue; `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is
+    /// taken; `gpu.wait_timed_out` once the deadline passed without the value.
     pub fn wait_until(&self, point: TimelinePoint, timeout: NanoDuration) -> Result<(), GpuError> {
         if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
@@ -1037,9 +1037,10 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.table_full` at once,
-    /// counted, naming `gpu.wait.max_waiters`, when the box of the threads that wait is full.
+    /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
+    /// `gpu.table_full` at once, counted, naming `gpu.wait.max_waiters`, when the box of the
+    /// threads that wait is full.
     pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
         if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
