@@ -10,7 +10,9 @@ pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{allowed_under_group, memory_stat_value, parse_stall_shares, working_free_bytes};
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
-use crate::system_reads::{GroupHierarchy, MEMORY_CONTROLLER, group_folders, process_groups};
+use crate::system_reads::{
+    GroupHierarchy, MEMORY_CONTROLLER, group_folders, group_mounts, process_groups,
+};
 
 /// The kernel file of the cache line of the first core's first cache.
 const CACHE_LINE_FILE: &str = "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size";
@@ -205,7 +207,7 @@ impl PressureProbe {
 fn find_stat_file() -> Option<(PathBuf, &'static str)> {
     let text = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
     let groups = process_groups(&text);
-    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
+    let mounts = group_mounts(&std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default());
     let legacy = groups
         .memory
         .map(|group| {
@@ -243,7 +245,7 @@ fn find_stat_file() -> Option<(PathBuf, &'static str)> {
 /// stall information.
 fn find_stall_file() -> Option<PathBuf> {
     let text = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
-    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
+    let mounts = group_mounts(&std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default());
     process_groups(&text)
         .unified
         .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))

@@ -99,46 +99,85 @@ pub struct GroupFolder {
     pub folder: PathBuf,
 }
 
+/// A mount of a hierarchy of control groups, one line of `/proc/self/mountinfo`, decoded once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GroupMount {
+    /// Whether it is the unified hierarchy (`cgroup2`); else a mount of the first (`cgroup`).
+    unified: bool,
+    /// Its options, the controllers of the first hierarchy among them.
+    options: String,
+    /// The group of the hierarchy at its mount point.
+    root: PathBuf,
+    /// Its mount point.
+    mount: PathBuf,
+}
+
+impl GroupMount {
+    /// Whether it mounts `hierarchy`.
+    fn mounts(&self, hierarchy: GroupHierarchy) -> bool {
+        match hierarchy {
+            GroupHierarchy::Unified => self.unified,
+            GroupHierarchy::Legacy(controller) => {
+                !self.unified && self.options.split(',').any(|option| option == controller)
+            }
+        }
+    }
+}
+
+/// The mounts of control groups in `mountinfo`, the text of `/proc/self/mountinfo`, read in
+/// one pass: every search of a group's folder (`group_folders`) takes this list, never the
+/// text again.
+pub fn group_mounts(mountinfo: &str) -> Vec<GroupMount> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            // The mount's identifier, its parent's and the device come first.
+            let root = fields.nth(MOUNT_FIELDS_BEFORE_ROOT)?;
+            let mount_point = fields.next()?;
+            // The optional fields end with a lone dash.
+            if !fields.by_ref().any(|field| field == "-") {
+                return None;
+            }
+            let unified = match fields.next()? {
+                "cgroup2" => true,
+                "cgroup" => false,
+                _ => return None,
+            };
+            let _source = fields.next()?;
+            let options = fields.next()?;
+            Some(GroupMount {
+                unified,
+                options: options.to_owned(),
+                root: PathBuf::from(decode_mount_path(root)),
+                mount: PathBuf::from(decode_mount_path(mount_point)),
+            })
+        })
+        .collect()
+}
+
 /// The folders where the files of the process's group `group` (a path from
-/// `/proc/self/cgroup`) may be, most likely first: through each mount of `hierarchy` in
-/// `mountinfo` (the text of `/proc/self/mountinfo`) whose root holds the group; then the
-/// group pasted under `usual_root`, the usual mount point; then `usual_root` itself, where
-/// a container that sees its own group as the root of the mount finds it (Docker under the
-/// first hierarchy, or a container sharing the host's group names). The two last lie under
-/// `usual_root`. A folder is given once.
+/// `/proc/self/cgroup`) may be, most likely first: through each of `mounts` (`group_mounts`)
+/// of `hierarchy` whose root holds the group; then the group pasted under `usual_root`, the
+/// usual mount point; then `usual_root` itself, where a container that sees its own group as
+/// the root of the mount finds it (Docker under the first hierarchy, or a container sharing
+/// the host's group names). The two last lie under `usual_root`. A folder is given once.
 pub fn group_folders(
-    mountinfo: &str,
+    mounts: &[GroupMount],
     hierarchy: GroupHierarchy,
     group: &str,
     usual_root: &str,
 ) -> Vec<GroupFolder> {
-    let mounted = mountinfo.lines().filter_map(|line| {
-        let mut fields = line.split(' ');
-        // The mount's identifier, its parent's and the device come first.
-        let root = fields.nth(MOUNT_FIELDS_BEFORE_ROOT)?;
-        let mount_point = fields.next()?;
-        // The optional fields end with a lone dash.
-        if !fields.by_ref().any(|field| field == "-") {
-            return None;
-        }
-        let filesystem = fields.next()?;
-        let _source = fields.next()?;
-        let options = fields.next()?;
-        let wanted = match hierarchy {
-            GroupHierarchy::Unified => filesystem == "cgroup2",
-            GroupHierarchy::Legacy(controller) => {
-                filesystem == "cgroup" && options.split(',').any(|option| option == controller)
-            }
-        };
-        if !wanted {
-            return None;
-        }
-        let root = decode_mount_path(root);
-        let inside = Path::new(group).strip_prefix(&root).ok()?;
-        let mount = PathBuf::from(decode_mount_path(mount_point));
-        let folder = mount.join(inside);
-        Some(GroupFolder { mount, folder })
-    });
+    let mounted = mounts
+        .iter()
+        .filter(|mount| mount.mounts(hierarchy))
+        .filter_map(|mount| {
+            let inside = Path::new(group).strip_prefix(&mount.root).ok()?;
+            Some(GroupFolder {
+                mount: mount.mount.clone(),
+                folder: mount.mount.join(inside),
+            })
+        });
     let mut folders: Vec<GroupFolder> = mounted.collect();
     let usual = PathBuf::from(usual_root);
     for folder in [usual.join(group.trim_start_matches('/')), usual.clone()] {
@@ -320,7 +359,7 @@ mod tests {
             1052 1046 0:31 /docker/abc /sys/fs/cgroup/memory ro,nosuid master:15 - cgroup cgroup rw,memory\n\
             1053 1046 0:32 /docker/abc /sys/fs/cgroup/cpu ro,nosuid - cgroup cgroup rw,cpu,cpuacct\n";
         let folders = group_folders(
-            docker,
+            &group_mounts(docker),
             GroupHierarchy::Legacy(MEMORY_CONTROLLER),
             "/docker/abc",
             legacy_root,
@@ -341,7 +380,7 @@ mod tests {
         );
         // The processor controller of the same container, through its own mount.
         let processor = group_folders(
-            docker,
+            &group_mounts(docker),
             GroupHierarchy::Legacy(PROCESSOR_CONTROLLER),
             "/docker/abc",
             "/sys/fs/cgroup/cpu",
@@ -355,7 +394,7 @@ mod tests {
             30 23 0:26 / /run/groups rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n\
             31 23 0:27 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n";
         let unified = group_folders(
-            moved,
+            &group_mounts(moved),
             GroupHierarchy::Unified,
             "/user.slice/app",
             "/sys/fs/cgroup",
@@ -374,7 +413,7 @@ mod tests {
         // A mount whose root does not hold the group gives no folder; the fallbacks stay.
         let elsewhere = "40 23 0:26 /other /mnt/groups rw - cgroup2 cgroup2 rw\n";
         let fallbacks = group_folders(
-            elsewhere,
+            &group_mounts(elsewhere),
             GroupHierarchy::Unified,
             "/user.slice",
             "/sys/fs/cgroup",
@@ -389,7 +428,7 @@ mod tests {
         // With the host's group names in a container and no readable mounts, the pasted
         // path comes first, then the root of the mount.
         let blind = group_folders(
-            "",
+            &group_mounts(""),
             GroupHierarchy::Legacy(MEMORY_CONTROLLER),
             "/docker/abc",
             legacy_root,
@@ -397,7 +436,12 @@ mod tests {
         assert_eq!(blind.len(), 2);
         // An escaped space in a mount point.
         let spaced = "50 23 0:26 / /mnt/my\\040groups rw - cgroup2 cgroup2 rw\n";
-        let decoded = group_folders(spaced, GroupHierarchy::Unified, "/a", "/sys/fs/cgroup");
+        let decoded = group_folders(
+            &group_mounts(spaced),
+            GroupHierarchy::Unified,
+            "/a",
+            "/sys/fs/cgroup",
+        );
         assert_eq!(
             decoded.first().map(|found| &found.folder),
             Some(&PathBuf::from("/mnt/my groups/a"))
@@ -405,7 +449,7 @@ mod tests {
         // The pressure file is looked for the same way: under an unusual mount of the
         // unified hierarchy, the group's folder there comes before the usual place.
         let pressure = paths(group_folders(
-            moved,
+            &group_mounts(moved),
             GroupHierarchy::Unified,
             "/app",
             "/sys/fs/cgroup",
