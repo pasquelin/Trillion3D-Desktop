@@ -238,6 +238,12 @@ impl TaskApplying {
         }
     }
 
+    /// The stop when no thread plays the job posted: the state taken once and for all, from
+    /// rest or from the job, never awaited. Whether a job held it, which nothing will end.
+    fn stop_unplayed(&self) -> bool {
+        self.state.swap(STOPPED, Ordering::SeqCst) == RUNNING
+    }
+
     /// The stop: the state taken from rest once and for all, the calling thread parked between
     /// two tries, woken by the job that gives the state back. Nothing applies after it.
     fn stop(&self) {
@@ -492,14 +498,29 @@ impl FacadeServices {
 
     /// The stop began: no application of `task.*` is posted any more, and the one in flight is
     /// awaited (point 162), off the frame, asleep until its job gives the state back; the
-    /// reading of the pressure and the post again stopped.
-    pub(crate) fn stop_applying(&mut self) {
+    /// reading of the pressure and the post again stopped. `played`: whether a thread plays
+    /// the tasks of the service still posted — a worker of the service, or the conductor that
+    /// played them all just before; when none does, the application and the pump posted are not
+    /// awaited, said to the journal, since nothing would ever end them.
+    pub(crate) fn stop_applying(&mut self, played: bool) {
         self.stopping = true;
         self.pressure.stop();
         self.stop_retry();
-        self.applying.stop();
+        if played {
+            self.applying.stop();
+        } else if self.applying.stop_unplayed() {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the application of task.* posted is not awaited at the stop: no thread plays the service"
+            );
+        }
         if self.upkeep.is_some() {
-            crate::tasks::upkeep::stop_pump();
+            if played {
+                crate::tasks::upkeep::stop_pump();
+            } else {
+                crate::tasks::upkeep::stop_pump_unplayed();
+            }
         }
     }
 
@@ -1762,7 +1783,7 @@ mod tests {
             !harness.raised(ModuleDemand::WORK, HALF_SECOND),
             "the long delay did not end"
         );
-        harness.services.stop_applying();
+        harness.services.stop_applying(true);
         assert!(
             harness.services.retry_timer.is_none(),
             "the stop disarmed the timer"
@@ -1873,7 +1894,7 @@ mod tests {
         let mut harness = harness();
         let board = harness.board();
         harness.recipe_for(AuthorityCheck::Remote);
-        harness.services.stop_applying();
+        harness.services.stop_applying(true);
         harness.lot_back();
         assert!(
             harness.services.compiling.is_none(),
@@ -1910,11 +1931,49 @@ mod tests {
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        harness.services.stop_applying();
+        harness.services.stop_applying(true);
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the stop waited for the pump posted again"
         );
+    }
+
+    /// Fixed (test): the longest a stop that awaits nothing may take, on a machine other checks
+    /// load; past it, the stop is held and the test fails, it never hangs.
+    const STOP_AT_MOST: Duration = Duration::from_secs(30);
+
+    /// A stop when no thread plays the service (`task.service_workers` at 0, and the conductor
+    /// refused to play what is left) awaits neither the task of the pump nor the application of
+    /// `task.*` it finds posted, which nothing would ever end: it says so, lowers the flag of the
+    /// pump for the next host, and returns. Bounded: a stop held fails the test, then is let go.
+    #[test]
+    fn a_stop_that_nobody_plays_for_awaits_no_task_of_the_service() {
+        let (lent, applying) = std::sync::mpsc::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        let _stopper = std::thread::spawn(move || {
+            let mut harness = harness();
+            let _sent = lent.send(Arc::clone(&harness.services.applying));
+            // A task of the pump and an application of `task.*` taken as posted, which no thread
+            // plays.
+            let posted = crate::tasks::upkeep::post_pump_by(|| true);
+            let held = harness.services.applying.take_state();
+            harness.services.stop_applying(false);
+            let _sent = done.send((posted, held, crate::tasks::upkeep::pump_posted()));
+        });
+        let applying = applying
+            .recv_timeout(STOP_AT_MOST)
+            .unwrap_or_else(|_| panic!("the facade did not start"));
+        let Ok((posted, held, left)) = ended.recv_timeout(STOP_AT_MOST) else {
+            // Let the stop held go, so that the tests after it run.
+            applying.give_back();
+            crate::tasks::upkeep::trial_posted_ended();
+            panic!("the stop awaited a task nobody plays, past {STOP_AT_MOST:?}");
+        };
+        assert!(
+            posted && held,
+            "the pump and the application taken as posted"
+        );
+        assert!(!left, "the flag of the pump is lowered for the next host");
     }
 
     /// The return of a lot of the main track that posts the pump of the scheduler allocates

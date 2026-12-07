@@ -29,7 +29,9 @@ pub enum CallingThread {
     /// A worker of the frame family, whatever it runs: a task of the image, a step of a job
     /// between two runs, nothing.
     FrameWorker,
-    /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`).
+    /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`),
+    /// but while it plays a task of service as its player, without a task of the image inside
+    /// it (`frame.md` amendment 34): that reads `Other`, as a worker of service does.
     Conductor,
     /// A thread that runs now a task of a band of the image (`Band::Urgent`, `Band::Frame`)
     /// without being a frame worker: a worker of service that helps the frame, an attached
@@ -60,8 +62,9 @@ impl CallingThread {
 }
 
 /// What the calling thread is to the image (§3.11), the first that holds in this order: a
-/// worker of the frame family; a thread attached as the conductor; a thread that runs a task of
-/// a band of the image; anything else. Reads only: the plain mark of a worker, and for a worker
+/// worker of the frame family; a thread attached as the conductor, unless it plays now a task of
+/// service and none of the image (`frame.md` amendment 34); a thread that runs a task of a band
+/// of the image; anything else. Reads only: the plain mark of a worker, and for a worker
 /// one borrow of what it is and one atomic read of the band its place runs; for another thread,
 /// the plain count of the attachments it ever made, and for a thread that attached, one borrow
 /// of its attachments and, per attachment, one comparison and at most one atomic read. No
@@ -96,18 +99,27 @@ pub fn calling_thread() -> CallingThread {
             let Ok(attachments) = attachments.try_borrow() else {
                 return CallingThread::Other;
             };
-            let mut frame_task = false;
+            let (mut conductor, mut frame_task, mut other_task) = (false, false, false);
             for at in attachments.iter() {
-                if at.conductor {
-                    return CallingThread::Conductor;
+                conductor |= at.conductor;
+                match at
+                    .runs_at
+                    .as_ref()
+                    .and_then(|(shared, place)| running_band(shared, *place))
+                {
+                    Some(band) if band.is_frame() => frame_task = true,
+                    Some(_) => other_task = true,
+                    None => {}
                 }
-                frame_task = frame_task
-                    || at
-                        .runs_at
-                        .as_ref()
-                        .is_some_and(|(shared, place)| runs_band_of_image(shared, *place));
             }
-            if frame_task {
+            if conductor && other_task && !frame_task {
+                // The conductor's thread that plays now a task of service, `Service` or
+                // `Deferred`, as its player while that family has no worker: read as a worker of
+                // service that plays it, which holds no image (`frame.md` amendment 34).
+                CallingThread::Other
+            } else if conductor {
+                CallingThread::Conductor
+            } else if frame_task {
                 CallingThread::FrameTask
             } else {
                 CallingThread::Other
@@ -116,15 +128,18 @@ pub fn calling_thread() -> CallingThread {
         .unwrap_or(CallingThread::Other)
 }
 
-/// Whether the participant of `place` runs a task of a band of the image: its mark `running`,
-/// written by this thread only around each task it runs, so that a relaxed read sees its own
-/// write.
+/// Whether the participant of `place` runs a task of a band of the image (`running_band`).
 fn runs_band_of_image(shared: &Shared, place: usize) -> bool {
+    running_band(shared, place).is_some_and(Band::is_frame)
+}
+
+/// The band of the task the participant of `place` runs, if any: its mark `running`, written
+/// by this thread only around each task it runs, so that a relaxed read sees its own write.
+fn running_band(shared: &Shared, place: usize) -> Option<Band> {
     shared
         .slots
         .get(place)
         .and_then(|slot| slot.state.running_band(Ordering::Relaxed))
-        .is_some_and(Band::is_frame)
 }
 
 /// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.

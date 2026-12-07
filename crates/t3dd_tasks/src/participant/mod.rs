@@ -733,11 +733,19 @@ impl Shared {
             .saturating_sub(crate::commands::TIMEKEEPER_PLACES as usize)
     }
 
-    /// The places of the attached threads: past the workers, before the place of the
-    /// timekeeper.
+    /// The place of participant kept for the conductor's player: just before the place of the
+    /// timekeeper, out of the count of `task.attached_participants_max` (`frame.md` amendment
+    /// 34).
+    #[inline]
+    pub(crate) fn player_slot(&self) -> usize {
+        self.timekeeper_slot()
+            .saturating_sub(crate::commands::CONDUCTOR_PLAYER_PLACES as usize)
+    }
+
+    /// The places of the attached threads: past the workers, before the places kept.
     #[inline]
     pub(crate) fn attached_places(&self) -> core::ops::Range<usize> {
-        self.worker_places..self.timekeeper_slot()
+        self.worker_places..self.player_slot()
     }
 
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a

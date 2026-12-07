@@ -635,6 +635,27 @@ pub(crate) fn stop_pump() {
     let _pump = PUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
 
+/// The stop when no thread plays the task of the pump posted (`task.service_workers` at 0 and
+/// the conductor refused to play it): it is not awaited, said to the journal, its flag lowered
+/// for the next host of the process; the pump taken from its cell and dropped. A task that runs
+/// after all finds the cell empty, and only lowers the flag again.
+pub(crate) fn stop_pump_unplayed() {
+    if PUMP_POSTED.swap(false, Ordering::SeqCst) {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "the task of the pump of the scheduler posted is not awaited at the stop: no thread plays the service"
+        );
+    }
+    let _pump = PUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
+}
+
+/// For the tests: the task of the pump taken as posted ends, as one that ran would.
+#[cfg(test)]
+pub(crate) fn trial_posted_ended() {
+    posted_ended();
+}
+
 /// The task of the pump is no longer in flight: its flag lowered, then the stop woken when it
 /// waits. One atomic load when no stop waits.
 fn posted_ended() {

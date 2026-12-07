@@ -146,7 +146,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 16] {
+fn every_line() -> [(SettingRef, Outside, bool); 17] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -275,6 +275,13 @@ fn every_line() -> [(SettingRef, Outside, bool); 16] {
             |s, above| {
                 s.wait_helper_slice_ms =
                     outside_u32(&FrameWaitSettings::HELPER_SLICE_MS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameWaitSettings::PLAY_SLICE_US,
+            |s, above| {
+                s.wait_play_slice_us = outside_u32(&FrameWaitSettings::PLAY_SLICE_US_RANGE, above)
             },
             true,
         ),

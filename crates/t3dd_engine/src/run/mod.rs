@@ -225,16 +225,21 @@ impl Engine {
         };
         // Without a worker of the service, the tasks the facade posted — the pump of the
         // scheduler, an application of `task.*` — are played on this thread first: the stop that
-        // follows awaits them, and no other thread would play them.
-        if let Err(refused) = conductor.play_service_left(&scheduler) {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the tasks of the service left were not played before the stop: {}",
-                refused.to_string()
-            );
-        }
-        services.stop_applying();
+        // follows awaits them, and no other thread would play them. Refused, nothing plays them:
+        // the stop does not await them.
+        let played = match conductor.play_service_left(&scheduler) {
+            Ok(()) => true,
+            Err(refused) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the tasks of the service left were not played before the stop: {}",
+                    refused.to_string()
+                );
+                false
+            }
+        };
+        services.stop_applying(played);
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
         // that the modules stop in order in the main world at home.
@@ -273,6 +278,14 @@ impl Engine {
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
         // (c)).
         drop(services);
+        // A stop on a panic asked during this stop, after the end of the last run — a panic of a
+        // worker the pump played above read, under `task.panic.on_system = stop` —: told by
+        // `engine.stopped_on_panic` already, the exit fails for it too.
+        if let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
+            && ask.take() == Some(ExitCause::StoppedOnPanic)
+        {
+            self.cause = ExitCause::StoppedOnPanic;
+        }
         finish(
             scheduler,
             commands,
@@ -447,18 +460,36 @@ mod tests {
     const LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 
     /// Fixed (test): the launches played one after the other, each with the families it leaves
-    /// without a worker: the service alone, then both (the calling thread alone); the main track
-    /// kept awake, so that it plays an image at each cycle.
-    const WITHOUT_WORKERS: [&[&str]; 2] = [
-        &[
-            "--set=frame.idle.sleep=false",
-            "--set=task.service_workers=0",
-        ],
-        &[
-            "--set=frame.idle.sleep=false",
-            "--set=task.frame_workers=0",
-            "--set=task.service_workers=0",
-        ],
+    /// without a worker: the service alone, then both (the calling thread alone), then the
+    /// service alone without any place of attached thread (`task.attached_participants_max = 0`,
+    /// written in the file of the project, its only source), so that the conductor plays on the
+    /// place the scheduler keeps for it; the main track kept awake, so that it plays an image at
+    /// each cycle.
+    const WITHOUT_WORKERS: [(&[&str], Option<&str>); 3] = [
+        (
+            &[
+                "--set=frame.idle.sleep=false",
+                "--set=task.service_workers=0",
+            ],
+            None,
+        ),
+        (
+            &[
+                "--set=frame.idle.sleep=false",
+                "--set=task.frame_workers=0",
+                "--set=task.service_workers=0",
+            ],
+            None,
+        ),
+        (
+            &[
+                "--set=frame.idle.sleep=false",
+                "--set=task.service_workers=0",
+            ],
+            Some(
+                "format = \"t3dd.settings.v1\"\n[values]\n\"task.attached_participants_max\" = 0\n",
+            ),
+        ),
     ];
 
     /// What `commands` answers to `name`, called by a person granted every class, as JSON;
@@ -476,8 +507,9 @@ mod tests {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// A host without a worker of the service, or without any worker, plays its cycles, then
-    /// stops on `engine.stop` and stops in order: the tasks of the service its facade posted —
+    /// A host without a worker of the service, or without any worker, or without a worker of
+    /// the service nor a place of attached thread, plays its cycles, then stops on `engine.stop`
+    /// and stops in order: the tasks of the service its facade posted —
     /// the pump of the scheduler at each return of the main lot — are played by the conductor,
     /// between two images and before the stop, which awaits them (`frame.md` §3.5, amendment
     /// 34; `ordonnanceur.md` §9, `task.service_workers`: "0: the service passes on the caller
@@ -485,7 +517,7 @@ mod tests {
     #[test]
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        for (case, arguments) in WITHOUT_WORKERS.into_iter().enumerate() {
+        for (case, (arguments, project)) in WITHOUT_WORKERS.into_iter().enumerate() {
             let folder = std::env::temp_dir().join(format!(
                 "t3dd-without-workers-{}-{case}",
                 std::process::id()
@@ -496,7 +528,7 @@ mod tests {
             // The engine runs on a thread of its own, its attachments with it, so that a run or
             // a stop held never holds the test.
             let _engine = std::thread::spawn(move || {
-                let mut launch = launch_in(&launched, None);
+                let mut launch = launch_in(&launched, project);
                 launch
                     .arguments
                     .extend(arguments.iter().map(|argument| (*argument).to_owned()));
@@ -555,6 +587,87 @@ mod tests {
                 "{arguments:?}: {cycles:?} cycles"
             );
         }
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` that the pump of the scheduler
+    /// reads during the stop — after the end of the last run, which ended on a stop asked —
+    /// fails the exit: the stop on a panic it asks is taken at the end of the stop. Without a
+    /// worker of the service, the pump posted is played by the conductor before the stop
+    /// (`play_service_left`), as in a game. Bounded: a run or a stop held fails the test.
+    #[test]
+    fn a_panic_told_during_the_stop_fails_the_exit() {
+        use crate::engine_commands::StopAsk;
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-panic-at-stop-{}", std::process::id()));
+        let (done, ended) = std::sync::mpsc::channel();
+        let launched = folder.clone();
+        let _engine = std::thread::spawn(move || {
+            let mut launch = launch_in(&launched, None);
+            launch.arguments.extend(
+                [
+                    "--set=task.service_workers=0",
+                    "--set=task.panic.on_system=stop",
+                ]
+                .map(str::to_owned),
+            );
+            let conductor = ConductorLaunch {
+                present: &[],
+                directory: &[],
+                mark: NO_MARK,
+                seed: None,
+            };
+            let parts = start_parts(&launch, Some(&conductor), host_storage)
+                .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+            let mut engine = super::start::with_conductor(parts)
+                .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+            let Some((commands, scheduler)) = engine.running.as_ref().map(|running| {
+                (
+                    std::sync::Arc::clone(&running.commands),
+                    std::sync::Arc::clone(&running.scheduler),
+                )
+            }) else {
+                panic!("the engine runs");
+            };
+            let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
+                panic!("the request of the stop is published");
+            };
+            let _first = ask.ask(ExitCause::Asked);
+            let run = engine
+                .run()
+                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+            // A worker of the frame panics after the run, then the pump is posted, which no
+            // worker plays: the stop plays it, and it reads the panic.
+            let events = t3dd_tasks::TaskEvents::new(&commands, &scheduler);
+            let (before, _) = events.worker_panics(&scheduler);
+            let posted = scheduler.spawn_boxed(
+                t3dd_tasks::Band::Frame,
+                t3dd_tasks::TaskTraits::default(),
+                Box::new(|_context| panic!("the trial panic of a worker")),
+            );
+            assert!(posted.is_ok(), "the task that panics is posted");
+            let began = std::time::Instant::now();
+            while events.worker_panics(&scheduler).0 == before {
+                assert!(began.elapsed() < BOUND, "the worker did not panic");
+                std::thread::sleep(LOOK);
+            }
+            let _posted = crate::tasks::upkeep::post_pump(&scheduler);
+            drop((commands, scheduler));
+            let report = engine.stop();
+            let _sent = done.send((run.cause, report.cause, report.exit_code()));
+        });
+        let ended = ended.recv_timeout(BOUND);
+        let _removed = std::fs::remove_dir_all(&folder);
+        let Ok((run, stop, code)) = ended else {
+            panic!("the run and its stop did not end within {BOUND:?}");
+        };
+        assert_eq!(run, ExitCause::Asked, "the run ended on the stop asked");
+        assert_eq!(
+            stop,
+            ExitCause::StoppedOnPanic,
+            "the panic told during the stop"
+        );
+        assert_eq!(code, std::process::ExitCode::FAILURE);
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

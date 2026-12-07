@@ -131,6 +131,71 @@ pub(crate) fn attach(
     role: AttachedRole,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
+    attach_on(shared, role, occupancy, PlacesAsked::Attached)
+}
+
+/// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
+/// a `Participant` named `name`, on the place kept for it first, out of the count of
+/// `task.attached_participants_max`; that place taken, on a place of the attached threads.
+pub(crate) fn attach_player(
+    shared: &Arc<Shared>,
+    name: &'static str,
+    occupancy: CoreOccupancy,
+) -> Result<AttachedThread, TaskError> {
+    attach_on(
+        shared,
+        AttachedRole::Participant(name),
+        occupancy,
+        PlacesAsked::PlayerFirst,
+    )
+}
+
+/// The places of participant an attachment looks for, in this order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PlacesAsked {
+    /// The places of the attached threads.
+    Attached,
+    /// The place kept for the conductor's player, then those of the attached threads.
+    PlayerFirst,
+    /// The place kept for the timekeeper alone.
+    Timekeeper,
+}
+
+impl PlacesAsked {
+    /// The places looked for, in order: a first range, then a second, empty but for the player.
+    fn ranges(self, shared: &Shared) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
+        match self {
+            Self::Attached => (shared.attached_places(), 0..0),
+            Self::PlayerFirst => {
+                let kept = shared.player_slot();
+                (kept..kept + 1, shared.attached_places())
+            }
+            Self::Timekeeper => {
+                let kept = shared.timekeeper_slot();
+                (kept..kept + 1, 0..0)
+            }
+        }
+    }
+
+    /// The places a refusal names.
+    fn named(self) -> &'static str {
+        match self {
+            Self::Attached => "the attached threads (`task.attached_participants_max`)",
+            Self::PlayerFirst => {
+                "the place of the conductor's player and the attached threads (`task.attached_participants_max`)"
+            }
+            Self::Timekeeper => "the place of the timekeeper",
+        }
+    }
+}
+
+/// `attach`, its places of participant looked for in `places`.
+fn attach_on(
+    shared: &Arc<Shared>,
+    role: AttachedRole,
+    occupancy: CoreOccupancy,
+    places: PlacesAsked,
+) -> Result<AttachedThread, TaskError> {
     // A task, or a worker, is never attached: refused before anything is taken.
     super::caller::refuse_wait(None)?;
     let name = match role {
@@ -153,14 +218,7 @@ pub(crate) fn attach(
         refusal: None,
         fallback: None,
     })?;
-    attach_enlisted(
-        shared,
-        role,
-        enlisted.at,
-        class,
-        shared.attached_places(),
-        true,
-    )
+    attach_enlisted(shared, role, enlisted.at, class, places, true)
 }
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
@@ -176,8 +234,14 @@ pub(crate) fn attach_timekeeper(
 ) -> Result<AttachedThread, TaskError> {
     super::caller::refuse_wait(None)?;
     let role = AttachedRole::Participant(crate::sleep::TIMEKEEPER_THREAD);
-    let place = shared.timekeeper_slot();
-    let attached = attach_enlisted(shared, role, thread_place, None, place..place + 1, false)?;
+    let attached = attach_enlisted(
+        shared,
+        role,
+        thread_place,
+        None,
+        PlacesAsked::Timekeeper,
+        false,
+    )?;
     core::sync::atomic::fence(Ordering::SeqCst);
     if shared.stopping.load(Ordering::Relaxed) {
         return Err(TaskError::Stopping);
@@ -186,14 +250,14 @@ pub(crate) fn attach_timekeeper(
 }
 
 /// Attaches the calling thread, listed at `thread_place`: its class `class` posed and read back
-/// (none: read only), a place of participant among `places` when its role runs tasks.
-/// `owns_listing`: its listing is given back when it is dropped.
+/// (none: read only), a place of participant among `places`, in their order, when its role runs
+/// tasks. `owns_listing`: its listing is given back when it is dropped.
 fn attach_enlisted(
     shared: &Arc<Shared>,
     role: AttachedRole,
     thread_place: usize,
     class: Option<ThreadClass>,
-    places: core::ops::Range<usize>,
+    places: PlacesAsked,
     owns_listing: bool,
 ) -> Result<AttachedThread, TaskError> {
     // Its waits on another thread spin the turns of its scheduler.
@@ -238,7 +302,8 @@ fn attach_enlisted(
     let Some(occupant) = occupant else {
         return Ok(attached);
     };
-    let place = places.clone().find(|place| {
+    let (first, then) = places.ranges(shared);
+    let place = first.chain(then).find(|place| {
         let slot = &shared.slots[*place];
         slot.queues_empty()
             && slot
@@ -255,11 +320,7 @@ fn attach_enlisted(
     let Some(place) = place else {
         // `attached` frees its place in the list of threads when dropped.
         return Err(TaskError::TooManyThreads {
-            places: if owns_listing {
-                "the attached threads (`task.attached_participants_max`)"
-            } else {
-                "the place of the timekeeper"
-            },
+            places: places.named(),
         });
     };
     shared.graphs.place_taken(place);

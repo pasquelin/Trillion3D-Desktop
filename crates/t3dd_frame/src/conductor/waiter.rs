@@ -180,9 +180,22 @@ impl WakeHandle {
     /// The wait made over this handle sleeps on the futex word (`true`) or parks the thread
     /// (`false`): each wake moves only that from now on. Written by each wait when it is made,
     /// on the conductor's thread, before the wait reads what it sleeps on (`wake_now`).
+    ///
+    /// A park (or the helpers) that replaces a futex wait raises the flag itself: at most one
+    /// empty cycle, at the change of method only. A wake under the futex wait stores the flag,
+    /// then moves the count; the futex wait, at each return, reads the count then takes the
+    /// flag (`FutexDeadlineWaiter::take_wakes`). A wake whose flag it took before its count
+    /// moved is left in the word alone, which the futex wait would have seen at its next wait,
+    /// but a park never reads. The exchange below happens after the last return of the futex
+    /// wait, on the same thread: every such wake read the old method before it, so it stored its
+    /// flag before it too; raising the flag after the exchange covers it, whatever the futex
+    /// wait took. A wake that reads the new method sets the flag and unparks the thread.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn sleeps_on_futex(&self, futex: bool) {
-        self.target.by_futex.store(futex, Ordering::SeqCst);
+        let was = self.target.by_futex.swap(futex, Ordering::SeqCst);
+        if was && !futex {
+            self.target.woken.store(true, Ordering::SeqCst);
+        }
     }
 
     /// The thread the handle unparks: the conductor's, which the helpers of a wait wake.

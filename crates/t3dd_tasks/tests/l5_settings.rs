@@ -985,12 +985,12 @@ fn a_derived_reserve_stays_within_its_range() {
 }
 
 /// The participants the reserves of `registry` count: `task.max_participants`,
-/// `task.attached_participants_max` and the place of the timekeeper, as the scheduler counts
-/// them.
+/// `task.attached_participants_max` and the places kept (the conductor's player, the
+/// timekeeper), as the scheduler counts them.
 fn reserved(registry: &SettingsRegistry) -> u64 {
     count_of(registry, "task.max_participants")
         + count_of(registry, "task.attached_participants_max")
-        + u64::from(t3dd_tasks::TIMEKEEPER_PLACES)
+        + u64::from(t3dd_tasks::KEPT_PLACES)
 }
 
 /// Zone 2 T1 of the second review: a write of `task.max_participants` while the registry

@@ -353,15 +353,26 @@ fn reserve_of(
 
 /// Fixed (structure): the places of participant kept for the thread of the timekeeper, out of
 /// the count of `task.attached_participants_max` (amendment 38): one thread, one place.
-pub const TIMEKEEPER_PLACES: u32 = 1;
+pub(crate) const TIMEKEEPER_PLACES: u32 = 1;
+
+/// Fixed (structure): the places of participant kept for the conductor's thread, out of the
+/// count of `task.attached_participants_max`, so that a conductor without a worker of a family
+/// always finds one to play what has no worker (`frame.md` amendment 34): one conductor per
+/// scheduler, one place.
+pub(crate) const CONDUCTOR_PLAYER_PLACES: u32 = 1;
+
+/// The places of participant kept out of the count of `task.attached_participants_max`: the
+/// conductor's player, then the timekeeper.
+pub const KEPT_PLACES: u32 = CONDUCTOR_PLAYER_PLACES + TIMEKEEPER_PLACES;
 
 /// The participants the reserves count: `task.max_participants` resolved,
-/// `task.attached_participants_max` and the place of the timekeeper, the count of the scheduler
-/// (amendment 26 point 20 (b)). The registry and the scheduler read it here.
+/// `task.attached_participants_max` and the places kept (the conductor's player, the
+/// timekeeper), the count of the scheduler (amendment 26 point 20 (b)). The registry and the
+/// scheduler read it here.
 pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 {
     max_participants
         .saturating_add(attached)
-        .saturating_add(TIMEKEEPER_PLACES)
+        .saturating_add(KEPT_PLACES)
 }
 
 /// The participants a rule of a reserve reads besides its own settings.
@@ -935,7 +946,8 @@ pub struct TaskSettings {
     pub max_participants: u32,
 
     /// The attached threads that may take part: the facade, a tool, two tests side by side. The
-    /// thread of the timekeeper has a place of its own, out of this count.
+    /// thread of the timekeeper and the conductor, when it plays what has no worker, each have a
+    /// place of their own, out of this count.
     #[reflect(range(0..=64), unit = "count(threads)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: the attached threads come from the engine, not from the hardware",
@@ -1027,11 +1039,12 @@ pub struct TaskSettings {
     pub conductor_class: FrameClass,
 
     /// The class of the thread of the timekeeper, which sleeps until the deadline of the timers
-    /// and fires what is due; read when the thread is made, once, at the start of the host.
+    /// and fires what is due; read when the thread is made, once, with the first worker of
+    /// service (at the start of the host, or when a first one is added).
     #[setting(default = DedicatedClass::Standard, machine = none,
               origin = "reasoning: a timer fires on time at the class standard; the lower classes let the system delay it",
               sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the thread of the timekeeper is made once, at start"))]
+              takes_effect = reload(host, reason = "the thread of the timekeeper is made once, with the first worker of service"))]
     pub timekeeper_class: DedicatedClass,
 
     /// The cap of the spinning before sleep, a fraction of the period of the image aimed at.
@@ -1402,7 +1415,7 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     } else {
         frame + service
     };
-    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + TIMEKEEPER_PLACES as u64
+    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + KEPT_PLACES as u64
 };
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps

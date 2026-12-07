@@ -89,9 +89,12 @@ impl FutexDeadlineWaiter {
 
 impl FutexDeadlineWaiter {
     /// At each return of a wait: the wakes counted so far taken (`seen`), then the flag they
-    /// set taken, so that a wait made over the same handle after it (a park) never returns for
-    /// a wake this one took. The count read before the flag: a flag left set after the swap
-    /// was set by a wake whose count moves after the read, which the next wait sees anyway.
+    /// set taken. The count read before the flag: a flag left set after the store was set by a
+    /// wake whose count moves after the read, which the next futex wait sees anyway. A wake
+    /// whose flag is taken here before its count moves stays in the word alone: a park made over
+    /// the same handle after this wait never reads the word, so it raises the flag itself when it
+    /// replaces this wait (`WakeHandle::sleeps_on_futex`), at the cost of one empty cycle at that
+    /// change only.
     #[inline]
     fn take_wakes(&mut self) {
         self.seen = self.word.wakes.load(Ordering::SeqCst);

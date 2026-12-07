@@ -370,6 +370,17 @@ pub struct FrameWaitSettings {
               takes_effect = reload(host, reason = "the helpers take their slice when the host builds the waiter"))]
     pub helper_slice_ms: u32,
 
+    /// Without a worker of the frame or of the service, the longest the conductor plays their
+    /// tasks itself in one go, before it looks again at its port and at the stop: a lot that came
+    /// back, or a stop asked, waits at most this long (plus the task in play), even while tasks
+    /// keep coming.
+    #[reflect(range(50..=50000), unit = "us")]
+    #[setting(default = 500, machine = none,
+              origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub play_slice_us: u32,
+
     /// How the conductor waits for its next deadline: `park`, `park_then_spin`, `helper_sleep`
     /// or `futex_deadline` (Linux and Android). By default, the rule of the system: helpers
     /// under Windows and Xbox, a park elsewhere. A method the system does not carry is refused
@@ -493,7 +504,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track take effect as the §9 says, by the resources the loop reloads.
     #[test]
@@ -530,7 +541,7 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 11,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(

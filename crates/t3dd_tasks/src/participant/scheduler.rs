@@ -19,7 +19,7 @@ use t3dd_topology::{
     WorkerRules, level_ratio_participants, placement_rule, plan_workers, worker_placement,
 };
 
-use super::attached::{AttachedRole, AttachedThread, attach};
+use super::attached::{AttachedRole, AttachedThread, attach, attach_player};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
@@ -968,10 +968,11 @@ impl Scheduler {
         let counts = resolved.counts;
         // The participants judged are taken as they are: nothing raises them.
         let workers = participants as usize;
-        // The workers, the attached threads, then the place kept for the timekeeper.
+        // The workers, the attached threads, then the places kept for the conductor's player and
+        // the timekeeper.
         let places = workers
             + config.attached_participants_max as usize
-            + crate::commands::TIMEKEEPER_PLACES as usize;
+            + crate::commands::KEPT_PLACES as usize;
         // The participants the reserves count, the count the registry reads too.
         let reserved =
             crate::commands::reserve_participants(participants, config.attached_participants_max);
@@ -1316,6 +1317,24 @@ impl Scheduler {
         occupancy: CoreOccupancy,
     ) -> Result<AttachedThread, TaskError> {
         attach(&self.shared, role, occupancy)
+    }
+
+    /// Attaches the calling thread, which holds the attachment of a conductor, a second time as a
+    /// `Participant` named `name`, to play what has no worker (`frame.md` amendment 34): on the
+    /// place of participant kept for it, out of the count of `task.attached_participants_max`,
+    /// so that a conductor without a worker of a family always finds one; that place taken (a
+    /// second conductor on the same scheduler), on a place of the attached threads.
+    ///
+    /// # Errors
+    ///
+    /// Those of `attach_current_thread`: `task.too_many_threads` once the place kept and every
+    /// place of attached thread are taken.
+    pub fn attach_conductor_player(
+        &self,
+        name: &'static str,
+        occupancy: CoreOccupancy,
+    ) -> Result<AttachedThread, TaskError> {
+        attach_player(&self.shared, name, occupancy)
     }
 
     /// Starts a dedicated thread (§3.11, §3.23), through the provider.

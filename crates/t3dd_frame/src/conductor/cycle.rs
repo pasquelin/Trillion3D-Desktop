@@ -1973,34 +1973,58 @@ impl FrameConductor {
     /// flight while the frame has none (`task.frame_workers` at 0), the tasks of the service
     /// between two images while the service has none (`task.service_workers` at 0, "the service
     /// passes on the caller between two images"). It takes the tasks as a participant — the
-    /// bands of the image, and every band without a worker of the service — until none is left,
-    /// or until `until`, the instant it would wake at, so that the next cycle is never later
-    /// than its sleep would make it. A conductor attached as a participant plays on its own attachment; otherwise its
-    /// thread attaches once more as one, the first time, off the frame, and keeps it. Whether
-    /// work is left: its budget was spent before none was.
+    /// bands of the image, and every band without a worker of the service — by slices of at most
+    /// `frame.wait.play_slice_us`, until none is left, or until `until`, the instant it would
+    /// wake at, so that the next cycle is never later than its sleep would make it. Between two
+    /// slices it looks at its ports and at the stop: a lot that came back, or a stop asked, ends
+    /// the play, even while tasks keep coming. Without `until`, one slice: its budget is always
+    /// bounded. A conductor attached as a participant plays on its own attachment; otherwise its
+    /// thread attaches once more as its player, on the place the scheduler keeps for it, the first
+    /// time, off the frame, and keeps it. Whether work is left: its budget was spent, or a lot
+    /// came back, or the stop was asked, before none was.
     ///
     /// # Errors
     ///
-    /// The scheduler refused the attachment (`task.attached_participants_max` reached) or the
-    /// play (`task.wait_inside_task`, never from the loop): said, never swallowed.
+    /// The scheduler refused the attachment (the place kept and every place of attached thread
+    /// taken) or the play (`task.wait_inside_task`, never from the loop): said, never swallowed.
     fn play_alone(
         &mut self,
         scheduler: &Scheduler,
         until: Option<Nanos>,
     ) -> Result<bool, FrameError> {
+        let slice = self.settings.play_slice();
+        loop {
+            let left = until.map(|until| until.saturating_since(self.clock.now()));
+            let budget = left.map_or(slice, |left| NanoDuration(left.0.min(slice.0)));
+            if self.play_slice(scheduler, budget)? {
+                return Ok(false);
+            }
+            // Work left. No deadline, or the deadline within this slice: its budget is spent.
+            if left.is_none_or(|left| left.0 <= slice.0) {
+                return Ok(true);
+            }
+            if self.stop.load(Ordering::Acquire)
+                || self.ports().any(FrameCompletionPort::has_returned)
+            {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// One slice of `play_alone`: the player attached the first time, then one turn of its pump
+    /// over `budget`. Whether nothing is left to play.
+    fn play_slice(
+        &mut self,
+        scheduler: &Scheduler,
+        budget: NanoDuration,
+    ) -> Result<bool, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
         if !own && self.player.is_none() {
             let player = scheduler
-                .attach_current_thread(
-                    AttachedRole::Participant(PLAYER_NAME),
-                    CoreOccupancy::Sleeping,
-                )
+                .attach_conductor_player(PLAYER_NAME, CoreOccupancy::Sleeping)
                 .map_err(|refused| errors::scheduler(&refused))?;
             self.player = Some(player);
         }
-        let budget = until.map_or(NanoDuration(u64::MAX), |until| {
-            until.saturating_since(self.clock.now())
-        });
         let player = match self.player.as_mut() {
             Some(player) => player,
             None => &mut self.attached,
@@ -2008,13 +2032,13 @@ impl FrameConductor {
         let report = player
             .pump(budget)
             .map_err(|refused| errors::scheduler(&refused))?;
-        Ok(!report.idle)
+        Ok(report.idle)
     }
 
     /// Plays, without a worker of the service, every task left until none is (`play_alone`
-    /// without a budget): what a host does before a stop that awaits a task of the service it
-    /// posted, which no other thread would play (§3.5 amendment 34). With a worker of the
-    /// service: one read of the counts, nothing played. Off the frame.
+    /// without a deadline, slice after slice): what a host does before a stop that awaits a task
+    /// of the service it posted, which no other thread would play (§3.5 amendment 34). With a
+    /// worker of the service: one read of the counts, nothing played. Off the frame.
     ///
     /// # Errors
     ///
@@ -4746,6 +4770,153 @@ mod tests {
         let mut services = NoServices;
         conductor.close(&scheduler, &mut services)?;
         Ok(())
+    }
+
+    /// Fixed (test): how long a task of the endless flow of service works before it posts the
+    /// next.
+    const FLOW_TASK: core::time::Duration = core::time::Duration::from_micros(20);
+    /// Fixed (test): the deadline of a play the lot that came back must end long before.
+    const FAR: core::time::Duration = core::time::Duration::from_secs(20);
+    /// Fixed (test): how long a play of one slice may last on a machine other checks load, far
+    /// above the slice of `frame.wait.play_slice_us` and far below `FAR`.
+    const ONE_SLICE_AT_MOST: core::time::Duration = core::time::Duration::from_millis(500);
+    /// Fixed (test): the longest the test may take; past it, the play is held and the test
+    /// fails, it never hangs.
+    const BOUND: core::time::Duration = core::time::Duration::from_secs(60);
+
+    /// Raised to end the endless flow of service of `a_flow_of_service_tasks_delays_no_return`.
+    static FLOW_ENDS: AtomicBool = AtomicBool::new(false);
+
+    /// A task of service that works a little, then posts the next, until `FLOW_ENDS`.
+    fn flow(ctx: &t3dd_tasks::TaskContext<'_>, payload: t3dd_tasks::TaskPayload) {
+        if FLOW_ENDS.load(Ordering::Acquire) {
+            return;
+        }
+        std::thread::sleep(FLOW_TASK);
+        let _ = ctx.spawn_fixed(&FLOW, payload, Band::Service);
+    }
+
+    static FLOW: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+        name: "frame_test.flow",
+        run: flow,
+    };
+
+    /// The input of the lot of the test, which carries nothing.
+    struct Back;
+
+    impl RunInput for Back {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+    }
+
+    /// What the play of the test measured: one play without a deadline, one play to a far
+    /// deadline while a lot comes back, and whether the lot came back.
+    type Plays = (core::time::Duration, core::time::Duration, bool);
+
+    /// The play of the test, on its own thread: a conductor without a worker of the frame nor of
+    /// the service, and no place of attached thread (`task.attached_participants_max = 0`).
+    fn plays_under_a_flow() -> crate::step::tests::Outcome<Plays> {
+        let mut config = t3dd_tasks::SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = t3dd_tasks::Count::Set(0);
+        config.service_workers = t3dd_tasks::Count::Set(0);
+        config.attached_participants_max = 0;
+        config.max_participants =
+            t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
+        let topology = t3dd_topology::CpuTopology::from_description(
+            &t3dd_topology::TopologyDescription::of_levels(
+                vec![t3dd_topology::LevelDescription::cores("Performance", 4)],
+                128,
+                16_384,
+            ),
+        )?;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let attached =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let mut conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        scheduler.spawn_fixed(&FLOW, t3dd_tasks::TaskPayload::default(), Band::Service)?;
+        // Without a deadline: one slice, the flow left for the next cycle.
+        let began = std::time::Instant::now();
+        let left = conductor.play_alone(&scheduler, None)?;
+        let alone = began.elapsed();
+        assert!(left, "the flow is left for the next cycle");
+        // A lot of the image launched on the conductor's port: its return ends the play long
+        // before its deadline, the flow going on.
+        let slot = scheduler.reserve_graph_slot()?;
+        if scheduler
+            .install_graph(slot, idle_graph(&scheduler, "frame_test.back")?)
+            .is_err()
+        {
+            return Err("the graph of the lot is not installed".into());
+        }
+        if conductor
+            .attached
+            .run_graph_owned(
+                slot,
+                Band::Frame,
+                VersionBase::default(),
+                Box::new(Back),
+                conductor.port_id,
+            )
+            .is_err()
+        {
+            return Err("the lot was refused".into());
+        }
+        let far = u64::try_from(FAR.as_nanos()).unwrap_or(u64::MAX);
+        let until = Nanos(conductor.clock.now().0.saturating_add(far));
+        let began = std::time::Instant::now();
+        let _left = conductor.play_alone(&scheduler, Some(until))?;
+        let to_the_return = began.elapsed();
+        let back = conductor.port.take().is_some();
+        FLOW_ENDS.store(true, Ordering::Release);
+        conductor.play_service_left(&scheduler)?;
+        scheduler.release_graph_slot(slot)?;
+        let mut services = NoServices;
+        conductor.close(&scheduler, &mut services)?;
+        Ok((alone, to_the_return, back))
+    }
+
+    /// Without a worker of the service, an endless flow of its tasks never holds the conductor:
+    /// a play without a deadline lasts one slice of `frame.wait.play_slice_us`, and a lot that
+    /// came back ends a play to a far deadline within a slice (`frame.md` amendment 34). The
+    /// conductor's player takes the place the scheduler keeps for it, at
+    /// `task.attached_participants_max = 0`. Bounded: a play held fails the test.
+    #[test]
+    fn a_flow_of_service_tasks_delays_no_return() {
+        let (sent, got) = std::sync::mpsc::channel();
+        let _player = std::thread::spawn(move || {
+            let played = plays_under_a_flow().map_err(|error| error.to_string());
+            let _sent = sent.send(played);
+        });
+        let played = got.recv_timeout(BOUND);
+        // Whatever happened, the flow ends, so that a play held lets its thread go.
+        FLOW_ENDS.store(true, Ordering::Release);
+        let (alone, to_the_return, back) = match played {
+            Ok(Ok(plays)) => plays,
+            Ok(Err(error)) => panic!("the play: {error}"),
+            Err(_) => panic!("the play under a flow did not end within {BOUND:?}"),
+        };
+        assert!(back, "the lot came back");
+        assert!(
+            alone < ONE_SLICE_AT_MOST,
+            "a play without a deadline lasted {alone:?}"
+        );
+        assert!(
+            to_the_return < ONE_SLICE_AT_MOST,
+            "the return waited {to_the_return:?} for the flow"
+        );
     }
 
     /// Without a step nor a period, a refused lot waits for the next wake, by no deadline;
