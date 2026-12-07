@@ -109,8 +109,8 @@ pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::pat
 /// levels they name; the replay of their builds writes it.
 const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
 
-/// The setting of a Cargo build (given after `--config`) that builds for [`NAMED_LEVEL_HOST`] at
-/// the CPU level `level`, which a bench names.
+/// The setting of a Cargo build (given after `--config`) that builds for the host of the
+/// measuring machine at the CPU level `level`, which a bench names.
 pub fn named_level_config(level: &str) -> String {
     format!("target.{NAMED_LEVEL_HOST}.rustflags=[\"-C\",\"target-cpu={level}\"]")
 }

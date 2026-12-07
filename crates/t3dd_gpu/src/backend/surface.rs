@@ -126,7 +126,7 @@ impl FinalPath {
 
     /// Whether the path is written: `copy` is; `compose` and `direct`, whose acquired image as
     /// a target is not written yet, are refused by `gpu.path_blocked` naming
-    /// [`ACQUIRED_IMAGE_TARGET`]. The one refusal of the reference, of a realization and of
+    /// the capability `acquired_image_target`. The one refusal of the reference, of a realization and of
     /// `GpuSurface::present`.
     pub const fn written(self) -> Result<(), GpuError> {
         match self {

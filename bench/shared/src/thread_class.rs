@@ -5,7 +5,7 @@
 /// What a reading says outside macOS.
 pub const CLASS_NOT_READ: &str = "not read on this system";
 
-/// Every name a reading can say, in a fixed order: the five classes, from the most to the least
+/// Fixed (format): every name a reading can say, in a fixed order: the five classes, from the most to the least
 /// urgent, `other`, then [`CLASS_NOT_READ`]. A bench that counts the readings counts by it.
 pub const CLASS_NAMES: [&str; 7] = [
     "interactive",
