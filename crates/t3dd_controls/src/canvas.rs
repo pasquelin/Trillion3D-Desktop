@@ -81,26 +81,16 @@ impl Canvas {
 
     /// Its bytes, rows packed top to bottom.
     pub fn bytes(&self) -> &[u8] {
-        self.shown().as_flattened()
+        self.pixels().as_flattened()
     }
 
-<<<<<<< HEAD
-    /// The pixels of the image, rows packed top to bottom.
-    fn shown(&self) -> &[Pixel] {
+    /// Its pixels, row by row: those of the image only, not the storage reserved past it.
+    pub fn pixels(&self) -> &[Pixel] {
         &self.pixels[..pixel_count(self.width, self.height)]
     }
 
     /// Sets its size; the pixels it had are left as they were, to be drawn over, those it gains
     /// cleared. Off the image: it allocates only past the storage reserved.
-=======
-    /// Its pixels, row by row.
-    pub fn pixels(&self) -> &[Pixel] {
-        &self.pixels
-    }
-
-    /// Sets its size; the pixels are left as they were, to be drawn over. Off the image: it
-    /// allocates only past the storage reserved.
->>>>>>> develop
     /// The clip is the whole image again.
     pub fn resize(&mut self, width: u32, height: u32) {
         let had = pixel_count(self.width, self.height);
@@ -204,7 +194,7 @@ impl Canvas {
         if width == 0 {
             return;
         }
-        for (row, pixels) in (0..).zip(other.shown().chunks_exact(width)) {
+        for (row, pixels) in (0..).zip(other.pixels().chunks_exact(width)) {
             if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
                 let first = usize::try_from(left - x).unwrap_or(0);
                 if let Some(source) = pixels.get(first..first + line.len()) {
@@ -222,7 +212,7 @@ impl Canvas {
         if width == 0 {
             return;
         }
-        for (row, pixels) in (0..).zip(other.shown().chunks_exact(width)) {
+        for (row, pixels) in (0..).zip(other.pixels().chunks_exact(width)) {
             if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
                 let first = usize::try_from(left - x).unwrap_or(0);
                 let Some(source) = pixels.get(first..first + line.len()) else {
@@ -449,7 +439,7 @@ mod tests {
     /// The places of the red pixels of `canvas`.
     fn red_places(canvas: &Canvas) -> Vec<usize> {
         canvas
-            .shown()
+            .pixels()
             .iter()
             .enumerate()
             .filter(|(_, pixel)| **pixel == RED)
@@ -535,11 +525,11 @@ mod tests {
         let mut canvas = shrunk_red();
         let before = canvas.pixels.as_ptr();
         canvas.resize_filled(8, 8, BLUE);
-        assert!(canvas.shown().iter().all(|pixel| *pixel == BLUE));
-        assert_eq!(canvas.shown().len(), 64);
+        assert!(canvas.pixels().iter().all(|pixel| *pixel == BLUE));
+        assert_eq!(canvas.pixels().len(), 64);
         assert_eq!(canvas.pixels.as_ptr(), before);
         // Past the storage written, the same.
         canvas.resize_filled(8, 9, BLUE);
-        assert!(canvas.shown().iter().all(|pixel| *pixel == BLUE));
+        assert!(canvas.pixels().iter().all(|pixel| *pixel == BLUE));
     }
 }
