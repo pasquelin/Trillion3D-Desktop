@@ -685,6 +685,16 @@ fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Costs taken back put the world as before any measure: no costs, its propagation in series.
+#[test]
+fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
+    let mut world = world()?;
+    world.set_propagation_costs(DIRTY_TREES)?;
+    world.clear_propagation_costs()?;
+    assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
+    Ok(())
+}
+
 /// A plan forced to fail at its end, at the first step, then a step where nothing moves: no
 /// decision is left to move the comparison on, the second plan still computes every row, and
 /// all is exact, in each form.

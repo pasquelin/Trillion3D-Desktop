@@ -507,6 +507,9 @@ pub struct FrameConductor {
     measured: Option<PropagationCosts>,
     /// The measure given last is not complete yet.
     measure_new: bool,
+    /// The number of the frame workers the costs were last made or taken back for, and whether
+    /// those workers share the work: read again only when the number changes.
+    costs_workers: Option<(u32, bool)>,
     /// That the scheduler gives no calibrated wake to complete the measure with was said: once.
     wake_missing_said: bool,
     /// The costs complete, with the frame workers and the wake of the scheduler, and the
@@ -822,6 +825,7 @@ impl FrameConductor {
             status: ConductorStatus::default(),
             measured: None,
             measure_new: false,
+            costs_workers: None,
             wake_missing_said: false,
             costs: None,
             costs_measure: 0,
@@ -2250,8 +2254,9 @@ impl FrameConductor {
         self.rest.count_again(&self.tracks);
         if self.measured.is_some() {
             // Once a measure of the costs of the propagation came: completed when it is new or
-            // when the number of the frame workers changed — one atomic read per cycle, and a
-            // second while the scheduler gives no calibrated wake —; nothing before a measure.
+            // when the number of the frame workers changed, taken back from the worlds when
+            // they no longer share the work — one atomic read per cycle, and a second while the
+            // scheduler gives no calibrated wake —; nothing before a measure.
             self.complete_costs(scheduler);
         }
         if core::mem::take(&mut self.period_stale) {
@@ -2373,11 +2378,24 @@ impl FrameConductor {
 
     /// The measure kept completed by the frame workers in force and the calibrated wake of
     /// `scheduler`, when it is new or when the number of the frame workers changed: a new
-    /// measure, which every world takes at its next lot of service. Without a calibrated wake,
+    /// measure, which every world takes at its next lot of service. Under two frame workers
+    /// (`Scheduler::frame_shares_work`, read only when their number changes), no costs: those
+    /// given are taken back from every world, which goes back to its propagation in series, and
+    /// given again, completed, once the workers share the work again. Without a calibrated wake,
     /// nothing, said once: the worlds keep their propagation in series.
     fn complete_costs(&mut self, scheduler: &Scheduler) {
-        let workers = scheduler.worker_counts().frame;
-        if !self.measure_new && self.costs.is_some_and(|costs| costs.workers == workers) {
+        let workers = scheduler.frame_workers();
+        let changed = self.costs_workers.is_none_or(|(seen, _)| seen != workers);
+        if changed {
+            self.costs_workers = Some((workers, scheduler.frame_shares_work()));
+        }
+        if !changed && !self.measure_new {
+            return;
+        }
+        if self.costs_workers.is_some_and(|(_, shares)| !shares) {
+            if self.costs.take().is_some() {
+                self.new_costs_measure();
+            }
             return;
         }
         let Some(wake) = scheduler.wake_cost() else {
@@ -2386,7 +2404,7 @@ impl FrameConductor {
                 t3dd_journal::journal!(
                     info,
                     "frame",
-                    "the costs of the propagation are not given to the worlds: the scheduler gives no calibrated wake, their propagation goes in series"
+                    "the costs of the propagation are not given to the worlds: the wake of the scheduler is not yet calibrated, their propagation goes in series"
                 );
             }
             return;
@@ -2399,8 +2417,13 @@ impl FrameConductor {
         // A wake of a few microseconds: a count of nanoseconds of 32 bits holds it.
         costs.wake_ns = f64::from(u32::try_from(wake.0).unwrap_or(u32::MAX));
         self.costs = Some(costs);
+        self.new_costs_measure();
+    }
+
+    /// A new measure of the costs in force, given or taken back: every track is to take it at
+    /// its next lot of service, off the frame, once per measure.
+    fn new_costs_measure(&mut self) {
         self.costs_measure = self.costs_measure.saturating_add(1);
-        // Every track is to take it: off the frame, once per measure.
         self.costs_owed = u32::try_from(self.entries.iter().flatten().count()).unwrap_or(u32::MAX);
     }
 
@@ -3117,7 +3140,7 @@ impl FrameConductor {
             Ok(_) => {
                 self.status.births += 1;
                 // Born with the last measure: no lot of service only to give it again.
-                if costs.is_some() && costs == self.costs {
+                if self.costs_measure != 0 && costs == self.costs {
                     let measure = self.costs_measure;
                     if let Some(entry) = entry_in(&mut self.entries, place) {
                         entry.costs_seen = measure;
@@ -3666,7 +3689,8 @@ impl FrameConductor {
         let Some(entry) = entry_in(&mut self.entries, track) else {
             return;
         };
-        let costs_due = costs.is_some() && entry.costs_seen != measure;
+        // The measure in force, costs or none, not taken yet by the world.
+        let costs_due = entry.costs_seen != measure;
         // Graphs compiled for a mode of authority the world waits for: the slot of the graph of
         // steps is emptied first, its place kept, and the graph before let go, so that node S6
         // may set the mode. No lot of steps

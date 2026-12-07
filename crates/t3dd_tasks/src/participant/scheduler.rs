@@ -1338,7 +1338,13 @@ impl Scheduler {
     /// Whether the workers of the frame can share work between them: two of them or more. With
     /// fewer, what is shared among them stays in series.
     pub fn frame_shares_work(&self) -> bool {
-        self.shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS_LEAST
+        self.frame_workers() >= CALIBRATION_WORKERS_LEAST
+    }
+
+    /// The workers of the frame the settings in force ask, as the last application applied
+    /// them: one relaxed read, for what follows them at each cycle.
+    pub fn frame_workers(&self) -> u32 {
+        self.shared.tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed)
     }
 
     /// The places of participants: what a `WorkerLocal` holds one cell for.

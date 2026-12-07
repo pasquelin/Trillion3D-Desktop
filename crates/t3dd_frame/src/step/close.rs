@@ -132,7 +132,21 @@ static PANIC_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 
 /// For the tests of the hosts: makes the next run of a node of the template of a step — its
 /// closing node — panic, once, so that a test plays a panic of the engine from end to end.
+/// Asked until the guard falls: a panic not played by then is not left for another test.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub fn panic_a_template_node_once() {
+#[must_use = "the panic is asked only while the guard lives"]
+pub fn panic_a_template_node_once() -> TemplatePanicAsked {
     PANIC_ONCE.store(true, core::sync::atomic::Ordering::SeqCst);
+    TemplatePanicAsked
+}
+
+/// For the tests of the hosts: a panic of a node of the template asked, taken back when it falls.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub struct TemplatePanicAsked;
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+impl Drop for TemplatePanicAsked {
+    fn drop(&mut self) {
+        PANIC_ONCE.store(false, core::sync::atomic::Ordering::SeqCst);
+    }
 }

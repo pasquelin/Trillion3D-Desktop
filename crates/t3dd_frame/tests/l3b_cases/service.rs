@@ -626,6 +626,64 @@ fn propagation_costs_follow_the_frame_workers() {
     });
 }
 
+/// Under two frame workers the costs of the propagation are taken back from every world, which
+/// goes back to its propagation in series, without a refusal said; two workers again, the
+/// costs come back, completed with them (`frame.md` amendment 35 point 9): 2, then 1, then 0,
+/// then 2 workers in play.
+#[test]
+fn propagation_costs_are_taken_back_under_two_frame_workers() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        let refused = "the costs of the propagation were refused by a world";
+        let refused_before = journal_lines_after(0, "frame", refused);
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        play(&mut rig, start, 1..4);
+        assert!(rig.conductor.propagation_costs().is_some(), "given at two");
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
+        let mut step = 4;
+        for (workers, given) in [(1, false), (0, false), (2, true)] {
+            let before = lots(&rig);
+            let mut config = crate::l2_common::config(2, None);
+            config.frame_workers = t3dd_tasks::Count::Set(workers);
+            if let Err(error) = rig
+                .scheduler
+                .apply(&config, &crate::l2_common::one_level(8))
+            {
+                panic!("{workers} frame workers applied: {error}");
+            }
+            play(&mut rig, start, step..step + 4);
+            step += 4;
+            assert_eq!(
+                rig.conductor.propagation_costs().map(|costs| costs.workers),
+                given.then_some(workers),
+                "{workers} frame workers"
+            );
+            if workers != 0 {
+                // Each world takes the change, given or taken back, by one lot of service.
+                assert!(
+                    lots(&rig).iter().zip(before).all(|(now, was)| *now > was),
+                    "{workers} frame workers: each world took the change"
+                );
+            }
+        }
+        assert_eq!(
+            journal_lines_after(0, "frame", refused),
+            refused_before,
+            "no world refused its costs"
+        );
+    });
+}
+
 /// The memory under which the base of `trial.noted` passes its top.
 const NOTED_LOW_MEMORY: u64 = 1 << 20;
 

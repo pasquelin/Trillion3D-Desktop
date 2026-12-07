@@ -51,9 +51,9 @@ pub(crate) mod tests;
 mod variant;
 
 pub(crate) use clock::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, read_clock};
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub use close::panic_a_template_node_once;
 pub(crate) use close::place_step_hooks;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use close::{TemplatePanicAsked, panic_a_template_node_once};
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;

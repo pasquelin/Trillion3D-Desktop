@@ -13,7 +13,7 @@ use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use super::birth::{CompiledTrackGraphs, give_birth, give_costs};
+use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
 use super::template::ServiceBindRefused;
 use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
@@ -478,9 +478,13 @@ impl ExclusiveTask for ServiceEnd {
                 u32::from(next_step_graph.is_some()) + u32::from(next_service_graph.is_some());
             *progress = progress.saturating_add(bound);
         }
+        // The costs of the measure in force, or none — the frame workers no longer share the
+        // work —, which takes them back.
         if served.costs_due
-            && let Some(costs) = served.costs
-            && give_costs(world, costs)
+            && match served.costs {
+                Some(costs) => give_costs(world, costs),
+                None => clear_costs(world),
+            }
         {
             served.progress = served.progress.saturating_add(1);
         }
