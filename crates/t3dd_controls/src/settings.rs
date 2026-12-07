@@ -12,7 +12,12 @@ use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
 use crate::{text, theme};
 
 /// Every set of settings the controls declare, in the order a host inscribes them.
-pub const SETTING_SETS: &[&SettingSetDecl] = &[LookValues::DECL, TextValues::DECL];
+pub const SETTING_SETS: &[&SettingSetDecl] = &[
+    LookValues::DECL,
+    crate::variants::LightValues::DECL,
+    crate::variants::CompactValues::DECL,
+    TextValues::DECL,
+];
 
 /// The values of the look of the controls, the settings `controls.look.*` read: the colours, the
 /// measures, the shares, the delays of the chart of the interface. [`Look::chart`] makes the look
@@ -95,6 +100,25 @@ pub struct LookValues {
     #[setting(default = theme::ACCENT_SOFT, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub accent_soft: u32,
+
+    /// The share of the accent in the row chosen, out of 255, when a person picks another accent:
+    /// the accent at 55 % over a panel.
+    #[reflect(range(0..=255), unit = "ratio", editor(title = "Share of the chosen row", category = "appearance"))]
+    #[setting(default = 140, machine = none, origin = "trillion3d: --color-accent-soft, the accent at 55 % (docs/references/trillion3d-interface.md §2.3)",
+              scope = user, sources = "user, session", writer = player)]
+    pub accent_soft_share: u8,
+
+    /// How far the fill of a picked accent moves under the pointer, towards black or white.
+    #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Step of a hover", category = "appearance"))]
+    #[setting(default = 0.2, machine = none, origin = "trillion3d: HOVER_STEP of the web editor, the step its create pair was drawn at (src/shared/domain/color.ts, commit 7a9fe9d0)",
+              scope = user, sources = "user, session", writer = player)]
+    pub accent_hover_step: f64,
+
+    /// The least contrast between a fill and its hover for the hover to be seen.
+    #[reflect(range(1.0..=21.0), unit = "ratio", editor(title = "Contrast of a hover seen", category = "appearance"))]
+    #[setting(default = 1.1, machine = none, origin = "trillion3d: HOVER_IS_SEEN of the web editor (src/shared/domain/color.ts, commit 7a9fe9d0)",
+              scope = user, sources = "user, session", writer = player)]
+    pub hover_seen_ratio: f64,
 
     /// A refusal, an alert (`--color-error`).
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Danger", category = "appearance"))]
@@ -411,11 +435,17 @@ pub struct LookValues {
               scope = user, sources = "user, session", writer = player)]
     pub gutter: f64,
 
-    /// The bar at the top of the window, and the head of a panel.
+    /// The bar at the top of the window.
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Bar at the top", category = "appearance"))]
     #[setting(default = theme::TITLE_BAR, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub title_bar: f64,
+
+    /// The head of a panel: its title, its tools and the button that closes it.
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Head of a panel", category = "appearance"))]
+    #[setting(default = theme::PANEL_HEAD, machine = none, origin = "trillion3d: --sc-header of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
+              scope = user, sources = "user, session", writer = player)]
+    pub panel_head: f64,
 
     /// The room the title of a window other than the main one keeps clear at each end of its bar:
     /// the three buttons of the window and the air after them, so that the title, centred on the
@@ -1360,64 +1390,64 @@ pub struct TextValues {
     pub subpixel_steps: u32,
 
     /// The lines laid out the cache holds, every style counted apart.
-    #[reflect(range(16..=1_048_576), unit = "count(lines)", editor(title = "Lines kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(lines)", editor(title = "Lines kept", category = "text_memory"))]
     #[setting(default = text::CACHE_LAYOUTS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_layouts: u32,
 
     /// The characters of the direct styles kept (every style counted apart).
-    #[reflect(range(16..=1_048_576), unit = "count(characters)", editor(title = "Characters kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(characters)", editor(title = "Characters kept", category = "text_memory"))]
     #[setting(default = text::CACHE_DIRECT, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_direct: u32,
 
     /// The hinting instances kept: a font at a size and a weight each.
-    #[reflect(range(1..=65_536), unit = "count(instances)", editor(title = "Hinting instances kept", category = "appearance"))]
+    #[reflect(range(1..=65_536), unit = "count(instances)", editor(title = "Hinting instances kept", category = "text_memory"))]
     #[setting(default = text::CACHE_HINTERS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_hinters: u32,
 
     /// The glyphs each of the two generations of the cache holds (each font, size and quarter of a
     /// pixel apart).
-    #[reflect(range(16..=1_048_576), unit = "count(glyphs)", editor(title = "Glyphs kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(glyphs)", editor(title = "Glyphs kept", category = "text_memory"))]
     #[setting(default = text::CACHE_GLYPHS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_glyphs: u32,
 
     /// The bytes of coverage each of the two generations of the cache of glyphs holds (4 MiB, 8 for
     /// the two).
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage kept", category = "appearance"))]
+    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage kept", category = "text_memory"))]
     #[setting(default = text::CACHE_COVERAGE_BYTES, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_coverage_bytes: u32,
 
     /// How many times its first bounds a generation of glyphs grows to at most, when what a screen
     /// draws does not fit one (an interface in ideographs at a large scale of the text on a dense
     /// screen).
-    #[reflect(range(1..=64), unit = "ratio", editor(title = "Growth of the cache of glyphs", category = "appearance"))]
+    #[reflect(range(1..=64), unit = "ratio", editor(title = "Growth of the cache of glyphs", category = "text_memory"))]
     #[setting(default = text::CACHE_GLYPHS_GROWTH, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_growth: u32,
 
     /// A generation where more than one glyph in this many was forgotten just before it began does
     /// not hold what is drawn: the cache grows. Scrolling through new text forgets nothing it draws
     /// again; drawing more than a generation holds, again and again, forgets what it draws next.
-    #[reflect(range(1..=1_024), unit = "ratio", editor(title = "Glyphs forgotten before the cache grows", category = "appearance"))]
+    #[reflect(range(1..=1_024), unit = "ratio", editor(title = "Glyphs forgotten before the cache grows", category = "text_memory"))]
     #[setting(default = text::REGRETS_SHARE, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_regrets_share: u32,
 
     /// The icons each of the two generations of a cache of icons holds (each icon and side in
     /// pixels apart): some hundred icons of the window at four or five sizes.
-    #[reflect(range(16..=1_048_576), unit = "count(icons)", editor(title = "Icons kept", category = "appearance"))]
+    #[reflect(range(16..=1_048_576), unit = "count(icons)", editor(title = "Icons kept", category = "text_memory"))]
     #[setting(default = crate::icons::CACHE_ICONS, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_icons: u32,
 
     /// The bytes of coverage each of the two generations of a cache of icons holds.
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage of the icons kept", category = "appearance"))]
+    #[reflect(range(65_536..=1_073_741_824), unit = "bytes", editor(title = "Coverage of the icons kept", category = "text_memory"))]
     #[setting(default = crate::icons::CACHE_ICON_BYTES, machine = none, origin = "reasoning: a bound of the caches of the text, as the editor drew with it; read again when a measure of the memory of the text asks",
-              scope = user, sources = "user, session", writer = player)]
+              scope = global, sources = "user, session", writer = player)]
     pub cache_icon_bytes: u32,
 
     /// The families asked first, in this order, for the ideographs and the kana, before the

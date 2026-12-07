@@ -285,7 +285,7 @@ impl Toolbar {
 
     /// The instant of the clock the list open waits for, if it waits: a submenu to open, or itself
     /// to close (the window reads it on each menu, [`MenuButton::due`]).
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn due(&self) -> Option<u64> {
         self.items.get(self.open()?)?.due()
     }

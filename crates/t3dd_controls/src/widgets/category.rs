@@ -69,7 +69,7 @@ pub enum ShelfIntent {
 }
 
 /// A part of a panel of categories, whose place the tests ask to play on it.
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShelfPart {
     /// The search of its bar.
@@ -91,7 +91,7 @@ enum Place {
     Item(usize, usize),
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 thread_local! {
     /// The walks through the places of a panel, on this thread: the tests count them.
     pub static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -333,7 +333,7 @@ impl Shelves {
     /// at the end of its bar if `listed`: `None` for a part not shown (a head or a thing out of
     /// view, a category left out, the list without `listed`). A line partly in view reaches past
     /// the body. The tests find every part so.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn part_rect(
         &self,
         look: &Look,
@@ -361,7 +361,7 @@ impl Shelves {
     }
 
     /// Where `sought` lies in the body at `body` showing `catalog`, if it is shown.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn place_rect(
         &self,
         look: &Look,
@@ -452,7 +452,7 @@ impl Shelves {
         (catalog, body, all): (&dyn Catalog, Rect, bool),
         mut visit: impl FnMut(Place, Rect) -> bool,
     ) -> i64 {
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         WALKS.with(|walks| walks.set(walks.get() + 1));
         let finds = self.finds(catalog);
         let found = finds.as_deref().map(Vec::as_slice);

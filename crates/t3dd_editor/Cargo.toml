@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_editor"
-description = "First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command."
+description = "The editor of the engine: its panels, windows, settings, commands, session and its 3D view, built on t3dd_controls; the program t3dd-editor."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,103 @@ publish.workspace = true
 chantier = "P3b"
 couche = 5
 design = "docs/design/editeur.md"
+# A module of the editor alone (docs/design/editeur.md §3.2, §3.14, T-EDI-2): never in a game
+# shipped; the check of the graph of a game refuses it.
+kind = "module"
+# The build script declares to macOS the languages the editor speaks: presentation.md, amendment 17,
+# point 17.4 (in its section 15).
+build-script = "docs/design/presentation.md#15."
+
+# The module "editor" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the host
+# « editor » alone.
+[package.metadata.t3dd.module]
+name = "editor"
+hosts = ["editor"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The program the editor is launched by: `cargo run -p t3dd_editor`.
+[[bin]]
+name = "t3dd-editor"
+path = "src/main.rs"
+
+# The window library the design chose, and the handle of the window the bridge borrows.
+[dependencies]
+arc-swap = { workspace = true }
+winit = { workspace = true }
+raw-window-handle = { workspace = true }
+
+# The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
+[target.'cfg(target_os = "macos")'.dependencies]
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# The plan of the place of the buttons of the system the bridge follows, out of full screen and in
+# it: the editor computes no place, it hands this plan to the bridge (presentation.md 16.16 (c)).
+t3dd_platform = { path = "../t3dd_platform" }
+# The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
+# `winit` already takes).
+muda = { workspace = true }
+# The alerts and the boxes to open and save a file of the system (MIT; on macOS through `objc2`,
+# which `winit` already takes): a question that loses work, a file to choose, are the system's.
+rfd = { workspace = true }
+# The regional formats of the system (the sign of the decimals of a number) and when the bars of
+# scrolling show, read once at the opening, and the part of a text of the clipboard kept, copied
+# alone (`NSRange`) (MIT; already taken by `winit` and `rfd`).
+objc2-foundation = { workspace = true, features = ["NSLocale", "NSRange", "NSString", "NSUserDefaults"] }
+# The clock of Core Animation, the clock of the times a display link gives (MIT, Zlib or
+# Apache-2.0; already taken by the bridge): an image of an update is presented only before its time.
+objc2-quartz-core = { workspace = true }
+# The clipboard of the system, which every field of text copies to and pastes from (MIT,
+# Zlib or Apache-2.0; already taken by `winit`): its general pasteboard, and one of their own for
+# the tests.
+objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
+# The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
+# steps of a track, and the memory facts of the machine its rules read.
+t3dd_ecs = { path = "../t3dd_ecs" }
+# With the texts of the declarations (the editor reads them: the help of a setting).
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+# The maths of the view in space: vectors, quaternions, the perspective projection, the plane of the
+# cut, the ray of a pick.
+t3dd_math = { path = "../t3dd_math" }
+# The engine's registry of commands: every action of the window is one of its commands.
+t3dd_command = { path = "../t3dd_command" }
+# The engine's registry of settings, and the sets its crates declare (the scheduler, the world,
+# the conductor, the engine's own, the scene's, those of the modules below; not the project's,
+# whose tool t3dd_project no host links, docs/design/editeur.md §3.14): the
+# window of settings reads and writes those settings.
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_frame = { path = "../t3dd_frame" }
+t3dd_engine = { path = "../t3dd_engine" }
+t3dd_scene = { path = "../t3dd_scene" }
+# The sets of settings of the modules of the engine, read from their declarations: the host of
+# the modules, the gpu, the input, the entry point of a tool; and those of the server of MCP,
+# without its server on `rmcp` (the editor serves no MCP through it).
+t3dd_module = { path = "../t3dd_module" }
+t3dd_gpu = { path = "../t3dd_gpu" }
+t3dd_input = { path = "../t3dd_input" }
+t3dd_link = { path = "../t3dd_link" }
+t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
+# The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
+# drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
+t3dd_controls = { path = "../t3dd_controls" }
+
+# For the tests only: counts the allocations of a thread, to prove that a text and an icon already
+# drawn are drawn again with no allocation.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+# For the tests only: the aids of the tests of the controls (the counts of the text laid out and
+# of the walks through a panel of categories, the place of a part, the pixels of a canvas, the
+# kit of the tests), so that the tests of the editor prove what they lay out. Cargo turns the option
+# on for every target of a build that also builds the tests (`cargo test`, or `--all-targets`): the
+# program built there holds the aids, unused. A build shipped (`cargo build`, `cargo run`, with or
+# without `--release`, no test built) never turns it on, and holds none of it; a build without the
+# debug assertions holds none of it either, even with the option on: the tests of the editor that
+# read an aid are built with the debug assertions only (`cargo test`), and a `cargo test --release`
+# builds the others, the measures among them.
+t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 
 [lints]
 workspace = true
