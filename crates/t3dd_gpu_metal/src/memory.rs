@@ -765,7 +765,7 @@ pub(crate) fn epochs_held_of(report: bridge::ServiceReport) -> Option<EpochHold>
     let since = report.blocked_since?;
     Some(EpochHold {
         epoch: report.epoch,
-        held: NanoDuration(u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX)),
+        held: NanoDuration::from_duration(since.elapsed()),
         open_batches: report.open_batches,
         open_background: report.open_background,
     })

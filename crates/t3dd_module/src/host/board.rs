@@ -1694,7 +1694,10 @@ mod tests {
         assert_eq!(KEEPER_TOLD.calls.load(Ordering::Acquire), 1);
         assert!(KEEPER_TOLD.every_field.load(Ordering::Acquire));
         // The margin of the threads the lot without the host changed is in force.
-        assert_eq!(host.grace, super::super::waiting::millis(WRITTEN_GRACE_MS));
+        assert_eq!(
+            host.grace,
+            t3dd_base::NanoDuration::from_millis(WRITTEN_GRACE_MS)
+        );
         assert!(!counts.settings_missed.load(Ordering::Acquire));
         Ok(())
     }

@@ -18,7 +18,6 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
-use crate::registry::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -3108,7 +3107,7 @@ impl SettingsRegistry {
         out: &mut VersionOut,
     ) -> FactsOutcome {
         let mut outcome = FactsOutcome::default();
-        let settle = u64::from(self.own.fact_settle_ms).saturating_mul(NS_PER_MS);
+        let settle = t3dd_base::NanoDuration::from_millis(u64::from(self.own.fact_settle_ms)).0;
         let mut any = false;
         // The names and values move out of the set given: nothing is copied.
         for (name, value) in facts.drain() {

@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use t3dd_base::{GIB, MIB, NS_PER_MS, NS_PER_SECOND, NanoDuration};
+use t3dd_base::{GIB, MIB, NS_PER_SECOND, NanoDuration};
 
 use crate::allocator::AllocatorChoice;
 use crate::budget::DeviceClass;
@@ -410,7 +410,7 @@ impl MemorySettingsValues {
 
     /// The delay of the release nudge.
     pub fn release_nudge_delay(&self) -> NanoDuration {
-        NanoDuration(u64::from(self.release_nudge_delay_ms).saturating_mul(NS_PER_MS))
+        NanoDuration::from_millis(u64::from(self.release_nudge_delay_ms))
     }
 }
 

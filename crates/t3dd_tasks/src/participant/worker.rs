@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
-use t3dd_base::{NS_PER_US, NanoDuration, Nanos};
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
@@ -1246,7 +1246,7 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
         return;
     }
     let micros = lock(&shared.creation).service_timer_slack_us;
-    let Some(nanos) = core::num::NonZeroU64::new(u64::from(micros).saturating_mul(NS_PER_US))
+    let Some(nanos) = core::num::NonZeroU64::new(NanoDuration::from_micros(u64::from(micros)).0)
     else {
         return;
     };
@@ -2246,11 +2246,6 @@ pub(super) mod tests {
     /// machine.
     const ON_TIME: Duration = Duration::from_secs(5);
 
-    /// The nanoseconds of `duration`.
-    fn nanos(duration: Duration) -> u64 {
-        u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-    }
-
     /// A deadline nearer than the one in place reaches the timekeeper directly: the only worker
     /// of service busy with a task of its band, a timer posed before the deadline in place fires
     /// at its due, not at the deadline the timekeeper slept until (`ordonnanceur.md` amendment
@@ -2265,7 +2260,9 @@ pub(super) mod tests {
             module: t3dd_base::ModuleName("test"),
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
-            first_due: t3dd_base::Nanos(shared.clock.now().0 + nanos(FAR_DUE)),
+            first_due: t3dd_base::Nanos(
+                shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(FAR_DUE).0,
+            ),
             period: None,
             tolerance_ns: Some(0),
         })?;
@@ -2287,7 +2284,7 @@ pub(super) mod tests {
             until(|| began.load(Ordering::Acquire)),
             "the worker is busy"
         );
-        let due = shared.clock.now().0 + nanos(NEAR_DUE);
+        let due = shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(NEAR_DUE).0;
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.near_due",
             module: t3dd_base::ModuleName("test"),
@@ -2302,7 +2299,7 @@ pub(super) mod tests {
         assert!(fired, "the nearer timer never fired");
         let late = (NEAR_FIRED_AT.load(Ordering::Acquire) - 1).saturating_sub(due);
         assert!(
-            late < nanos(ON_TIME),
+            late < t3dd_base::NanoDuration::from_duration(ON_TIME).0,
             "the nearer timer fired {late} ns late"
         );
         Ok(())
@@ -2504,7 +2501,9 @@ pub(super) mod tests {
             module: t3dd_base::ModuleName("test"),
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
-            first_due: t3dd_base::Nanos(scheduler.shared.clock.now().0 + nanos(FAR_DUE)),
+            first_due: t3dd_base::Nanos(
+                scheduler.shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(FAR_DUE).0,
+            ),
             period: None,
             tolerance_ns: Some(0),
         })?;

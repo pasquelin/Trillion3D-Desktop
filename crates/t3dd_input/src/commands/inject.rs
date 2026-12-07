@@ -3,7 +3,7 @@
 //! cut at the bounds of its characters, each piece a whole keystroke pushed as an event of its
 //! own.
 
-use t3dd_base::{HasErrorCode, NS_PER_MS, Nanos};
+use t3dd_base::{HasErrorCode, NanoDuration, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
@@ -173,7 +173,7 @@ impl InputState {
             return Err(too_many(self.max_events));
         }
         let now = self.clock.now();
-        let window = u64::from(self.time_window_ms).saturating_mul(NS_PER_MS);
+        let window = NanoDuration::from_millis(u64::from(self.time_window_ms)).0;
         let mut checked = Vec::with_capacity(args.events.len());
         for (at, asked) in args.events.iter().enumerate() {
             let kind = InputKind::ALL

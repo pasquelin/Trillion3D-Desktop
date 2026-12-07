@@ -177,10 +177,10 @@ impl ThrottleConfig {
     /// shows it.
     pub fn probe_age_limit(&self) -> NanoDuration {
         self.max_probe_age.unwrap_or_else(|| {
-            NanoDuration(
-                probe_age_rule_ms(self.interval.0 / NS_PER_MS, self.max_probe_age_intervals)
-                    .saturating_mul(NS_PER_MS),
-            )
+            NanoDuration::from_millis(probe_age_rule_ms(
+                self.interval.0 / NS_PER_MS,
+                self.max_probe_age_intervals,
+            ))
         })
     }
 }

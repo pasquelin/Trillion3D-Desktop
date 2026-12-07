@@ -1094,7 +1094,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         assert!(blocks.last_batches >= 1, "{blocks:?}");
         assert_eq!((whole.plan_blocks, whole.plan_rows), (0, None));
         // The time of each node, an exclusive one too: at least what it slept.
-        let least = u64::try_from(NODE_TAKES.as_nanos()).unwrap_or(u64::MAX);
+        let least = NanoDuration::from_duration(NODE_TAKES).0;
         assert!(
             blocks.last_run_ns.is_some_and(|took| took >= least),
             "{blocks:?}"

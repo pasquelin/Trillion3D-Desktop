@@ -87,7 +87,7 @@ fn a_scheduler_started_on_a_clock_reads_it() {
         )?;
         let read = scheduler.clock().now().0;
         assert!(
-            read >= u64::try_from(BEFORE_THE_START.as_nanos()).unwrap_or(u64::MAX),
+            read >= NanoDuration::from_duration(BEFORE_THE_START).0,
             "the scheduler reads the clock given: {read} ns"
         );
         let _report = scheduler.stop();

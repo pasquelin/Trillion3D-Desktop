@@ -46,7 +46,7 @@ use std::time::Instant;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
-use t3dd_base::{NS_PER_MS, RawHandle};
+use t3dd_base::{NS_PER_MS, NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
@@ -1122,7 +1122,7 @@ impl GpuDevice {
             // Relaxed: a value of a setting, read alone.
             objects.background_stall_ms.load(Ordering::Relaxed)
         };
-        let delay = u64::from(delay_ms).saturating_mul(NS_PER_MS);
+        let delay = NanoDuration::from_millis(u64::from(delay_ms)).0;
         if hold.held.0 > delay {
             let said = hold.epoch.saturating_add(1);
             // Relaxed: one service point at a time reads and writes it, under the lock of the

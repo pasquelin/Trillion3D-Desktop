@@ -45,7 +45,6 @@ use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
 pub use shape::{CompiledShape, ProfileCompiler};
-pub(crate) use t3dd_base::NS_PER_MS;
 use types::{Candidate, Position, Provenance, ProvenanceRow};
 
 /// A context of values: the common one, or one live world, output or user profile.
