@@ -5,17 +5,13 @@
 
 use t3dd_ecs::TypeRegistry;
 use t3dd_ecs::spatial::{PROPAGATE, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_frame::step::{StepGraph, StepVariant};
+use t3dd_frame::step::StepVariant;
 
 use super::STEP_RESOURCES;
+use super::trial::node_names;
 use super::trial::{SECOND, THIRD, TRIAL, assemble, core, trial_world};
 use crate::l2_common::facts::test_rules;
 use crate::l2_common::{within, world_of};
-
-/// The names of the nodes of `graph`, in their order.
-fn names(graph: &StepGraph) -> Vec<&'static str> {
-    graph.spec().nodes.iter().map(|node| node.name).collect()
-}
 
 #[test]
 fn foundation_systems_lead_their_phase() {
@@ -28,7 +24,7 @@ fn foundation_systems_lead_their_phase() {
         let placed = world_of(&types, &test_rules());
         // A system of the simulation and one of the reactions, the phase of the propagation.
         let systems = [core(&SECOND), core(&THIRD)];
-        let nodes = names(&assemble(&placed, &systems, StepVariant::default()));
+        let nodes = node_names(&assemble(&placed, &systems, StepVariant::default()));
         let at = |name: &str| nodes.iter().position(|node| *node == name);
         let propagate = PROPAGATE.name;
         assert_eq!(
@@ -45,7 +41,7 @@ fn foundation_systems_lead_their_phase() {
         assert!(second < propagation, "{nodes:?}");
         assert!(propagation < third, "{nodes:?}");
         // A world without the types of the placement: no propagation.
-        let nodes = names(&assemble(&trial_world(), &systems, StepVariant::default()));
+        let nodes = node_names(&assemble(&trial_world(), &systems, StepVariant::default()));
         assert!(!nodes.contains(&propagate), "{nodes:?}");
     });
 }

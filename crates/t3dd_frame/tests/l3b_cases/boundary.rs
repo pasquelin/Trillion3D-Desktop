@@ -33,6 +33,7 @@ use super::tally::{
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
     tally_registry,
 };
+use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
 use crate::l2_common::facts::{session_write, test_facts_with_l1d};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
@@ -465,7 +466,7 @@ fn track_without_commands_skips_the_boundary() {
             Ok(graph) => graph,
             Err(error) => panic!("{error}"),
         };
-        let names: Vec<&str> = graph.spec().nodes.iter().map(|node| node.name).collect();
+        let names = node_names(&graph);
         assert!(!names.contains(&"frame.step.boundary_reads"), "{names:?}");
         // A track whose table is not opened: its steps play, its calls are refused at the gate,
         // its world is never touched.

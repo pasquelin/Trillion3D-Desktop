@@ -356,3 +356,8 @@ pub fn play(rig: &mut Rig, start: Nanos, steps: Range<u64>) {
         rig.settle(Nanos(start.0 + step * STEP_120));
     }
 }
+
+/// The names of the nodes of `graph`, in their ranks.
+pub fn node_names(graph: &t3dd_frame::step::StepGraph) -> Vec<&'static str> {
+    graph.spec().nodes.iter().map(|node| node.name).collect()
+}
