@@ -70,7 +70,7 @@ t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs" }
-t3dd_topology = { path = "../t3dd_topology" }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 allocation-counter = { workspace = true }
 
 [lints]

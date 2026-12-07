@@ -2,7 +2,7 @@
 
 use t3dd_base::Nanos;
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use crate::record::InputRecord;
 use crate::ring::InputRings;
@@ -16,12 +16,7 @@ pub(crate) const LOOKS: usize = 100_000_000;
 
 /// A machine given rather than read: one level of `cores` cores.
 pub(crate) fn given_machine(cores: u16) -> Outcome<CpuTopology> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    Ok(CpuTopology::from_description(&description)?)
+    Ok(CpuTopology::given_one_level(cores)?)
 }
 
 /// A scheduler that starts no worker, on a machine given rather than read: a trial that needs

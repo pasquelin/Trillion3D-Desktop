@@ -22,7 +22,7 @@ use t3dd_module::{
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -60,10 +60,8 @@ const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 const PREPARE_WARN_NS: u64 = 100_000_000;
 /// Fixed (test): the dedicated threads the modules may open.
 const MAX_DEDICATED_THREADS: usize = 8;
-/// Fixed (test): the cores of the machine given to the scheduler, its cache line and page.
+/// Fixed (test): the cores of the machine given to the scheduler.
 const CORES: u16 = 4;
-const CACHE_LINE: u32 = 128;
-const PAGE: u32 = 16_384;
 /// Fixed (test): the stack of a worker, in bytes.
 const STACK_BYTES: usize = 256 << 10;
 
@@ -84,13 +82,8 @@ fn values() -> ModuleHostValues {
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than read.
 fn scheduler() -> Scheduler {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", CORES)],
-        CACHE_LINE,
-        PAGE,
-    );
-    let topology = CpuTopology::from_description(&description)
-        .unwrap_or_else(|error| panic!("a topology: {error:?}"));
+    let topology =
+        CpuTopology::given_one_level(CORES).unwrap_or_else(|error| panic!("a topology: {error:?}"));
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),

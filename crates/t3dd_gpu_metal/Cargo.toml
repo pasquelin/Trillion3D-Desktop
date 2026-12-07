@@ -47,7 +47,9 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_journal = { path = "../t3dd_journal" }
 # The scheduler the images of the tests run on: their encoding node and their submission node.
 t3dd_tasks = { path = "../t3dd_tasks" }
-t3dd_topology = { path = "../t3dd_topology" }
+# Its machine given rather than read (`CpuTopology::given_one_level`), under the profile
+# `bridge-alloc` too: exception (1) of the rule of the aids of tests.
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
 winit = { workspace = true }
 

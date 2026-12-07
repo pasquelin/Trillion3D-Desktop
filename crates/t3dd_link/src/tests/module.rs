@@ -20,7 +20,7 @@ use t3dd_settings::{
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::{Count, DedicatedRole, NativeThreads, Scheduler, SchedulerConfig, ThreadKind};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -80,12 +80,7 @@ fn values() -> ModuleHostValues {
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
 fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
+    let topology = CpuTopology::given_one_level(4)?;
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),

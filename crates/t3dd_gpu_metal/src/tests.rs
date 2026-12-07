@@ -28,7 +28,7 @@ use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
     GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use crate::device::MetalDevice;
 use crate::table::{BufferShape, Found, Native};
@@ -271,13 +271,8 @@ pub(crate) struct Images {
 
 impl Images {
     pub(crate) fn new(device: &Arc<GpuDevice>) -> Self {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)
-            .unwrap_or_else(|error| panic!("a topology: {error}"));
+        let topology =
+            CpuTopology::given_one_level(2).unwrap_or_else(|error| panic!("a topology: {error}"));
         let config = SchedulerConfig {
             frame_workers: Count::Set(1),
             service_workers: Count::Set(1),

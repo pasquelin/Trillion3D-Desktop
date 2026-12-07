@@ -61,7 +61,7 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
-t3dd_topology = { path = "../t3dd_topology" }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true

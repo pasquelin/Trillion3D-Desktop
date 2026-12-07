@@ -2024,7 +2024,7 @@ pub(crate) mod tests {
         GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig,
         VersionBase,
     };
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+    use t3dd_topology::CpuTopology;
 
     use crate::submit::SubmitTask;
 
@@ -2052,12 +2052,7 @@ pub(crate) mod tests {
         /// The graph of the images of `device`, on `frame` workers of frame, its submission
         /// node when `submits`.
         fn of(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> Self {
-            let description = TopologyDescription::of_levels(
-                vec![LevelDescription::cores("Performance", 4)],
-                128,
-                16_384,
-            );
-            let topology = CpuTopology::from_description(&description)
+            let topology = CpuTopology::given_one_level(4)
                 .unwrap_or_else(|error| panic!("a topology: {error}"));
             let config = SchedulerConfig {
                 frame_workers: Count::Set(frame),
