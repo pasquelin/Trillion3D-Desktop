@@ -622,9 +622,9 @@ impl<I: Send + 'static> Turns<I> {
         let mut shown = screen.show(&mut frame.image).map_err(given_back)?;
         let give_way =
             || shared.stop.load(Ordering::Acquire) || shared.lend.load(Ordering::Acquire);
-        // How the last wait for the token ended: a wake taken (the token given back, or the
-        // thread giving way after one) is passed on if the image is put off; a wait to its bound
-        // took none.
+        // How the last wait for the token ended: a wait that gave way after its thread was
+        // reserved passes the wake on, if the image is put off; one that ended on the token given
+        // back or at its bound was followed by a sending, which served any wake it took.
         let mut last_wait = None;
         while shown == Shown::Busy && !give_way() {
             let now = Instant::now();
@@ -643,7 +643,7 @@ impl<I: Send + 'static> Turns<I> {
             self.waited = true;
             let waited = queue.wait(self.joined.waiter(), seen, wait_until, give_way);
             last_wait = Some(waited);
-            if waited == Waited::GaveWay {
+            if matches!(waited, Waited::GaveWay { .. }) {
                 break;
             }
             seen = queue.word();
@@ -699,9 +699,10 @@ impl<I: Send + 'static> Turns<I> {
             Shown::Busy => {
                 // Its time past (or the thread told to end, or to lend its surface): the image
                 // waits for the next update, never shown late, nor into the image of this one.
-                // The token not taken, a wake this thread took goes on to the next that waits; a
-                // thread that never waited, or whose last wait ended at its bound, took none.
-                if matches!(last_wait, Some(Waited::GivenBack | Waited::GaveWay)) {
+                // The token not taken: a wake given to this thread as it gave way goes on to the
+                // next that waits; after a wait ended on the token given back or at its bound, the
+                // sending that followed served the wake, and nothing is passed on.
+                if matches!(last_wait, Some(Waited::GaveWay { reserved: true })) {
                     queue.pass_on();
                 }
                 self.image = None;

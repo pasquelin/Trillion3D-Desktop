@@ -7,7 +7,8 @@
 //! accepted, parked, and the thread whose submission was accepted, the token given back, raises
 //! the word and wakes **one** thread that waits: the token serves one at a time, and waking them
 //! all would have all but one refused again, as many sendings as the square of the windows. A
-//! thread woken that does not take the token (it gives way, or puts its image off) wakes the next.
+//! wait that ends on the token given back or at its bound is always followed by a sending, which
+//! serves any wake the thread took; a thread woken that gives way instead passes the wake on.
 //! Each wait is bounded (`editor.present.busy_wait_most_us`, and the deadline of the image): a wake
 //! that never comes (a holder that is no thread of presentation) costs one sending again per bound,
 //! never a spin.
@@ -83,8 +84,10 @@ pub(crate) enum Waited {
     GivenBack,
     /// The bound of the wait came first: send again all the same.
     Bound,
-    /// The thread is asked something else (to end, to lend its surface): send no more.
-    GaveWay,
+    /// The thread is asked something else (to end, to lend its surface): send no more;
+    /// `reserved`, whether a wake was given to it meanwhile, which it passes on
+    /// ([`TokenWait::pass_on`]).
+    GaveWay { reserved: bool },
 }
 
 impl TokenWait {
@@ -157,23 +160,24 @@ impl TokenWait {
     }
 
     /// Wakes the first thread that waits, if one does: after a token given back, or by a thread
-    /// woken that did not take it (it gave way, or put its image off), so that the wake goes on to
-    /// the next. The thread is reserved first (its flag taken down), so that two wakes never go
+    /// reserved that gave way without sending, so that the wake goes on to the next. The thread is reserved first (its flag taken down), so that two wakes never go
     /// to one thread while another sleeps on; a thread woken whose word has not moved raises its
     /// flag again and parks again.
     ///
     /// Cost: one atomic read; when a thread waits, the list read without a lock up to the first
-    /// that waits, one atomic swap per thread tried, and one `unpark`. No allocation.
+    /// that waits, one atomic read per thread tried, one compare-and-swap for each found waiting,
+    /// and one `unpark`. No allocation.
     pub(crate) fn pass_on(&self) {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if let Some(waiter) = self
-            .threads
-            .load()
-            .iter()
-            .find(|waiter| waiter.waits.swap(false, Ordering::SeqCst))
-        {
+        if let Some(waiter) = self.threads.load().iter().find(|waiter| {
+            waiter.waits.load(Ordering::SeqCst)
+                && waiter
+                    .waits
+                    .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+        }) {
             #[cfg(test)]
             self.woken.fetch_add(1, Ordering::SeqCst);
             waiter.thread.unpark();
@@ -185,8 +189,9 @@ impl TokenWait {
     /// the word moves, or until `until` or the bound of one wait (`most`) from now, whichever is
     /// first; at once when `until` is past. A wake for anything else parks again, and costs no
     /// sending; the caller reads every source of its thread after this, a wake meant for them
-    /// being taken here. A thread that gives way after a wake passes it on
-    /// ([`Self::pass_on`]).
+    /// being taken here. A wait that ends [`Waited::GivenBack`] or [`Waited::Bound`] is always
+    /// followed by a sending, which serves any wake it took; one that gives way says whether it
+    /// was reserved, its wake then passed on by the caller.
     ///
     /// Cost: a few atomic operations; one `park` per wake. No allocation.
     pub(crate) fn wait(
@@ -199,17 +204,21 @@ impl TokenWait {
         let now = Instant::now();
         let end = until.min(now.checked_add(self.most).unwrap_or(now));
         self.waiting.fetch_add(1, Ordering::SeqCst);
+        // Whether its flag was raised: taken down since by another, it was reserved.
+        let mut raised = false;
         let waited = loop {
             if give_way() {
-                break Waited::GaveWay;
+                break Waited::GaveWay { reserved: false };
             }
             if self.word() != seen {
                 break Waited::GivenBack;
             }
             // Raised, the word not moved, then the word read again before the park: no wake is
             // lost, and a wake that reserved it for a token not given back leaves it waiting
-            // again; a thread that already saw the token given back is never reserved.
+            // again. A thread reserved as it leaves, on the token given back or at its bound,
+            // sends again next, which serves the wake.
             waiter.waits.store(true, Ordering::SeqCst);
+            raised = true;
             if self.word() != seen {
                 break Waited::GivenBack;
             }
@@ -219,9 +228,12 @@ impl TokenWait {
             }
             std::thread::park_timeout(end - now);
         };
-        waiter.waits.store(false, Ordering::SeqCst);
+        let reserved = raised && !waiter.waits.swap(false, Ordering::SeqCst);
         self.waiting.fetch_sub(1, Ordering::SeqCst);
-        waited
+        match waited {
+            Waited::GaveWay { .. } => Waited::GaveWay { reserved },
+            other => other,
+        }
     }
 
     /// The threads that wait now, for the tests.
@@ -327,7 +339,7 @@ mod tests {
         wait.give_back();
         assert_eq!(
             wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || true),
-            Waited::GaveWay
+            Waited::GaveWay { reserved: false }
         );
     }
 
@@ -357,7 +369,7 @@ mod tests {
         let Ok((waited, took)) = waiting.join() else {
             panic!("the waiting thread stopped");
         };
-        assert_eq!(waited, Waited::GaveWay);
+        assert!(matches!(waited, Waited::GaveWay { .. }), "{waited:?}");
         assert!(took < PATIENCE, "{took:?}");
     }
 
@@ -399,7 +411,9 @@ mod tests {
             })
             .collect();
         // Every thread joined and waiting, its flag raised: the wakes given are counted, not
-        // timed, whatever the load of the machine.
+        // timed, whatever the load of the machine. A thread may still be between its flag and
+        // its last read of the word, and leave on its own: tokens are given back until every
+        // thread is done, never more than one wake for each.
         let all_wait = || {
             let threads = wait.threads.load();
             threads.len() == THREADS
@@ -408,14 +422,14 @@ mod tests {
                     .all(|waiter| waiter.waits.load(Ordering::SeqCst))
         };
         assert!(until(PATIENCE, all_wait), "all wait");
-        for given in 1..=THREADS {
+        let all_done = until(PATIENCE, || {
+            let before = wait.woken.load(Ordering::SeqCst);
             wait.give_back();
-            assert_eq!(
-                wait.woken.load(Ordering::SeqCst),
-                given,
-                "one thread woken per token given back"
-            );
-        }
+            let woken = wait.woken.load(Ordering::SeqCst) - before;
+            assert!(woken <= 1, "{woken} threads woken for one token given back");
+            threads.iter().all(std::thread::JoinHandle::is_finished)
+        });
+        assert!(all_done, "a thread waiting never woken");
         for thread in threads {
             assert!(matches!(thread.join(), Ok((Waited::GivenBack, _))));
         }
