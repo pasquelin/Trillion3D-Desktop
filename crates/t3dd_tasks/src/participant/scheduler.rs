@@ -2846,7 +2846,7 @@ mod tests {
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it_without_timekeeper() {
         let (scheduler, place) =
-            one_worker_of_service_on(alone(), Box::new(crate::threads::WithoutTimekeeper));
+            one_worker_of_service_on(alone(), Box::new(crate::test_support::WithoutTimekeeper));
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);

@@ -2344,35 +2344,12 @@ fn a_panicking_binding_gives_the_graph_back() {
     });
 }
 
-/// The messages of the channel `task` of the journal that hold a text.
-struct Holding<'a> {
-    text: &'a str,
-    found: bool,
-}
-
-impl t3dd_journal::JournalSink for Holding<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found = true;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
 /// Whether the channel `task` of the journal holds `text`, once the records written so far are
 /// drained into its history, within `LIMIT`.
 fn in_journal(text: &str) -> bool {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("task"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
     until(|| {
         let _ = t3dd_journal::drain();
-        let mut holding = Holding { text, found: false };
-        let _ = t3dd_journal::read_after(0, &filter, &mut holding);
-        holding.found
+        t3dd_journal::test_support::count_after(0, "task", text).0 > 0
     })
 }
 

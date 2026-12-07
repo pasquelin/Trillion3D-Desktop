@@ -1598,7 +1598,7 @@ pub(super) mod tests {
         let scheduler = Scheduler::start_with(
             &config,
             &topology,
-            Box::new(crate::threads::WithoutTimekeeper),
+            Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
@@ -1659,7 +1659,7 @@ pub(super) mod tests {
         let scheduler = Scheduler::start_with(
             &config,
             &topology,
-            Box::new(crate::threads::WithoutTimekeeper),
+            Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
@@ -2648,7 +2648,7 @@ pub(super) mod tests {
         let scheduler = Scheduler::start_with(
             &config,
             &topology,
-            Box::new(crate::threads::WithoutTimekeeper),
+            Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];

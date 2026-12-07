@@ -20,6 +20,7 @@ use std::time::Instant;
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::WithoutTimekeeper;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
@@ -737,34 +738,6 @@ static FIRE_HANDED: TaskKind = TaskKind {
     name: "test.fire_handed",
     run: fire_handed,
 };
-
-/// The threads of the system, but never the thread of the timekeeper: the keepers of time hand
-/// a deadline over among themselves, as where the provider refuses that thread.
-struct WithoutTimekeeper;
-
-impl ThreadProvider for WithoutTimekeeper {
-    fn spawn(
-        &self,
-        name: &str,
-        stack_bytes: usize,
-        body: Box<dyn FnOnce() + Send>,
-    ) -> Result<(), TaskError> {
-        if name == t3dd_tasks::TIMEKEEPER_THREAD {
-            return Err(TaskError::ThreadSpawnFailed {
-                reason: "the test refuses the thread of the timekeeper",
-            });
-        }
-        NativeThreads.spawn(name, stack_bytes, body)
-    }
-
-    fn max_threads(&self) -> u32 {
-        NativeThreads.max_threads()
-    }
-
-    fn caller_may_block(&self) -> bool {
-        NativeThreads.caller_may_block()
-    }
-}
 
 /// One play of the hand-over with a timer `deadline_ns` away: the thread it fired on.
 fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {

@@ -1,8 +1,8 @@
 //! What the tests of the crates that run work on a scheduler share, and nothing the crate ships
 //! (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates;
 //! docs/design/core.md amendment 39 point 1, ordonnanceur.md amendment 41 point 4): the
-//! scheduler of the tests, the port of end that keeps what comes back and the exclusive node of
-//! a closure, each written once.
+//! scheduler of the tests, the port of end that keeps what comes back, the exclusive node of a
+//! closure and the threads without the timekeeper, each written once.
 
 use core::num::NonZeroUsize;
 
@@ -12,7 +12,8 @@ use t3dd_topology::CpuTopology;
 
 use crate::{
     CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, NativeThreads, NodeKind, NodeSpec,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TIMEKEEPER_THREAD, TaskContext,
+    TaskError, TaskFault, ThreadProvider,
 };
 
 /// Fixed (structure): the stack of each worker of the scheduler of the tests, small so that many
@@ -118,4 +119,34 @@ pub fn exclusive_node(
     + 'static,
 ) -> NodeSpec {
     NodeSpec::new(name, module, NodeKind::Exclusive(exclusive_task(run)))
+}
+
+/// The threads of the system, but never the thread of the timekeeper: the path where the provider
+/// refuses it, every keeper of time sleeping until its deadline itself, or handing a deadline
+/// over among themselves.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WithoutTimekeeper;
+
+impl ThreadProvider for WithoutTimekeeper {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        if name == TIMEKEEPER_THREAD {
+            return Err(TaskError::ThreadSpawnFailed {
+                reason: "the tests refuse the thread of the timekeeper",
+            });
+        }
+        NativeThreads.spawn(name, stack_bytes, body)
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
 }
