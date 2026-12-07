@@ -247,17 +247,15 @@ impl Document {
     pub(crate) fn refer_all(&mut self) {
         self.referrers.clear();
         for index in 0..self.columns.len() {
-            let Some((desc, rows)) = self
+            let Some(rows) = self
                 .columns
                 .get(index)
                 .and_then(Option::as_ref)
-                .map(|column| (column.values.desc(), column.owners.len()))
+                .filter(|column| column.holds_references)
+                .map(|column| column.owners.len())
             else {
                 continue;
             };
-            if !self.work.holds_entities(index, desc) {
-                continue;
-            }
             for row in 0..rows {
                 let owner = self
                     .columns
@@ -290,11 +288,10 @@ pub(crate) fn refer_in(
     work: &mut Work,
     (owner, key, row): (u32, ComponentKey, u32),
 ) {
-    let index = usize::from(key.raw());
-    let Some(column) = columns.get(index).and_then(Option::as_ref) else {
+    let Some(column) = columns.get(usize::from(key.raw())).and_then(Option::as_ref) else {
         return;
     };
-    if !work.holds_entities(index, column.values.desc()) {
+    if !column.holds_references {
         return;
     }
     let Some(value) = column.values.row(row) else {

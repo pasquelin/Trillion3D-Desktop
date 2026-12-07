@@ -893,8 +893,8 @@ impl DetachPlan {
                 let mut numbered = DocumentIds(document);
                 let mut copies = self.ids(&mut numbered);
                 from.resolution.write_component(
-                    entry.object,
-                    key,
+                    (entry.object, key),
+                    from.types,
                     from.sources,
                     scratch,
                     &mut *value,

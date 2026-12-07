@@ -384,21 +384,18 @@ impl Document {
         let mut fresh = core::mem::take(&mut work.spare_references);
         fresh.clear();
         let mut turns = 0;
-        for (index, column) in columns.iter_mut().enumerate() {
+        for column in columns.iter_mut() {
             turns += 1;
             let Some(column) = column else {
                 continue;
             };
-            if !work.holds_entities(index, column.values.desc()) {
+            if !column.holds_references {
                 continue;
             }
             for row in 0..column.values.len() {
                 turns += 1;
                 if let Some(value) = column.values.row_mut(row) {
-                    // Each reference is set from a reference, a value of its own type: the
-                    // only refusal of a renumbering, a value of another type, cannot happen.
-                    let renumbered = references.renumber(value, &mut fresh);
-                    debug_assert!(renumbered.is_ok(), "a reference set from a reference");
+                    references.renumber(value, true, &mut fresh);
                 }
             }
         }

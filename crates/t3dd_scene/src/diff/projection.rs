@@ -272,8 +272,8 @@ impl ProjectionDiff {
         let has = object
             .resolution
             .write_component(
-                object.index,
-                key,
+                (object.index, key),
+                world.types(),
                 object.sources,
                 &mut self.scratch,
                 &mut **value,

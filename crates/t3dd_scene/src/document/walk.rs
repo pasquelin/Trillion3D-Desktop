@@ -1,43 +1,13 @@
 //! The references to entities inside a value: found and rewritten through the reflection,
-//! only for a type that holds one somewhere (any other type pays nothing).
+//! only for a type that can hold one somewhere (any other type pays nothing). Whether it can
+//! is a fact of the freeze of the types (`FrozenTypes::may_hold_references`), read by the
+//! sites that hold the freeze and kept by each column of a document from its birth.
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
-use t3dd_reflect::{
-    CellCoords, FieldDesc, Reflect, ReflectError, TypeDesc, TypeKind, ValueKind, ValueVisitor,
-    VariantDesc,
-};
+use t3dd_ecs::{EntityHandle, map_entity_references};
+use t3dd_reflect::{CellCoords, FieldDesc, Reflect, TypeDesc, ValueVisitor, VariantDesc};
 
 use crate::format::WORLD_AXES;
-
-/// Whether a value of `root` can hold a reference to an entity, at any depth; `seen` is a
-/// buffer of the walk, kept by the caller.
-pub(crate) fn holds_entities(root: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> bool {
-    seen.clear();
-    seen.push(root);
-    let mut at = 0;
-    while let Some(&desc) = seen.get(at) {
-        at += 1;
-        if desc.value_kind == ValueKind::EntityHandle {
-            return true;
-        }
-        let fields = desc
-            .fields
-            .iter()
-            .chain(desc.variants.iter().flat_map(|variant| variant.fields));
-        for field in fields {
-            if field.value_kind == ValueKind::EntityHandle
-                || field.item_kind == ValueKind::EntityHandle
-            {
-                return true;
-            }
-            let inner = field.type_desc();
-            if !seen.iter().any(|known| core::ptr::eq(*known, inner)) {
-                seen.push(inner);
-            }
-        }
-    }
-    false
-}
 
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
 /// (`target`, `slots.target`; the items of a list share the path of the list), written into
@@ -52,38 +22,32 @@ pub(crate) fn each_handle_at(
     value.visit(&mut PathHandles { each, path, depths });
 }
 
-/// Rewrites every reference to an entity `value` holds by what `map` gives for it.
-pub(crate) fn map_handles(
+/// Rewrites every reference to an entity `value` holds by what `map` gives for it, through
+/// the judged walk of the components (`t3dd_ecs::map_entity_references`): a part that can hold
+/// no reference is not entered, a list of numbers costs one look at its description. `holds`
+/// says whether a value of its type can hold one (`FrozenTypes::may_hold_references`, or the
+/// fact its column keeps): when it cannot, nothing is walked. The one place of the crate that
+/// renumbers the references of a value.
+pub(crate) fn renumber(
     value: &mut dyn Reflect,
+    holds: bool,
     map: &mut dyn FnMut(RawHandle) -> RawHandle,
-) -> Result<(), ReflectError> {
-    let desc = value.type_desc();
-    if desc.value_kind == ValueKind::EntityHandle {
-        // A reference has no field: the buffers of the path stay empty and allocate nothing.
-        let (mut path, mut depths) = (String::new(), Vec::new());
-        let mut found = None;
-        each_handle_at(value, (&mut path, &mut depths), &mut |handle, _| {
-            found = Some(handle);
-        });
-        if let Some(handle) = found {
-            value.set_from(&map(handle))?;
-        }
-        return Ok(());
+) {
+    if !holds {
+        return;
     }
-    let count = match desc.kind {
-        TypeKind::Struct | TypeKind::Tuple => desc.fields.len(),
-        TypeKind::Enum => value
-            .variant_rank()
-            .and_then(|rank| desc.variants.get(rank))
-            .map_or(0, |variant| variant.fields.len()),
-        TypeKind::Opaque => value.item_count(),
-    };
-    for index in 0..count {
-        if let Some(field) = value.field_mut(index) {
-            map_handles(field, map)?;
-        }
-    }
-    Ok(())
+    #[cfg(test)]
+    RENUMBERED.set(RENUMBERED.get().saturating_add(1));
+    // A handle of an entity and a handle of a scene are the same word.
+    map_entity_references(value, &mut |handle: EntityHandle| {
+        EntityHandle::from_raw(map(handle.raw()))
+    });
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The values `renumber` walked on this thread: the walks a test counts.
+    pub(crate) static RENUMBERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The visitor that gives the references of a walk with the path of their field.

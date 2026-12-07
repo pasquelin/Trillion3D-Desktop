@@ -366,8 +366,8 @@ impl Open {
             .ok_or("an object of the resolution")?;
         let mut value = Crate::default();
         let found = resolution.write_component(
-            index,
-            self.key::<Crate>()?,
+            (index, self.key::<Crate>()?),
+            &self.types,
             self,
             &mut ValueScratch::new(),
             &mut value,
@@ -856,8 +856,8 @@ add = 3.5
     assert_eq!(keys, vec![open.key::<Crate>()?], "the placement removed");
     let mut placement = Placement::default();
     assert!(!resolution.write_component(
-        index,
-        open.key::<Placement>()?,
+        (index, open.key::<Placement>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut placement,
@@ -919,8 +919,8 @@ value = [2.0, 2.0, 2.0]
     let index = resolution.find(target).ok_or("the crate")?;
     let mut placement = Placement::default();
     assert!(resolution.write_component(
-        index,
-        open.key::<Placement>()?,
+        (index, open.key::<Placement>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut placement,
@@ -1549,8 +1549,8 @@ fn a_detachment_copies_the_instance_with_its_overrides() -> Outcome {
     {
         let mut copies = plan.ids(&mut handles);
         resolution.write_component(
-            board_copy.object,
-            open.key::<Crate>()?,
+            (board_copy.object, open.key::<Crate>()?),
+            &open.types,
             &open,
             &mut ValueScratch::new(),
             &mut value,
@@ -3287,8 +3287,8 @@ fn the_decoded_values_stay_bounded_and_a_compaction_reads_nothing() -> Outcome {
             let index = out.find(target).ok_or("the crate")?;
             let mut link = Link::default();
             assert!(out.write_component(
-                index,
-                open.key::<Link>()?,
+                (index, open.key::<Link>()?),
+                &open.types,
                 &open,
                 &mut ValueScratch::new(),
                 &mut link,
@@ -3301,8 +3301,8 @@ fn the_decoded_values_stay_bounded_and_a_compaction_reads_nothing() -> Outcome {
             );
             let mut placement = Placement::default();
             assert!(out.write_component(
-                index,
-                open.key::<Placement>()?,
+                (index, open.key::<Placement>()?),
+                &open.types,
                 &open,
                 &mut ValueScratch::new(),
                 &mut placement,
@@ -3782,8 +3782,8 @@ value = 4
         .ok_or("the door")?;
     let mut hinge = Hinge::default();
     assert!(resolution.write_component(
-        index,
-        open.key::<Hinge>()?,
+        (index, open.key::<Hinge>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut hinge,
@@ -3848,8 +3848,8 @@ value = "kept"
         .ok_or("the crate")?;
     let mut thing = EarlyThing::default();
     assert!(out.write_component(
-        index,
-        open.key::<EarlyThing>()?,
+        (index, open.key::<EarlyThing>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut thing,
@@ -4386,8 +4386,8 @@ fn an_override_through_a_tuple_follows_the_copy() -> Outcome {
     let index = detaching.resolution.find(door_board).ok_or("the board")?;
     let mut link = HeldLink::default();
     assert!(detaching.resolution.write_component(
-        index,
-        detaching.open.key::<HeldLink>()?,
+        (index, detaching.open.key::<HeldLink>()?),
+        &detaching.open.types,
         &detaching.open,
         &mut ValueScratch::new(),
         &mut link,
@@ -4513,8 +4513,8 @@ fn an_override_through_a_tuple_of_several_fields_applies() -> Outcome {
     let mut handles = Handles::default();
     let mut link = PairLink::default();
     assert!(detaching.resolution.write_component(
-        index,
-        detaching.open.key::<PairLink>()?,
+        (index, detaching.open.key::<PairLink>()?),
+        &detaching.open.types,
         &detaching.open,
         &mut ValueScratch::new(),
         &mut link,
@@ -4584,8 +4584,8 @@ fn a_rank_beside_a_reference_applies_and_leaves_it() -> Outcome {
     let mut handles = Handles::default();
     let mut link = EndsLink::default();
     assert!(detaching.resolution.write_component(
-        index,
-        detaching.open.key::<EndsLink>()?,
+        (index, detaching.open.key::<EndsLink>()?),
+        &detaching.open.types,
         &detaching.open,
         &mut ValueScratch::new(),
         &mut link,
@@ -4646,8 +4646,8 @@ fn a_tuple_of_an_older_version_decodes_through_the_steps() -> Outcome {
     let mut handles = Handles::default();
     let mut link = TwinLink::default();
     assert!(resolution.write_component(
-        index,
-        open.key::<TwinLink>()?,
+        (index, open.key::<TwinLink>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut link,
@@ -4853,8 +4853,8 @@ fn a_tuple_of_one_field_of_an_older_version_decodes() -> Outcome {
     let mut handles = Handles::default();
     let mut twin = HeldTwin::default();
     assert!(resolution.write_component(
-        index,
-        open.key::<HeldTwin>()?,
+        (index, open.key::<HeldTwin>()?),
+        &open.types,
         &open,
         &mut ValueScratch::new(),
         &mut twin,

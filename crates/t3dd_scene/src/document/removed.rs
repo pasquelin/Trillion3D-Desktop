@@ -378,14 +378,13 @@ impl Document {
         types: &FrozenTypes,
         removed: &mut Removed,
     ) -> Result<(), DocumentError> {
-        let index = usize::from(link.key.raw());
-        let Some(desc) = self.column(link.key).map(|column| column.values.desc()) else {
+        let Some(source) = self.column(link.key) else {
             return Err(DocumentError::Ecs(EcsError::NoComponent));
         };
-        let holding = self.work.holds_entities(index, desc);
-        let value = self
-            .column(link.key)
-            .and_then(|column| column.values.row(link.row))
+        let holding = source.holds_references;
+        let value = source
+            .values
+            .row(link.row)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
         let place = removed.column_of(types, link.key)?;
         let Removed {
@@ -396,10 +395,8 @@ impl Document {
             .map(|(_, column)| column)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
         let row = column.push_reflected(value)?;
-        if holding && let Some(copy) = column.row_mut(row) {
-            self.references
-                .renumber(copy, references)
-                .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+        if let Some(copy) = column.row_mut(row) {
+            self.references.renumber(copy, holding, references);
         }
         removed.links.push(Link { key: link.key, row });
         Ok(())
@@ -518,20 +515,18 @@ impl Document {
                 made.push(to_u32(index));
             }
             let column = self.column_mut(types, link.key)?;
-            let desc = column.values.desc();
+            let holds = column.holds_references;
             let row = column.values.push_reflected(value)?;
             rows.push(row);
-            if self.work.holds_entities(index, desc)
-                && let Some(value) = self
-                    .columns
-                    .get_mut(index)
-                    .and_then(Option::as_mut)
-                    .and_then(|column| column.values.row_mut(row))
+            if let Some(value) = self
+                .columns
+                .get_mut(index)
+                .and_then(Option::as_mut)
+                .and_then(|column| column.values.row_mut(row))
             {
                 removed
                     .references
-                    .renumber(value, &mut self.references)
-                    .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+                    .renumber(value, holds, &mut self.references);
             }
         }
         Ok(())
@@ -558,10 +553,8 @@ impl Document {
             if let Some(column) = self.columns.get_mut(index) {
                 *column = None;
             }
-            for marks in [&mut self.work.holds, &mut self.work.copies] {
-                if let Some(mark) = marks.get_mut(index) {
-                    *mark = UNKNOWN;
-                }
+            if let Some(mark) = self.work.copies.get_mut(index) {
+                *mark = UNKNOWN;
             }
         }
     }

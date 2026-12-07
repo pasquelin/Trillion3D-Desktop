@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use t3dd_base::{DECIMAL_64_BYTES, RawHandle, StableId, write_unsigned_decimal};
 use t3dd_collections::{ContentHash, ContentHasher, FastMap};
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
-use t3dd_reflect::{Reflect, ReflectError, TypeDesc, copy_value, resolve, resolve_mut};
+use t3dd_reflect::{Reflect, ReflectError, copy_value, resolve, resolve_mut};
 
 use crate::compose::ComposeError;
 use crate::compose::links::LinkKind;
@@ -19,7 +19,7 @@ use crate::compose::overrides::{
     NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
 };
 use crate::document::values::{Level, ValueReader};
-use crate::document::walk::{each_handle_at, holds_entities, map_handles};
+use crate::document::walk::{each_handle_at, renumber as renumber_references};
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::scalars::{push_ascii, write_key};
 use crate::format::syntax::{SourceTree, TableKind};
@@ -215,45 +215,6 @@ struct IdentityMarks {
     composed_for: u64,
 }
 
-/// What is known of each type, the one place that knows it: whether its values can hold a
-/// reference, by rank of type, for the types of one stamp — made again when the stamp
-/// changes (amendment 16 point 15).
-#[derive(Default)]
-pub(crate) struct TypeMarks {
-    holds: Vec<bool>,
-    made_for: Option<u64>,
-    seen: Vec<&'static TypeDesc>,
-}
-
-impl TypeMarks {
-    /// Knows the types `types`: walked once per stamp, nothing done while it stays.
-    pub(crate) fn know(&mut self, types: &FrozenTypes) {
-        if self.made_for == Some(types.stamp()) {
-            return;
-        }
-        self.holds.clear();
-        for key in types.keys() {
-            let index = usize::from(key.raw());
-            if self.holds.len() <= index {
-                self.holds.resize(index + 1, false);
-            }
-            let holds = types
-                .decl(key)
-                .is_ok_and(|decl| holds_entities(decl.desc, &mut self.seen));
-            if let Some(known) = self.holds.get_mut(index) {
-                *known = holds;
-            }
-        }
-        self.made_for = Some(types.stamp());
-    }
-
-    /// Whether the values of the type of rank `index` can hold a reference; `None` for a
-    /// type it does not know.
-    pub(crate) fn holds(&self, index: usize) -> Option<bool> {
-        self.holds.get(index).copied()
-    }
-}
-
 /// The number the next resolution takes.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -299,8 +260,6 @@ pub struct Resolution {
     /// The documents the document resolved includes, and those they include, each once,
     /// open: their roots walked or not.
     pub(crate) included: Vec<DocumentKey>,
-    /// What is known of each type (`TypeMarks`): kept from one resolution to the next.
-    pub(crate) type_marks: TypeMarks,
     pub(crate) objects: Vec<ObjectEntry>,
     pub(crate) chains: Vec<StableId>,
     pub(crate) overrides: Vec<OverrideEntry>,
@@ -387,14 +346,14 @@ impl Resolution {
     /// Keeps, of the decoded values, only those of the texts the last decoding used: the rows
     /// of the others taken out in place — the last row of a column moved into each, nothing
     /// copied —, the references numbered again, the texts renumbered; no text is read again
-    /// and, once warm, nothing allocated (amendment 16 points 2 and 12). `false`
+    /// and, once warm, nothing allocated (amendment 16 points 2 and 12); whether a type can
+    /// hold a reference read from `types`, the freeze the values were decoded with. `false`
     /// when a row is out of its column: the caller forgets them all.
-    pub(crate) fn compact_decoded(&mut self) -> bool {
+    pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> bool {
         let Self {
             values,
             value_refs,
             decoded,
-            type_marks,
             ..
         } = self;
         let DecodedTexts {
@@ -467,11 +426,14 @@ impl Resolution {
         // The references of the rows kept, numbered again: only in the types that hold any.
         refs.clear();
         numbers.clear();
-        for (index, column) in values.iter_mut().enumerate() {
+        // The columns are those of `types` (`forget_decoded_types` drops them under others),
+        // each at the rank of its key.
+        for (key, column) in types.keys().zip(values.iter_mut()) {
             let Some(column) = column.as_mut() else {
                 continue;
             };
-            if column.is_empty() || type_marks.holds(index) == Some(false) {
+            let holds = types.may_hold_references(key);
+            if column.is_empty() || !holds {
                 continue;
             }
             for row in 0..column.len() {
@@ -483,16 +445,13 @@ impl Resolution {
                     numbers: &mut *numbers,
                 };
                 let old = &*value_refs;
-                let mapped = map_handles(value, &mut |handle| {
+                renumber_references(value, holds, &mut |handle| {
                     (handle.generation() == VALUE_REFERENCE)
                         .then(|| old.get(handle.index() as usize).copied())
                         .flatten()
                         .and_then(|id| numbered.handle_of(id))
                         .unwrap_or(handle)
                 });
-                if mapped.is_err() {
-                    return false;
-                }
             }
         }
         decoded.retain_renumbered();
@@ -538,17 +497,20 @@ impl Resolution {
             return Ok(false);
         };
         let mut value = scratch.take_value(key, types)?;
-        let written = self.write_override(found, (decoded, &mut *value), scratch, rename, out);
+        let holds = types.may_hold_references(key);
+        let written =
+            self.write_override(found, (decoded, &mut *value, holds), scratch, rename, out);
         scratch.put_value(key, value);
         written
     }
 
     /// Writes the override `found`, its decoded value `decoded` copied into `value`, as
-    /// `override_text` says.
+    /// `override_text` says; its references renumbered only when `holds` says a value of its
+    /// type can hold one.
     fn write_override(
         &self,
         found: &OverrideEntry,
-        (decoded, value): (&dyn Reflect, &mut dyn Reflect),
+        (decoded, value, holds): (&dyn Reflect, &mut dyn Reflect, bool),
         scratch: &mut ValueScratch,
         rename: &dyn Fn(StableId) -> StableId,
         out: &mut String,
@@ -561,13 +523,13 @@ impl Resolution {
             ids: &mut hash.refs,
             numbers: &mut hash.ref_numbers,
         };
-        map_handles(value, &mut |handle| {
+        renumber_references(value, holds, &mut |handle| {
             (handle.generation() == VALUE_REFERENCE)
                 .then(|| self.value_refs.get(handle.index() as usize).copied())
                 .flatten()
                 .and_then(|id| numbered.handle_of(rename(id)))
                 .unwrap_or(handle)
-        })?;
+        });
         hash.tree.clear();
         hash.tree.begin_object(StableId::from_bits(0));
         // A value the format cannot write — an empty optional value in a list — cannot be
@@ -817,11 +779,13 @@ impl Resolution {
     /// weakest to the strongest. Each reference it holds names the final identity of its
     /// target, given to `ids` for a handle: a value of a composition naming an object of its
     /// own document names, from an instance, that object in the same instance. `out` is a
-    /// value of the type of `key`. Whether the object has the component.
+    /// value of the type of `key`, a key of `types`, the freeze the resolution was made with,
+    /// which says whether a value of that type can hold a reference: when it cannot, the
+    /// value is not walked. Whether the object has the component.
     pub fn write_component(
         &self,
-        index: u32,
-        key: ComponentKey,
+        (index, key): (u32, ComponentKey),
+        types: &FrozenTypes,
         sources: &dyn CompositionSources,
         scratch: &mut ValueScratch,
         out: &mut dyn Reflect,
@@ -833,7 +797,8 @@ impl Resolution {
             document,
             sources,
         };
-        self.write_value(from, key, &mut scratch.marks, out, ids)
+        let holds = types.may_hold_references(key);
+        self.write_value(from, (key, holds), &mut scratch.marks, out, ids)
     }
 
     /// The final identity of the object the document at the depth of `chain` names `id`,
@@ -866,11 +831,12 @@ impl Resolution {
         self.objects.get(at as usize).map(|entry| entry.id)
     }
 
-    /// Writes the value of the component `key` of the object `from`.
+    /// Writes the value of the component `key` of the object `from`; `holds` whether a value
+    /// of its type can hold a reference, read from the freeze by the caller.
     fn write_value(
         &self,
         from: Origin<'_, '_>,
-        key: ComponentKey,
+        (key, holds): (ComponentKey, bool),
         marks: &mut IdentityMarks,
         out: &mut dyn Reflect,
         ids: &mut dyn EntityIds,
@@ -906,11 +872,6 @@ impl Resolution {
         let Some(base) = base else {
             return Ok(false);
         };
-        // A type the resolution does not know is walked: nothing is missed.
-        let holds = self
-            .type_marks
-            .holds(usize::from(key.raw()))
-            .unwrap_or(true);
         match base {
             None => {
                 let value = origin.ok_or(ComposeError::Stale(entry.id))?;
@@ -1088,7 +1049,13 @@ impl Resolution {
                 numbers: &mut hash.ref_numbers,
             };
             let written = self
-                .write_value(from, key, &mut scratch.marks, &mut *value, &mut refs)
+                .write_value(
+                    from,
+                    (key, types.may_hold_references(key)),
+                    &mut scratch.marks,
+                    &mut *value,
+                    &mut refs,
+                )
                 .and_then(|_| {
                     hash.writer
                         .write_component(&*value, &refs, &mut hash.tree)
@@ -1422,19 +1389,20 @@ struct Origin<'e, 's> {
 }
 
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it, through
-/// the walk of the document; the first refusal of `map` is the answer.
+/// the walk of the document; the first refusal of `map` is the answer. Its callers have read
+/// first, from the freeze, that a value of its type can hold a reference.
 fn rewrite(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(RawHandle) -> Result<RawHandle, ComposeError>,
 ) -> Result<(), ComposeError> {
     let mut refused = None;
-    map_handles(value, &mut |handle| match map(handle) {
+    renumber_references(value, true, &mut |handle| match map(handle) {
         Ok(mapped) => mapped,
         Err(error) => {
             refused.get_or_insert(error);
             handle
         }
-    })?;
+    });
     refused.map_or(Ok(()), Err)
 }
 
