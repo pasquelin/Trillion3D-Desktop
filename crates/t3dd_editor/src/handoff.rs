@@ -529,66 +529,68 @@ impl<I: Send + 'static> Turns<I> {
             self.image = None;
             return Ok(());
         }
-        // The submissions sent again for this image, the queue busy.
+        // The submissions sent again for this image, the queue busy: counted once, past the
+        // sending.
         let mut retries = 0;
-        loop {
+        let shown = loop {
             match screen.show(&mut frame.image)? {
-                Shown::Presented { acquired_in } => {
-                    self.image = None;
-                    let now = Instant::now();
-                    let from = self
-                        .last
-                        .map_or(frame.handed, |last| last.max(frame.handed));
-                    let wait = nanos(now.saturating_duration_since(from));
-                    shared.longest_wait_ns.fetch_max(wait, Ordering::Relaxed);
-                    shared.waits_ns.fetch_add(wait, Ordering::Relaxed);
-                    if let Some(last) = self.last.replace(now) {
-                        let gap = nanos(now.saturating_duration_since(last));
-                        shared.longest_gap_ns.fetch_max(gap, Ordering::Relaxed);
-                    }
-                    shared
-                        .longest_acquire_ns
-                        .fetch_max(nanos(acquired_in), Ordering::Relaxed);
-                    shared.presented.fetch_add(1, Ordering::Relaxed);
-                    shared.no_image_run.store(0, Ordering::Relaxed);
-                    // Before the image is said taken: no rest is read between the two.
-                    shared.idle_updates.store(0, Ordering::SeqCst);
-                    if let Some(frame) = self.pending.take() {
-                        give_back(frame.image, ends);
-                    }
-                }
-                Shown::Later => {}
-                Shown::NoImage { acquired_in } => {
-                    self.image = None;
-                    shared
-                        .longest_acquire_ns
-                        .fetch_max(nanos(acquired_in), Ordering::Relaxed);
-                    shared.no_image.fetch_add(1, Ordering::Relaxed);
-                    let run = shared.no_image_run.fetch_add(1, Ordering::Relaxed) + 1;
-                    shared
-                        .longest_no_image_run
-                        .fetch_max(run, Ordering::Relaxed);
-                }
                 Shown::Busy if Instant::now() < until => {
                     // The token is held only for a few calls that never wait: the other window's
                     // submission ends within the turn yielded.
                     std::thread::yield_now();
                     retries += 1;
-                    shared.busy_retries.fetch_add(1, Ordering::Relaxed);
-                    continue;
                 }
-                Shown::Busy => {
-                    // Its time past: the image waits for the next update, never shown late.
-                    self.image = None;
-                    shared.busy_put_off.fetch_add(1, Ordering::Relaxed);
-                }
+                shown => break shown,
             }
-            break;
-        }
+        };
         if retries > 0 {
+            shared.busy_retries.fetch_add(retries, Ordering::Relaxed);
             shared
                 .longest_busy_run
                 .fetch_max(retries, Ordering::Relaxed);
+        }
+        match shown {
+            Shown::Presented { acquired_in } => {
+                self.image = None;
+                let now = Instant::now();
+                let from = self
+                    .last
+                    .map_or(frame.handed, |last| last.max(frame.handed));
+                let wait = nanos(now.saturating_duration_since(from));
+                shared.longest_wait_ns.fetch_max(wait, Ordering::Relaxed);
+                shared.waits_ns.fetch_add(wait, Ordering::Relaxed);
+                if let Some(last) = self.last.replace(now) {
+                    let gap = nanos(now.saturating_duration_since(last));
+                    shared.longest_gap_ns.fetch_max(gap, Ordering::Relaxed);
+                }
+                shared
+                    .longest_acquire_ns
+                    .fetch_max(nanos(acquired_in), Ordering::Relaxed);
+                shared.presented.fetch_add(1, Ordering::Relaxed);
+                shared.no_image_run.store(0, Ordering::Relaxed);
+                // Before the image is said taken: no rest is read between the two.
+                shared.idle_updates.store(0, Ordering::SeqCst);
+                if let Some(frame) = self.pending.take() {
+                    give_back(frame.image, ends);
+                }
+            }
+            Shown::Later => {}
+            Shown::NoImage { acquired_in } => {
+                self.image = None;
+                shared
+                    .longest_acquire_ns
+                    .fetch_max(nanos(acquired_in), Ordering::Relaxed);
+                shared.no_image.fetch_add(1, Ordering::Relaxed);
+                let run = shared.no_image_run.fetch_add(1, Ordering::Relaxed) + 1;
+                shared
+                    .longest_no_image_run
+                    .fetch_max(run, Ordering::Relaxed);
+            }
+            Shown::Busy => {
+                // Its time past: the image waits for the next update, never shown late.
+                self.image = None;
+                shared.busy_put_off.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Ok(())
     }
