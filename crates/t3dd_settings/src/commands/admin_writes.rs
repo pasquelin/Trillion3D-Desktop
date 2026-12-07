@@ -337,7 +337,6 @@ fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
-    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::*;
     use crate::SettingsBuilder;
@@ -353,16 +352,13 @@ mod tests {
             Ok((registry, _)) => registry,
             Err(error) => panic!("the settings freeze: {error}"),
         };
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let mut commands = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-        if catalogue {
-            let catalog = SettingsCatalog::freeze(&registry);
-            assert!(commands.publish(Box::new(catalog)).is_ok());
-        }
-        match commands.freeze() {
-            Ok(commands) => commands,
-            Err(error) => panic!("the commands freeze: {error}"),
-        }
+        let published: Vec<Box<dyn core::any::Any + Send + Sync>> = if catalogue {
+            vec![Box::new(SettingsCatalog::freeze(&registry))]
+        } else {
+            Vec::new()
+        };
+        t3dd_command::test_support::test_registry(&[], published)
+            .unwrap_or_else(|said| panic!("{said}"))
     }
 
     /// A caller with `admin` is answered by its class alone, the catalogue never looked up: it

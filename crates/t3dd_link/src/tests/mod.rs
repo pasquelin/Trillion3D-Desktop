@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::{CommandSettingsValues, MAIN_TRACK, Registry, RegistryBuilder};
+use t3dd_command::{MAIN_TRACK, Registry, RegistryBuilder};
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
@@ -89,10 +89,7 @@ impl Told {
     }
 }
 
-/// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
-fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, 1 << 30)
-}
+use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {

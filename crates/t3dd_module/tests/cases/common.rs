@@ -14,8 +14,8 @@ use t3dd_base::{
 use t3dd_collections::ContentHash;
 use t3dd_command::test_support::{CommandGate, ResourceList, local_person};
 use t3dd_command::{
-    CallRequest, CallSource, CommandSettingsValues, EVENT_PAYLOAD_WORDS, Envelope, EventSorter,
-    HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
+    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
+    JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
@@ -605,10 +605,7 @@ pub fn world() -> Outcome<World> {
     Ok(test_world(TypeRegistry::new())?)
 }
 
-/// The settings of the registries of the commands of the tests.
-pub fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, 1 << 30)
-}
+pub use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// The host the registries of the commands of the tests serve.
 pub fn host_facts() -> HostFacts {

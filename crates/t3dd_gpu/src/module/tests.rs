@@ -12,8 +12,8 @@ use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, Monoton
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope, HostFacts, Plan,
-    Registry, RegistryBuilder, Status,
+    CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, RegistryBuilder,
+    Status,
 };
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
@@ -156,13 +156,7 @@ fn facts_of(host: &ModuleHost) -> FactSet {
     published
 }
 
-/// Fixed (structure): the memory allowed to the process of the tests, in bytes.
-const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
-
-/// The settings of the commands of the tests.
-fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES)
-}
+use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;

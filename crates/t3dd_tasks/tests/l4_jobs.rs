@@ -149,7 +149,7 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 fn registry(
     scheduler: &Scheduler,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    registry_of(scheduler, &CommandSettingsValues::with_rules(None, 1 << 30))
+    registry_of(scheduler, &t3dd_command::test_support::test_command_settings())
 }
 
 /// A registry of the foundation and of `demo` with `settings`, run by the jobs of
@@ -1153,7 +1153,7 @@ fn a_panicking_command_job_answers_its_caller() {
         let mut config = workers(0, 1);
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let mut settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let mut settings = t3dd_command::test_support::test_command_settings();
         settings.job_max_running = 1;
         let registry = registry_of(&scheduler, &settings)?;
         let mut source = local_person(false);

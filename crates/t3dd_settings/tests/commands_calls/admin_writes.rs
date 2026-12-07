@@ -7,11 +7,10 @@
 //! classes under confirmation); a person, with `admin` and `approve` (the source of the host).
 
 use serde_json::{Value, json};
-use t3dd_command::HostFacts;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
-    Envelope, EventSorter, Grants, InvocationId, Plan, Registry, RegistryBuilder, ScriptReport,
-    Status, StoragePath, StorageRoot, TopicId, codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Envelope, EventSorter,
+    Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId,
+    codes,
 };
 use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
@@ -1531,11 +1530,10 @@ fn describe_and_schema_say_the_admin_mark() -> Outcome {
 #[test]
 fn the_check_refuses_without_a_catalogue() -> Outcome {
     // A registry of commands with the commands `setting.*`, and no catalogue published.
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    builder.add_set(&SETTING_COMMANDS)?;
-    let commands: Registry = builder.freeze()?;
+    let commands: Registry = t3dd_command::test_support::test_registry(
+        &[&t3dd_command::CORE_SET, &SETTING_COMMANDS],
+        Vec::new(),
+    )?;
     let mut caller = agent();
     for (name, args) in [
         ("setting.set", json!({"name": COUNT, "value": "9"})),

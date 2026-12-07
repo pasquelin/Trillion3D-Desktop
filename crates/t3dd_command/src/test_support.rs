@@ -2,8 +2,8 @@
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
-//! of a module (amendment 50 point 2 (a) and (d), amendment 51), and the source of a person at a
-//! terminal, each written once.
+//! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
+//! terminal, a registry of the tests and the result an answer carries, each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -11,16 +11,17 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{EngineError, HostKind, HostProfile, SessionSeed, TickIndex};
+use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TickIndex};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, Envelope, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, PlayLimits, PlayerTable, Registry, ShippedOutput, Status, TrackCommands,
-    apply_global_writes, apply_surface_writes,
+    Capabilities, CommandSet, CommandSettingsValues, Envelope, GlobalCommands, Grants,
+    HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, PlayerTable, Registry,
+    RegistryBuilder, ShippedOutput, Status, TrackCommands, apply_global_writes,
+    apply_surface_writes,
 };
 
 /// The source of the calls of a person at a terminal of the machine, numbered 1: every class
@@ -34,6 +35,48 @@ pub fn local_person(admin: bool) -> CallSource {
         (crate::AuthorKind::Person, 0),
         true,
     )
+}
+
+/// Fixed (structure): the memory the rules of the settings of the commands of the tests read,
+/// one gibibyte.
+const TEST_MEMORY_BYTES: u64 = 1 << 30;
+
+/// The settings of the commands of the tests: the defaults of their rules on
+/// [`TEST_MEMORY_BYTES`] of memory.
+pub fn test_command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, TEST_MEMORY_BYTES)
+}
+
+/// A builder of a registry of the tests: the directory `directory`, the settings of the
+/// commands of the tests ([`test_command_settings`]), the host `host`.
+pub fn test_registry_builder(
+    directory: &'static [KnownModule],
+    host: HostFacts,
+) -> RegistryBuilder {
+    RegistryBuilder::new(directory, &test_command_settings(), host)
+}
+
+/// A registry of the tests, on the host of the tests ([`HostFacts::for_tests`]), no directory:
+/// the sets `sets` added, the states `published` published, then frozen; the refusal said when a
+/// step refuses.
+pub fn test_registry(
+    sets: &[&'static CommandSet],
+    published: Vec<Box<dyn Any + Send + Sync>>,
+) -> Result<Registry, String> {
+    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
+    for set in sets {
+        builder
+            .add_set(set)
+            .map_err(|error| format!("the set is taken: {error}"))?;
+    }
+    for state in published {
+        builder
+            .publish(state)
+            .map_err(|error| format!("the state is published: {error}"))?;
+    }
+    builder
+        .freeze()
+        .map_err(|error| format!("the registry freezes: {error}"))
 }
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
@@ -348,7 +391,7 @@ impl CommandGate {
 
 /// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not
 /// done.
-fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<T, String> {
+pub fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<T, String> {
     if envelope.status != Status::Done {
         return Err(format!("{name}: {:?}", envelope.error));
     }

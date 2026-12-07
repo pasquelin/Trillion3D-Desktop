@@ -21,11 +21,8 @@ use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
-use t3dd_command::test_support::local_person;
-use t3dd_command::{
-    CallRequest, CommandSettingsValues, Envelope, HostFacts, Registry, RegistryBuilder, Status,
-    codes as command_codes,
-};
+use t3dd_command::test_support::{local_person, result_of, test_registry};
+use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
@@ -119,20 +116,11 @@ impl Drop for LetGo {
 
 /// A registry with the commands `frame.*`, and the board published when given.
 fn registry(reader: Option<StatusReader>) -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&FRAME_SET) {
-        panic!("the set of the domain `frame` is taken: {error}");
-    }
-    if let Some(reader) = reader
-        && let Err(error) = builder.publish(Box::new(reader))
-    {
-        panic!("the board is published: {error}");
-    }
-    match builder.freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    let published: Vec<Box<dyn core::any::Any + Send + Sync>> = reader
+        .map(|reader| Box::new(reader) as _)
+        .into_iter()
+        .collect();
+    test_registry(&[&FRAME_SET], published).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// Makes `name` with `args` as a person on the machine; the envelope, at once.
@@ -149,17 +137,7 @@ fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
 
 /// The result of `name` called with `args`, read as `T`.
 fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    let envelope = call(registry, name, args);
-    assert_eq!(
-        envelope.status,
-        Status::Done,
-        "{name}: {:?}",
-        envelope.error
-    );
-    match envelope.result_as::<T>() {
-        Some(value) => value.clone(),
-        None => panic!("{name} answers its result"),
-    }
+    result_of(name, &call(registry, name, args)).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// A conductor with a board, its reading end, and three tracks at 120 steps a second: two in

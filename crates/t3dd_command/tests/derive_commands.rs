@@ -6,11 +6,11 @@
 use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::{OneResource, local_person};
+use t3dd_command::test_support::{OneResource, local_person, test_registry_builder};
 use t3dd_command::{
-    CallRequest, CommandId, CommandRef, CommandSettingsValues, Effect, Entry, JobPriority,
-    NoDocuments, NoResult, Phase, PlayInput, PlayKind, Registry, RegistryBuilder, Resumable, Scope,
-    SentCommandSink, Status, StepSink, SystemSendable, TypedCommand, UndoKind, codes,
+    CallRequest, CommandId, CommandRef, Effect, Entry, JobPriority, NoDocuments, NoResult, Phase,
+    PlayInput, PlayKind, Registry, Resumable, Scope, SentCommandSink, Status, StepSink,
+    SystemSendable, TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -267,8 +267,7 @@ static DIRECTORY: &[KnownModule] = &[
 
 #[test]
 fn prepared_commands_enter_the_registry() -> Outcome {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
+    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
     builder.add_set(&files::SET)?;
     let registry = builder.freeze()?;
     let save = registry
@@ -297,8 +296,7 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
+    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
     builder.add_set(&quiet::SET)?;
     let registry = builder.freeze()?;
     let rename = registry
@@ -315,8 +313,7 @@ fn registry(
     with_demo: bool,
     previous: Option<&Registry>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
+    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     if with_demo {
         builder.add_set(&demo::SET)?;

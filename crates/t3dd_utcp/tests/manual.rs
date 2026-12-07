@@ -16,8 +16,8 @@ use t3dd_command::HostFacts;
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
-    CORE_MODULE_LABEL, CommandSet, CommandSettingsValues, Registry, RegistryBuilder, command_args,
-    command_result, command_set, envelope_schema, nested_schema,
+    CORE_MODULE_LABEL, CommandSet, Registry, command_args, command_result, command_set,
+    envelope_schema, nested_schema,
 };
 use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
@@ -179,8 +179,8 @@ static DIRECTORY: &[KnownModule] = &[
 
 /// A registry of the foundation and of the modules `present`.
 fn registry(present: &[&str]) -> Result<Registry, Box<dyn std::error::Error>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
+    let mut builder =
+        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     for (module, set) in MODULES {
         if present.contains(&module) {

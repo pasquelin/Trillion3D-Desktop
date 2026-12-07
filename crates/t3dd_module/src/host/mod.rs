@@ -1092,7 +1092,6 @@ mod test_kit {
     use std::num::NonZeroUsize;
 
     use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NanoDuration};
-    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
@@ -1115,8 +1114,7 @@ mod test_kit {
 
     /// A frozen registry of the commands, without a command.
     pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        Ok(RegistryBuilder::new(&[], &settings, HostFacts::for_tests()).freeze()?)
+        Ok(t3dd_command::test_support::test_registry(&[], Vec::new())?)
     }
 
     /// An empty world, on a machine given rather than read.

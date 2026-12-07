@@ -1512,15 +1512,8 @@ impl t3dd_command::BackgroundRunner for HeldJobs {
 
 #[test]
 fn one_write_per_profile_at_a_time() {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&saves::SET) {
-        panic!("the write is declared: {error}");
-    }
-    let commands = match builder.freeze() {
-        Ok(commands) => commands,
-        Err(error) => panic!("the registry of commands freezes: {error}"),
-    };
+    let commands = t3dd_command::test_support::test_registry(&[&saves::SET], Vec::new())
+        .unwrap_or_else(|said| panic!("{said}"));
     // The jobs are held, never run: a write that has begun and not ended.
     if !commands.set_runner(Box::new(HeldJobs)) {
         panic!("the runner is installed");

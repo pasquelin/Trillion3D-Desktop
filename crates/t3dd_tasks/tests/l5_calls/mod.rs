@@ -1,9 +1,10 @@
 //! What the test programs of lot L5 that call the commands `task.*` share: a source of calls
 //! of a person on the machine, granted the scope `admin` or not, and a call answered at once.
 
-use t3dd_command::{CallRequest, CallSource, Envelope, Registry, Status};
+use t3dd_command::{CallRequest, CallSource, Envelope, Registry};
 
 pub use t3dd_command::test_support::local_person as source;
+use t3dd_command::test_support::result_of;
 
 /// Makes `request` from `source`; the envelope, at once.
 pub fn call_from(
@@ -27,14 +28,5 @@ pub fn call(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
 /// The result of `name` called with `args`, read as `T`.
 pub fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
     let envelope = call(registry, CallRequest::json(name, args));
-    assert_eq!(
-        envelope.status,
-        Status::Done,
-        "{name}: {:?}",
-        envelope.error
-    );
-    match envelope.result_as::<T>() {
-        Some(value) => value.clone(),
-        None => panic!("{name} answers its result"),
-    }
+    result_of(name, &envelope).unwrap_or_else(|said| panic!("{said}"))
 }

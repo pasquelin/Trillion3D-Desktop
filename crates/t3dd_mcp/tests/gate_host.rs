@@ -127,10 +127,7 @@ fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
     registry_with(&command_settings())
 }
 
-/// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
-fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, 1 << 30)
-}
+use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// [`registry`] under the settings of the commands `settings`.
 fn registry_with(
