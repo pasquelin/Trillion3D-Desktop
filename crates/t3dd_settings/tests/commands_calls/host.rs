@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
@@ -613,7 +613,8 @@ impl Host {
         let catalog = SettingsCatalog::freeze(&registry);
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
         let search = SettingsSearch::freeze(&registry, &catalog, &settings.search);
-        let mut commands = RegistryBuilder::new(super::order::DIRECTORY, &settings, test_host());
+        let mut commands =
+            RegistryBuilder::new(super::order::DIRECTORY, &settings, HostFacts::for_tests());
         commands.add_set(&t3dd_command::CORE_SET)?;
         commands.add_set(&SETTING_COMMANDS)?;
         commands.add_set(&super::order::ORDER_SET)?;
@@ -632,7 +633,8 @@ impl Host {
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
         let limits = PlayLimits::with_rules(
-            core::num::NonZeroU32::new(test_host().steps_per_second).ok_or("a rate of steps")?,
+            core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second)
+                .ok_or("a rate of steps")?,
         );
         let main = commands.open_track(MAIN_TRACK, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
@@ -665,11 +667,11 @@ impl Host {
             }),
             limits,
             budget: BoundaryBudget::with_defaults(
-                1_000_000_000 / u64::from(test_host().steps_per_second),
+                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
             ),
             tick: 0,
             waiting: VecDeque::new(),
-            ids: IdSource::new(test_host().session_seed, 1)?,
+            ids: IdSource::new(HostFacts::for_tests().session_seed, 1)?,
             record,
             answers: Vec::new(),
             now: Nanos(1_000),

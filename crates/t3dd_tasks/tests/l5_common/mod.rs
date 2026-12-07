@@ -5,7 +5,7 @@
 pub mod bound;
 
 use std::sync::Arc;
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 
 use t3dd_command::{CommandSettingsValues, Registry, RegistryBuilder};
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
@@ -38,7 +38,7 @@ pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Arc<Scheduler>
 /// A registry with the commands `task.*`, and the scheduler published when given.
 pub fn registry(scheduler: Option<&Arc<Scheduler>>) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, test_host());
+    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
     if let Err(error) = builder.add_set(&TASK_SET) {
         panic!("the set of the domain `task` is taken: {error}");
     }

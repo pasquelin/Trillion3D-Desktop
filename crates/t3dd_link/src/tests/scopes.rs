@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 use t3dd_base::Nanos;
-use t3dd_command::test_support::ServicePass;
+use t3dd_command::test_support::TestServiceLot;
 use t3dd_settings::commands::SettingsCatalog;
 
 use super::module::{Hosted, world_reading_link};
@@ -17,12 +17,12 @@ use super::*;
 /// The service lot of the host of the tests: the boundary of the main track hands node S2 the
 /// global calls, which it applies on the settings service of the host; the host then closes the
 /// pass and tells the module of its settings changed, as node S3 does.
-struct ServiceLot(ServicePass);
+struct ServiceLot(TestServiceLot);
 
 impl ServiceLot {
     /// The service lot of `registry`: its main track and node S2 opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn Error>> {
-        Ok(Self(ServicePass::open(registry)?))
+        Ok(Self(TestServiceLot::open(registry)?))
     }
 
     /// One service lot of `hosted`: the calls the boundary of the main track and node S2

@@ -7,7 +7,6 @@
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
-use t3dd_command::test_support::test_host;
 use t3dd_command::{Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder};
 use t3dd_gpu::{BackendChoice, GpuSettings};
 use t3dd_module::test_support::{
@@ -55,7 +54,7 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
         &settings,
         HostFacts {
             capabilities: Capabilities::GPU,
-            ..test_host()
+            ..HostFacts::for_tests()
         },
     );
     for (_, declared) in host.declarations() {

@@ -18,7 +18,7 @@ mod workers;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
@@ -157,7 +157,7 @@ fn registry_of(
     scheduler: &Scheduler,
     settings: &CommandSettingsValues,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    let host = test_host();
+    let host = HostFacts::for_tests();
     let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&demo::SET)?;

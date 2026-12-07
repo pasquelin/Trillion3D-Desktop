@@ -4,14 +4,13 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_command::test_support::test_host;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_base::{MonotonicClock, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
+    CallRequest, CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
 };
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
@@ -86,7 +85,7 @@ fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
-            ..test_host()
+            ..HostFacts::for_tests()
         },
     );
     for (_, declared) in host.declarations() {
@@ -290,7 +289,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = CommandGate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
     // it stays closed.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
@@ -396,7 +395,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = CommandGate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
     // A text of two pieces, each a whole keystroke, and a touch on the second device.
@@ -1063,7 +1062,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
-    let mut gate = CommandGate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let kit = status
         .producers
@@ -1241,7 +1240,7 @@ fn running_with(
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let gate = CommandGate::new(&registry)?;
+    let gate = CommandGate::open(&registry)?;
     Ok((scheduler, host, world, gate))
 }
 
@@ -1267,7 +1266,10 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     ];
     let (scheduler, mut host, mut world, mut gate) = running_with(&settings)?;
     // Six events into a queue of four places: the first four pass, said with the warning.
-    let envelope = gate.run(&mut world, "input.event.simulate", &presses(6))?;
+    let envelope = gate.answer(
+        &mut world,
+        CallRequest::json("input.event.simulate", &presses(6)),
+    )?;
     assert_eq!(envelope.status, Status::Done);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
     let result = envelope
@@ -1276,7 +1278,10 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     assert_eq!(result.accepted, 4);
     assert_eq!(result.injections.len(), 4);
     // The queue still full: nothing passes, the answer is unchanged, with the same warning.
-    let envelope = gate.run(&mut world, "input.event.simulate", &presses(1))?;
+    let envelope = gate.answer(
+        &mut world,
+        CallRequest::json("input.event.simulate", &presses(1)),
+    )?;
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
     let mut ctx = ServiceContext {

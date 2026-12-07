@@ -10,7 +10,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
-use t3dd_command::test_support::test_host;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
@@ -143,7 +142,7 @@ fn registry_with(
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
-            ..test_host()
+            ..HostFacts::for_tests()
         },
     );
     builder.add_set(&t3dd_command::CORE_SET)?;
@@ -187,7 +186,7 @@ impl Boundary {
     /// The main track of `registry`, opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
         let limits = PlayLimits::with_rules(
-            NonZeroU32::new(test_host().steps_per_second).ok_or("steps in a second")?,
+            NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("steps in a second")?,
         );
         let main = registry
             .open_track(MAIN_TRACK, &limits)
@@ -211,7 +210,7 @@ impl Boundary {
             }),
             limits,
             budget: BoundaryBudget::with_defaults(
-                1_000_000_000 / u64::from(test_host().steps_per_second),
+                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
             ),
             tick: 0,
             jobs: Arc::default(),

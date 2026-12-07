@@ -5,7 +5,7 @@
 //! write.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 use t3dd_command::{CallSource, CommandSet, CommandSettingsValues, Registry, RegistryBuilder};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
@@ -678,7 +678,7 @@ static TOPIC_SET: CommandSet = CommandSet {
 
 /// A registry of commands with the topics of the domain.
 fn command_registry(settings: &CommandSettingsValues) -> Registry {
-    let mut builder = RegistryBuilder::new(&[], settings, test_host());
+    let mut builder = RegistryBuilder::new(&[], settings, HostFacts::for_tests());
     if let Err(error) = builder.add_set(&TOPIC_SET) {
         panic!("the topics of the domain are taken: {error}");
     }
@@ -1513,7 +1513,7 @@ impl t3dd_command::BackgroundRunner for HeldJobs {
 #[test]
 fn one_write_per_profile_at_a_time() {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, test_host());
+    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
     if let Err(error) = builder.add_set(&saves::SET) {
         panic!("the write is declared: {error}");
     }

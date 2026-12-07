@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
@@ -15,7 +16,6 @@ use t3dd_command::{
 use t3dd_settings::commands::{SETTING_COMMANDS, SettingsCatalog};
 
 use super::command_settings;
-use t3dd_command::test_support::test_host;
 
 /// The arguments of the calls of `probe`.
 #[command_args]
@@ -214,7 +214,7 @@ fn registry_built(
     settings: &CommandSettingsValues,
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, test_host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::SET)?;
     more(&mut builder)?;

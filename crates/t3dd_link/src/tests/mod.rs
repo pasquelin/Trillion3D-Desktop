@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{CommandSettingsValues, MAIN_TRACK, Registry, RegistryBuilder};
@@ -103,7 +103,7 @@ fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
 fn registry_built(
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
 ) -> Result<Arc<Registry>, Box<dyn Error>> {
-    let mut builder = RegistryBuilder::new(&[], &command_settings(), test_host());
+    let mut builder = RegistryBuilder::new(&[], &command_settings(), HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))
@@ -477,7 +477,8 @@ fn two_tracks(
     let mut settings = command_settings();
     settings.inbound_capacity = TRACK_PLACES;
     let (registry, _jobs) = probe::registry_with(&settings)?;
-    let rate = core::num::NonZeroU32::new(test_host().steps_per_second).ok_or("a rate")?;
+    let rate =
+        core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
     let main = registry.open_track(MAIN_TRACK, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;

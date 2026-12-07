@@ -1,5 +1,6 @@
 //! The run of a test body on a thread of its own under a bound of time, written once for the
-//! commons of the lots (`l3_common`, `l4_common`), each of which gives its own bound.
+//! commons of the lots (`l3_common`, `l4_common`, and `l5_common/bound.rs` by its path), each
+//! of which gives its own bound.
 
 use core::time::Duration;
 use std::sync::mpsc;

@@ -1,8 +1,8 @@
 //! What the tests of this crate and of the crates that lend a world to commands share, and nothing
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
-//! tests, each written once; one service lot and the gate of the commands of the tests, each
-//! written once.
+//! tests, each written once; the host of the tests, one service lot and the gate of the commands
+//! of a module (amendment 50 point 2 (a) and (d), amendment 51), each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -14,11 +14,12 @@ use t3dd_base::{EngineError, HostKind, HostProfile, SessionSeed, TickIndex};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
+use crate::settings::bounds;
 use crate::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, Envelope, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, PlayLimits, Registry, ShippedOutput, Status, TrackCommands, apply_global_writes,
-    apply_surface_writes,
+    MAIN_TRACK, PlayLimits, PlayerTable, Registry, ShippedOutput, Status, TrackCommands,
+    apply_global_writes, apply_surface_writes,
 };
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
@@ -111,46 +112,47 @@ impl<T: Any + Send + Sync> WorldAccess for OneResource<T> {
     }
 }
 
-/// The host the registries of the commands of the tests serve: a game in development, without
-/// capability, whose caller may wait, playing 120 steps a second; a test that needs another host
-/// changes its fields (`HostFacts { kind: HostKind::Tool, ..test_host() }`).
-pub fn test_host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(TEST_SEED),
-        steps_per_second: TEST_STEPS_PER_SECOND,
-        project_fingerprint: TEST_FINGERPRINT,
+impl HostFacts {
+    /// The host the registries of the commands of the tests serve (docs/design/commandes.md
+    /// amendment 50 point 2 (a)): a game in development, without capability, whose caller may
+    /// wait, playing `TEST_STEPS_PER_SECOND`; a test that needs another host changes its fields
+    /// (`HostFacts { kind: HostKind::Tool, ..HostFacts::for_tests() }`).
+    pub fn for_tests() -> Self {
+        Self {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(TEST_SEED),
+            steps_per_second: TEST_STEPS_PER_SECOND,
+            project_fingerprint: TEST_FINGERPRINT,
+        }
     }
 }
 
 /// Fixed (structure): the seed of the session of the host of the tests.
-const TEST_SEED: u64 = 0x5e;
+const TEST_SEED: u64 = 0xa1;
 /// Fixed (structure): the fingerprint of the project of the host of the tests.
-const TEST_FINGERPRINT: u64 = 0x5e7;
-/// Fixed (structure): the steps a second the host of the tests plays.
+const TEST_FINGERPRINT: u64 = 0x7e57;
+/// Fixed (structure): the steps a second the host of the tests plays, a cadence of the tests
+/// written once (it does not copy the default of `frame.sim.rate_hz`, which lives elsewhere).
 const TEST_STEPS_PER_SECOND: u32 = 120;
-
-/// Fixed (structure): the history the main track of the tests keeps, far more than their calls
-/// record.
-const TEST_HISTORY: HistoryBounds = HistoryBounds {
-    max_steps: 100,
-    max_bytes: 1 << 20,
-};
 
 /// Fixed (structure): the nanoseconds of a second, from which the step of the main track of the
 /// tests is counted.
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
+/// Fixed (structure): the service lots `CommandGate::answer` plays at most for one call before
+/// it says the call unanswered.
+const ANSWER_LOTS: u32 = 4;
+
 /// One service lot of the tests, as the host runs it: the boundary of the main track, then node
-/// S2 on the world the test lends.
-pub struct ServicePass {
+/// S2 on the world the test lends. The boundary reads a world of its own: its table of reads and
+/// a table of players with one local player; the history keeps the least its settings admit.
+pub struct TestServiceLot {
     main: TrackCommands,
-    /// What the boundary of the main track reads: its table of reads.
-    boundary: OneResource<BoundaryReads>,
+    boundary: ResourceList,
     history: HistoryStore,
     global: GlobalCommands,
     limits: PlayLimits,
@@ -158,7 +160,7 @@ pub struct ServicePass {
     tick: u64,
 }
 
-impl ServicePass {
+impl TestServiceLot {
     /// The service lot of `registry`, its main track playing the steps a second of its host: the
     /// main track and node S2 opened.
     pub fn open(registry: &Registry) -> Result<Self, String> {
@@ -167,10 +169,19 @@ impl ServicePass {
         let main = registry
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
+        let mut players = PlayerTable::new(&limits)
+            .map_err(|error| format!("the table of the players: {error:?}"))?;
+        players.add(true).ok_or("a local player")?;
         Ok(Self {
-            boundary: OneResource(BoundaryReads::new(&main)),
+            boundary: ResourceList::new(vec![
+                Box::new(BoundaryReads::new(&main)),
+                Box::new(players),
+            ]),
             main,
-            history: HistoryStore::new(TEST_HISTORY),
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: bounds::HISTORY_MAX_STEPS_LEAST,
+                max_bytes: bounds::HISTORY_MAX_BYTES_LEAST,
+            }),
             global: registry.open_global().ok_or("the state of node S2 opens")?,
             limits,
             step_ns: NANOS_PER_SECOND / u64::from(rate.get()),
@@ -214,93 +225,82 @@ impl ServicePass {
     }
 }
 
-/// The gate of the commands of the tests: a person who may call every class, whose calls a
-/// service lot runs on the world the test lends.
+/// The gate of the commands of a module in the tests (docs/design/commandes.md amendment 50
+/// point 2 (d)): a person who may call every class, whose calls service lots run on the world
+/// the test lends.
 pub struct CommandGate {
     registry: Arc<Registry>,
-    pass: ServicePass,
+    lot: TestServiceLot,
     source: CallSource,
 }
 
 impl CommandGate {
     /// The gate of `registry`, its main track playing the steps a second of its host.
-    pub fn new(registry: &Arc<Registry>) -> Result<Self, String> {
+    pub fn open(registry: &Arc<Registry>) -> Result<Self, String> {
         let mut source = CallSource::interface(1);
         source.set_grants(Grants::interface().grant_all());
         Ok(Self {
             registry: Arc::clone(registry),
-            pass: ServicePass::open(registry)?,
+            lot: TestServiceLot::open(registry)?,
             source,
         })
     }
 
-    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
-    pub fn run(
+    /// Calls `request`; its answer, once a service lot on `lent` puts it out, at most
+    /// `ANSWER_LOTS` lots.
+    pub fn answer(
         &mut self,
-        world: &mut dyn WorldAccess,
-        name: &str,
-        args: &str,
-    ) -> Result<Envelope, String> {
-        self.call(world, CallRequest::json(name, args))
-    }
-
-    /// Calls `request`; its answer, once the service lot that runs it is over.
-    pub fn call(
-        &mut self,
-        world: &mut dyn WorldAccess,
+        lent: &mut dyn WorldAccess,
         request: CallRequest<'_>,
-    ) -> Result<Envelope, String> {
+    ) -> Result<Box<Envelope>, String> {
         let name = request.name;
         let invocation = match self.registry.call(&mut self.source, request) {
-            CallTicket::Ready(envelope) => return Ok(*envelope),
+            CallTicket::Ready(envelope) => return Ok(envelope),
             CallTicket::Queued(invocation) => invocation,
         };
-        self.pass(world);
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
+        for _ in 0..ANSWER_LOTS {
+            self.lot.run(&self.registry, lent);
+            while let Some(envelope) = self.registry.take_outbound() {
+                if envelope.invocation == invocation {
+                    return Ok(envelope);
+                }
             }
         }
-        Err(format!("{name} answers after its service lot"))
-    }
-
-    /// One service lot on `world`.
-    fn pass(&mut self, world: &mut dyn WorldAccess) {
-        self.pass.run(&self.registry, world);
+        Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
     }
 
     /// The result of `name` called with `args`, read as `T`.
     pub fn result<T: Reflect + Clone>(
         &mut self,
-        world: &mut dyn WorldAccess,
+        lent: &mut dyn WorldAccess,
         name: &str,
         args: &str,
     ) -> Result<T, String> {
-        let envelope = self.run(world, name, args)?;
+        let envelope = self.answer(lent, CallRequest::json(name, args))?;
         result_of(name, &envelope)
     }
 
     /// The result of `name` called with `args`, read as `T`: a command whose job runs on the
     /// scheduler, answered `pending` first, then by its end, which node S2 puts out at a later
-    /// pass; at most `wait`.
+    /// lot; at most `wait`.
     pub fn job_result<T: Reflect + Clone>(
         &mut self,
-        world: &mut dyn WorldAccess,
+        lent: &mut dyn WorldAccess,
         name: &str,
         args: &str,
         wait: Duration,
     ) -> Result<T, String> {
-        let mut envelope = self.run(world, name, args)?;
+        let mut envelope = self.answer(lent, CallRequest::json(name, args))?;
         let start = Instant::now();
         while envelope.status == Status::Pending {
             if start.elapsed() > wait {
                 return Err(format!("{name}: its job never ended"));
             }
             std::thread::yield_now();
-            self.pass(world);
+            self.lot.run(&self.registry, lent);
             while let Some(out) = self.registry.take_outbound() {
                 if out.invocation == envelope.invocation {
-                    envelope = *out;
+                    envelope = out;
                 }
             }
         }
@@ -310,11 +310,11 @@ impl CommandGate {
     /// The refusal of `name` called with `args`.
     pub fn refused(
         &mut self,
-        world: &mut dyn WorldAccess,
+        lent: &mut dyn WorldAccess,
         name: &str,
         args: &str,
     ) -> Result<EngineError, String> {
-        self.run(world, name, args)?
+        self.answer(lent, CallRequest::json(name, args))?
             .error
             .map(|error| error.0)
             .ok_or_else(|| format!("{name} is refused"))
@@ -323,11 +323,11 @@ impl CommandGate {
     /// The code `name` called with `args` is refused with.
     pub fn refusal(
         &mut self,
-        world: &mut dyn WorldAccess,
+        lent: &mut dyn WorldAccess,
         name: &str,
         args: &str,
     ) -> Result<String, String> {
-        self.refused(world, name, args)
+        self.refused(lent, name, args)
             .map(|error| error.code.as_str().to_owned())
     }
 }

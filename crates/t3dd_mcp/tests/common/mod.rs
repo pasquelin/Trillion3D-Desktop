@@ -2,7 +2,7 @@
 //! declares its own, a host over a real registry in the process, and a client of each server.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_command::test_support::test_host;
+use t3dd_command::HostFacts;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
@@ -194,7 +194,7 @@ pub fn registry(
     previous: Option<&Registry>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     for (module, set) in MODULES {
         if present.contains(&module) {
