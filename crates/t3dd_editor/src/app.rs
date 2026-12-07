@@ -6219,6 +6219,7 @@ impl App {
         let ends = (
             Duration::from_millis(present.display_margin_ms),
             Duration::from_millis(present.close_wait_ms),
+            Duration::from_micros(present.busy_wait_most_us),
         );
         // Where the system puts the buttons of a window in its head (macOS: at its start), the
         // header is the bar of the title of the window: its title hidden, the content under it

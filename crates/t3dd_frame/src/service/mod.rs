@@ -40,19 +40,15 @@ pub use template::{CompiledService, ServiceBindRefused, ServicePlace, ServiceTem
 
 /// The codes of the domain `frame` about the graphs of service: the conductor gives them.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A track whose graph of service is not the main one cannot be the main track.
-        pub MAIN_SERVICE_MISSING = "frame.main_service_missing"
-    );
-    t3dd_base::error_code!(
+        pub MAIN_SERVICE_MISSING = "frame.main_service_missing";
         /// A track is born only in the lot of service of the main track, at the place reserved
         /// for it, with the identity of its world not yet taken.
-        pub BIRTH_OUTSIDE_MAIN_SERVICE = "frame.birth_outside_main_service"
-    );
-    t3dd_base::error_code!(
+        pub BIRTH_OUTSIDE_MAIN_SERVICE = "frame.birth_outside_main_service";
         /// A track is born with its graph of steps and its graph of service, both compiled.
-        pub BIRTH_WITHOUT_GRAPHS = "frame.birth_without_graphs"
-    );
+        pub BIRTH_WITHOUT_GRAPHS = "frame.birth_without_graphs";
+    }
 }
 
 /// A graph of service, bound, and whether it is the main one (`ServiceTemplate::main`): only a

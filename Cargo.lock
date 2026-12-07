@@ -2032,6 +2032,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "p1-simulation"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_engine",
+ "t3dd_frame",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_module",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+]
+
+[[package]]
 name = "p2-image-d-essai"
 version = "0.0.0"
 dependencies = [
@@ -2044,6 +2063,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_gpu",
  "t3dd_gpu_module",
+ "t3dd_journal",
  "t3dd_metal_bridge",
  "t3dd_module",
  "t3dd_settings",
@@ -3098,6 +3118,7 @@ dependencies = [
  "t3dd_frame",
  "t3dd_journal",
  "t3dd_math",
+ "t3dd_module",
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
@@ -3125,6 +3146,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_frame",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_profiling",
@@ -3518,6 +3540,7 @@ dependencies = [
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_tasks",
  "t3dd_topology",
 ]
 

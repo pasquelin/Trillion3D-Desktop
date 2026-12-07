@@ -16,7 +16,7 @@ use t3dd_frame::step::StepTemplate;
 
 use super::boundary::{AWAKE, tally_of, tally_world};
 use super::service::serve_settings;
-use super::tally::{TALLY_READER, tally_commands};
+use super::tally::{TALLY_READER, tally_commands_on};
 use super::trial::{add_track_in, core, play, service_graph};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, within};
@@ -36,10 +36,21 @@ pub(crate) fn served_tally_rig(
     world: World,
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, Arc<Registry>, TrackId) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(tally_commands());
+    let rig = Rig::new(2, &FrameSettings::default());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
+    served_rig_of(rig, registry, world, fanout)
+}
+
+/// The rig of `served_tally_rig`, on `rig`, its commands those of `registry`.
+fn served_rig_of(
+    mut rig: Rig,
+    registry: Arc<Registry>,
+    world: World,
+    fanout: Option<Box<dyn SettingsFanout>>,
+) -> (Rig, Arc<Registry>, TrackId) {
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), TALLY_READER);
-    let service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    let service = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, service);
     let (main, _) = add_track_in(
         &mut rig,
@@ -130,5 +141,43 @@ fn a_global_call_is_recorded_at_the_step_that_accepted_it() {
             .map(|call| call.tick)
             .collect();
         assert_eq!(accepting.map(|step| vec![step]), Some(ticks));
+    });
+}
+
+/// Fixed (test): how much older the origin of the clock of the registry is than the
+/// scheduler's: past the budget of a lot of service, a fraction of a step.
+const OLDER_ORIGIN: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The lot of service dates its budget on the clock of its registry, and the global pass
+/// compares its end on the same (`core.md` amendment 35 point 7): a registry whose clock is 50
+/// ms older than the scheduler's — its instants larger by 50 ms —, a budget of the lot shorter
+/// than that, two global commands: the pass plays both in the lot that follows the boundary
+/// that accepted them.
+#[test]
+fn the_service_lot_reads_the_clock_of_its_registry() {
+    within(|| {
+        let older = t3dd_base::MonotonicClock::start();
+        std::thread::sleep(OLDER_ORIGIN);
+        let rig = Rig::new(2, &FrameSettings::default());
+        let registry = Arc::new(tally_commands_on(Some(older)));
+        let (mut rig, registry, main) = served_rig_of(rig, registry, tally_world(), None);
+        let mut source = calls_source();
+        let start = rig.conductor.time();
+        play(&mut rig, start, 0..1);
+        let first = add_global(&registry, &mut source, 3);
+        let second = add_global(&registry, &mut source, 4);
+        play(&mut rig, start, 1..2);
+        // The tally writes its digits one after the other.
+        assert_eq!(tally_of(&mut rig, main), 34, "both played in the lot");
+        let mut done = Vec::new();
+        while let Some(answer) = registry.take_outbound() {
+            if answer.status == Status::Done {
+                done.push(answer.invocation);
+            }
+        }
+        assert!(
+            done.contains(&first) && done.contains(&second),
+            "both answered"
+        );
     });
 }

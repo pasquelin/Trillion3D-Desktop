@@ -13,7 +13,7 @@ use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use super::birth::{CompiledTrackGraphs, give_birth, give_costs};
+use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
 use super::template::ServiceBindRefused;
 use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
@@ -141,10 +141,12 @@ impl ExclusiveTask for SettingsIntake {
 /// first step the track had not planned when the lot left (step 0 for a track the conductor
 /// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
 /// holding copies per profile in P1; then the shell of the version goes back. What the lot took
-/// up to its end is measured against the budget of the lot. Adds to the progress of the lot
-/// the commands played, the slices of ends applied, the envelopes given to the outbound queue
-/// and the starts held spawned, the tracks born, and one for a version closed (a fact that
-/// matured alone makes one).
+/// up to its end is measured against the budget of the lot: node S2 reads the clock once per lot
+/// of service of the main track, for that measure; the global pass receives the end of the budget
+/// as an instant, without a read. Adds to the progress of the lot the commands played, the
+/// slices of ends applied, the envelopes given to the outbound queue and the starts held
+/// spawned, the tracks born, and one for a version closed (a fact that matured alone makes
+/// one).
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -202,10 +204,9 @@ impl ExclusiveTask for SettingsPublication {
             // accepted the newest of these commands.
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
-            // The pass receives what remains of the budget of the lot: what it does not begin by
-            // its end waits for the next pass. Remains after what node S1 took: only a read of
-            // the clock knows it, the pass taking a duration, not an instant.
-            let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
+            // The pass receives the end of the budget of the lot, an instant on the clock of the
+            // registry, on which node S1 dated the lot: what it does not begin by then waits for
+            // the next pass. No read of the clock here.
             let report = t3dd_command::apply_global_writes(
                 &self.commands,
                 global.input(
@@ -213,7 +214,7 @@ impl ExclusiveTask for SettingsPublication {
                     &mut *boundary.steps,
                     tick,
                     global_record.as_mut(),
-                    Some(left),
+                    Some(budget.end()),
                 ),
             );
             *progress = progress
@@ -432,13 +433,13 @@ fn trim_world(world: &mut t3dd_ecs::World) -> u64 {
 /// of the new `max_pending_ticks` reserved); the mode of
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
 /// bound, for the conductor to install on the return of the lot; the costs of the propagation
-/// given when they changed; the mode of authority
+/// given when they changed, or taken back when `costs` is `None`; the mode of authority
 /// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep:
 /// the nearer of the deadline of the settings service and the due of the modules node S3 posed
 /// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
 /// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
 /// Adds to the progress of the lot the graphs it bound, one for a reload of the clock taken and
-/// one for the costs given.
+/// one for the costs given or taken back.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {
@@ -477,9 +478,13 @@ impl ExclusiveTask for ServiceEnd {
                 u32::from(next_step_graph.is_some()) + u32::from(next_service_graph.is_some());
             *progress = progress.saturating_add(bound);
         }
+        // The costs of the measure in force, or none — the frame workers no longer share the
+        // work —, which takes them back.
         if served.costs_due
-            && let Some(costs) = served.costs
-            && give_costs(world, costs)
+            && match served.costs {
+                Some(costs) => give_costs(world, costs),
+                None => clear_costs(world),
+            }
         {
             served.progress = served.progress.saturating_add(1);
         }

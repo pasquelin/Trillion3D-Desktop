@@ -41,8 +41,7 @@ fn with_four(template: ServiceTemplate) -> ServiceTemplate {
 #[test]
 fn added_service_nodes_take_their_place() {
     within(|| {
-        let rig = Rig::new(1, &FrameSettings::default());
-        let main = ServiceTemplate::main(Arc::new(tally_commands()), rig.scheduler.clock());
+        let main = ServiceTemplate::main(Arc::new(tally_commands()));
         assert!(main.is_main());
         let spec = with_four(main).assemble();
         let names: Vec<&str> = spec.nodes.iter().map(|node| node.name).collect();

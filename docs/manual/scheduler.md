@@ -111,7 +111,9 @@ To know whether the current thread is working for an image, call `calling_thread
 a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
 frame bands running on any other thread, or another thread (dedicated threads, your own
 threads, the main thread outside such a task); it only reads, on any thread, and no task
-pays anything for it.
+pays anything for it. A task of service the conductor plays itself, when the service has no
+worker, reads as another thread, as on a worker of service; `on_conductor_thread` still tells
+the conductor's thread, whatever it plays, so that a blocking wait is refused there.
 
 Stopping or starting a scheduler from inside a task, or on one of its workers, never waits
 either. A stop asked there returns at once: it writes the stop, wakes every worker and drops
@@ -178,6 +180,14 @@ leaves. Each panic caught is counted, always, in `worker_panics` — `applicatio
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so
 far).
 
+When a panic stops the engine — a node of the engine's own step, a system under
+`task.panic.on_system = "stop"`, or a worker that caught one under the same setting — the
+engine tells `engine.stopped_on_panic` once (where it came from as its first word: 0 a node of
+the engine's step, 1 a system, 2 a worker; then what panicked and where), writes it to the
+journal at the level `error`, in clear (`template_node`, `system` or `worker`), and stops in
+order; the program then ends in failure. A worker's panic is read at the engine's
+next service point: a program at rest notices it at its next command or change.
+
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
 yours): a hook that does not chain hides the panics from the scheduler, which then takes none
@@ -215,9 +225,10 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 
 | Setting | Default | When to change it |
 |---------|---------|-------------------|
-| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule |
+| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
+| `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |

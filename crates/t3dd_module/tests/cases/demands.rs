@@ -10,7 +10,7 @@ use super::common::{
     behind, closed, commands, head_of, history, launch_target, place, prepared_host, present, rest,
     said_host, scheduler, serve, serve_only, serve_until, until, witness, world,
 };
-use t3dd_base::{ModuleName, MonotonicClock};
+use t3dd_base::ModuleName;
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
@@ -332,13 +332,12 @@ static P_ALONE: PresentModule = present("alone", &[], &ALONE);
 fn graph_recipe_compiles_without_the_host() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let clock = MonotonicClock::start();
     let mut host = prepared_host(&[&P_ALONE], true, &scheduler, &commands)?;
     let world = world()?;
     let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
     drop(host);
     let compiler = scheduler.graph_compiler();
-    let alone = ServiceTemplate::main(Arc::clone(&commands), clock)
+    let alone = ServiceTemplate::main(Arc::clone(&commands))
         .compile_with(&compiler)?
         .bind()
         .map_err(|refused| refused.error)?
@@ -350,7 +349,7 @@ fn graph_recipe_compiles_without_the_host() -> Outcome {
                 recipe.compile(
                     &compiler,
                     StepTemplate::ordinary(),
-                    ServiceTemplate::main(Arc::clone(&commands), clock),
+                    ServiceTemplate::main(Arc::clone(&commands)),
                     None,
                 )
             })
@@ -475,11 +474,8 @@ const FRAME_TRIM_NODE: &str = "frame.service.trim";
 const LATER_RANK: u8 = 1;
 
 /// The template of service of the main track, with the node of the tests before the trim.
-fn main_with_later(
-    commands: &Arc<t3dd_command::Registry>,
-    clock: MonotonicClock,
-) -> ServiceTemplate {
-    ServiceTemplate::main(Arc::clone(commands), clock).with_node(
+fn main_with_later(commands: &Arc<t3dd_command::Registry>) -> ServiceTemplate {
+    ServiceTemplate::main(Arc::clone(commands)).with_node(
         ServicePlace::BeforeTrim(LATER_RANK),
         LATER_NODE,
         ModuleName("test"),
@@ -512,20 +508,19 @@ fn installed_names(scheduler: &Scheduler, compiled: CompiledService) -> Outcome<
 fn module_nodes_only_in_the_main_service_graph() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let clock = MonotonicClock::start();
     let mut host = prepared_host(&[&P_MAIN_ONLY], true, &scheduler, &commands)?;
     let world = world()?;
     let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
     let compiler = scheduler.graph_compiler();
     let alone = installed_names(
         &scheduler,
-        main_with_later(&commands, clock).compile_with(&compiler)?,
+        main_with_later(&commands).compile_with(&compiler)?,
     )?;
     let main = recipe
         .compile(
             &compiler,
             StepTemplate::ordinary(),
-            main_with_later(&commands, clock),
+            main_with_later(&commands),
             None,
         )?
         .service

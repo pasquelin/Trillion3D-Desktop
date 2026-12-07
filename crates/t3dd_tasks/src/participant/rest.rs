@@ -63,6 +63,20 @@ pub(crate) fn at_rest<A: Atomics>(resting: &A::Bool) -> bool {
     resting.load(Ordering::Acquire)
 }
 
+/// Whether the stop counts a worker of service it reads at rest as gone (amendment 36 point 1
+/// (b)): its mark posed, and its cache said clean up to the newest installation (`announced`
+/// at least `newest`). A place behind may hold a body retired after its last rest: it is
+/// awaited until it gives its place back, its cache emptied before — never counted gone on its
+/// mark alone, which it poses before it empties its cache as it leaves.
+#[inline]
+pub(crate) fn gone_at_rest<A: Atomics>(
+    resting: &A::Bool,
+    announced: &A::U64,
+    newest: &A::U64,
+) -> bool {
+    at_rest::<A>(resting) && announced.load(Ordering::Acquire) >= newest.load(Ordering::Acquire)
+}
+
 /// The worker goes to rest: its mark posed after all its work wrote, a barrier, then the stop
 /// and the wait of the thread that stops read. Whether to wake that thread, which looks at the
 /// marks again: only while a stop is written and its thread waits, never at the start. Of the
@@ -106,8 +120,8 @@ mod tests {
     use loom::thread;
 
     use super::{
-        at_rest, back_from_rest, end_wait, go_to_rest, leave_place, pose_wait, stop_seen_at_work,
-        write_stop,
+        at_rest, back_from_rest, end_wait, go_to_rest, gone_at_rest, leave_place, pose_wait,
+        stop_seen_at_work, write_stop,
     };
     use crate::atomics::{Explored, checker};
 
@@ -271,6 +285,45 @@ mod tests {
             assert!(
                 !left || !marks.ran[0].load(Ordering::Relaxed) || seen,
                 "a worker the stop left ran a task past it"
+            );
+        });
+    }
+
+    /// A place of service at rest, behind the newest installation, its cache holding a body
+    /// retired after its last rest; woken by the stop, it empties its cache, then gives its
+    /// place back. The thread that stops poses its wait, writes the stop and looks: whenever it
+    /// counts the place gone, the cache is empty — the waiter ends after the place given back,
+    /// never before; and it either counts it gone or is woken (`ordonnanceur.md` amendment 36
+    /// point 1 (e), `a_lagging_service_place_is_awaited`).
+    #[test]
+    fn a_lagging_service_place_is_awaited() {
+        checker().check(|| {
+            let marks = Marks::new(true);
+            let announced = Arc::new(loom::sync::atomic::AtomicU64::new(0));
+            let newest = Arc::new(loom::sync::atomic::AtomicU64::new(1));
+            let cached = Arc::new(AtomicBool::new(true));
+            let held = Arc::new(AtomicBool::new(true));
+            let worker = {
+                let (marks, cached, held) =
+                    (Arc::clone(&marks), Arc::clone(&cached), Arc::clone(&held));
+                thread::spawn(move || {
+                    cached.store(false, Ordering::Release);
+                    leave_place::<Explored>(|| held.store(false, Ordering::Release), &marks.waits)
+                })
+            };
+            pose_wait::<Explored>(&marks.waits);
+            write_stop::<Explored>(&marks.stopping);
+            let gone = gone_at_rest::<Explored>(&marks.resting, &announced, &newest)
+                || !held.load(Ordering::Acquire);
+            let empty = !cached.load(Ordering::Acquire);
+            let woken = worker.join().unwrap_or(false);
+            assert!(
+                !gone || empty,
+                "the stop counted gone a place still holding a body"
+            );
+            assert!(
+                gone || woken,
+                "the stop missed the place given back, and nobody woke it"
             );
         });
     }

@@ -114,6 +114,9 @@ pub struct FrameSettings {
     /// `frame.wait.helper_slice_ms`: under Windows and Xbox, the
     /// longest sleep of a helper of the wait, the stop read between two.
     pub wait_helper_slice_ms: u32,
+    /// `frame.wait.play_slice_us`: without a worker of a family, the longest the conductor plays
+    /// in one go before it looks again at its port and at the stop.
+    pub wait_play_slice_us: u32,
 }
 
 impl Default for FrameSettings {
@@ -357,6 +360,7 @@ impl FrameSettings {
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
+            wait_play_slice_us: sets.wait.play_slice_us,
         }
     }
 
@@ -466,10 +470,21 @@ impl FrameSettings {
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
         )?;
+        within(
+            FrameWaitSettings::PLAY_SLICE_US,
+            self.wait_play_slice_us,
+            &FrameWaitSettings::PLAY_SLICE_US_RANGE,
+        )?;
         if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }
         Ok(())
+    }
+
+    /// The longest the conductor plays in one go without a worker of a family, from
+    /// `frame.wait.play_slice_us`.
+    pub fn play_slice(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration(u64::from(self.wait_play_slice_us) * t3dd_base::NS_PER_US)
     }
 
     /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.

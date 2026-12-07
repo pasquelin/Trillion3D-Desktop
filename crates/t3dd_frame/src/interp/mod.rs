@@ -24,15 +24,13 @@ pub use mode::{DisplayInstant, InterpolationMode};
 
 /// The codes of the domain `frame` that the interpolation gives.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// An instant asked of the interpolation falls outside the states it keeps.
-        pub INSTANT_NOT_KEPT = "frame.instant_not_kept"
-    );
-    t3dd_base::error_code!(
+        pub INSTANT_NOT_KEPT = "frame.instant_not_kept";
         /// The mode `follow_sim` is asked of a display whose presentation clock does not
         /// allow an image to leave as soon as it is ready.
-        pub FOLLOW_SIM_UNAVAILABLE = "frame.follow_sim_unavailable"
-    );
+        pub FOLLOW_SIM_UNAVAILABLE = "frame.follow_sim_unavailable";
+    }
 }
 
 /// The errors of the interpolation.

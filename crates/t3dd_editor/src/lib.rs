@@ -116,6 +116,9 @@ mod system_buttons;
 mod test_kit;
 #[cfg(target_os = "macos")]
 mod theme;
+// The wait of the threads of presentation for the token of the queue they share.
+#[cfg(target_os = "macos")]
+mod token_wait;
 #[cfg(target_os = "macos")]
 mod ui;
 // The bars of tools over the view.

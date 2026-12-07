@@ -1940,6 +1940,7 @@ fn module_words(
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
+    use crate::test_kit::until;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
@@ -2128,20 +2129,15 @@ mod tests {
         Places::reading(&project, home, reader)
     }
 
-    /// Waits, five seconds at most, until `done` says so; then fails, saying what was waited for.
-    fn until(mut done: impl FnMut() -> bool, what: &str) {
-        for _ in 0..5_000 {
-            if done() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("{what} never came");
-    }
+    /// Fixed (time): how long a test waits for a reading of folders, at most.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
     /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
     fn settle(places: &mut Places) {
-        until(|| places.take_read(), "the folders read");
+        assert!(
+            until(PATIENCE, || places.take_read()),
+            "the folders read never came"
+        );
     }
 
     #[test]
@@ -2195,7 +2191,10 @@ mod tests {
 
     /// Waits until [`LOGGED`] holds `count` entries.
     fn logged_up_to(count: usize) {
-        until(|| reads().len() >= count, "the folders read");
+        assert!(
+            until(PATIENCE, || reads().len() >= count),
+            "the folders read never came"
+        );
     }
 
     /// The folders of a window are read by one thread of its own, off the loop; while it reads,
@@ -2305,7 +2304,10 @@ mod tests {
             wake: None,
         };
         let places = Places::reading(&project, "Held", reader);
-        until(|| HELD_STARTED.load(Ordering::SeqCst), "the held reading");
+        assert!(
+            until(PATIENCE, || HELD_STARTED.load(Ordering::SeqCst)),
+            "the held reading never came"
+        );
         let (closed, closing) = std::sync::mpsc::channel();
         let closer = std::thread::spawn(move || {
             drop(places);
@@ -2316,9 +2318,9 @@ mod tests {
         let_held_answer();
         assert!(closer.join().is_ok());
         assert!(given_back.is_ok(), "the closing waited for the folder");
-        until(
-            || HELD_THREAD_ENDED.load(Ordering::SeqCst),
-            "the end of the thread that read the held folder",
+        assert!(
+            until(PATIENCE, || HELD_THREAD_ENDED.load(Ordering::SeqCst)),
+            "the end of the thread that read the held folder never came"
         );
     }
 

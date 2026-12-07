@@ -369,9 +369,10 @@ static P_TIMED: PresentModule = present("timed", &[], &TIMED);
 /// read on it falls between two read on the clock of the engine around it.
 #[test]
 fn a_module_clock_reads_the_engine_clock() -> Outcome {
-    let engine = MonotonicClock::start();
     let scheduler = scheduler()?;
     let commands = commands()?;
+    // The clock of the engine: the registry's, as in the facade.
+    let engine = commands.clock();
     let _host = prepared_host_on(&[&P_TIMED], true, &scheduler, &commands, engine)?;
     let kept = TIMED_CLOCK
         .lock()

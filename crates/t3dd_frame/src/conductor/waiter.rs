@@ -3,7 +3,7 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 use std::thread::Thread;
 
@@ -20,9 +20,22 @@ pub enum WakeCause {
 }
 
 /// How the conductor waits: the value of `frame.wait.method`, read in `frame.status`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Debug,
+    Default,
+    t3dd_settings::SettingChoice,
+    t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.wait_method_choice")]
 pub enum WaitMethod {
-    /// A park of the thread until the deadline (`ParkWaiter`).
+    /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
+    /// gives where the system is not known.
+    #[default]
     Park,
     /// A park until a margin before the deadline, then a spin (`ParkWaiter` with a margin).
     ParkThenSpin,
@@ -32,6 +45,35 @@ pub enum WaitMethod {
     /// A futex wait with an absolute deadline on the monotonic clock of the system
     /// (`FutexDeadlineWaiter`): Linux and Android.
     FutexDeadline,
+}
+
+impl WaitMethod {
+    /// Every method, in the order of their ranks.
+    const ALL: &[Self] = &[
+        Self::Park,
+        Self::ParkThenSpin,
+        Self::HelperSleep,
+        Self::FutexDeadline,
+    ];
+
+    /// The rank of the method in `ALL`, as a window of lateness keeps it.
+    #[inline]
+    fn rank(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|&method| method == self)
+            .and_then(|rank| u8::try_from(rank).ok())
+            .unwrap_or_default()
+    }
+
+    /// The method of `rank`; the default past the last.
+    #[inline]
+    fn of_rank(rank: u8) -> Self {
+        Self::ALL
+            .get(usize::from(rank))
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 /// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
@@ -49,47 +91,59 @@ pub struct WaitPrecision {
     pub samples: u32,
 }
 
-/// The handle that wakes the conductor: lock-free, it never allocates. Waking a conductor
-/// that does not sleep costs one exchange; one that sleeps, the signal of its semaphore.
+/// The handle that wakes the conductor: lock-free, it never allocates. A wake sets the flag
+/// of the conductor, then moves only what the wait in force sleeps on: under Linux and Android,
+/// the futex word while a futex wait is in force (a system call only when it sleeps on it);
+/// otherwise, it unparks its thread. One store, one read of the method, one action.
+///
+/// Every wake of the conductor goes through its handle: the waits of the engine sleep on a
+/// flag of their own, or on the word, which only a handle moves, so that an unpark of the
+/// conductor's thread from anywhere else ends no wait. Every wait of a conductor is made over
+/// one handle, whatever its method (`FrameWaitSettings::make_waiter_over`): a wait that replaces
+/// another at a boundary keeps the handles already given out, and a wake not yet taken.
 #[derive(Clone, Debug)]
 pub struct WakeHandle {
     target: Arc<WakeTarget>,
 }
 
-/// What a wake reaches: the conductor's thread, or the word its futex wait sleeps on.
+/// What a wake reaches: the conductor's thread, its flag, and the word a futex wait sleeps on.
 #[derive(Debug)]
-enum WakeTarget {
-    /// The thread, unparked.
-    Thread(Thread),
+struct WakeTarget {
     /// The thread, unparked after its flag is set: a wait that loops on its flag tells a wake
-    /// from a token left by anyone else (the waiter with helpers, absent where the host
-    /// drives).
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    Flagged {
-        /// The thread.
-        thread: Thread,
-        /// Set by a wake, taken by the wait.
-        woken: Arc<std::sync::atomic::AtomicBool>,
-    },
-    /// The word of a futex wait (Linux, Android).
+    /// from a token left, or taken, by any other park of the same thread (`ParkWaiter`, the
+    /// waiter with helpers).
+    thread: Thread,
+    /// Set by a wake, taken by a wait that parks.
+    woken: Arc<AtomicBool>,
+    /// The word of a futex wait (Linux, Android), moved by a wake while a futex wait is in
+    /// force.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    Futex(Arc<super::futex::FutexWord>),
+    word: Arc<super::futex::FutexWord>,
+    /// Whether the wait in force sleeps on the word (Linux, Android): set by each wait when it
+    /// is made, read by each wake.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    by_futex: AtomicBool,
 }
 
 impl WakeTarget {
-    /// Wakes what it reaches.
+    /// Wakes the wait in force: the flag first, then the method of the wait read, then only
+    /// what that wait sleeps on — the word of a futex wait, or the thread.
+    ///
+    /// No wake is lost while a new wait replaces the one in force: the new wait writes its
+    /// method, then reads what it sleeps on — the flag before a park, the count then the flag
+    /// for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
+    /// wake that read the old method stored its flag before that read, so before the method
+    /// was written, so before the new wait reads the flag: the new wait sees the flag and
+    /// returns at once. A wake that read the new method moves what the new wait sleeps on.
     #[inline]
     fn wake_now(&self) {
-        match self {
-            Self::Thread(thread) => thread.unpark(),
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            Self::Flagged { thread, woken } => {
-                woken.store(true, std::sync::atomic::Ordering::SeqCst);
-                thread.unpark();
-            }
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            Self::Futex(word) => word.wake(),
+        self.woken.store(true, Ordering::SeqCst);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.by_futex.load(Ordering::SeqCst) {
+            self.word.wake();
+            return;
         }
+        self.thread.unpark();
     }
 }
 
@@ -106,28 +160,61 @@ impl Wake for WakeTarget {
 impl WakeHandle {
     /// The handle of the thread that calls it: made on the conductor's thread.
     pub fn of_current_thread() -> Self {
-        Self {
-            target: Arc::new(WakeTarget::Thread(std::thread::current())),
-        }
+        Self::of_flagged_thread(Arc::new(AtomicBool::new(false)))
     }
 
     /// The handle of the calling thread, which sets `woken` before it unparks the thread.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) fn of_flagged_thread(woken: Arc<std::sync::atomic::AtomicBool>) -> Self {
+    pub(crate) fn of_flagged_thread(woken: Arc<AtomicBool>) -> Self {
         Self {
-            target: Arc::new(WakeTarget::Flagged {
+            target: Arc::new(WakeTarget {
                 thread: std::thread::current(),
                 woken,
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                word: Arc::default(),
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                by_futex: AtomicBool::new(false),
             }),
         }
     }
 
-    /// The handle of the word a futex wait sleeps on.
+    /// The wait made over this handle sleeps on the futex word (`true`) or parks the thread
+    /// (`false`): each wake moves only that from now on. Written by each wait when it is made,
+    /// on the conductor's thread, before the wait reads what it sleeps on (`wake_now`).
+    ///
+    /// Any wait that replaces a futex wait — a park, the helpers, or another futex wait, whose
+    /// count read anew would take such a wake for seen — raises the flag itself: at most one
+    /// empty cycle, at the change of wait only. A wake under the futex wait stores the flag,
+    /// then moves the count; the futex wait, at each return, reads the count then takes the
+    /// flag (`FutexDeadlineWaiter::take_wakes`). A wake whose flag it took before its count
+    /// moved is left in the word alone, which the futex wait would have seen at its next wait,
+    /// but a park never reads, and a new futex wait reads as seen. The exchange below happens
+    /// after the last return of the futex
+    /// wait, on the same thread: every such wake read the old method before it, so it stored its
+    /// flag before it too; raising the flag after the exchange covers it, whatever the futex
+    /// wait took. A wake that reads the new method sets the flag and unparks the thread.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn of_futex(word: Arc<super::futex::FutexWord>) -> Self {
-        Self {
-            target: Arc::new(WakeTarget::Futex(word)),
+    pub(crate) fn sleeps_on_futex(&self, futex: bool) {
+        let was = self.target.by_futex.swap(futex, Ordering::SeqCst);
+        if was {
+            self.target.woken.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// The thread the handle unparks: the conductor's, which the helpers of a wait wake.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) fn thread(&self) -> &Thread {
+        &self.target.thread
+    }
+
+    /// The flag a wake sets, which a wait that parks takes.
+    pub(crate) fn woken(&self) -> &Arc<AtomicBool> {
+        &self.target.woken
+    }
+
+    /// The word a wake moves, which a futex wait sleeps on.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn futex_word(&self) -> &Arc<super::futex::FutexWord> {
+        &self.target.word
     }
 
     /// Wakes the conductor; a wake that comes while it is awake makes its next wait return
@@ -156,6 +243,12 @@ pub trait ConductorWaiter: Send {
     /// The reading end of the lateness of its wakes, and how it waits: what the board of the
     /// state of the loop shares, so that a command computes the centiles, never a cycle.
     fn lateness(&self) -> LatenessReader;
+    /// Its window of lateness, which a wait that replaces it at a boundary takes over, so that
+    /// the board of the state of the loop goes on reading the same window; none by default: the
+    /// wait that replaces it then keeps its own.
+    fn window_mut(&mut self) -> Option<&mut LatenessWindow> {
+        None
+    }
 }
 
 /// Fixed (format): the classes of the lateness of a wake, four per power of two, so that a
@@ -213,6 +306,9 @@ fn class_top(class: usize) -> u64 {
 struct LatenessCounts {
     filled: AtomicUsize,
     classes: [AtomicU32; CLASSES],
+    /// The rank of the method of the wait that writes the window now: a wait that replaces
+    /// another takes its window over, and says its own method.
+    method: AtomicU8,
 }
 
 impl LatenessCounts {
@@ -221,6 +317,7 @@ impl LatenessCounts {
         Self {
             filled: AtomicUsize::new(0),
             classes: [const { AtomicU32::new(0) }; CLASSES],
+            method: AtomicU8::new(WaitMethod::Park.rank()),
         }
     }
 
@@ -349,12 +446,13 @@ impl LatenessWindow {
         self.counts.precision(method)
     }
 
-    /// The reading end of the window, for a waiter that waits by `method`.
+    /// The reading end of the window, for a waiter that waits by `method`, which every reader
+    /// of the window says from now on.
     #[inline]
     pub fn reader(&self, method: WaitMethod) -> LatenessReader {
+        self.counts.method.store(method.rank(), Ordering::Relaxed);
         LatenessReader {
             counts: Arc::clone(&self.counts),
-            method,
         }
     }
 }
@@ -364,18 +462,17 @@ impl LatenessWindow {
 #[derive(Clone, Debug)]
 pub struct LatenessReader {
     counts: Arc<LatenessCounts>,
-    method: WaitMethod,
 }
 
 impl LatenessReader {
-    /// How the waiter waits.
+    /// How the waiter that writes the window waits.
     pub(crate) fn method(&self) -> WaitMethod {
-        self.method
+        WaitMethod::of_rank(self.counts.method.load(Ordering::Relaxed))
     }
 
     /// The precision of the wakes now: the centiles computed on the calling thread.
     pub(crate) fn precision(&self) -> WaitPrecision {
-        self.counts.precision(self.method)
+        self.counts.precision(self.method())
     }
 }
 
@@ -384,10 +481,19 @@ impl LatenessReader {
 /// with a relative delay: no lock, no allocation, no yield of the core), woken by an unpark.
 /// With a margin (`frame.wait.spin_margin_us`, 0 by default), it parks until the margin
 /// before the deadline, then spins to it.
+///
+/// It sleeps on a flag of its own, which its handle sets before the unpark: it takes the flag
+/// just before it parks and at each return of a park, and only a flag set ends the wait as
+/// woken. A token of the thread left or taken by another park of the same thread (a lock or a
+/// one-time initialisation of the standard library, which park the thread under macOS; a
+/// library) neither ends a wait for nothing nor loses a wake; an unpark of the thread that does
+/// not go through its handle ends no wait.
 #[derive(Debug)]
 pub struct ParkWaiter {
     clock: MonotonicClock,
     handle: WakeHandle,
+    /// Set by a wake through `handle`, taken by the wait.
+    woken: Arc<AtomicBool>,
     spin_margin_ns: u64,
     window: LatenessWindow,
 }
@@ -403,9 +509,24 @@ impl ParkWaiter {
     ///     t3dd_frame::conductor::ParkWaiter::new(clock, t3dd_base::NanoDuration(0), 0);
     /// ```
     pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: NonZeroUsize) -> Self {
+        Self::over(WakeHandle::of_current_thread(), clock, spin_margin, window)
+    }
+
+    /// The same, woken by `handle`, the conductor's, and its flag: a wake given to it and not
+    /// yet taken ends its first wait.
+    pub(crate) fn over(
+        handle: WakeHandle,
+        clock: MonotonicClock,
+        spin_margin: NanoDuration,
+        window: NonZeroUsize,
+    ) -> Self {
+        // From now on a wake unparks the thread; the flag is read by the first wait, after.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        handle.sleeps_on_futex(false);
         Self {
             clock,
-            handle: WakeHandle::of_current_thread(),
+            woken: Arc::clone(handle.woken()),
+            handle,
             spin_margin_ns: spin_margin.0,
             window: LatenessWindow::new(window),
         }
@@ -423,7 +544,11 @@ impl ParkWaiter {
 impl ConductorWaiter for ParkWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
         let Some(deadline) = deadline else {
-            std::thread::park();
+            // The flag taken just before each park, nothing else between the two: a return
+            // without it is another park's token, and parks again.
+            while !self.woken.swap(false, Ordering::SeqCst) {
+                std::thread::park();
+            }
             return WakeCause::Woken;
         };
         let now = self.clock.now();
@@ -434,16 +559,29 @@ impl ConductorWaiter for ParkWaiter {
         let margin_start = Nanos(deadline.0.saturating_sub(self.spin_margin_ns));
         let mut after = now;
         if margin_start > now {
-            std::thread::park_timeout(core::time::Duration::from_nanos(margin_start.0 - now.0));
-            after = self.clock.now();
-            if after < margin_start {
-                // Woken before the margin: back at once.
+            if self.woken.swap(false, Ordering::SeqCst) {
+                // Woken while awake: back at once.
                 return WakeCause::Woken;
             }
+            loop {
+                std::thread::park_timeout(core::time::Duration::from_nanos(
+                    margin_start.0 - after.0,
+                ));
+                after = self.clock.now();
+                if self.woken.swap(false, Ordering::SeqCst) {
+                    // Woken: back at once.
+                    return WakeCause::Woken;
+                }
+                if after >= margin_start {
+                    break;
+                }
+                // A return without the flag before the margin: a token of another park of the
+                // thread, or a return of the system for nothing; parked again for the rest.
+            }
         }
-        // Inside the margin, it spins to the deadline. A wake that comes during the spin is
-        // kept in the token of the thread and makes the next wait return at once: it is
-        // served at most one margin late.
+        // Inside the margin, it spins to the deadline without reading the flag. A wake that
+        // comes during the spin stays in the flag and makes the next wait return at once: it
+        // is served at most one margin late.
         while after < deadline {
             core::hint::spin_loop();
             after = self.clock.now();
@@ -462,11 +600,51 @@ impl ConductorWaiter for ParkWaiter {
     fn lateness(&self) -> LatenessReader {
         self.window.reader(self.method())
     }
+
+    fn window_mut(&mut self) -> Option<&mut LatenessWindow> {
+        Some(&mut self.window)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fixed (test): the deadline of the wait whose wake had its token taken.
+    const TOKEN_TAKEN_DEADLINE: core::time::Duration = core::time::Duration::from_secs(2);
+    /// Fixed (test): how soon that wait returns woken.
+    const TOKEN_TAKEN_MARGIN: core::time::Duration = core::time::Duration::from_millis(100);
+    /// Fixed (test): the park that takes the token, as a lock of the standard library would.
+    const TOKEN_TAKER: core::time::Duration = core::time::Duration::from_millis(5);
+
+    /// Another thread wakes the wait by its handle; the thread of the wait then takes the token
+    /// by a short park of its own (what a lock of the standard library does) and waits for a
+    /// deadline two seconds away: the wake still ends it, at once (`core.md` amendment 35
+    /// point 4 (e)).
+    #[test]
+    fn a_wake_whose_token_was_taken_still_ends_the_wait() {
+        let Some(wakes) = NonZeroUsize::new(8) else {
+            panic!("a window of wakes");
+        };
+        let clock = MonotonicClock::start();
+        let mut waiter = ParkWaiter::new(clock, NanoDuration(0), wakes);
+        let handle = waiter.wake_handle();
+        let waker = std::thread::spawn(move || handle.wake());
+        if waker.join().is_err() {
+            panic!("the thread that wakes ended badly");
+        }
+        // The token the wake left, taken by another park of the same thread.
+        std::thread::park_timeout(TOKEN_TAKER);
+        let began = std::time::Instant::now();
+        let deadline =
+            Nanos(clock.now().0.saturating_add(
+                u64::try_from(TOKEN_TAKEN_DEADLINE.as_nanos()).unwrap_or(u64::MAX),
+            ));
+        let cause = waiter.wait_until(Some(deadline));
+        let waited = began.elapsed();
+        assert_eq!(cause, WakeCause::Woken);
+        assert!(waited < TOKEN_TAKEN_MARGIN, "the wait lasted {waited:?}");
+    }
 
     #[test]
     fn classes_cover_their_values_within_a_quarter() {

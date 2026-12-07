@@ -21,7 +21,7 @@ use t3dd_settings::{SettingSetDecl, SettingValue};
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
 use super::tally::{
-    TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
+    TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
@@ -81,8 +81,9 @@ impl ServiceSource for Facade {
 /// the registry of the commands of the tally; and the facade of the tests.
 fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(tally_commands());
-    let template = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
+    let template = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, template);
     let (main, _) = add_served_track(&mut rig, "l3b.birth_main", &[], false, service);
     let mut settings = Box::new(test_settings_service(registry_of(&SETS)));

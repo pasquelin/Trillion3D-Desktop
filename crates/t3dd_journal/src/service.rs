@@ -306,7 +306,9 @@ impl ServiceState {
         report
     }
 
-    /// Takes the receiving end of each ring registered since the last drain.
+    /// Takes the receiving end of each ring registered since the last drain, and keeps room in
+    /// the heap of the heads for one head per ring: a drain where many rings hold records grows
+    /// nothing, only a ring new to the drain may.
     fn adopt_new_rings(&mut self) {
         for (at, entry) in RINGS.iter() {
             if self.rings.len() <= at {
@@ -323,6 +325,8 @@ impl ServiceState {
                 });
             }
         }
+        // Cleared at each drain, the heap holds at most one head per ring.
+        self.heads.reserve(self.rings.len());
     }
 
     /// Opens, changes or closes the file when the request changed.

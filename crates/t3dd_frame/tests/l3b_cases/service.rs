@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{
+    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
+};
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
-use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_frame::settings::{FrameServiceSettings, FrameWaitHelperSettings, FrameWaitSettings};
 use t3dd_frame::step::StepSystem;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
@@ -33,7 +35,7 @@ use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
-    service_lots, wait_for, within,
+    service_lots, wait_for, within, within_alone,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -93,8 +95,9 @@ pub(crate) fn two_tracks_served(
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(test_commands());
-    let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    // The registry on the clock of the scheduler, as the facade builds it.
+    let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
+    let main_service = ServiceTemplate::main(Arc::clone(&registry));
     let service = main(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
     let service = other(&rig);
@@ -402,9 +405,10 @@ fn main_service_overrunning(
     registry: &Arc<Registry>,
     overrun: &Arc<AtomicBool>,
 ) -> ServiceGraph {
-    let clock = rig.scheduler.clock();
+    // The clock the lot dates its budget on: the registry's.
+    let clock = registry.clock();
     let overrun = Arc::clone(overrun);
-    let template = ServiceTemplate::main(Arc::clone(registry), clock);
+    let template = ServiceTemplate::main(Arc::clone(registry));
     let run = move |_: &TaskContext<'_>, input: &mut dyn RunInput| {
         if overrun.swap(false, Ordering::AcqRel)
             && let Some(end) = lot(input)
@@ -430,7 +434,8 @@ fn service_respects_budget() {
             ("frame", FrameServiceSettings::DECL),
         ];
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let registry = Arc::new(test_commands());
+        // The registry on the clock of the scheduler, as the facade builds it.
+        let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
         let overrun = Arc::new(AtomicBool::new(false));
         let service = main_service_overrunning(&rig, &registry, &overrun);
         let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
@@ -578,6 +583,107 @@ fn propagation_costs_reach_each_world_once() {
     });
 }
 
+/// Fixed (test): the frame workers the tests of the costs of the propagation bring the
+/// scheduler to in play, from the two of the rig, within the places of participants it started
+/// with.
+const MORE_FRAME_WORKERS: u32 = 3;
+
+/// The costs of the propagation follow the frame workers in force: completed again with their
+/// number when it changes in play, and given again to the worlds — the measure itself does not
+/// depend on it (`core.md` amendment 38 point 9).
+#[test]
+fn propagation_costs_follow_the_frame_workers() {
+    within(|| {
+        let (mut rig, _main, _other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        play(&mut rig, start, 1..4);
+        assert_eq!(
+            rig.conductor.propagation_costs().map(|costs| costs.workers),
+            Some(rig.scheduler.worker_counts().frame),
+            "completed with the frame workers of the start"
+        );
+        let mut more = crate::l2_common::config(2, None);
+        more.frame_workers = t3dd_tasks::Count::Set(MORE_FRAME_WORKERS);
+        if let Err(error) = rig.scheduler.apply(&more, &crate::l2_common::one_level(8)) {
+            panic!("the frame workers added: {error}");
+        }
+        play(&mut rig, start, 4..8);
+        assert_eq!(
+            rig.conductor.propagation_costs().map(|costs| costs.workers),
+            Some(MORE_FRAME_WORKERS),
+            "completed again with the frame workers in force"
+        );
+    });
+}
+
+/// Under two frame workers the costs of the propagation are taken back from every world, which
+/// goes back to its propagation in series, without a refusal said; two workers again, the
+/// costs come back, completed with them (`frame.md` amendment 35 point 9): 2, then 1, then 0,
+/// then 2 workers in play.
+#[test]
+fn propagation_costs_are_taken_back_under_two_frame_workers() {
+    within_alone(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        let refused = "the costs of the propagation were refused by a world";
+        let refused_before = journal_lines_after(0, "frame", refused);
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        play(&mut rig, start, 1..4);
+        assert!(rig.conductor.propagation_costs().is_some(), "given at two");
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
+        let mut step = 4;
+        for (workers, given) in [(1, false), (0, false), (2, true)] {
+            let before = lots(&rig);
+            let mut config = crate::l2_common::config(2, None);
+            config.frame_workers = t3dd_tasks::Count::Set(workers);
+            if let Err(error) = rig
+                .scheduler
+                .apply(&config, &crate::l2_common::one_level(8))
+            {
+                panic!("{workers} frame workers applied: {error}");
+            }
+            play(&mut rig, start, step..step + 4);
+            step += 4;
+            assert_eq!(
+                rig.conductor.propagation_costs().map(|costs| costs.workers),
+                given.then_some(workers),
+                "{workers} frame workers"
+            );
+            if workers != 0 {
+                // Each world takes the change, given or taken back, by one lot of service.
+                assert!(
+                    lots(&rig).iter().zip(before).all(|(now, was)| *now > was),
+                    "{workers} frame workers: each world took the change"
+                );
+            }
+        }
+        assert_eq!(
+            journal_lines_after(0, "frame", refused),
+            refused_before,
+            "no world refused its costs"
+        );
+    });
+}
+
 /// The memory under which the base of `trial.noted` passes its top.
 const NOTED_LOW_MEMORY: u64 = 1 << 20;
 
@@ -646,5 +752,189 @@ fn a_note_is_written_once_per_series() {
         // The lot that closes the series writes its note; the lots after it write none.
         served(&mut rig, &[main, other], start, 0..8);
         assert_eq!(journal_lines_after(0, "setting", noted), said + 1);
+    });
+}
+
+/// Fixed (test): the margin of the wait a facade asks in play.
+const NEW_MARGIN_US: u32 = 100;
+
+/// A facade that serves nothing and asks, once, the wait `change`; it counts the waits the
+/// conductor refused.
+struct WaitFacade {
+    change: Option<WaitChange>,
+    refused: u32,
+}
+
+impl ServiceSource for WaitFacade {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn wait_change(&mut self) -> Option<WaitChange> {
+        self.change.take()
+    }
+
+    fn wait_refused(&mut self) {
+        self.refused += 1;
+    }
+}
+
+/// `frame.wait.method` and `frame.wait.spin_margin_us` changed in play take effect at the next
+/// boundary (`frame.md` §9): the lot of service of the main track that comes back makes the
+/// new wait, which the conductor and its window of lateness say from then on; the wait asked
+/// once is made once.
+#[test]
+fn a_wait_changed_in_play_takes_effect_at_the_next_boundary() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
+        let wait = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: NEW_MARGIN_US,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        // Not before a lot of service of the main track comes back.
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(
+            rig.conductor.wait_precision().method,
+            WaitMethod::ParkThenSpin,
+            "the new wait in force at the boundary"
+        );
+    });
+}
+
+/// Fixed (test): a slice of the play other than the default, within the bounds of its setting.
+const NEW_SLICE_US: u32 = 2_000;
+
+/// `frame.wait.play_slice_us` changed in play takes effect at the next boundary (`frame.md`
+/// amendment 35 point 5): the slice is the one of the next play, and the wait, whose method and
+/// margin did not change, is not made again — the margin carried, past the bounds of its
+/// setting, would refuse a wait made again.
+#[test]
+fn a_play_slice_changed_in_play_takes_effect_at_the_next_boundary() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let before = rig.conductor.play_slice_in_force();
+        let wait = FrameWaitSettings {
+            method: WaitMethod::Park,
+            spin_margin_us: u32::MAX,
+            play_slice_us: NEW_SLICE_US,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        assert_ne!(
+            before.0,
+            u64::from(NEW_SLICE_US) * t3dd_base::NS_PER_US,
+            "the slice of the test is not the one in force"
+        );
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 0, "the wait was not made again");
+        assert_eq!(
+            rig.conductor.play_slice_in_force().0,
+            u64::from(NEW_SLICE_US) * t3dd_base::NS_PER_US,
+            "the new slice in force at the boundary"
+        );
+        assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
+    });
+}
+
+/// Under `park_then_spin` with a margin of 0 — a wait that reads as a park —, a slice changed
+/// alone does not make the wait again: the conductor compares with the method it asked, not with
+/// the one its wait reads (`frame.md` amendment 35 point 5). The window carried, out of the
+/// bounds of its setting, would refuse a wait made again.
+#[test]
+fn a_slice_alone_under_a_spin_of_no_margin_keeps_the_wait() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let spin = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: 0,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait: spin.clone(),
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert_eq!(facade.refused, 0, "the spin of no margin made");
+        facade.change = Some(WaitChange {
+            wait: FrameWaitSettings {
+                play_slice_us: NEW_SLICE_US,
+                precision_window: 0,
+                ..spin
+            },
+            helpers: FrameWaitHelperSettings::default(),
+        });
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 0, "the wait was not made again");
+        assert_eq!(
+            rig.conductor.play_slice_in_force().0,
+            u64::from(NEW_SLICE_US) * t3dd_base::NS_PER_US
+        );
+    });
+}
+
+/// A wait refused in play (a margin past the bounds of its setting, refused on every system) is
+/// told to the facade, once, and the wait in force stays: the facade no longer takes it for the
+/// wait in force (`frame.md` amendment 34).
+#[test]
+fn a_wait_refused_in_play_is_told_to_the_facade() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let wait = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: u32::MAX,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 1, "the refusal told once");
+        assert_eq!(
+            rig.conductor.wait_precision().method,
+            WaitMethod::Park,
+            "the wait in force stays"
+        );
     });
 }

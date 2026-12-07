@@ -98,6 +98,12 @@ pub trait CoreSettingsSink: Send {
     /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
     /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
+
+    /// The facts of `registry` moved (their generation changed): called by node S3 before the
+    /// modules are told, even when no module reads a fact. Nothing by default.
+    fn facts_moved(&mut self, registry: &SettingsRegistry) {
+        let _ = registry;
+    }
 }
 
 /// Where a module is in its steps.
@@ -461,6 +467,7 @@ impl ModuleHost {
         let outcomes = Arc::new(Outcomes {
             results: BoundedQueue::new(capacity),
             waiter: OnceLock::new(),
+            launching: core::sync::atomic::AtomicBool::new(false),
             board: Arc::clone(&board),
             shelves: modules.iter().map(shelf_of).collect(),
         });
@@ -1128,6 +1135,21 @@ mod test_kit {
     pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
         Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+    }
+
+    /// An empty world, on a machine given rather than read.
+    pub(super) fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        Ok(t3dd_ecs::World::new(&types, &rules)?)
     }
 
     /// A module of the tests that declares what `declare` gives and is never prepared: its

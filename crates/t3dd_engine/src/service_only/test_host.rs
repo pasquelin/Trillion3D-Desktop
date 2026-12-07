@@ -16,7 +16,7 @@ use t3dd_command::{
 use crate::boot::{HostLaunch, RunningHost, start_on};
 
 /// Never two hosts together.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// A host of a unit test, alone in the process while it lives. Its fields drop in their order:
 /// the host first, the hold on the process last, a test that fails included.

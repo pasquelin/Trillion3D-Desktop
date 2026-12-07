@@ -738,6 +738,34 @@ static FIRE_HANDED: TaskKind = TaskKind {
     run: fire_handed,
 };
 
+/// The threads of the system, but never the thread of the timekeeper: the keepers of time hand
+/// a deadline over among themselves, as where the provider refuses that thread.
+struct WithoutTimekeeper;
+
+impl ThreadProvider for WithoutTimekeeper {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        if name == t3dd_tasks::TIMEKEEPER_THREAD {
+            return Err(TaskError::ThreadSpawnFailed {
+                reason: "the test refuses the thread of the timekeeper",
+            });
+        }
+        NativeThreads.spawn(name, stack_bytes, body)
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
+}
+
 /// One play of the hand-over with a timer `deadline_ns` away: the thread it fired on.
 fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
     if let Ok(mut fired) = HANDED_FIRED_ON.lock() {
@@ -747,7 +775,9 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
     let topology = one_level(4);
     config.frame_workers = Count::Set(1);
     config.service_workers = Count::Set(0);
-    let scheduler = Scheduler::start(&config, &topology)?;
+    // No thread of the timekeeper fires the timer: the keepers of time hand it over among
+    // themselves.
+    let scheduler = Scheduler::start_with(&config, &topology, Box::new(WithoutTimekeeper))?;
     // A task of a frame, on the frame worker, held until the test lets it go.
     let (started, release) = (
         Arc::new(AtomicBool::new(false)),

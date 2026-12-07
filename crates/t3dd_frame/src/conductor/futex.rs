@@ -59,14 +59,48 @@ impl FutexDeadlineWaiter {
     /// A waiter: `clock` is the engine's, `window` the wakes its precision is measured over.
     /// Its handle wakes whichever thread waits on it: the conductor's.
     pub fn new(clock: MonotonicClock, window: NonZeroUsize) -> Self {
-        let word = Arc::new(FutexWord::default());
+        Self::over(WakeHandle::of_current_thread(), clock, window)
+    }
+
+    /// The same, woken by `handle`, the conductor's, and its word: a wake given to the handle
+    /// and not yet taken by the wait it replaces ends its first wait.
+    pub(crate) fn over(handle: WakeHandle, clock: MonotonicClock, window: NonZeroUsize) -> Self {
+        let word = Arc::clone(handle.futex_word());
+        // The method written first: a wake that reads it moves the word from now on; one that
+        // read the old method set the flag before, which the swap below sees
+        // (`WakeTarget::wake_now`). Then the count read, then the flag taken: a wake whose count
+        // came before the read set the flag before it, so that the swap sees it; one whose
+        // count came after moves the word past `seen`. Either way the first wait returns at
+        // once. Over a futex wait, a wake whose flag that wait took but whose count it had not
+        // read yet would read here as seen: the method word raises the flag for it
+        // (`sleeps_on_futex`, which raises it whenever the method was futex).
+        handle.sleeps_on_futex(true);
+        let mut seen = word.wakes.load(Ordering::SeqCst);
+        if handle.woken().swap(false, Ordering::SeqCst) {
+            seen = seen.wrapping_sub(1);
+        }
         Self {
             clock,
-            handle: WakeHandle::of_futex(Arc::clone(&word)),
+            handle,
             word,
-            seen: 0,
+            seen,
             window: LatenessWindow::new(window),
         }
+    }
+}
+
+impl FutexDeadlineWaiter {
+    /// At each return of a wait: the wakes counted so far taken (`seen`), then the flag they
+    /// set taken. The count read before the flag: a flag left set after the store was set by a
+    /// wake whose count moves after the read, which the next futex wait sees anyway. A wake
+    /// whose flag is taken here before its count moves stays in the word alone: a park made over
+    /// the same handle after this wait never reads the word, so it raises the flag itself when it
+    /// replaces this wait (`WakeHandle::sleeps_on_futex`), at the cost of one empty cycle at that
+    /// change only.
+    #[inline]
+    fn take_wakes(&mut self) {
+        self.seen = self.word.wakes.load(Ordering::SeqCst);
+        self.handle.woken().store(false, Ordering::SeqCst);
     }
 }
 
@@ -92,7 +126,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
                 let now = self.clock.now();
                 if now >= deadline {
                     // No wait took place: nothing to measure (amendment 9, point 8).
-                    self.seen = self.word.wakes.load(Ordering::SeqCst);
+                    self.take_wakes();
                     return WakeCause::Deadline;
                 }
                 let system = clock_gettime(ClockId::Monotonic);
@@ -115,7 +149,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
             NonZeroU32::MAX,
         );
         self.word.sleeping.store(false, Ordering::SeqCst);
-        self.seen = self.word.wakes.load(Ordering::SeqCst);
+        self.take_wakes();
         let after = self.clock.now();
         self.window.outcome(after, deadline)
     }
@@ -130,6 +164,10 @@ impl ConductorWaiter for FutexDeadlineWaiter {
 
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::FutexDeadline)
+    }
+
+    fn window_mut(&mut self) -> Option<&mut LatenessWindow> {
+        Some(&mut self.window)
     }
 }
 

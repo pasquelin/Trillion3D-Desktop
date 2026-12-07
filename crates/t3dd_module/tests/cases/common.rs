@@ -726,7 +726,8 @@ pub fn commands() -> Outcome<Arc<Registry>> {
 }
 
 /// A host of `present`, declared and prepared on `scheduler`: every module asked on under
-/// `all_on`, none otherwise.
+/// `all_on`, none otherwise; on the clock of `commands`, as in the facade, so that node S3 and
+/// the trim compare the end of the budget of a lot on the clock it is dated on.
 pub fn prepared_host(
     present: &[&'static PresentModule],
     all_on: bool,
@@ -739,7 +740,7 @@ pub fn prepared_host(
         scheduler,
         commands,
         values(),
-        MonotonicClock::start(),
+        commands.clock(),
     )
 }
 
@@ -757,7 +758,7 @@ pub fn prepared_host_with(
         scheduler,
         commands,
         values,
-        MonotonicClock::start(),
+        commands.clock(),
     )
 }
 
@@ -821,8 +822,20 @@ pub fn prepare_on(
 /// A frozen registry of the commands of the directory `directory` that holds the set `module.*`,
 /// the board of `host` published.
 pub fn board_registry(host: &ModuleHost, directory: &'static [KnownModule]) -> Outcome<Registry> {
+    registry_of_board(host, directory, None)
+}
+
+/// The registry of `board_registry`, reading its deadlines on `clock` when given.
+fn registry_of_board(
+    host: &ModuleHost,
+    directory: &'static [KnownModule],
+    clock: Option<MonotonicClock>,
+) -> Outcome<Registry> {
     let settings = command_settings();
     let mut builder = RegistryBuilder::new(directory, &settings, host_facts());
+    if let Some(clock) = clock {
+        builder.with_clock(clock);
+    }
     builder.add_set(&t3dd_module::commands::SET)?;
     builder.publish(Box::new(host.board()))?;
     Ok(builder.freeze()?)
@@ -838,7 +851,8 @@ pub fn said_host(
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    // The registry on the clock of the host, as in the facade.
+    let commands = Arc::new(registry_of_board(&host, DIRECTORY, Some(clock))?);
     prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
     Ok((host, commands))
 }
@@ -1264,10 +1278,7 @@ impl Gate {
 
 /// The first eight bytes of the hash of `text`, as an event carries a name or a code.
 pub fn head_of(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
+    ContentHash::of(text.as_bytes()).head_word()
 }
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
