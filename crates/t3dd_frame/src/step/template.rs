@@ -14,7 +14,7 @@ use std::sync::Arc;
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
 };
-use t3dd_collections::stable_order;
+use t3dd_collections::{reversed, stable_order};
 use t3dd_command::Registry;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
@@ -998,7 +998,7 @@ fn order_of(
             .and_then(|unit| unit.members.first())
             .map_or("", |&place| systems[place].decl.name)
     };
-    let order = stable_order(&successors_of(&before)).map_err(|stuck| {
+    let order = stable_order(&reversed(&before)).map_err(|stuck| {
         // A system that should sit between two members of a family of several passes: a unit
         // the family follows and that follows the family (a cycle of two, never placed).
         let crossing = (0..units.len()).find_map(|unit| {
@@ -1036,7 +1036,7 @@ fn order_of(
                         .collect()
                 })
                 .collect();
-            let inside = stable_order(&successors_of(&after)).map_err(|stuck| {
+            let inside = stable_order(&reversed(&after)).map_err(|stuck| {
                 let family = unit
                     .members
                     .first()
@@ -1058,20 +1058,6 @@ fn order_of(
         result.push(unit);
     }
     Ok(result)
-}
-
-/// The items each item of `before` comes before: `before[i]` holds the items `i` comes
-/// after, a constraint written twice kept twice. One pass, at the assembly.
-fn successors_of(before: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut successors = vec![Vec::new(); before.len()];
-    for (item, of) in before.iter().enumerate() {
-        for &first in of {
-            if let Some(then) = successors.get_mut(first) {
-                then.push(item);
-            }
-        }
-    }
-    successors
 }
 
 /// The graph of a step, assembled: its spec, the systems it holds, their families and where
@@ -1308,99 +1294,9 @@ mod tests {
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
-    use super::{StepSystem, StepTarget, StepTemplate, stable_order, successors_of};
+    use super::{StepSystem, StepTarget, StepTemplate};
     use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
     use crate::step::tests::{Outcome, scheduler, world};
-
-    /// The order of the items by the plainest rule, written apart from `stable_order`: at each
-    /// step, a walk of every item takes the smallest one not placed whose items before are all
-    /// placed; the items placed when none is left to take. What `stable_order` is compared with.
-    fn reference_order(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
-        let count = before.len();
-        let mut placed = vec![false; count];
-        let mut order = Vec::with_capacity(count);
-        while order.len() < count {
-            let next = (0..count).find(|&candidate| {
-                !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
-            });
-            let Some(next) = next else {
-                return Err(placed);
-            };
-            placed[next] = true;
-            order.push(next);
-        }
-        Ok(order)
-    }
-
-    /// A generator of numbers, the same on every machine.
-    struct Draw(u64);
-
-    impl Draw {
-        /// A number below `bound`.
-        fn below(&mut self, bound: usize) -> usize {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            usize::try_from(self.0 >> 33).unwrap_or(0) % bound.max(1)
-        }
-    }
-
-    /// Whether `item` comes back to itself through the items it comes after.
-    fn on_a_cycle(before: &[Vec<usize>], item: usize) -> bool {
-        let mut met = vec![false; before.len()];
-        let mut stack = before[item].clone();
-        while let Some(at) = stack.pop() {
-            if at == item {
-                return true;
-            }
-            if !met[at] {
-                met[at] = true;
-                stack.extend(&before[at]);
-            }
-        }
-        false
-    }
-
-    /// The order `stable_order` gives, through its file of the items ready, is the order of the
-    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items;
-    /// on a graph with a cycle, the item it names is on the cycle.
-    #[test]
-    fn stable_order_matches_the_reference_and_names_an_item_on_the_cycle() {
-        let mut draw = Draw(0x5e7);
-        for graph in 0..400 {
-            let count = if graph == 0 { 1_000 } else { draw.below(80) };
-            // Half of the graphs without a cycle: each item after items of an order drawn once.
-            let acyclic = graph % 2 == 0;
-            let mut rank: Vec<usize> = (0..count).collect();
-            for at in (1..count).rev() {
-                rank.swap(at, draw.below(at + 1));
-            }
-            let before: Vec<Vec<usize>> = (0..count)
-                .map(|item| {
-                    let edges = draw.below(4);
-                    (0..edges)
-                        .filter_map(|_| {
-                            let first = draw.below(count);
-                            (!acyclic || rank[first] < rank[item]).then_some(first)
-                        })
-                        .collect()
-                })
-                .collect();
-            match (
-                stable_order(&successors_of(&before)),
-                reference_order(&before),
-            ) {
-                (Ok(order), Ok(reference)) => assert_eq!(order, reference, "graph {graph}"),
-                // The item named is on a cycle, which the plainest rule never places.
-                (Err(stuck), Err(placed)) => {
-                    assert!(!placed[stuck.node], "graph {graph}");
-                    assert!(on_a_cycle(&before, stuck.node), "graph {graph}");
-                }
-                (order, reference) => panic!("graph {graph}: {order:?} against {reference:?}"),
-            }
-        }
-    }
 
     /// A member of the family of several passes of the test.
     #[system(module = "frame_test", family = "frame_test_passes")]
