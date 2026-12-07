@@ -73,11 +73,12 @@ fn record(deferred: &mut DeferredWriter<'_>, target: EntityHandle, seed: u32) {
     deferred.insert(target, Last(seed));
 }
 
-/// Keeps the handles of the rows of its block in a fixed buffer: `count` of them.
+/// Keeps the handles of the rows of its block in a fixed buffer: `count` of them. Its walk says
+/// each row it gives, the last one last: out of the walk, none is said all the same.
 fn hold(seeds: &mut Query<'_, &Seed>, held: &mut [EntityHandle; HELD]) -> Result<usize, EcsError> {
     let mut count = 0;
     seeds.for_each_chunk(|view| {
-        for &entity in view.entities() {
+        for (_, entity) in view.rows() {
             if let Some(slot) = held.get_mut(count) {
                 *slot = entity;
                 count += 1;
