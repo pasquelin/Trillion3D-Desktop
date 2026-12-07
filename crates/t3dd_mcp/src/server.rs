@@ -407,8 +407,9 @@ fn attach_trace(zone: &impl ZoneText, trace: Option<&TraceContext>) {
 }
 
 /// Calls the host for `call`, inside the zone of the call, out of the reading loop: the
-/// command, or, for a confirmation asked about again, the confirmations waiting.
-pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Vec<u8> {
+/// command, or, for a confirmation asked about again, the confirmations waiting. What the host
+/// answered, as a JSON value (`Null`: no envelope).
+pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Value {
     let _zone = call_zone(call.trace.as_ref());
     if let Reply::Opening(opening) = &call.reply {
         return opening.read_first(host);
@@ -420,14 +421,14 @@ pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Vec<u8> {
     let mut host_call = HostCall::new(name, args);
     host_call.trace = call.trace.as_ref();
     host_call.cancelled = Some(&call.cancelled);
-    host.call(&host_call)
+    host.call_value(&host_call)
 }
 
 /// Calls the host for `call` out of the reading loop, then gives back `place`, its place among
 /// the calls served at once, however the call ends: the one sequence every server follows
 /// before [`McpServer::complete`]. A call its client cancelled before it reached the host
 /// never reaches it. `None` when the call of the host panicked, or did not happen.
-pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Option<Vec<u8>> {
+pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Option<Value> {
     let answered = (!call.is_cancelled())
         .then(|| catch_unwind(AssertUnwindSafe(|| perform(host, call))).ok())
         .flatten();
@@ -438,7 +439,7 @@ pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Op
 /// Makes the read that watches the events, `read`, through `host`, out of the reading loop, once
 /// `pace` lets it start: what the host answered, or `None` when its call panicked, or was not
 /// made (the server stops).
-pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &WatchRead) -> Option<Vec<u8>> {
+pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &WatchRead) -> Option<Value> {
     if !pace.start(read) {
         return None;
     }
@@ -1025,7 +1026,7 @@ impl McpServer {
     pub(crate) fn watched(
         &mut self,
         read: &WatchRead,
-        answered: Option<&[u8]>,
+        answered: Option<&Value>,
         out: &mut Vec<Vec<u8>>,
     ) {
         self.subscriptions.watched(read, answered, out);
@@ -1185,11 +1186,7 @@ impl McpServer {
     /// its outcome; for a call its client cancelled, no answer built, and the job this call
     /// launched alone, to cancel (none for a call its connection lost:
     /// [`Self::cancel_every_call`]).
-    pub(crate) fn complete(
-        &mut self,
-        call: &PreparedCall,
-        answered: Option<Vec<u8>>,
-    ) -> Completion {
+    pub(crate) fn complete(&mut self, call: &PreparedCall, answered: Option<Value>) -> Completion {
         // A `resources/subscribe` withdrawn while its first read was out opens nothing.
         let withdrawn = match &call.reply {
             Reply::Opening(opening) if opening.stream == Stream::Subscribed => opening
@@ -1201,11 +1198,11 @@ impl McpServer {
         let (cancelled, lost) = self.end(call);
         if cancelled {
             return Completion::Cancelled(
-                answered.as_deref().filter(|_| !lost).and_then(launched_job),
+                answered.as_ref().filter(|_| !lost).and_then(launched_job),
             );
         }
         Completion::Answer(match answered {
-            Some(answered) => self.finish(call, &answered, withdrawn),
+            Some(answered) => self.finish(call, answered, withdrawn),
             None => Err(call_failed()),
         })
     }
@@ -1220,10 +1217,9 @@ impl McpServer {
     fn finish(
         &mut self,
         call: &PreparedCall,
-        answered: &[u8],
+        answered: Value,
         withdrawn: bool,
     ) -> Result<Outcome, RpcError> {
-        let answered: Value = serde_json::from_slice(answered).map_err(|_| no_envelope())?;
         match &call.reply {
             Reply::Opening(opening) => {
                 let envelopes = answered.as_array().ok_or_else(no_envelope)?;
@@ -1477,9 +1473,8 @@ fn pending_job(envelope: &Value) -> Option<&str> {
 }
 
 /// The job the envelope `answered` says its call launched.
-fn launched_job(answered: &[u8]) -> Option<String> {
-    let envelope: Value = serde_json::from_slice(answered).ok()?;
-    pending_job(&envelope).map(str::to_owned)
+fn launched_job(answered: &Value) -> Option<String> {
+    pending_job(answered).map(str::to_owned)
 }
 
 /// The catalogue of one generation, read from the host and built: what a server held under a
@@ -1718,7 +1713,7 @@ pub(crate) mod tests {
         server.cancel_every_call();
         // Both launched a job: the one the client cancelled has its job cancelled, the other
         // keeps its own.
-        let launched = br#"{"status": "pending", "job": "1v1"}"#.to_vec();
+        let launched = json!({"status": "pending", "job": "1v1"});
         let ended = |completion: Completion| match completion {
             Completion::Cancelled(job) => Ok(job),
             Completion::Answer(_) => Err("an answer to a cancelled call"),
@@ -2054,7 +2049,7 @@ pub(crate) mod tests {
         call: &PreparedCall,
         answered: &Value,
     ) -> Result<(), String> {
-        match server.complete(call, Some(answered.to_string().into_bytes())) {
+        match server.complete(call, Some(answered.clone())) {
             Completion::Answer(Ok(_)) => {}
             _ => return Err("the call answered".to_owned()),
         }
@@ -2083,7 +2078,7 @@ pub(crate) mod tests {
         server.refresh().map_err(|error| error.message)?;
         let not_found = json!({"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}});
         let mut told = Vec::new();
-        server.watched(&refused, Some(not_found.to_string().as_bytes()), &mut told);
+        server.watched(&refused, Some(&not_found), &mut told);
         // Out before the next reload: that read, a read of a resource, and the first read of
         // another stream.
         let watching = server.next_watch().ok_or("a read that watches")?;
@@ -2100,7 +2095,7 @@ pub(crate) mod tests {
         let old = 4100;
         server.watched(
             &watching,
-            Some(events_page(&[(progress, old)], old).to_string().as_bytes()),
+            Some(&events_page(&[(progress, old)], old)),
             &mut told,
         );
         assert!(told.is_empty(), "{told:?}");
@@ -2114,7 +2109,7 @@ pub(crate) mod tests {
         let next = server.next_watch().ok_or("a read that watches")?;
         assert_eq!(next.after(), 0);
         let page = events_page(&[(finished, 1), (progress, 2)], 2);
-        server.watched(&next, Some(page.to_string().as_bytes()), &mut told);
+        server.watched(&next, Some(&page), &mut told);
         assert_eq!(told.len(), 3, "both streams told: {told:?}");
         Ok(())
     }
@@ -2133,7 +2128,7 @@ pub(crate) mod tests {
         let mut told = Vec::new();
         server.watched(
             &read,
-            Some(&EmptyTopics.call(&HostCall::new("", ""))),
+            Some(&EmptyTopics.call_value(&HostCall::new("", ""))),
             &mut told,
         );
         // Cancelled by its client: nothing kept, nothing more to watch, no answer at the end.
@@ -2181,7 +2176,7 @@ pub(crate) mod tests {
             .unsubscribe(&subscribe)
             .map_err(|error| error.message)?;
         let refused = json!([{"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}}]);
-        match server.complete(&call, Some(refused.to_string().into_bytes())) {
+        match server.complete(&call, Some(refused)) {
             Completion::Answer(Err(error)) => assert_eq!(error.code, RESOURCE_NOT_FOUND),
             _ => return Err("the refusal answered".to_owned()),
         }

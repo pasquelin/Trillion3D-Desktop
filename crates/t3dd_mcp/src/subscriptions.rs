@@ -141,35 +141,20 @@ pub(crate) struct Opening {
 impl Opening {
     /// The level of the topics of its resources, read through `host`: one newest read of all of
     /// them; when the host refuses it (a topic it does not know), one of each, to know which.
-    /// Their envelopes, as one array of JSON: one for all, or one per resource.
-    pub(crate) fn read_first(&self, host: &dyn McpHost) -> Vec<u8> {
+    /// Their envelopes, as one array of JSON values: one for all, or one per resource.
+    pub(crate) fn read_first(&self, host: &dyn McpHost) -> Value {
         let level = |topics: &[&str]| {
             let args = json!({"topics": topics, "newest": true, "limit": LEVEL_READ_LIMIT});
-            host.call(&HostCall::new(EVENT_READ, &args.to_string()))
+            host.call_value(&HostCall::new(EVENT_READ, &args.to_string()))
         };
         let topics: Vec<&str> = self.uris.iter().map(|(_, topic)| &**topic).collect();
         let all = level(&topics);
-        let read_all = serde_json::from_slice::<Value>(&all)
-            .is_ok_and(|envelope| envelope["status"] == "done");
-        if read_all || topics.len() == 1 {
-            envelopes_of(std::iter::once(all))
+        if all["status"] == "done" || topics.len() == 1 {
+            Value::Array(vec![all])
         } else {
-            envelopes_of(topics.iter().map(|topic| level(&[topic])))
+            topics.iter().map(|topic| level(&[topic])).collect()
         }
     }
-}
-
-/// The envelopes `answers` gives, as one array of JSON, in their order.
-fn envelopes_of(answers: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
-    let mut answered = vec![b'['];
-    for (rank, envelope) in answers.enumerate() {
-        if rank > 0 {
-            answered.push(b',');
-        }
-        answered.extend(envelope);
-    }
-    answered.push(b']');
-    answered
 }
 
 /// One topic a subscription watches.
@@ -242,15 +227,18 @@ impl WatchRead {
     }
 
     /// Makes it through `host`: one read of all its topics, its envelope; or, apart, one read
-    /// of each, their envelopes as one array of JSON, in the order of its topics.
-    pub(crate) fn make(&self, host: &dyn McpHost) -> Vec<u8> {
+    /// of each, their envelopes as one array of JSON values, in the order of its topics.
+    pub(crate) fn make(&self, host: &dyn McpHost) -> Value {
         if !self.apart {
-            return host.call(&HostCall::new(EVENT_READ, &self.args));
+            return host.call_value(&HostCall::new(EVENT_READ, &self.args));
         }
-        envelopes_of(self.topics.iter().map(|topic| {
-            let args = json!({"topics": [topic], "after": self.after});
-            host.call(&HostCall::new(EVENT_READ, &args.to_string()))
-        }))
+        self.topics
+            .iter()
+            .map(|topic| {
+                let args = json!({"topics": [topic], "after": self.after});
+                host.call_value(&HostCall::new(EVENT_READ, &args.to_string()))
+            })
+            .collect()
     }
 }
 
@@ -613,7 +601,7 @@ impl Subscriptions {
     pub(crate) fn watched(
         &mut self,
         read: &WatchRead,
-        answered: Option<&[u8]>,
+        answered: Option<&Value>,
         out: &mut Vec<Vec<u8>>,
     ) {
         self.watching = false;
@@ -621,10 +609,7 @@ impl Subscriptions {
             self.brought = true;
             return;
         }
-        let answer: Value = answered
-            .and_then(|answered| serde_json::from_slice(answered).ok())
-            .unwrap_or_default();
-        let envelopes: Vec<(Option<&str>, &Value)> = match &answer {
+        let envelopes: Vec<(Option<&str>, &Value)> = match answered.unwrap_or(&Value::Null) {
             Value::Array(envelopes) => read
                 .topics
                 .iter()
@@ -924,10 +909,6 @@ pub(crate) mod tests {
     }
 
     /// [`events_page`], as the host gives it.
-    fn page(events: &[(&str, u64)], last: u64) -> Vec<u8> {
-        events_page(events, last).to_string().into_bytes()
-    }
-
     /// The arguments of `read`.
     fn args_of(read: &WatchRead) -> Result<Value, String> {
         serde_json::from_str(&read.args).map_err(|error| error.to_string())
@@ -974,7 +955,10 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         subscriptions.watched(
             &read,
-            Some(&page(&[("job.finished", 11), ("job.finished", 12)], 12)),
+            Some(&events_page(
+                &[("job.finished", 11), ("job.finished", 12)],
+                12,
+            )),
             &mut out,
         );
         assert_eq!(out.len(), 1, "one notification for the topic");
@@ -984,7 +968,7 @@ pub(crate) mod tests {
         assert_eq!(args_of(&read)?["after"], 12);
         // It brought something: at once.
         assert!(!read.paced);
-        subscriptions.watched(&read, Some(&page(&[], 12)), &mut out);
+        subscriptions.watched(&read, Some(&events_page(&[], 12)), &mut out);
         // Read by the client, an older page: watched again from what it was told, nothing new.
         subscriptions.read("job.finished", 11);
         let read = subscriptions.next_watch(period).ok_or("a read")?;
@@ -995,7 +979,11 @@ pub(crate) mod tests {
         assert_eq!(args_of(&read)?["after"], 12);
         // The read before brought nothing: this one waits for its period.
         assert!(read.paced);
-        subscriptions.watched(&read, Some(&page(&[("job.finished", 12)], 12)), &mut out);
+        subscriptions.watched(
+            &read,
+            Some(&events_page(&[("job.finished", 12)], 12)),
+            &mut out,
+        );
         assert_eq!(out.len(), 1, "nothing new: nothing told");
         Ok(())
     }
@@ -1028,13 +1016,13 @@ pub(crate) mod tests {
         let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
                                                             "gaps": ["job.progress: 3"]}});
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        subscriptions.watched(&read, Some(&gapped), &mut out);
         assert!(out.is_empty(), "{out:?}");
         // A gap of the topic known no further than the read is news.
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
                                                             "gaps": ["job.finished: 3"]}});
-        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        subscriptions.watched(&read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 1, "{out:?}");
         // A watch answered while a read from further was out is left to the next read.
         let mut subscriptions = watching(&["job.finished"], &[40])?;
@@ -1048,7 +1036,11 @@ pub(crate) mod tests {
             )
             .map_err(|error| error.message)?;
         subscriptions.answered(2);
-        subscriptions.watched(&read, Some(&page(&[("job.finished", 41)], 41)), &mut out);
+        subscriptions.watched(
+            &read,
+            Some(&events_page(&[("job.finished", 41)], 41)),
+            &mut out,
+        );
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(
             args_of(&read)?["after"],
@@ -1073,12 +1065,12 @@ pub(crate) mod tests {
         let gapped = json!({"status": "done", "result": {"events": [], "last": 50,
                                                             "gaps": ["job.finished: 3"]}});
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        subscriptions.watched(&read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 1, "the one behind told: {out:?}");
         // The one ahead stays where it is: the next read starts from it, and tells it.
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["after"], 40);
-        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        subscriptions.watched(&read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 2, "the one ahead told: {out:?}");
         Ok(())
     }
@@ -1087,26 +1079,22 @@ pub(crate) mod tests {
     fn a_vanished_topic_is_found_apart_and_back_at_a_new_generation() -> Result<(), String> {
         let period = Duration::from_millis(u64::from(McpSettings::default().event_watch_ms()));
         let mut subscriptions = watching(&["job.finished", "gone.topic"], &[0, 0])?;
-        let refused = br#"{"status": "failed", "error": {"code": "command.not_found"}}"#;
+        let refused = json!({"status": "failed", "error": {"code": "command.not_found"}});
         let mut out = Vec::new();
         let read = subscriptions.next_watch(period).ok_or("a read")?;
-        subscriptions.watched(&read, Some(refused), &mut out);
+        subscriptions.watched(&read, Some(&refused), &mut out);
         // The next read reads each topic apart, to know which one the host no longer knows.
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert!(read.apart);
-        let apart = format!(
-            "[{},{}]",
-            String::from_utf8_lossy(&page(&[("job.finished", 1)], 1)),
-            String::from_utf8_lossy(refused)
-        );
-        subscriptions.watched(&read, Some(apart.as_bytes()), &mut out);
+        let apart = json!([events_page(&[("job.finished", 1)], 1), refused]);
+        subscriptions.watched(&read, Some(&apart), &mut out);
         assert_eq!(out.len(), 1, "the other topic still told: {out:?}");
         // Read again by its client: the vanished topic alone is no longer read.
         subscriptions.read("job.finished", 1);
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert!(!read.apart);
         assert_eq!(args_of(&read)?["topics"], json!(["job.finished"]));
-        subscriptions.watched(&read, Some(&page(&[], 1)), &mut out);
+        subscriptions.watched(&read, Some(&events_page(&[], 1)), &mut out);
         // A new generation: every topic watched again, from the start of the numbering.
         subscriptions.generation_changed();
         assert!(subscriptions.take_woken());
@@ -1137,17 +1125,21 @@ pub(crate) mod tests {
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], settings.event_watch_ms());
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(br#"{"status": "pending"}"#), &mut out);
+        subscriptions.watched(&read, Some(&json!({"status": "pending"})), &mut out);
         // The next one asks no wait, in its period: never a loop of reads.
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], 0);
         assert!(read.paced);
-        subscriptions.watched(&read, Some(&page(&[], 0)), &mut out);
+        subscriptions.watched(&read, Some(&events_page(&[], 0)), &mut out);
         // Nothing came: one read a period, still asking none.
         let read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], 0);
         assert!(read.paced);
-        subscriptions.watched(&read, Some(&page(&[("job.finished", 1)], 1)), &mut out);
+        subscriptions.watched(
+            &read,
+            Some(&events_page(&[("job.finished", 1)], 1)),
+            &mut out,
+        );
         assert_eq!(out.len(), 1, "told");
         // The rule is the same at each read: after events, the next one asks the wait again.
         subscriptions.read("job.finished", 1);

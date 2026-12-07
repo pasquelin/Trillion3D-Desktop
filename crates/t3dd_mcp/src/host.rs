@@ -35,6 +35,15 @@ pub trait McpHost: Send + Sync {
     /// it passes the gate, or while the host holds it; the server answers no cancelled call.
     fn call(&self, call: &HostCall<'_>) -> Vec<u8>;
 
+    /// [`McpHost::call`], its envelope as a JSON value: the one way the server reads what a host
+    /// answers. By default the text of `call`, read once; an empty answer (a call cancelled) or
+    /// an unreadable one is `Null`, which the server takes as no envelope. A host in the same
+    /// process as the server answers the value itself, without writing a text the server would
+    /// read again.
+    fn call_value(&self, call: &HostCall<'_>) -> serde_json::Value {
+        serde_json::from_slice(&self.call(call)).unwrap_or(serde_json::Value::Null)
+    }
+
     /// The call whose flag [`HostCall::cancelled`] is the one given is cancelled: its client
     /// cancelled it, or its connection ended, and its answer goes nowhere. Told at most once per
     /// call: one its client cancelled is not told again when its connection ends. A host that

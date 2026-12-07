@@ -458,7 +458,7 @@ fn handle_request(
 pub(crate) fn ended(
     server: &mut McpServer,
     call: &PreparedCall,
-    answered: Option<Vec<u8>>,
+    answered: Option<Value>,
     lines: &mut Vec<Line>,
 ) -> Option<String> {
     match server.complete(call, answered) {
@@ -475,7 +475,7 @@ pub(crate) fn ended(
 fn end_call(
     server: &mut McpServer,
     call: &PreparedCall,
-    answered: Option<Vec<u8>>,
+    answered: Option<Value>,
     lines: &mut Vec<Line>,
     cancel: impl FnOnce(String),
 ) {
@@ -533,9 +533,9 @@ enum Event {
     Unreadable(io::Error),
     /// The envelope of a call served out of the loop, or `None` when its call failed or did not
     /// happen.
-    Called(Box<PreparedCall>, Option<Vec<u8>>),
+    Called(Box<PreparedCall>, Option<Value>),
     /// What the host answered to a read that watches the events, or `None` when it failed.
-    Watched(Box<WatchRead>, Option<Vec<u8>>),
+    Watched(Box<WatchRead>, Option<Value>),
     /// A thread the server started has ended: the last thing it sends.
     Gone,
 }
@@ -981,7 +981,7 @@ fn serve_loop(
             Event::Watched(read, answered) => {
                 // The read taken first, then a catalogue the host froze again meanwhile, which
                 // tells the streams that asked it: the order of the server on `rmcp`.
-                server.watched(&read, answered.as_deref(), &mut notices);
+                server.watched(&read, answered.as_ref(), &mut notices);
                 let _unreadable = server.keep_fresh();
             }
             Event::TooLong => lines.push(too_long()),
@@ -1100,7 +1100,7 @@ enum HttpWork {
 }
 
 /// What the host answered for an [`HttpCall`].
-pub struct HttpCalled(Option<(Box<PreparedCall>, Option<Vec<u8>>)>);
+pub struct HttpCalled(Option<(Box<PreparedCall>, Option<Value>)>);
 
 impl HttpCall {
     /// Calls the host: the second step, which holds nothing of the server (a `job.wait` keeps

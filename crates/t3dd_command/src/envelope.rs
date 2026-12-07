@@ -497,6 +497,18 @@ impl Envelope {
         .map_err(io::Error::other)
     }
 
+    /// The envelope as a JSON value, `t3dd.result.v1`: the same serialization as
+    /// [`Envelope::write_json`], built as a value instead of a text, for a reader in the same
+    /// process that would read the text again. `Null` when it cannot be written (a number not
+    /// finite in its result), where `write_json` fails. Off the frame.
+    pub fn json_value(&self, registry: &Registry) -> serde_json::Value {
+        serde_json::to_value(EnvelopeJson {
+            envelope: self,
+            registry,
+        })
+        .unwrap_or(serde_json::Value::Null)
+    }
+
     /// The length of the JSON [`Envelope::write_json`] writes, counted without writing it, and
     /// no further than `most` bytes: the same serialization, into a counter. Off the frame.
     pub fn measure_json(&self, registry: &Registry, most: u64) -> JsonMeasure {
@@ -623,7 +635,7 @@ impl Serialize for EnvelopeJson<'_> {
         )?;
         map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
-        map.serialize_entry("job", &envelope.job.map(|job| job.to_string()))?;
+        map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
         map.serialize_entry("dry_run", &envelope.dry_run)?;
         map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
@@ -633,6 +645,16 @@ impl Serialize for EnvelopeJson<'_> {
             map.serialize_entry("answer_follows", &true)?;
         }
         map.end()
+    }
+}
+
+/// A value written as the JSON text of its `Display`, straight into the output: no text made
+/// for it apart (an identifier of an envelope, written at each envelope).
+struct DisplayJson<T>(T);
+
+impl<T: core::fmt::Display> Serialize for DisplayJson<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
 }
 
@@ -654,7 +676,7 @@ const UNDO_JSON_ENTRIES: usize = 2;
 impl Serialize for UndoJson {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(UNDO_JSON_ENTRIES))?;
-        map.serialize_entry("document", &self.0.document.to_string())?;
+        map.serialize_entry("document", &DisplayJson(self.0.document))?;
         map.serialize_entry("step", &self.0.step.0)?;
         map.end()
     }
@@ -669,7 +691,7 @@ struct InvocationJson<'a> {
 impl Serialize for InvocationJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("id", &self.invocation.to_string())?;
+        map.serialize_entry("id", &DisplayJson(self.invocation))?;
         if let Some(key) = self.request_key {
             map.serialize_entry("request_key", key)?;
         }
@@ -688,7 +710,7 @@ impl Serialize for StampJson<'_> {
         let stamp = self.stamp;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("player", &stamp.player.to_raw())?;
-        map.serialize_entry("source", &stamp.source.to_string())?;
+        map.serialize_entry("source", &DisplayJson(stamp.source))?;
         map.serialize_entry("seq", &stamp.seq)?;
         map.serialize_entry("target_tick", &stamp.target.as_tick().map(|tick| tick.0))?;
         map.serialize_entry("origin", stamp.origin.as_str())?;
@@ -916,6 +938,107 @@ mod tests {
         assert_eq!(
             envelope.measure_json(&registry, u64::MAX),
             JsonMeasure::Unwritable
+        );
+        Ok(())
+    }
+
+    /// An envelope that names a job, a document and a stamp, `named`, or none of them.
+    fn with_ids(named: bool) -> Result<Envelope, Box<dyn std::error::Error>> {
+        let generation = core::num::NonZeroU32::new(1).ok_or("a generation")?;
+        let mut envelope = Envelope::new(
+            InvocationId {
+                source: crate::ids::SourceId::live(5),
+                seq: 7,
+            },
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.status = Status::Done;
+        if named {
+            envelope.job = Some(JobId::from_raw(t3dd_base::RawHandle::new(3, generation)));
+            envelope.undo = Some(UndoRef {
+                document: DocumentId::from_raw(t3dd_base::RawHandle::new(2, generation)),
+                step: StepNumber(4),
+            });
+            envelope.stamp = Some(PlayStamp {
+                player: t3dd_base::PlayerId::FIRST_LOCAL,
+                source: crate::ids::SourceId::replay(2, crate::ids::SourceId::live(1)),
+                seq: 9,
+                target: crate::play::StampTarget::tick(t3dd_base::TickIndex(3)),
+                origin: CallOrigin::Local,
+                sub_step: 0,
+            });
+        }
+        Ok(envelope)
+    }
+
+    /// Fixed (test): room enough for the envelopes of the test, reserved before they are
+    /// written, so that the writing alone is counted.
+    const WRITTEN_ROOM: usize = 1024;
+
+    #[test]
+    fn writing_the_ids_of_an_envelope_allocates_nothing() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let registry = crate::tests::registry()?;
+        // The bytes, written by hand: the identifiers as their `Display` writes them.
+        let expected = [
+            (
+                false,
+                concat!(
+                    r#"{"format":"t3dd.result.v1","status":"done","result":null,"error":null,"#,
+                    r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"stamp":null,"#,
+                    r#""undo":null,"undoable":false,"job":null,"dry_run":false,"warnings":[],"#,
+                    r#""warnings_dropped":0,"events_after":0}"#
+                ),
+            ),
+            (
+                true,
+                concat!(
+                    r#"{"format":"t3dd.result.v1","status":"done","result":null,"error":null,"#,
+                    r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"#,
+                    r#""stamp":{"player":0,"source":"1r2","seq":9,"target_tick":3,"#,
+                    r#""origin":"local","late_by":0,"state":"authoritative"},"#,
+                    r#""undo":{"document":"2v1","step":4},"undoable":true,"job":"3v1","#,
+                    r#""dry_run":false,"warnings":[],"warnings_dropped":0,"events_after":0}"#
+                ),
+            ),
+        ];
+        for (named, text) in expected {
+            let envelope = with_ids(named)?;
+            let mut out = Vec::with_capacity(WRITTEN_ROOM);
+            let mut result = Ok(());
+            let allocations = allocation_counter::measure(|| {
+                result = envelope.write_json(&registry, &mut out);
+            })
+            .count_total;
+            result?;
+            assert_eq!(String::from_utf8_lossy(&out), text);
+            assert_eq!(allocations, 0, "named: {named}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_envelope_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let mut refused = measured("", 0.0);
+        refused.fail(crate::gate::internal());
+        for envelope in [
+            with_ids(false)?,
+            with_ids(true)?,
+            measured("é", 1.5),
+            refused,
+        ] {
+            let mut out = Vec::new();
+            envelope.write_json(&registry, &mut out)?;
+            let read: serde_json::Value = serde_json::from_slice(&out)?;
+            assert_eq!(envelope.json_value(&registry), read);
+        }
+        // Unwritable: nothing, as the text is nothing.
+        assert_eq!(
+            measured("a", f64::NAN).json_value(&registry),
+            serde_json::Value::Null
         );
         Ok(())
     }

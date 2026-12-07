@@ -770,8 +770,10 @@ impl GateHost {
         answers.free(&mut table, rank);
     }
 
-    /// The envelope `envelope`, as JSON `t3dd.result.v1`.
+    /// The envelope `envelope`, as JSON `t3dd.result.v1`: the text the tool reads.
     fn written(&self, envelope: &Envelope) -> Vec<u8> {
+        #[cfg(test)]
+        tests::count_written();
         let mut out = Vec::new();
         if envelope.write_json(&self.gate.commands, &mut out).is_err() {
             out.clear();
@@ -779,45 +781,20 @@ impl GateHost {
         out
     }
 
-    /// The envelope of a call the gate will not answer, as JSON: `link.interrupted`, of the
-    /// invocation of the call when the gate gave one, of no call otherwise.
-    fn interrupted(&self, invocation: Option<InvocationId>) -> Vec<u8> {
-        self.written(&Envelope::link_interrupted(
+    /// The envelope of a call the gate will not answer: `link.interrupted`, of the invocation of
+    /// the call when the gate gave one, of no call otherwise.
+    fn interrupted(invocation: Option<InvocationId>) -> Box<Envelope> {
+        Box::new(Envelope::link_interrupted(
             invocation.unwrap_or(InvocationId::NONE),
         ))
     }
-}
 
-impl McpHost for GateHost {
-    fn generation(&self) -> u64 {
-        self.gate.commands.generation()
-    }
-
-    fn catalog(&self) -> Vec<u8> {
-        self.gate.commands.catalog().full.clone()
-    }
-
-    /// The wait held for the call whose flag is `cancelled`, if one is, leaves its place now:
-    /// woken alone, under the lock of the table, it leaves without an answer. A call not held
-    /// yet reads its flag before it sleeps; one answered already keeps its answer, which the
-    /// server drops. A look at the places, on a cancellation only.
-    fn call_cancelled(&self, cancelled: &AtomicBool) {
-        let caller = Some(caller_of(cancelled));
-        let answers = self.gate.answers.as_ref();
-        let mut table = answers.table();
-        let held = table.slots.iter().position(
-            |slot| matches!(slot, Slot::Waiting { caller: found, .. } if *found == caller),
-        );
-        if let Some(rank) = held {
-            table.slots[rank] = Slot::Left;
-            answers.called[rank].notify_one();
-        }
-    }
-
-    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+    /// One call through the gate, to its end: the envelope it answers, or nothing for a call
+    /// cancelled before the gate or while the gate held it.
+    fn answer(&self, call: &HostCall<'_>) -> Option<Box<Envelope>> {
         let answers = self.gate.answers.as_ref();
         let Some(rank) = answers.reserve() else {
-            return self.interrupted(None);
+            return Some(Self::interrupted(None));
         };
         let mut taken = Taken {
             answers,
@@ -829,7 +806,7 @@ impl McpHost for GateHost {
             .cancelled
             .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
         {
-            return Vec::new();
+            return None;
         }
         let mut source = self
             .gate
@@ -869,24 +846,66 @@ impl McpHost for GateHost {
         match deposited {
             Deposited::Now(envelope) => {
                 drop(table);
-                self.written(&envelope)
+                Some(envelope)
             }
             Deposited::Interrupted(invocation) => {
                 drop(table);
-                self.interrupted(invocation)
+                Some(Self::interrupted(invocation))
             }
             Deposited::Wait(invocation) => {
                 let cancelled = call.cancelled.filter(|_| caller.is_some());
                 match answers.answer_in(table, rank, cancelled) {
-                    Awaited::Given(envelope) => self.written(&envelope),
-                    Awaited::Interrupted => self.interrupted(Some(invocation)),
+                    Awaited::Given(envelope) => Some(envelope),
+                    Awaited::Interrupted => Some(Self::interrupted(Some(invocation))),
                     Awaited::Left => {
                         self.left(rank, invocation);
-                        Vec::new()
+                        None
                     }
                 }
             }
         }
+    }
+}
+
+impl McpHost for GateHost {
+    fn generation(&self) -> u64 {
+        self.gate.commands.generation()
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        self.gate.commands.catalog().full.clone()
+    }
+
+    /// The wait held for the call whose flag is `cancelled`, if one is, leaves its place now:
+    /// woken alone, under the lock of the table, it leaves without an answer. A call not held
+    /// yet reads its flag before it sleeps; one answered already keeps its answer, which the
+    /// server drops. A look at the places, on a cancellation only.
+    fn call_cancelled(&self, cancelled: &AtomicBool) {
+        let caller = Some(caller_of(cancelled));
+        let answers = self.gate.answers.as_ref();
+        let mut table = answers.table();
+        let held = table.slots.iter().position(
+            |slot| matches!(slot, Slot::Waiting { caller: found, .. } if *found == caller),
+        );
+        if let Some(rank) = held {
+            table.slots[rank] = Slot::Left;
+            answers.called[rank].notify_one();
+        }
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        self.answer(call)
+            .map(|envelope| self.written(&envelope))
+            .unwrap_or_default()
+    }
+
+    /// The same path as [`McpHost::call`], its envelope built as a value: no text written for a
+    /// server in this process to read again.
+    fn call_value(&self, call: &HostCall<'_>) -> serde_json::Value {
+        self.answer(call)
+            .map_or(serde_json::Value::Null, |envelope| {
+                envelope.json_value(&self.gate.commands)
+            })
     }
 }
 
@@ -933,5 +952,75 @@ mod tests {
         answers.source_given_back(&mut answers.table());
         assert!(answers.router.woken.load(Ordering::SeqCst));
         assert!(!answers.table().waits_due);
+    }
+
+    std::thread_local! {
+        /// The envelopes written as text on this thread (`GateHost::written`).
+        static WRITTEN: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One envelope written as text on this thread.
+    pub(super) fn count_written() {
+        WRITTEN.with(|written| written.set(written.get() + 1));
+    }
+
+    /// The envelopes written as text on this thread so far.
+    fn written() -> u64 {
+        WRITTEN.with(core::cell::Cell::get)
+    }
+
+    /// A gate over a registry of the foundation alone, for an agent granted every class.
+    fn foundation_gate() -> Result<GateHost, Box<dyn std::error::Error>> {
+        let facts = t3dd_command::HostFacts {
+            kind: t3dd_base::HostKind::Tool,
+            profile: t3dd_base::HostProfile::Headless,
+            output: t3dd_command::ShippedOutput::Development,
+            capabilities: t3dd_command::Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: t3dd_base::SessionSeed(1),
+            steps_per_second: 60,
+            project_fingerprint: 1,
+        };
+        let settings = t3dd_command::CommandSettingsValues::with_rules(None, 1 << 30);
+        let mut builder = t3dd_command::RegistryBuilder::new(&[], &settings, facts);
+        builder.add_set(&t3dd_command::CORE_SET)?;
+        let source = CallSource::new(
+            1,
+            CallOrigin::Link,
+            Grants::NONE.grant_all(),
+            (AuthorKind::Agent, 0),
+            false,
+        );
+        Ok(GateHost::new(
+            Arc::new(builder.freeze()?),
+            source,
+            &McpSettings::default(),
+            &crate::plan_b::StdThreads,
+        )?)
+    }
+
+    #[test]
+    fn a_call_in_the_process_writes_no_text() -> Result<(), Box<dyn std::error::Error>> {
+        let gate = foundation_gate()?;
+        let calls = [
+            HostCall::new(t3dd_command::COMMAND_LIST, "{}"),
+            HostCall::new("nothing.here.get", "{}"),
+        ];
+        for call in &calls {
+            let before = written();
+            let answer = gate.call_value(call);
+            assert!(answer.is_object(), "{answer}");
+            assert_eq!(written(), before, "{}: no text for a value", call.name);
+            // The text, for the tool: written once.
+            let _text = gate.call(call);
+            assert_eq!(written(), before + 1);
+        }
+        // The gate closed: `link.interrupted`, as a value too.
+        gate.close();
+        let before = written();
+        let interrupted = gate.call_value(&calls[0]);
+        assert_eq!(interrupted["error"]["code"], "link.interrupted");
+        assert_eq!(written(), before);
+        Ok(())
     }
 }
