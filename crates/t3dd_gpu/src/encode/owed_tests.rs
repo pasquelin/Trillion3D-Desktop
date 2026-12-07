@@ -265,12 +265,7 @@ fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRe
     let leased = device
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
-    let header = PassHeader {
-        pass: 40,
-        queue: QueueRole::Main,
-        region: leased.pass_region(),
-        accesses: &[],
-    };
+    let header = PassHeader::main(40, leased.pass_region());
     let mut pass = device
         .begin_copy(&header)
         .unwrap_or_else(|error| panic!("a pass: {error}"));

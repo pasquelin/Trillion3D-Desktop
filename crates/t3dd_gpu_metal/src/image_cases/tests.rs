@@ -12,15 +12,16 @@ use t3dd_gpu::test_images::TestImages;
 use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    GpuError, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote, SubmitBackend,
+    GpuError, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend, PassHeader, PassRegion,
+    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote,
+    SubmitBackend,
 };
 
 use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
 use crate::tests::{
-    AFTER_COPY, PATIENCE, buffer_desc, header, images, metal, open, reach, read_ticket, serve_until,
+    AFTER_COPY, PATIENCE, buffer_desc, images, metal, open, reach, read_ticket, serve_until,
 };
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
@@ -121,7 +122,7 @@ impl Card {
         let value = word_of(value);
         let mut pass = self
             .device
-            .begin_copy(&header(1))
+            .begin_copy(&PassHeader::main(1, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass: {error:?}"));
         pass.fill_buffer(
             BufferRange {

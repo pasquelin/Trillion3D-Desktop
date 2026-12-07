@@ -400,12 +400,7 @@ pub(crate) fn read_tight(
     while !source_ready(device, what)? || !held.ring.is_ready(device) {
         next_service_point(device, until)?;
     }
-    let header = PassHeader {
-        pass: READ_PASS,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    };
+    let header = PassHeader::main(READ_PASS, PassRegion::without());
     let mut pass = device
         .begin_copy(&header)
         .map_err(|error| gpu_refusal(&error))?;

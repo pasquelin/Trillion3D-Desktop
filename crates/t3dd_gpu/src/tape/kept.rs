@@ -821,12 +821,7 @@ pub(crate) mod tests {
     }
 
     /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
-    const HEADER: PassHeader<'static> = PassHeader {
-        pass: 5,
-        queue: QueueRole::Main,
-        region: PassRegion::image(0),
-        accesses: &[],
-    };
+    const HEADER: PassHeader<'static> = PassHeader::main(5, PassRegion::image(0));
 
     /// A buffer of `bytes` bytes made on `device`.
     fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {

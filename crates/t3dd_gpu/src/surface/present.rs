@@ -162,7 +162,6 @@ pub(crate) mod tests {
     use crate::device::GpuDevice;
     use crate::model::error::codes;
     use crate::model::handles::TextureId;
-    use crate::queue::QueueRole;
     use crate::reference::CopyStep;
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
@@ -382,12 +381,7 @@ pub(crate) mod tests {
             ])
         );
         // The step of another path: refused, the image held and given back next.
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let tape = device
             .begin_copy(&header)
             .and_then(PassRecorder::finish)

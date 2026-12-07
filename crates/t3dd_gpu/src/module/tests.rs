@@ -2630,12 +2630,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let device = device_of(ctx.world)?;
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         // Every chunk held: a pass is refused, and the next service point grows the reservoir.
         let holders = (0..device.tape_chunks().free)
             .map(|_| device.begin_copy(&header))
@@ -3989,12 +3984,7 @@ mod objects_served {
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
         let buffer = device.create_buffer(&buffer_desc(16), None)?;
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let mut pass = device.begin_copy(&header)?;
         let whole = BufferRange {
             buffer: BufferRef::Buffer(buffer),

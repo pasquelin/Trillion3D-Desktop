@@ -192,16 +192,6 @@ pub(crate) fn read_ticket(
     }
 }
 
-/// The header of the pass `pass` on the main queue.
-pub(crate) const fn header(pass: u32) -> PassHeader<'static> {
-    PassHeader {
-        pass,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    }
-}
-
 /// The description of a buffer of `bytes` for `usage`.
 pub(crate) fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
     BufferDesc {
@@ -262,7 +252,7 @@ fn render_pass(device: &GpuDevice, role: QueueRole, colors: &[ColorAttachment]) 
             &pass,
             &PassHeader {
                 queue: role,
-                ..header(1)
+                ..PassHeader::main(1, PassRegion::without())
             },
         )
         .and_then(|recorder| recorder.finish())
@@ -278,7 +268,7 @@ fn copy_pass(
     let mut pass = device
         .begin_copy(&PassHeader {
             queue: role,
-            ..header(2)
+            ..PassHeader::main(2, PassRegion::without())
         })
         .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
     record(&mut pass);
@@ -358,7 +348,7 @@ impl Card {
     ) -> (CommandTape, ReadTicket) {
         let mut pass = self
             .device
-            .begin_copy(&header(2))
+            .begin_copy(&PassHeader::main(2, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
         pass.cuts(&[cut]);
         if let Some(copy) = copy {
@@ -1575,7 +1565,7 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     };
     let empty = card
         .device
-        .begin_copy(&header(2))
+        .begin_copy(&PassHeader::main(2, PassRegion::without()))
         .and_then(|pass| pass.finish())
         .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
     card.run(&[&empty]);
@@ -1956,7 +1946,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
         let mut pass = device
             .begin_copy(&PassHeader {
                 queue: role,
-                ..header(2)
+                ..PassHeader::main(2, PassRegion::without())
             })
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
         pass.copy_buffer(&t3dd_gpu::BufferCopy {
@@ -2026,7 +2016,7 @@ fn export_after_a_fresh_ring_is_read_whole() {
         }
         let mut pass = card
             .device
-            .begin_copy(&header(2))
+            .begin_copy(&PassHeader::main(2, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
         pass.cuts(&[AFTER_COLOUR]);
         let ticket = pass
@@ -2417,7 +2407,7 @@ fn a_background_round_allocates_nothing() {
     let record = |card: &Card| -> (CommandTape, ReadTicket) {
         let mut pass = card
             .device
-            .begin_copy(&header(2))
+            .begin_copy(&PassHeader::main(2, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
         pass.copy_buffer(&t3dd_gpu::BufferCopy {
             from: whole(first),

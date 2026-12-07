@@ -51,12 +51,7 @@ pub(crate) fn texture_sent(
             None,
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let header = PassHeader {
-        pass: 1,
-        queue: QueueRole::Main,
-        region: leased.pass_region(),
-        accesses: &[],
-    };
+    let header = PassHeader::main(1, leased.pass_region());
     let mut pass = device
         .begin_copy(&header)
         .unwrap_or_else(|error| panic!("a pass: {error}"));

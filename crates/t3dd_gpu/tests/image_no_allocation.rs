@@ -62,12 +62,7 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         .unwrap_or_else(|| panic!("the tapes of the image"));
     let mut ticket: Option<ReadTicket> = None;
     for rank in 0..TAPES {
-        let header = PassHeader {
-            pass: rank + 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(rank + 1, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
