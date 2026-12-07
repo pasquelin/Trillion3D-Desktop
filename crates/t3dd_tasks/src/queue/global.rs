@@ -82,10 +82,16 @@ impl GlobalQueues {
             .map_err(TaskRef::from_bits)
     }
 
-    /// Takes the oldest task of `shelf`.
+    /// Takes the oldest task of `shelf`. An empty shelf is seen by a look first, two reads in
+    /// the total order of the queue, where a take from an empty queue pays a full barrier: a
+    /// worker that steals looks at shelves most often empty.
     #[inline]
     pub(crate) fn pop(&self, shelf: Shelf) -> Option<TaskRef> {
-        self.shelves[shelf.index()].pop().map(TaskRef::from_bits)
+        let queue = &self.shelves[shelf.index()];
+        if queue.is_empty() {
+            return None;
+        }
+        queue.pop().map(TaskRef::from_bits)
     }
 
     /// The tasks `shelf` holds now.
