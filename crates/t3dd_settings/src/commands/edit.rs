@@ -731,7 +731,7 @@ fn run_work(
         if let Some(compiler) = compiler.as_mut() {
             compiler.compile(&mut source, own);
         }
-        changed = changed.saturating_add(u32::try_from(source.changed.len()).unwrap_or(u32::MAX));
+        changed = changed.saturating_add(t3dd_base::noise::saturated_u32(source.changed.len()));
         prepared.push(Some(Box::new(source)));
     }
     *changed_on_disk = on_disk;
@@ -845,7 +845,7 @@ pub(crate) fn apply(
                             service.forget_user_change(profile);
                         }
                     } else if let Some(source) = source.take() {
-                        let skipped = u32::try_from(source.changed.len()).unwrap_or(u32::MAX);
+                        let skipped = t3dd_base::noise::saturated_u32(source.changed.len());
                         result.changed = result.changed.saturating_sub(skipped);
                         service.release_prepared(source);
                         changed_during_read = true;

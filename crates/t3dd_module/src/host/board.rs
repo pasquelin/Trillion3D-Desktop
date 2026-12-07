@@ -520,8 +520,8 @@ impl HostCounts {
     /// were carried over: 0 and 0 for none. One atomic load.
     pub(crate) fn authority_carried(&self) -> (u32, u32) {
         let word = self.authority_carried.load(Ordering::Acquire);
-        let track = u32::try_from(word >> CARRIED_TRACK_SHIFT).unwrap_or(u32::MAX);
-        let lots = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+        let track = t3dd_base::noise::saturated_u32_of(word >> CARRIED_TRACK_SHIFT);
+        let lots = t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX));
         (track, lots)
     }
 }
@@ -1133,7 +1133,7 @@ impl ModuleBoard {
     /// ring, at a command only; nothing allocated.
     pub(crate) fn find_switch(&self, invocation: u64, named: &mut [u64]) -> SwitchFound {
         if let Some(switches) = &self.switches {
-            let places = u32::try_from(switches.len()).unwrap_or(u32::MAX);
+            let places = t3dd_base::noise::saturated_u32(switches.len());
             for rank in 0..places {
                 match switches.read_by_invocation(rank, invocation, named) {
                     PlaceRead::Elsewhere => {}

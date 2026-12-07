@@ -173,7 +173,7 @@ impl SettingsSearch {
 fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     let index = registry.decl_index();
     let mut result = CoverageResult {
-        settings: u32::try_from(index.len()).unwrap_or(u32::MAX),
+        settings: t3dd_base::noise::saturated_u32(index.len()),
         ..CoverageResult::default()
     };
     let mut released = Vec::new();

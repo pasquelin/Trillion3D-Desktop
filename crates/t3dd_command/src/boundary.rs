@@ -77,7 +77,7 @@ impl BoundaryReads {
 
     /// The number of reads ranged for node 2 and not yet played: what its plan reads.
     pub fn pending_len(&self) -> u32 {
-        u32::try_from(self.pending.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.pending.len())
     }
 }
 
@@ -726,7 +726,7 @@ impl Registry {
         // its sleepers, which the heap of its life before took away; a track born finds those
         // asleep on it before its birth. One read of each place, off a frame.
         let mut sleepers = SleepHeap::new(self.jobs.places());
-        for place in 0..u32::try_from(self.jobs.places().get()).unwrap_or(u32::MAX) {
+        for place in 0..t3dd_base::noise::saturated_u32(self.jobs.places().get()) {
             if let Some(due) = self.sleep_of(place, track) {
                 sleepers.set(place, due);
             }
@@ -999,7 +999,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
         {
             commands.deferred.push_front(envelope);
-            report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
+            report.deferred_by_budget = t3dd_base::noise::saturated_u32(commands.deferred.len());
             // A call left over several boundaries is counted once.
             let mut newly = 0_u64;
             for left in &mut commands.deferred {
@@ -1874,7 +1874,7 @@ pub fn play_boundary_reads(
         for begun in 0..wanted {
             if registry.clock.now() >= deadline {
                 // The reads not begun stay in the table, in their order, for the next step.
-                let pending = u32::try_from(reads.pending.len()).unwrap_or(u32::MAX);
+                let pending = t3dd_base::noise::saturated_u32(reads.pending.len());
                 report.left = pending.min(wanted - begun);
                 break;
             }
@@ -1994,7 +1994,7 @@ impl Registry {
         for recorded in &trimmed {
             self.history_trimmed(track, tick, crate::ids::InvocationId::NONE, recorded);
         }
-        u32::try_from(trimmed.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(trimmed.len())
     }
 }
 
@@ -2589,8 +2589,8 @@ impl<'w> ServicePass<'w> {
                 .deferred_by_room
                 .fetch_add(newly_room, Ordering::Relaxed);
         }
-        self.report.deferred_by_budget = u32::try_from(budget_now).unwrap_or(u32::MAX);
-        self.report.deferred_by_room = u32::try_from(room_now).unwrap_or(u32::MAX);
+        self.report.deferred_by_budget = t3dd_base::noise::saturated_u32(budget_now);
+        self.report.deferred_by_room = t3dd_base::noise::saturated_u32(room_now);
     }
 
     /// A call done at this pass goes out: `command.applied` says its rank at S2, then the
@@ -3346,7 +3346,7 @@ mod tests {
             let groups = AtomicU64::new(0);
             for _ in 0..20_000 {
                 let id = groups.load(Ordering::Relaxed) + 1;
-                let source = SourceId::live(u32::try_from(id).unwrap_or(u32::MAX));
+                let source = SourceId::live(t3dd_base::noise::saturated_u32_of(id));
                 let opened = table.open(
                     None,
                     source,

@@ -1322,7 +1322,7 @@ impl Running {
         }
         match held.released(origin) {
             crate::carry::Step::Land((zone, rank)) => {
-                let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                let rank = t3dd_base::noise::saturated_u32(rank);
                 self.call(Action::PanelMove(panel, zone, rank), Source::Mouse);
             }
             crate::carry::Step::Click => {

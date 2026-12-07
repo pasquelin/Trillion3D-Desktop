@@ -314,7 +314,7 @@ fn no_subscription() -> CommandError {
 
 /// The handle of a word written by `handle_word`.
 pub(crate) fn raw_of_word(word: u64) -> t3dd_base::RawHandle {
-    let index = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let index = t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX));
     let generation = u32::try_from(word >> 32)
         .ok()
         .and_then(core::num::NonZeroU32::new)

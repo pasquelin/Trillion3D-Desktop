@@ -278,7 +278,7 @@ impl ReferenceObjects {
 
     /// Its slots: the ranks the shapes and the contents of the execution count too.
     pub(super) fn capacity(&self) -> u32 {
-        u32::try_from(self.words.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.words.len())
     }
 
     /// What `slot` names in this table: its rank and its word when it is of this device and
@@ -325,7 +325,7 @@ impl ReferenceObjects {
             // Never reached through the layer, whose tables are full first.
             return Err(GpuError::TableFull {
                 table: "native objects of the reference backend",
-                capacity: u32::try_from(self.words.len()).unwrap_or(u32::MAX),
+                capacity: t3dd_base::noise::saturated_u32(self.words.len()),
                 setting: "gpu.objects.*",
             });
         };

@@ -1822,7 +1822,7 @@ impl World {
             world: cells.id,
             entities: entities.live(),
             reserved: entities.reserved(),
-            archetypes: u32::try_from(archetypes.len()).unwrap_or(u32::MAX),
+            archetypes: t3dd_base::noise::saturated_u32(archetypes.len()),
             chunks,
             resident_bytes: self.resident_bytes(),
             chunk_target_bytes: archetypes.chunk_target(),
@@ -3326,7 +3326,7 @@ impl World {
         if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
             // Every holder of the storage but the world is a share: the count says them.
             let held = Arc::strong_count(&self.cells).saturating_sub(1);
-            let shares = shares.max(u32::try_from(held).unwrap_or(u32::MAX));
+            let shares = shares.max(t3dd_base::noise::saturated_u32(held));
             return Err(refused(RekeyRefusal::SharesAlive { shares }));
         }
         if self.apply.planned || self.cells.deferred.pending() {
@@ -3357,7 +3357,7 @@ impl World {
             live_keyed,
             apply_room,
         } = made;
-        let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
+        let archetype_count = t3dd_base::noise::saturated_u32(archetypes.len());
         cells.stores.take_rekeyed(stores, &map);
         map.take_components(&mut cells.keyed, keyed);
         map.take_components(&mut cells.pairs, pairs);

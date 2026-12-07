@@ -4131,7 +4131,7 @@ impl FileRows {
         for rank in 0..total {
             let place = if descending { total - 1 - rank } else { rank };
             if holds(&project.folders[place], filter) {
-                self.places.push(u32::try_from(place).unwrap_or(u32::MAX));
+                self.places.push(t3dd_base::noise::saturated_u32(place));
             }
         }
     }

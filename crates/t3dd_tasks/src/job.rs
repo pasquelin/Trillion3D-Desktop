@@ -706,7 +706,7 @@ impl JobTable {
     /// reads too) and `lanes` lanes: its values within the bounds of their declarations,
     /// which `Scheduler::start` checked first. Off the frame: at start.
     pub(crate) fn new(config: &JobConfig, participants: usize, reserved: u32, lanes: u32) -> Self {
-        let participants = u32::try_from(participants).unwrap_or(u32::MAX);
+        let participants = t3dd_base::noise::saturated_u32(participants);
         let stepped = match config.job_slots {
             Count::Auto => config
                 .job_slots_rule
@@ -805,12 +805,12 @@ impl JobTable {
 
     /// What the jobs did, for `task.status`.
     pub(crate) fn status(&self) -> JobStatus {
-        let total = u32::try_from(self.places.len()).unwrap_or(u32::MAX);
+        let total = t3dd_base::noise::saturated_u32(self.places.len());
         let free = self.free_command.len() + self.free_stepped.len();
         JobStatus {
             command_places: self.command_places,
             stepped_places: total - self.command_places,
-            in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
+            in_use: total.saturating_sub(t3dd_base::noise::saturated_u32(free)),
             paused: self.paused_now.load(Ordering::Acquire),
             background_paused: self.pause.load(Ordering::Acquire),
             paused_for_low_power: self.respect_energy.load(Ordering::Relaxed) && low_power(self),

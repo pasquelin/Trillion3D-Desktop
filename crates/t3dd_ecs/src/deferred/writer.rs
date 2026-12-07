@@ -325,11 +325,9 @@ impl<'w> DeferredWriter<'w> {
     pub fn create(&mut self, values: &mut dyn ComponentBundle) -> PendingEntity {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(1);
-        let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
+        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
         let valid = self.stage(values, false);
-        let count = u32::try_from(self.log.items.len())
-            .unwrap_or(u32::MAX)
-            .saturating_sub(items);
+        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
         self.push(Op::Create {
             pending,
             items,
@@ -344,13 +342,11 @@ impl<'w> DeferredWriter<'w> {
     pub fn create_n(&mut self, template: &mut dyn ComponentBundle, n: u32) -> PendingRange {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(n);
-        let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
+        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
         // Each entity takes a copy: a value that does not copy refuses the whole record here,
         // never at the replay of its store (amendment 23 point 3).
         let valid = self.stage(template, true);
-        let count = u32::try_from(self.log.items.len())
-            .unwrap_or(u32::MAX)
-            .saturating_sub(items);
+        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
         self.push(Op::CreateMany {
             pending,
             n,

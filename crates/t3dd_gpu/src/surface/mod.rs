@@ -75,8 +75,8 @@ impl SurfaceMarks {
             let marked = word.swap(0, Ordering::SeqCst);
             if marked != 0 {
                 backend.abandon(ChainImage {
-                    case: u32::try_from(case).unwrap_or(u32::MAX),
-                    generation: u32::try_from(marked - 1).unwrap_or(u32::MAX),
+                    case: t3dd_base::noise::saturated_u32(case),
+                    generation: t3dd_base::noise::saturated_u32_of(marked - 1),
                 });
             }
         }

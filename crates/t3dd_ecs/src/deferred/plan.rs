@@ -307,7 +307,7 @@ impl ApplyState {
         self.report.refused = self
             .report
             .refused
-            .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+            .saturating_add(t3dd_base::noise::saturated_u32_of(n));
         self.counters.refused = self.counters.refused.saturating_add(n);
     }
 
@@ -609,7 +609,7 @@ impl World {
     /// `plan_application`, past the read that says something waits.
     fn plan_waiting(&mut self) -> Result<(), EcsError> {
         let node = self.step.map_or(0, |step| {
-            u32::try_from(self.version.saturating_sub(step.start.0)).unwrap_or(u32::MAX)
+            t3dd_base::noise::saturated_u32_of(self.version.saturating_sub(step.start.0))
         });
         let version = self.version;
         let step_start = self.step.map(|step| step.start.0);
@@ -758,7 +758,7 @@ impl World {
             self.apply.count_refused(skipped);
         }
         let mut records = core::mem::take(&mut self.apply.records);
-        self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
+        self.apply.report.records = t3dd_base::noise::saturated_u32(records.len());
         if !records.is_empty() {
             self.notify(&records, AppliedFrom::StepPoint);
         } else {
@@ -825,7 +825,7 @@ impl WorldCells {
             .store_ops
             .get(key.index())
             .and_then(|cell| cell.try_borrow().ok())
-            .map_or(0, |ops| u32::try_from(ops.len()).unwrap_or(u32::MAX))
+            .map_or(0, |ops| t3dd_base::noise::saturated_u32(ops.len()))
     }
 }
 
@@ -1113,7 +1113,7 @@ impl Planner<'_> {
                         .unwrap_or(rest.len());
                     let (taken, result) =
                         self.plan_emits(&cx, event, rest.get(..group).unwrap_or_default());
-                    *planned = planned.saturating_add(u32::try_from(taken).unwrap_or(u32::MAX));
+                    *planned = planned.saturating_add(t3dd_base::noise::saturated_u32(taken));
                     outcome = result;
                     group
                 }
@@ -3258,7 +3258,7 @@ mod store_walk_tests {
         })?;
         let (finds, turns) = (world.apply.store_finds, world.apply.store_turns);
         let report = world.write_queued_now()?;
-        assert_eq!(report.destroyed, u32::try_from(TARGETS).unwrap_or(u32::MAX));
+        assert_eq!(report.destroyed, t3dd_base::noise::saturated_u32(TARGETS));
         Ok((
             world.apply.store_finds - finds,
             world.apply.store_turns - turns,

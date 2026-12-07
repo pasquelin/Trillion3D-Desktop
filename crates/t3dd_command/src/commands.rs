@@ -228,9 +228,7 @@ mod declared {
         for (id, command) in registry.commands.iter().enumerate() {
             let decl = command.decl;
             let module = registry
-                .module_of(crate::decl::CommandId(
-                    u32::try_from(id).unwrap_or(u32::MAX),
-                ))
+                .module_of(crate::decl::CommandId(t3dd_base::noise::saturated_u32(id)))
                 .unwrap_or_default();
             let keep = args
                 .domain
@@ -248,7 +246,7 @@ mod declared {
             if rank <= args.cursor {
                 continue;
             }
-            if u32::try_from(page.commands.len()).unwrap_or(u32::MAX) >= limit {
+            if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
                 page.next_cursor = rank - 1;
                 break;
             }
@@ -1093,7 +1091,7 @@ mod declared {
         let start = usize::try_from(args.cursor).unwrap_or(usize::MAX);
         for (rank, report) in reports.enumerate().skip(start) {
             if page.jobs.len() >= limit {
-                page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
+                page.next_cursor = t3dd_base::noise::saturated_u32(rank);
                 break;
             }
             page.jobs.push(report);
@@ -1494,7 +1492,7 @@ mod declared {
                         .map_or_else(String::new, |decl| decl.name.to_owned()),
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
-                    line: replay.map_or(0, |(_, line)| u32::try_from(line).unwrap_or(u32::MAX)),
+                    line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),
                 })
             })
             .collect();

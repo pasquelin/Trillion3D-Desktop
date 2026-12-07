@@ -492,8 +492,8 @@ impl<'t> LineIndex<'t> {
             None => offset.saturating_sub(start),
         };
         FilePosition {
-            line: u32::try_from(line + 1).unwrap_or(u32::MAX),
-            column: u32::try_from(column + 1).unwrap_or(u32::MAX),
+            line: t3dd_base::noise::saturated_u32(line + 1),
+            column: t3dd_base::noise::saturated_u32(column + 1),
         }
     }
 

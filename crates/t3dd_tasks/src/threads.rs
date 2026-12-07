@@ -470,7 +470,7 @@ impl ThreadRegistry {
                     .is_some_and(|owner| owner.module == module && owner.instance < before_instance)
             })
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 
     /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
@@ -510,7 +510,7 @@ impl ThreadRegistry {
             .flatten()
             .filter(|listed| test(&listed.record))
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 
     /// The threads listed that occupy a core during the frame (the fact

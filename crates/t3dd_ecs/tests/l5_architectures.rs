@@ -260,7 +260,7 @@ fn play_step(
             }
         }
         if step.is_multiple_of(BORN_EVERY) {
-            deferred.at_row(u32::try_from(next.len()).unwrap_or(u32::MAX));
+            deferred.at_row(t3dd_base::noise::saturated_u32(next.len()));
             deferred.create(&mut body(seed));
         }
     })?;

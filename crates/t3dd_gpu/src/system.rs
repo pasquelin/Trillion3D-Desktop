@@ -324,7 +324,7 @@ fn at_floor(adapter: &GpuAdapterInfo) -> Result<AdapterId, GpuError> {
 /// `adapters` as a count of a refusal: no list holds more adapters than `u32` counts, and
 /// one that did would say the most it counts.
 fn count(adapters: usize) -> u32 {
-    u32::try_from(adapters).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(adapters)
 }
 
 /// The adapters of `backend`, each stamped with the version of the system.

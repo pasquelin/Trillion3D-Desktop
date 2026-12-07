@@ -164,7 +164,7 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
 
     fn len(&self) -> u32 {
         // Pushes stop at `u32::MAX` rows: the count always fits.
-        u32::try_from(self.rows.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.rows.len())
     }
 }
 

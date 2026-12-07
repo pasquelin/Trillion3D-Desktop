@@ -110,7 +110,7 @@ pub fn file(
 /// The position of line `line`, from 0.
 pub fn position(line: usize) -> FilePosition {
     FilePosition {
-        line: u32::try_from(line + 1).unwrap_or(u32::MAX),
+        line: t3dd_base::noise::saturated_u32(line + 1),
         column: 1,
     }
 }

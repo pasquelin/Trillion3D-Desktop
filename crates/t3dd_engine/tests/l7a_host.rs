@@ -1584,7 +1584,7 @@ fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32)
     )));
     let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
     let page = match host.settings().facts().get("memory.page_bytes") {
-        FactValue::Unsigned(page) => u32::try_from(*page).unwrap_or(u32::MAX),
+        FactValue::Unsigned(page) => t3dd_base::noise::saturated_u32_of(*page),
         other => panic!("the page is a fact: {other:?}"),
     };
     use t3dd_engine::settings::memory as m;
@@ -1623,9 +1623,9 @@ fn memory_rules_follow_each_of_their_factors() {
     };
     // Pages past the floor and past the default on the page read: a rule that forgot them
     // would give another size.
-    let pages = u32::try_from(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
-        .unwrap_or(u32::MAX)
-        .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
+    let pages =
+        t3dd_base::noise::saturated_u32_of(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
+            .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
     let (sets, page) = memory_with(&format!("\"memory.block.direct_min_pages\" = {pages}"));
     let written = direct((page, pages), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES);
     assert_ne!(

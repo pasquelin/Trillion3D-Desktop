@@ -705,7 +705,7 @@ impl ModuleHost {
             entry.note_cause(cause);
         }
         let change = ModuleChange {
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            place: t3dd_base::noise::saturated_u32(place),
             state,
             cause,
             at: self.clock.now(),

@@ -841,7 +841,7 @@ impl Shared {
                 slot.occupant().family() == Some(family) && !slot.state.departure_asked()
             })
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(count)
     }
 }
 
@@ -878,7 +878,7 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
         shared.signals.raise(
             crate::diagnostics::Signal::ClassRefused,
             crate::diagnostics::pair_word(
-                u32::try_from(place).unwrap_or(u32::MAX),
+                t3dd_base::noise::saturated_u32(place),
                 u32::from(class_index(class)),
             ),
         );

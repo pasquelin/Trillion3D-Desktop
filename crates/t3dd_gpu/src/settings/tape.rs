@@ -979,7 +979,7 @@ impl TapeOptions {
                 ceiling,
             });
         }
-        let under = u32::try_from(ceiling / segment.max(1)).unwrap_or(u32::MAX);
+        let under = t3dd_base::noise::saturated_u32_of(ceiling / segment.max(1));
         Ok(TapeSizes {
             chunk_words: chunk_bytes / WORD_BYTES,
             chunks,
@@ -1620,7 +1620,7 @@ mod tests {
         // At its floor, B is `image_cases`, admitted; one under, refused by its name.
         options.tapes.pools.image_cases = 4;
         let lowest = family.beside_parts() + 3 * 4;
-        options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
+        options.tapes.pools.max_per_queue = t3dd_base::noise::saturated_u32_of(lowest);
         assert_eq!(bound(&options), Ok(4));
         options.tapes.pools.max_per_queue -= 1;
         assert_eq!(

@@ -430,7 +430,7 @@ impl TrackClock {
             plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
             backlog = 1;
         }
-        plan.ticks = u32::try_from(backlog).unwrap_or(u32::MAX).min(most);
+        plan.ticks = t3dd_base::noise::saturated_u32_of(backlog).min(most);
         plan
     }
 

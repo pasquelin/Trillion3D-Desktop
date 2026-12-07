@@ -777,7 +777,7 @@ mod tests {
     /// The deepest depth the build setting `ecs.deferred.reference_depth` admits, whatever the
     /// build.
     fn deepest_depth() -> u32 {
-        u32::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32_of(crate::settings::REFERENCE_DEPTH_MOST)
     }
 
     /// Where a reference may be held.

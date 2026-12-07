@@ -394,7 +394,7 @@ impl CreationBatch {
 
     /// The groups left to apply.
     pub fn groups_left(&self) -> u32 {
-        u32::try_from(self.groups.len().saturating_sub(self.next_group)).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.groups.len().saturating_sub(self.next_group))
     }
 
     /// The types a world of arrival did not have, removed from the batch by `World::extract`.
@@ -604,7 +604,7 @@ impl World {
                 }
                 None => section
                     .declared
-                    .unwrap_or_else(|| u32::try_from(section.handles.len()).unwrap_or(u32::MAX)),
+                    .unwrap_or_else(|| t3dd_base::noise::saturated_u32(section.handles.len())),
             };
             if section.reserved && section.handles.len() != usize::try_from(count).unwrap_or(0) {
                 return Err(EcsError::WrongType);

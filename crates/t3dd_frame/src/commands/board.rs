@@ -85,7 +85,7 @@ impl WordsIn<'_> {
     }
 
     fn small(&mut self) -> u32 {
-        u32::try_from(self.take()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32_of(self.take())
     }
 
     /// The number of a track or a stage.
@@ -1141,7 +1141,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
     let limits = clock.limits();
     let dropped = clock.dropped();
     let counts = conductor.track_counts(id).unwrap_or_default();
-    let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let narrow = |count: usize| t3dd_base::noise::saturated_u32(count);
     TrackRecord {
         live: true,
         track: id.to_raw(),

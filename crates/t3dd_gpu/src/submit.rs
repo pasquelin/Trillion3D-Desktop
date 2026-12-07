@@ -392,7 +392,7 @@ impl GpuDevice {
             };
             // Acquire: the submission that freed the case wrote its word last (release).
             if case.word.load(Ordering::Acquire) == PENDING {
-                let size = u32::try_from(deposits.images.len()).unwrap_or(u32::MAX);
+                let size = t3dd_base::noise::saturated_u32(deposits.images.len());
                 let count = background.skipped_images.fetch_add(1, Ordering::Relaxed) + 1;
                 journal!(
                     warn,

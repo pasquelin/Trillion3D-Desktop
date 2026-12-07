@@ -620,7 +620,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     let texel = TextureFormat::Depth32Float.texel_bytes();
     let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
     let depth = card.texture(TextureFormat::Depth32Float, usage);
-    let step = u32::try_from((u64::from(side) + 1) * texel).unwrap_or(u32::MAX);
+    let step = t3dd_base::noise::saturated_u32_of((u64::from(side) + 1) * texel);
     let bytes = u64::from(step) * u64::from(EXTENT[1]);
     let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let rows = card

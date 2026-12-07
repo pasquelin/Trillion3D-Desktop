@@ -216,7 +216,7 @@ impl InternTable {
     }
 
     fn shard_count(&self) -> u32 {
-        u32::try_from(self.shards.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.shards.len())
     }
 }
 
@@ -237,7 +237,7 @@ fn shards_for_a_new_table() -> u32 {
 /// it cannot tell. Read only before the facade applies the settings: a test, a tool.
 fn available_processing_units() -> u32 {
     std::thread::available_parallelism()
-        .map_or(1, |units| u32::try_from(units.get()).unwrap_or(u32::MAX))
+        .map_or(1, |units| t3dd_base::noise::saturated_u32(units.get()))
 }
 
 /// The index in `TEXTS` of a name number.

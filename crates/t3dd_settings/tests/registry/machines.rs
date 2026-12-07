@@ -313,7 +313,7 @@ mod on_the_table {
             let reflected: &dyn Reflect = current;
             for (rank, field) in reflected.type_desc().fields.iter().enumerate() {
                 let mut path = t3dd_base::FieldPath::EMPTY;
-                assert!(path.push(u32::try_from(rank).unwrap_or(u32::MAX)).is_ok());
+                assert!(path.push(t3dd_base::noise::saturated_u32(rank)).is_ok());
                 let Ok(leaf) = resolve(reflected, &path) else {
                     panic!("{} has its field {rank}", set.type_name);
                 };
