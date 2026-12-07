@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 38] = [
+    const TESTS: [Test<Body>; 39] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -349,6 +349,11 @@ mod apple {
             name: "acquire_allocates_nothing",
             allocation: true,
             body: acquire_allocates_nothing,
+        },
+        Test {
+            name: "let_go_held_allocates_nothing",
+            allocation: true,
+            body: let_go_held_allocates_nothing,
         },
         Test {
             name: "display_link_delegate_allocates_nothing",
@@ -2543,7 +2548,10 @@ mod apple {
     /// update in its sink, seen by the thread it wakes, a thread of the test, so that the sink is
     /// read by nothing before `let_go_held`. `let_go_held` gives one image let go, then none; the
     /// update is still in the sink; the image kept out, of the chain before the call, is presented,
-    /// not refused as a stale handle: the generation did not move. On each path.
+    /// not refused as a stale handle: the generation did not move. Then, the image of that update
+    /// taken and let go unpresented, held, and a new update taken by `link_update`: `let_go_held`
+    /// lets go the image held alone, and the image of the update taken is still given by
+    /// `acquire`, and presented. On each path.
     fn letting_go_held_images_keeps_the_link_and_the_chain(main: MainThreadMarker) -> Ran {
         if no_screen(main) {
             return Ok(Outcome::Skipped(NO_SCREEN));
@@ -2596,6 +2604,36 @@ mod apple {
         check(
             presented == Ok(()),
             "the image of the chain before is presented: the generation did not move",
+        )?;
+        // The image of the newest update `link_update` took is not touched: the image of the
+        // first update, taken and let go unpresented, is held; a new update is taken by
+        // `link_update`, its image kept by the surface. The delegate runs on this thread, in its
+        // run loop, which does not turn again before `acquire`: the sink stays empty, and an
+        // image comes only from the update taken.
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        drop(some(surface.acquire(), "the image of the first update")?);
+        run_until(
+            || {
+                made.surface
+                    .as_mut()
+                    .and_then(BridgeSurface::link_update)
+                    .is_some()
+            },
+            "a new update taken",
+        )?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        check(
+            surface.let_go_held() == 1,
+            "the image of the first update, held, is let go",
+        )?;
+        let taken = some(
+            surface.acquire(),
+            "the image of the update taken is still there",
+        )?;
+        let presented = presenter.present(device, surface, taken, None)?;
+        check(
+            presented == Ok(()),
+            "the image of the update taken is presented",
         )?;
         must(control.set_paused(true, main), "the link pauses")?;
         Ok(Outcome::Passed)
@@ -2712,6 +2750,36 @@ mod apple {
             counted == 0,
             "acquire, link_update or present allocated, with a link",
         )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `let_go_held_allocates_nothing` (F21 `let_go_held`, amendment 37): on a surface that holds
+    /// an image (taken, let go unpresented), `let_go_held` lets it go, counted, and allocates
+    /// nothing; primed once, then counted over every round. On each path.
+    fn let_go_held_allocates_nothing(main: MainThreadMarker) -> Ran {
+        if cfg!(debug_assertions) {
+            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+        }
+        each_path(main, let_go_held_allocates_nothing_on)
+    }
+
+    fn let_go_held_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        prime_this_thread();
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let mut counted = 0;
+        for round in 0..=ROUNDS {
+            drop(some(surface.acquire(), "an image let go unpresented")?);
+            let (allocated, let_go) = allocations(|| surface.let_go_held());
+            check(let_go == 1, "the image held is let go, counted")?;
+            // The first round primes: its count is left out.
+            if round > 0 {
+                counted += allocated;
+            }
+        }
+        check(counted == 0, "let_go_held allocated")?;
         Ok(Outcome::Passed)
     }
 
