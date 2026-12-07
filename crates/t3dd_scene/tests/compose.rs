@@ -3350,33 +3350,28 @@ fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outco
     let mut open = Open::new()?;
     open.open(BOARD)?;
     let mid = open.open(&MID_DOOR.replace("@NAIL@", &nail_in_mid.to_string()))?;
+    // The door and the board of the middle composition, looked up by the identities `door` and
+    // `board` it has there: what each one's reference names.
     let targets = |open: &Open,
                    out: &Resolution,
-                   chain: &[StableId]|
+                   door: StableId,
+                   board: StableId|
      -> Result<(Option<StableId>, Option<StableId>), Box<dyn std::error::Error>> {
         let mut handles = Handles::default();
-        // The door alone under no instance, derived from the chain otherwise.
-        let door_id = if chain.is_empty() {
-            door
-        } else {
-            derived_id(chain, door)
-        };
-        let door_crate = open
-            .crate_of(out, door_id, &mut handles)?
-            .ok_or("the door")?;
-        let mut seen = chain.to_vec();
-        seen.push(mid_board);
+        let door_crate = open.crate_of(out, door, &mut handles)?.ok_or("the door")?;
         let board_crate = open
-            .crate_of(out, derived_id(&seen, board()), &mut handles)?
+            .crate_of(out, board, &mut handles)?
             .ok_or("the board")?;
         Ok((
             handles.id(door_crate.target),
             handles.id(board_crate.target),
         ))
     };
+    // Alone, the door of the middle composition keeps its own identity; its board is derived
+    // from the instance that holds it.
     let alone = open.resolve(mid)?;
     assert_eq!(
-        targets(&open, &alone, &[])?,
+        targets(&open, &alone, door, derived_id(&[mid_board], board()))?,
         (Some(nail_in_mid), Some(nail_in_mid))
     );
     let top = open.open(
@@ -3386,8 +3381,14 @@ fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outco
     let resolution = open.resolve(top)?;
     let nail_seen = derived_id(&[outer, mid_board], nail());
     assert!(resolution.find(nail_seen).is_some());
+    // Instanced once more, the door is derived from the outer instance, the board from both.
     assert_eq!(
-        targets(&open, &resolution, &[outer])?,
+        targets(
+            &open,
+            &resolution,
+            derived_id(&[outer], door),
+            derived_id(&[outer, mid_board], board())
+        )?,
         (Some(nail_seen), Some(nail_seen))
     );
     Ok(())
