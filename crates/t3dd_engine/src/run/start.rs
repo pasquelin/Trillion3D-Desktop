@@ -17,7 +17,7 @@ use t3dd_base::{EngineError, ModuleName, NameKey};
 use t3dd_command::ServiceWaker;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, TrackGraphs, WakeHandle,
+    ConductorDrive, FrameConductor, FrameSettings, NoServices, TrackGraphs, WakeHandle,
 };
 use t3dd_frame::service::MainSettings;
 use t3dd_frame::settings::{
@@ -31,7 +31,7 @@ use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{ModuleHost, PrepareInputs};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingValue, SettingsRegistry};
-use t3dd_tasks::{AttachedRole, CoreOccupancy};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
@@ -178,6 +178,47 @@ impl Drop for PumpOnRefusal {
     }
 }
 
+/// The conductor of a start still on its way. A start refused once it is made gives back what it
+/// took in the scheduler, as the stop of a host does: the conductor closed — its port of end and
+/// the slots of the graphs of its tracks given back —, then the scheduler stopped from this thread
+/// (`Scheduler::stop_here`), which lets go of the bodies of the graphs retired, which hold the
+/// registry of commands. Without it, those bodies keep the registry, and the workers keep them.
+struct ConductorOnRefusal {
+    conductor: Option<FrameConductor>,
+    scheduler: Arc<Scheduler>,
+}
+
+impl ConductorOnRefusal {
+    /// Holds `conductor` until the start is done.
+    fn hold(&mut self, conductor: FrameConductor) -> &mut FrameConductor {
+        self.conductor.insert(conductor)
+    }
+
+    /// The start is done: the conductor goes to the engine.
+    fn started(&mut self) -> Result<FrameConductor, EngineError> {
+        self.conductor
+            .take()
+            .ok_or_else(|| error::part("the conductor", &"it was given up during the start"))
+    }
+}
+
+impl Drop for ConductorOnRefusal {
+    fn drop(&mut self) {
+        let Some(conductor) = self.conductor.take() else {
+            return;
+        };
+        if let Err(refused) = conductor.close(&self.scheduler, &mut NoServices) {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the conductor of a refused start did not give back all it held: {}",
+                refused.to_string()
+            );
+        }
+        let _stopped = self.scheduler.stop_here();
+    }
+}
+
 /// What the preparation of the modules lends them.
 struct PrepareParts<'a> {
     commands: &'a Arc<t3dd_command::Registry>,
@@ -212,6 +253,12 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         pressure,
         ..
     } = parts;
+    // Declared before the host of the modules and every part made below, so that a start refused
+    // lets them go first, then closes the conductor and stops the scheduler.
+    let mut on_refusal = ConductorOnRefusal {
+        conductor: None,
+        scheduler: Arc::clone(&scheduler),
+    };
     let mut host = modules.ok_or_else(|| {
         error::part(
             "the host of the modules",
@@ -232,13 +279,13 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .map_err(|refused| error::scheduler(&refused))?;
-    let mut conductor = FrameConductor::new(
+    let conductor = on_refusal.hold(FrameConductor::new(
         &settings,
         waiter,
         attached,
         &scheduler,
         ConductorDrive::Owned,
-    )?;
+    )?);
     // `engine.stop` stops the loop of the conductor.
     if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
         ask.follow_conductor(conductor.stop_handle());
@@ -400,6 +447,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     services.upkeep = Some(upkeep);
     pump_held.0 = false;
     services.main = Some(main);
+    let conductor = on_refusal.started()?;
     Ok(Engine {
         running: Some(Running {
             conductor,

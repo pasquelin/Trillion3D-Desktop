@@ -328,8 +328,9 @@ mod tests {
 
     /// A start of a host with a conductor refused once the pump of its scheduler is in place
     /// (the record of the global commands missing at `session.calls_capacity = 0`) lets go of
-    /// its scheduler: the cell of the pump keeps no hold of it, and a second start in the same
-    /// process finds no former scheduler.
+    /// its scheduler and of its registry of commands: the cell of the pump keeps no hold of them,
+    /// the conductor gives back its slots of graphs, whose bodies hold the registry, and the
+    /// scheduler stops; a second start in the same process finds no former scheduler.
     #[test]
     fn a_refused_start_with_a_conductor_lets_its_scheduler_go() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
@@ -348,6 +349,7 @@ mod tests {
         let parts = start_parts(&refused, Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
+        let commands = std::sync::Arc::downgrade(&parts.commands);
         let Err(error) = super::start::with_conductor(parts) else {
             panic!("a start without a record of the global commands is refused");
         };
@@ -359,6 +361,11 @@ mod tests {
         assert!(
             scheduler.upgrade().is_none(),
             "the scheduler of the refused start is let go"
+        );
+        assert_eq!(
+            commands.strong_count(),
+            0,
+            "the registry of the refused start is let go"
         );
         let second = launch_in(&folder.join("second"), None);
         let parts = start_parts(&second, Some(&conductor), host_storage)
