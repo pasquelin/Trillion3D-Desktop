@@ -2939,6 +2939,7 @@ dependencies = [
  "raw-cpuid",
  "sysctl",
  "sysinfo",
+ "t3dd_alloc",
  "t3dd_base",
 ]
 
