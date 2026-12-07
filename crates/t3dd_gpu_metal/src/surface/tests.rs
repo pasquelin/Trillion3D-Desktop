@@ -2,7 +2,7 @@
 //! targets refused before any call of the boundary. The surface on a window is played by the
 //! example `p2-image-d-essai`, which shows its image on the screen (`--window`).
 
-use t3dd_gpu::{AccessMask, Layout, RuntimeImages, SurfaceDesc};
+use t3dd_gpu::{ACQUIRED_IMAGE_TARGET, AccessMask, Layout, RuntimeImages, SurfaceDesc};
 
 use super::*;
 use crate::tests::name;
@@ -165,7 +165,7 @@ fn the_layer_takes_what_it_announces() {
     );
     for path in [FinalPath::Compose, FinalPath::Direct] {
         assert!(matches!(
-            path_carried(path),
+            path.written(),
             Err(GpuError::PathBlocked {
                 capability: ACQUIRED_IMAGE_TARGET,
                 ..

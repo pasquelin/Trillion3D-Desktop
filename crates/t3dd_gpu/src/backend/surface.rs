@@ -123,7 +123,30 @@ impl FinalPath {
             Self::Direct => "direct",
         }
     }
+
+    /// Whether the path is written: `copy` is; `compose` and `direct`, whose acquired image as
+    /// a target is not written yet, are refused by `gpu.path_blocked` naming
+    /// [`ACQUIRED_IMAGE_TARGET`]. The one refusal of the reference, of a realization and of
+    /// `GpuSurface::present`.
+    pub const fn written(self) -> Result<(), GpuError> {
+        match self {
+            Self::Copy => Ok(()),
+            Self::Compose | Self::Direct => Err(Self::not_written()),
+        }
+    }
+
+    /// The refusal of a path whose acquired image as a target is not written yet.
+    pub const fn not_written() -> GpuError {
+        GpuError::PathBlocked {
+            capability: ACQUIRED_IMAGE_TARGET,
+            reason: "the acquired image as a target is not written yet",
+        }
+    }
 }
+
+/// Fixed (format): the capability the paths that need the acquired image as a target name,
+/// refused by their name until it is written ([`FinalPath::written`]).
+pub const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
 
 /// The kind of window a realization holds, one per kind of handle of `raw-window-handle` 0.6
 /// the engine aims at; its byte in the record of the surface.

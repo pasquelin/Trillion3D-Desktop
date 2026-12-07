@@ -41,10 +41,6 @@ use crate::encode_base::pass_stages;
 use crate::memory::format_of;
 use crate::table::{Found, Native, widen};
 
-/// Fixed (structure): the capability a path that needs the acquired image as a target is
-/// refused by, the name the layer and the reference give it.
-const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
-
 /// Fixed (standard): the formats and colour spaces a layer of Metal is announced with: 8-bit BGRA
 /// in the two spaces of a standard range, and 16-bit float RGBA in the spaces of an extended range
 /// and of a high dynamic range (the two formats a layer takes, P111; the spaces the boundary
@@ -167,17 +163,6 @@ const fn space_of(space: SurfaceColorSpace) -> bridge::LayerColorSpace {
         SurfaceColorSpace::ExtendedLinearSrgb => bridge::LayerColorSpace::ExtendedLinearSrgb,
         SurfaceColorSpace::Pq => bridge::LayerColorSpace::Pq,
         SurfaceColorSpace::Hlg => bridge::LayerColorSpace::Hlg,
-    }
-}
-
-/// The refusal of a path whose acquired image as a target is not written yet under Metal.
-fn path_carried(path: FinalPath) -> Result<(), GpuError> {
-    match path {
-        FinalPath::Copy => Ok(()),
-        FinalPath::Compose | FinalPath::Direct => Err(GpuError::PathBlocked {
-            capability: ACQUIRED_IMAGE_TARGET,
-            reason: "the acquired image as a target is not written under Metal yet",
-        }),
     }
 }
 
@@ -335,7 +320,7 @@ impl MetalSurface {
         making: SurfaceMaking,
     ) -> Result<Self, GpuError> {
         let window = window_of(target)?;
-        path_carried(path)?;
+        path.written()?;
         let mode = desc.present_mode.unwrap_or(PresentMode::Fifo);
         let layer = layer_of(desc, mode)?;
         let main = main_thread()?;
@@ -604,7 +589,7 @@ impl SurfaceBackend for MetalSurface {
         desc: &SurfaceDesc,
         path: FinalPath,
     ) -> Result<(), GpuError> {
-        path_carried(path)?;
+        path.written()?;
         let mode = desc.present_mode.unwrap_or(self.mode);
         let layer = layer_of(desc, mode)?;
         self.surface.configure(&layer).map_err(refusal)?;

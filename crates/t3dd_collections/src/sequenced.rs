@@ -228,22 +228,29 @@ impl<R: FixedRecord> RingReader<R> {
 
 impl<R: FixedRecord> fmt::Debug for SequencedRing<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SequencedRing")
-            .field("newest", &self.newest())
-            .field("capacity", &self.capacity())
-            .field("record_words", &R::WORDS)
-            .finish()
+        debug_ring::<R>(f, "SequencedRing", self.newest(), self.capacity())
     }
 }
 
 impl<R: FixedRecord> fmt::Debug for RingReader<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RingReader")
-            .field("newest", &self.newest())
-            .field("capacity", &self.capacity())
-            .field("record_words", &R::WORDS)
-            .finish()
+        debug_ring::<R>(f, "RingReader", self.newest(), self.capacity())
     }
+}
+
+/// What the ring and its reader show of the ring: its newest number, its capacity and the words
+/// of a record of `R`.
+fn debug_ring<R: FixedRecord>(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    newest: u64,
+    capacity: usize,
+) -> fmt::Result {
+    f.debug_struct(name)
+        .field("newest", &newest)
+        .field("capacity", &capacity)
+        .field("record_words", &R::WORDS)
+        .finish()
 }
 
 /// An atomic word of a memory model.
