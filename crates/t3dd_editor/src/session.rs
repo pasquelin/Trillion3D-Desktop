@@ -708,6 +708,8 @@ pub(crate) struct Host {
     rate: StepRate,
     steps: NoDocuments,
     tick: u64,
+    /// A read was left by the deadline of the last boundary: the next image plays it.
+    reads_left: bool,
 }
 
 /// The limits the main track is opened with: those of `rate`, its tables sized for every rate
@@ -818,6 +820,7 @@ impl Host {
                 rate,
                 steps: NoDocuments,
                 tick: 0,
+                reads_left: false,
             },
             session,
         ))
@@ -896,18 +899,27 @@ impl Host {
                 hook: None,
             },
         );
-        // The reads it ranged (the commands that observe the session, answered at the boundary),
-        // each seeing what the writes left, within what the budget of the boundary leaves.
-        if report.reads > 0 {
-            t3dd_command::play_boundary_reads(
+        // Every read waiting (the commands that observe the session, answered at the boundary),
+        // ranged now or left by an earlier deadline, each seeing what the writes left, within what
+        // the budget of the boundary leaves; one left asks an image more, the editor having no
+        // service lot to wake.
+        let waiting = t3dd_command::boundary_read_count(&*session);
+        self.reads_left = waiting > 0
+            && t3dd_command::play_boundary_reads(
                 &self.registry,
-                session,
-                0..report.reads,
+                &*session,
+                0..waiting,
                 report.reads_deadline,
-            );
-        }
+            )
+            .left
+                > 0;
         self.tick += 1;
         report.applied
+    }
+
+    /// Whether a read was left by the deadline of the last boundary, to be played at the next.
+    pub(crate) fn reads_left(&self) -> bool {
+        self.reads_left
     }
 
     /// The next answer of a command applied, if any.

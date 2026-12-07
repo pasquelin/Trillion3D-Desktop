@@ -1785,6 +1785,9 @@ impl Running {
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
         let applied = self.host.boundary(&mut self.session);
+        if self.host.reads_left() {
+            self.woken = true;
+        }
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
