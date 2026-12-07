@@ -13,8 +13,9 @@ use t3dd_settings::{
     WriteRequest, prepare_source,
 };
 
-use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
+use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
+use t3dd_settings::test_support::{interned, name_key, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -41,16 +42,6 @@ fn stride_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         set.read(StrideSettings::CAP.field).as_unsigned(),
         &["stride.rate", "stride.cap"],
     )
-}
-
-/// A write of the session by constant: no name to read, no text.
-fn scalar_write(reference: SettingRef, address: Address, value: SettingValue) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Ref(reference, address),
-        value: EntryValue::Value(value),
-        source: Source::Session,
-        dry_run: false,
-    })
 }
 
 /// Applies `batch` in the settings task, then its version at step 1c of each world, the
@@ -209,8 +200,8 @@ fn settings_task_allocates_nothing_in_steady_state() {
         field: t3dd_settings::FieldIndex(5),
     };
     let budgets = [
-        SettingValue::Name(name("low")),
-        SettingValue::Name(name("high")),
+        SettingValue::Name(interned("low")),
+        SettingValue::Name(interned("high")),
     ];
     let spaces = [
         ColorSpace::Named(name_key("studio")).to_value(),
@@ -228,7 +219,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         let parity = step % 2;
         batch.push(
             step,
-            scalar_write(
+            session_write(
                 softness,
                 Address::Common,
                 SettingValue::Float(0.25 + 0.25 * parity as f64),
@@ -236,15 +227,15 @@ fn settings_task_allocates_nothing_in_steady_state() {
         );
         batch.push(
             step,
-            scalar_write(cascades, preview, SettingValue::Unsigned(2 + parity)),
+            session_write(cascades, preview, SettingValue::Unsigned(2 + parity)),
         );
         batch.push(
             step,
-            scalar_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
+            session_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
         );
         // A dry run of a scalar in a set with a check, judged in place in the task
         // (`docs/design/reglages.md`, amendment 19, point 57 (a)): under the slowdown, admitted.
-        let SettingsEntry::Write(mut tried) = scalar_write(
+        let SettingsEntry::Write(mut tried) = session_write(
             release,
             Address::Common,
             SettingValue::Float(1.3 + 0.05 * parity as f64),
@@ -255,7 +246,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         batch.push(step, SettingsEntry::Write(tried));
         // A dry run of a common value of a set with fields per world, judged in place in the
         // common context and in each world (point 58 (b)): over the strides, admitted.
-        let SettingsEntry::Write(mut tried) = scalar_write(
+        let SettingsEntry::Write(mut tried) = session_write(
             StrideSettings::CAP,
             Address::Common,
             SettingValue::Unsigned(10 + parity),
@@ -268,11 +259,11 @@ fn settings_task_allocates_nothing_in_steady_state() {
         let odd = usize::from(parity == 1);
         batch.push(
             step,
-            scalar_write(budget, Address::Common, budgets[odd].clone()),
+            session_write(budget, Address::Common, budgets[odd].clone()),
         );
         batch.push(
             step,
-            scalar_write(color_space, Address::Common, spaces[odd].clone()),
+            session_write(color_space, Address::Common, spaces[odd].clone()),
         );
         batch.push(
             step,
@@ -341,7 +332,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
             ];
             batch.push(
                 step,
-                scalar_write(steps, Address::Common, SettingValue::List(Box::new(items))),
+                session_write(steps, Address::Common, SettingValue::List(Box::new(items))),
             );
             let (_, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
             if measured {
@@ -624,7 +615,7 @@ fn a_rule_of_another_kind_frees_nothing_in_the_task() {
     for round in 0..6 {
         batch.push(
             round,
-            scalar_write(
+            session_write(
                 OddSettings::FLIP,
                 Address::Common,
                 SettingValue::Bool(round % 2 == 0),

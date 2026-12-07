@@ -2,7 +2,7 @@
 //! §3.11, §3.12, §14 lot L3); and no text, of either syntax, makes a reader panic.
 
 use crate::common::{
-    Draws, GAME_VERSION, NEWER_DEEP, bytes, effective, errors_at, index, key, name, own, player,
+    Draws, GAME_VERSION, NEWER_DEEP, bytes, effective, errors_at, index, own, player,
     player_within, registry, shallow, snapshot, written_again,
 };
 use t3dd_base::{ColorSpace, Rate};
@@ -10,6 +10,7 @@ use t3dd_settings::file::{
     FileLimits, KeptEntries, KeptReason, SettingsFileError, SettingsFileFormat,
     migrate_player_file, read_command_line, settings_file_format, write_player_file,
 };
+use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
     Address, EntryValue, SettingType, SettingValue, SourceSnapshot, codes, prepare_source,
 };
@@ -65,10 +66,10 @@ fn player_file_reads_every_form() {
         ("shadow.tint", SettingValue::Vector([1.0, 0.5, 0.25, 0.0])),
         (
             "shadow.tint_space",
-            SettingType::to_value(&ColorSpace::Named(key("studio_log"))),
+            SettingType::to_value(&ColorSpace::Named(name_key("studio_log"))),
         ),
         ("shadow.bias.sun", SettingValue::Unsigned(9)),
-        ("render.shadow_level", SettingValue::Name(name("small"))),
+        ("render.shadow_level", SettingValue::Name(interned("small"))),
     ] {
         assert_eq!(effective(&registry, name, common), value, "{name}");
     }

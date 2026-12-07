@@ -12,11 +12,11 @@ use t3dd_settings::{
     SettingSetValue, SettingValue, Settings, SettingsBuilder, SettingsRegistry, codes,
 };
 
-use crate::sets::{key as name_key, name};
 use crate::{
     builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
+use t3dd_settings::test_support::{interned, memory_facts, name_key};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -322,14 +322,9 @@ pub struct AmSettings {
     pub mode: t3dd_collections::NameId,
 }
 
-/// The name `text`, interned.
-fn interned(text: &str) -> t3dd_collections::NameId {
-    name(text)
-}
-
 /// The mode `fast` admits a count of 3 at most.
 fn am_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let fast = set.read(AmSettings::MODE.field) == SettingValue::Name(name("fast"));
+    let fast = set.read(AmSettings::MODE.field) == SettingValue::Name(interned("fast"));
     let count = set.read(AmSettings::COUNT.field).as_unsigned();
     if fast && count.is_some_and(|count| count > FAST_MOST) {
         return Err(CombinationError {
@@ -399,7 +394,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
         "settings/project.toml",
         &[
             ("am.count", SettingValue::Unsigned(4)),
-            ("am.mode", SettingValue::Name(name("fast"))),
+            ("am.mode", SettingValue::Name(interned("fast"))),
             ("bm.base", SettingValue::Unsigned(8)),
         ],
     ));
@@ -1592,26 +1587,20 @@ fn fx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     )
 }
 
-/// The facts of a machine with `bytes` of memory.
-fn memory(bytes: u64) -> t3dd_settings::FactSet {
-    t3dd_settings::FactSet::new().with(
-        "memory.allowed_bytes",
-        t3dd_settings::FactValue::Unsigned(bytes),
-    )
-}
-
 #[test]
 fn a_set_no_line_mends_is_a_note_of_its_series() {
     // The memory drops and the base its rule gives grows over the top: nothing leaves, and a
     // note of the series says it (point 51 (a)).
     let mut start = with(&[("fx", FxSettings::DECL)]);
-    start.add_facts(memory(FX_MEMORY * 2));
+    start.add_facts(memory_facts(FX_MEMORY * 2));
     let mut registry = freeze(start);
     let unmended = "fx.settings: its check refuses, and no line can leave: its defaults, or a \
                     fact its rules read, are in cause";
     let (_, _, out) = run(
         &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 2))],
+        vec![t3dd_settings::SettingsEntry::Facts(memory_facts(
+            FX_MEMORY / 2,
+        ))],
         0,
     );
     assert_eq!(noted_refusals(&out), [unmended]);
@@ -1619,7 +1608,9 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
     // the state lasts (point 53 (d)).
     let (_, _, out) = run(
         &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 4))],
+        vec![t3dd_settings::SettingsEntry::Facts(memory_facts(
+            FX_MEMORY / 4,
+        ))],
         0,
     );
     assert_eq!(
@@ -1631,7 +1622,9 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
     // said again (point 54 (c)).
     run(
         &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY * 2))],
+        vec![t3dd_settings::SettingsEntry::Facts(memory_facts(
+            FX_MEMORY * 2,
+        ))],
         0,
     );
     // More memory waits its delay before it gives means back.
@@ -1644,7 +1637,9 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
     assert!(under(read(&registry, "fx.base"), read(&registry, "fx.top"), &[]).is_ok());
     let (_, _, out) = run(
         &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 2))],
+        vec![t3dd_settings::SettingsEntry::Facts(memory_facts(
+            FX_MEMORY / 2,
+        ))],
         due.0,
     );
     assert_eq!(noted_refusals(&out), [unmended]);

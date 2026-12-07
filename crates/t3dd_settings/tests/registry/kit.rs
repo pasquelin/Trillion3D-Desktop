@@ -14,8 +14,9 @@ use t3dd_settings::{
     SettingsBuilder, SettingsError, SettingsPublisher, codes,
 };
 
-use crate::sets::{base, key as name_key};
+use crate::sets::base;
 use crate::{builder, file, freeze, key, run, set, value, write};
+use t3dd_settings::test_support::name_key;
 
 /// The set of keys of the kit's levels.
 pub const KIT_CHANNELS: &str = "kit_channels";

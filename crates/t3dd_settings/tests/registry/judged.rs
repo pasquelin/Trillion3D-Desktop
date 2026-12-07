@@ -15,11 +15,12 @@ use t3dd_settings::{
     codes, prepare_source,
 };
 
-use crate::sets::{base, key as name_key, name, settings_set};
+use crate::sets::{base, settings_set};
 use crate::{
     builder, entry, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position,
     prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
+use t3dd_settings::test_support::{interned, memory_facts, name_key};
 
 /// The two float bounds of a pair, its first two fields, ordered.
 fn ordered(
@@ -318,7 +319,7 @@ fn a_profile_not_chosen_keeps_its_coherent_values() {
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.2));
     run(
         &mut registry,
-        vec![set("render.level", SettingValue::Name(name("ultra")))],
+        vec![set("render.level", SettingValue::Name(interned("ultra")))],
         0,
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(5.0));
@@ -789,14 +790,6 @@ fn memory_at_least(least: f64) -> Vec<t3dd_settings::FileCondition> {
     }]
 }
 
-/// The facts of a machine whose process may use `bytes`.
-fn memory(bytes: u64) -> t3dd_settings::FactSet {
-    t3dd_settings::FactSet::new().with(
-        "memory.allowed_bytes",
-        t3dd_settings::FactValue::Unsigned(bytes),
-    )
-}
-
 /// The two lines of the platform `fast` that break the throttle.
 const FAST_LINES: [(&str, SettingValue); 2] = [
     (SLOWDOWN, SettingValue::Float(2.0)),
@@ -850,7 +843,7 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
     let first = platform("fast", memory_at_least(THRESHOLD), &FAST_LINES);
     let held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
     start.add_source_file(first);
-    start.add_facts(memory(LITTLE));
+    start.add_facts(memory_facts(LITTLE));
     let mut registry = freeze(start);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
     assert_eq!(
@@ -867,9 +860,13 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
     let mut start = rule_builder();
     start.add_source_file(ordered_project(&["fast"], &[]));
     start.add_source_file(platform("fast", memory_at_least(THRESHOLD), &FAST_LINES));
-    start.add_facts(memory(LITTLE));
+    start.add_facts(memory_facts(LITTLE));
     let mut registry = freeze(start);
-    run(&mut registry, vec![SettingsEntry::Facts(memory(PLENTY))], 0);
+    run(
+        &mut registry,
+        vec![SettingsEntry::Facts(memory_facts(PLENTY))],
+        0,
+    );
     let Some(due) = registry.next_fact_due() else {
         panic!("more memory waits");
     };
@@ -896,10 +893,14 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
         memory_at_least(THRESHOLD),
         &[(SLOWDOWN, SettingValue::Float(4.0))],
     ));
-    start.add_facts(memory(PLENTY));
+    start.add_facts(memory_facts(PLENTY));
     let mut registry = freeze(start);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
-    let (_, _, out) = run(&mut registry, vec![SettingsEntry::Facts(memory(LITTLE))], 0);
+    let (_, _, out) = run(
+        &mut registry,
+        vec![SettingsEntry::Facts(memory_facts(LITTLE))],
+        0,
+    );
     let noted = noted_refusals(&out);
     assert_eq!(noted.len(), 1, "{noted:?}");
     assert!(
@@ -990,7 +991,7 @@ fn a_selector_posed_in_the_same_source() {
     // The project chooses `ultra` and a low bound that only `ultra` admits: judged with the
     // level it chooses, the low bound stays, at the freeze as when the file is read again.
     let lines = [
-        ("render.level", SettingValue::Name(name("ultra"))),
+        ("render.level", SettingValue::Name(interned("ultra"))),
         ("pair.low", SettingValue::Float(4.0)),
     ];
     let mut start = rule_builder();
@@ -1113,7 +1114,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     let mut registry = freeze(start);
     run(
         &mut registry,
-        vec![set("render.level", SettingValue::Name(name("ultra")))],
+        vec![set("render.level", SettingValue::Name(interned("ultra")))],
         0,
     );
     let mut held = SourceSnapshot::default();
@@ -1128,7 +1129,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     );
     let (replies, _, out) = run(
         &mut registry,
-        vec![set("render.level", SettingValue::Name(name("high")))],
+        vec![set("render.level", SettingValue::Name(interned("high")))],
         0,
     );
     let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
@@ -1148,7 +1149,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     assert_eq!(
         value(&registry, "render.level"),
-        SettingValue::Name(name("ultra"))
+        SettingValue::Name(interned("ultra"))
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
@@ -1157,7 +1158,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &[]), []);
     let (replies, _, _) = run(
         &mut registry,
-        vec![set("render.level", SettingValue::Name(name("high")))],
+        vec![set("render.level", SettingValue::Name(interned("high")))],
         0,
     );
     assert!(
@@ -1224,7 +1225,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
         rule_names(),
         FileLayer::Project,
         "settings/project.toml",
-        &[("render.level", SettingValue::Name(name("ultra")))],
+        &[("render.level", SettingValue::Name(interned("ultra")))],
     );
     let mut held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
     start.add_source_file(first);
@@ -1233,7 +1234,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
     let parsed = file_at(
         registry.decl_index(),
         PROJECT,
-        &[("render.level", SettingValue::Name(name("high")), 1, 3)],
+        &[("render.level", SettingValue::Name(interned("high")), 1, 3)],
     );
     assert_eq!(
         swap_refused(&swap_held(&mut registry, &mut held, parsed)),
@@ -1246,7 +1247,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
     );
     assert_eq!(
         value(&registry, "render.level"),
-        SettingValue::Name(name("ultra"))
+        SettingValue::Name(interned("ultra"))
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
@@ -1262,7 +1263,7 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
     let mut registry = freeze(start);
     run(
         &mut registry,
-        vec![set("render.level", SettingValue::Name(name("ultra")))],
+        vec![set("render.level", SettingValue::Name(interned("ultra")))],
         0,
     );
     let mut held = SourceSnapshot::default();
@@ -1357,7 +1358,7 @@ fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
         rule_names(),
         FileLayer::User,
         "settings.json",
-        &[("render.level", SettingValue::Name(name("ultra")))],
+        &[("render.level", SettingValue::Name(interned("ultra")))],
     ));
     start.add_source_file(file(
         rule_names(),

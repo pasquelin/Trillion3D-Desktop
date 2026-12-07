@@ -7,9 +7,10 @@
 mod derive_common;
 
 use derive_common::{registry_with_file, value};
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsCatalog;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, FactView, FieldIndex, KeyDefault, KeyedSetting, Lookup, SettingSetValue,
     SettingValue, Settings, SettingsBuilder, SettingsError, key_default,
@@ -64,19 +65,11 @@ const FAMILY_KEYS: &str = "demo_families";
 /// The set of keys of the levels of the families.
 const LEVEL_KEYS: &str = "demo_levels";
 
-/// The key of the family `text`.
-fn family(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// The families `physics` and `npc`, each without a default of its own.
 fn families() -> Vec<DeclaredKey> {
     FAMILIES
         .iter()
-        .map(|text| DeclaredKey::plain(family(text)))
+        .map(|text| DeclaredKey::plain(name_key(text)))
         .collect()
 }
 
@@ -166,8 +159,8 @@ const NPC_BUDGET_PERMILLE: u32 = 400;
 /// its module gives it.
 fn families_with(npc: KeyDefault) -> [DeclaredKey; 2] {
     [
-        DeclaredKey::plain(family("physics")),
-        DeclaredKey::with_default(family("npc"), npc),
+        DeclaredKey::plain(name_key("physics")),
+        DeclaredKey::with_default(name_key("npc"), npc),
     ]
 }
 
@@ -247,7 +240,7 @@ fn keyed_default_of_a_key_in_the_middle_is_refused_at_freeze() {
             &error,
             SettingsError::KeyDefaultRefused { setting, key, module, .. }
                 if *setting == "demo.family.*.budget_permille"
-                    && *key == family("npc")
+                    && *key == name_key("npc")
                     && *module == NPC_MODULE
         ),
         "{error:?}"

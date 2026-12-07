@@ -10,17 +10,17 @@ use t3dd_settings::{
 
 use crate::sets::base;
 use crate::{registry_with, run, value};
+use t3dd_settings::test_support::memory_facts;
 
 #[test]
 fn a_fact_that_gives_means_back_waits() {
-    let mut registry =
-        registry_with(FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(4 << 30)));
+    let mut registry = registry_with(memory_facts(4 << 30));
     assert_eq!(
         value(&registry, "shadow.atlas_size"),
         SettingValue::Unsigned(4_096)
     );
     // Less memory applies at once.
-    let less = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(1 << 30));
+    let less = memory_facts(1 << 30);
     let (replies, _, _) = run(&mut registry, vec![SettingsEntry::Facts(less)], 0);
     assert!(matches!(
         &replies[..],
@@ -35,7 +35,7 @@ fn a_fact_that_gives_means_back_waits() {
         SettingValue::Unsigned(1_024)
     );
     // More memory waits `setting.fact_settle_ms`.
-    let more = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(8 << 30));
+    let more = memory_facts(8 << 30);
     let (replies, _, _) = run(&mut registry, vec![SettingsEntry::Facts(more)], 1_000);
     assert!(matches!(
         &replies[..],
@@ -298,8 +298,8 @@ mod on_the_table {
         TrackName, UserProfileId, codes, synthetic_machines,
     };
 
-    use crate::sets::key as name_key;
     use crate::{all_values, builder, registry_with, run, value};
+    use t3dd_settings::test_support::{memory_facts, name_key};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
@@ -446,7 +446,7 @@ mod on_the_table {
     #[test]
     fn fact_change_reresolves_only_affected() {
         let mut registry = registry_with(facts_of("two cores"));
-        let less = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(1 << 30));
+        let less = memory_facts(1 << 30);
         let (_, version, out) = run(&mut registry, vec![SettingsEntry::Facts(less)], 0);
         let changed: Vec<&str> = out
             .events

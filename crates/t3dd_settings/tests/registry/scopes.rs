@@ -7,8 +7,9 @@ use t3dd_settings::{
     ReplyOutcome, SettingValue, SettingsPublisher, TrackName, UserProfileId, codes,
 };
 
-use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET, key as name_key};
+use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
+use t3dd_settings::test_support::name_key;
 
 fn track(raw: u16) -> TrackId {
     TrackId::from_raw(raw)

@@ -1,13 +1,16 @@
 //! What the tests of this crate and of the crates that declare settings share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
-//! of a setting.
+//! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
+//! atlas the test sets derive, the facts of a machine's memory, and a write of the session.
 
-use t3dd_collections::ContentHash;
+use t3dd_base::NameKey;
+use t3dd_collections::{ContentHash, NameId, intern};
 
 use crate::{
-    Address, DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, Lookup,
-    ParsedSettingsFile, SettingValue, SettingsRegistry,
+    Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
+    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingTarget, SettingValue,
+    SettingsEntry, SettingsRegistry, Source, WriteRequest,
 };
 
 /// Fixed (format): the path of the project file of the tests.
@@ -57,4 +60,57 @@ pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingVa
         return None;
     };
     registry.effective(key, Address::Common).cloned()
+}
+
+/// The key `text`; panics when it is not one.
+pub fn name_key(text: &str) -> NameKey {
+    match NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+/// The name `text`, interned; panics when it does not intern.
+pub fn interned(text: &str) -> NameId {
+    match intern(text) {
+        Ok(id) => id,
+        Err(error) => panic!("the name {text} interns: {error:?}"),
+    }
+}
+
+/// The key of the setting `name`, declared in `index`; panics when it is not declared.
+pub fn setting_key(index: &DeclIndex, name: &str) -> SettingKey {
+    match index.lookup(name) {
+        Lookup::Found { key, .. } => key,
+        other => panic!("{name} is declared: {other:?}"),
+    }
+}
+
+/// The edge of the shadow atlas of the test sets: one pixel per mebibyte the process may use,
+/// within 256 and 16 384; 2048 when the machine does not say.
+pub fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
+    const MIB: u64 = 1 << 20;
+    SettingValue::Unsigned(
+        view.unsigned("memory.allowed_bytes")
+            .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
+    )
+}
+
+/// The facts of a machine whose process may use `bytes`.
+pub fn memory_facts(bytes: u64) -> FactSet {
+    FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
+}
+
+/// A write of the session by constant: no name to read, no text.
+pub fn session_write(
+    reference: SettingRef,
+    address: Address,
+    value: SettingValue,
+) -> SettingsEntry {
+    SettingsEntry::Write(WriteRequest {
+        target: SettingTarget::Ref(reference, address),
+        value: EntryValue::Value(value),
+        source: Source::Session,
+        dry_run: false,
+    })
 }
