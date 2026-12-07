@@ -160,8 +160,7 @@ impl Changes {
 
     /// How many times `name` changed since the subscription.
     fn of(&mut self, host: &mut Host, name: &str) -> Result<usize, Failure> {
-        let Lookup::Found { key, .. } = host.lent.service().registry().decl_index().lookup(name)
-        else {
+        let Lookup::Found { key, .. } = host.lent.0.registry().decl_index().lookup(name) else {
             return Err(format!("{name} is a setting").into());
         };
         host.commands.sort_events(&mut self.sorter);
@@ -1515,7 +1514,7 @@ fn describe_and_schema_say_the_admin_mark() -> Outcome {
         );
     }
     // The page of the manual says it, drawn from the mark.
-    let catalog = SettingsCatalog::freeze(host.lent.service().registry());
+    let catalog = SettingsCatalog::freeze(host.lent.0.registry());
     let manual = settings_manual(&catalog);
     let line = manual
         .lines()

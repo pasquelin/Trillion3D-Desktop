@@ -14,8 +14,9 @@ use t3dd_command::{
 };
 use t3dd_settings::commands::SettingsCatalog;
 
-use super::module::{Hosted, Lent, world_reading_link};
+use super::module::{Hosted, world_reading_link};
 use super::*;
+use t3dd_command::test_support::OneResource;
 
 /// Fixed (structure): the nanoseconds of a second, from which the step of the main track is
 /// counted.
@@ -34,7 +35,7 @@ const HISTORY: HistoryBounds = HistoryBounds {
 struct ServiceLot {
     main: TrackCommands,
     /// What the boundary of the main track reads: its table of reads.
-    boundary: Lent<BoundaryReads>,
+    boundary: OneResource<BoundaryReads>,
     history: HistoryStore,
     global: GlobalCommands,
     limits: PlayLimits,
@@ -49,7 +50,7 @@ impl ServiceLot {
         let limits = PlayLimits::with_rules(core::num::NonZeroU32::new(rate).ok_or("a rate")?);
         let main = registry.open_track(MAIN_TRACK, &limits)?;
         Ok(Self {
-            boundary: Lent(BoundaryReads::new(&main)),
+            boundary: OneResource(BoundaryReads::new(&main)),
             main,
             history: HistoryStore::new(HISTORY),
             global: registry.open_global().ok_or("the state of node S2 opens")?,

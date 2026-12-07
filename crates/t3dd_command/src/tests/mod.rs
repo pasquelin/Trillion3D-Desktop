@@ -52,6 +52,7 @@ use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
 use crate::registry::{HostFacts, Registry, RegistryBuilder, ShippedOutput};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
+use crate::test_support::ResourceList;
 
 pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -59,7 +60,7 @@ pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
 pub(crate) struct TestWorld {
     pub(crate) value: i64,
     pub(crate) moves: Vec<(u32, i32)>,
-    resources: Vec<Box<dyn Any + Send + Sync>>,
+    pub(crate) resources: ResourceList,
 }
 
 impl TestWorld {
@@ -68,7 +69,10 @@ impl TestWorld {
     /// missing.
     pub(crate) fn new(limits: &PlayLimits, commands: &TrackCommands) -> Self {
         let mut world = Self::lent(limits);
-        world.resources.push(Box::new(BoundaryReads::new(commands)));
+        world
+            .resources
+            .resources
+            .push(Box::new(BoundaryReads::new(commands)));
         world
     }
 
@@ -84,27 +88,18 @@ impl TestWorld {
         Self {
             value: 0,
             moves: Vec::with_capacity(4096),
-            resources,
+            resources: ResourceList::new(resources),
         }
     }
 
     pub(crate) fn resource<T: 'static>(&mut self) -> Option<&mut T> {
-        self.resources
-            .iter_mut()
-            .find_map(|resource| resource.as_mut().downcast_mut::<T>())
+        self.resources.resource::<T>()
     }
 }
 
 impl WorldRead for TestWorld {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        for resource in &self.resources {
-            let any: &dyn Any = resource.as_ref();
-            if any.type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
+        self.resources.with_resource(id, f)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -114,14 +109,7 @@ impl WorldRead for TestWorld {
 
 impl WorldAccess for TestWorld {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        for resource in &mut self.resources {
-            let any: &mut dyn Any = resource.as_mut();
-            if (*any).type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
+        self.resources.with_resource_mut(id, f)
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

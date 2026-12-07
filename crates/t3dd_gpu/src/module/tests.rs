@@ -2,7 +2,6 @@
 //! prepared in the background on a scheduler, installed in a world, served, stopped. The
 //! realizations are the reference backend over adapters each test gives.
 
-use core::any::TypeId;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
@@ -12,11 +11,12 @@ use std::time::Instant;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
+use t3dd_command::test_support::OneResource;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
     HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
-    ShippedOutput, Status, TrackCommands, WorldAccess, WorldRead,
+    ShippedOutput, Status, TrackCommands,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
@@ -1385,37 +1385,7 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
 }
 
 /// What the boundary of the main track of the tests reads: its table of reads.
-struct BoundaryWorld {
-    reads: BoundaryReads,
-}
-
-impl WorldRead for BoundaryWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&self.reads);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for BoundaryWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&mut self.reads);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+type BoundaryWorld = OneResource<BoundaryReads>;
 
 /// The gate of the commands of the tests: a person who may call every class, the boundary of
 /// the main track, then node S2 on the world of the module, as a service lot runs them.
@@ -1434,9 +1404,7 @@ impl Gate {
     fn new(registry: &Arc<Registry>) -> Outcome<Self> {
         let limits = play_limits()?;
         let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = BoundaryWorld {
-            reads: BoundaryReads::new(&main),
-        };
+        let boundary = OneResource(BoundaryReads::new(&main));
         let mut source = CallSource::interface(1);
         source.set_grants(Grants::interface().grant_all());
         Ok(Self {

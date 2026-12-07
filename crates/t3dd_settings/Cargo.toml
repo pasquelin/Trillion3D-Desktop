@@ -64,6 +64,9 @@ serde_json = { workspace = true }
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# The test aids of the commands: the worlds of the tests (`test_support::{ResourceList,
+# OneResource}`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 # The tests of the schema (lot L4a, DEC-234): a validator of JSON Schema, to check that the
 # schema says what the validation does; and the level "texts" of the reflection, for the
 # descriptions the schema and the manual carry.

@@ -140,7 +140,7 @@ fn schema_and_manual_origin(
     host: &mut Host,
     name: &str,
 ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
-    let catalog = SettingsCatalog::freeze(host.lent.service().registry());
+    let catalog = SettingsCatalog::freeze(host.lent.0.registry());
     let schema: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
     let def = schema
         .get("$defs")
