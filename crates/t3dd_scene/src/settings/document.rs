@@ -211,7 +211,8 @@ mod tests {
     use crate::diff::{DiffWindow, SceneDiff};
     use crate::document::{DocumentKey, DocumentLimits};
     use crate::format::syntax::{SourceTree, SyntaxReader};
-    use crate::index::{DocumentFiles, DocumentIndex};
+    use crate::index::DocumentIndex;
+    use crate::test_support::MemoryFiles;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -406,36 +407,9 @@ mod tests {
         Ok(())
     }
 
-    /// The files of a project: each path with its text.
-    struct Files(Vec<(&'static str, &'static str)>);
-
-    impl DocumentFiles for Files {
-        fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
-            for (path, _) in &self.0 {
-                if path
-                    .strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with('/'))
-                {
-                    found(path);
-                }
-            }
-        }
-
-        fn read_head(&mut self, path: &str, out: &mut String) -> bool {
-            out.clear();
-            match self.0.iter().find(|(held, _)| *held == path) {
-                Some((_, text)) => {
-                    out.push_str(text);
-                    true
-                }
-                None => false,
-            }
-        }
-    }
-
     #[test]
     fn the_index_lists_the_roots_of_its_setting() {
-        let mut files = Files(vec![
+        let mut files = MemoryFiles::new(&[
             (
                 "scenes/a.scene.toml",
                 "format = \"t3dd.scene.v1\"\nid = \"0000000000000002-0000000000000001\"\n",

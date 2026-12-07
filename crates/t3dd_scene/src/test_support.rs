@@ -1,12 +1,25 @@
-//! The files of a project, in memory, as the index of the documents reads them. Each test
-//! file that builds an index takes this file as a module of its own, by its path: a file of the
-//! tests holds only what it uses.
+//! What the tests of this crate share, and nothing the crate ships
+//! (docs/regles/07-conventions-rust.md, the section on the test aids): a text read into a tree
+//! by syntax and, with the engine, the files of a project in memory as the index of the
+//! documents reads them.
 
-use t3dd_scene::index::DocumentFiles;
+use crate::format::SceneError;
+use crate::format::syntax::{SourceTree, read_source_tree};
+#[cfg(feature = "engine")]
+use crate::index::DocumentFiles;
+
+/// Reads `text` into a tree, by syntax.
+pub fn tree_of(text: &str) -> Result<SourceTree, SceneError> {
+    let mut tree = SourceTree::new();
+    read_source_tree(text, &mut tree)?;
+    Ok(tree)
+}
 
 /// The files of a project, in memory: a path and its text.
+#[cfg(feature = "engine")]
 pub struct MemoryFiles(Vec<(String, String)>);
 
+#[cfg(feature = "engine")]
 impl MemoryFiles {
     /// The files `files`: each a path and its text.
     pub fn new(files: &[(&str, &str)]) -> Self {
@@ -27,6 +40,7 @@ impl MemoryFiles {
     }
 }
 
+#[cfg(feature = "engine")]
 impl DocumentFiles for MemoryFiles {
     fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
         for (path, _) in &self.0 {

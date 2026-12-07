@@ -12,10 +12,11 @@ use t3dd_base::StableId;
 use t3dd_collections::ContentHash;
 use t3dd_scene::format::syntax::{
     CellBase, CellFingerprint, DocumentClass, LoadMode, SourceTree, SyntaxReader, TableKind,
-    TreeWriter, read_source_tree, shard_of, write_source_tree,
+    TreeWriter, shard_of, write_source_tree,
 };
 use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
+use t3dd_scene::test_support::tree_of;
 
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -82,13 +83,6 @@ fn written(tree: &SourceTree) -> String {
     let mut text = String::new();
     write_source_tree(tree, &mut text);
     text
-}
-
-/// Reads `text` into a tree.
-fn tree_of(text: &str) -> Result<SourceTree, SceneError> {
-    let mut tree = SourceTree::new();
-    read_source_tree(text, &mut tree)?;
-    Ok(tree)
 }
 
 /// The identity of the text form `text`.

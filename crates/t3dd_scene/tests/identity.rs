@@ -12,8 +12,6 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
-#[path = "common/files.rs"]
-mod files;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
@@ -33,7 +31,7 @@ use t3dd_scene::identity::{
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
-use files::MemoryFiles;
+use t3dd_scene::test_support::MemoryFiles;
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,

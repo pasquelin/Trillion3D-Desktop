@@ -13,17 +13,11 @@ mod documents;
 use t3dd_scene::diff::tree::{
     EntrySides, ObjectSides, Place, TableAddress, TableSides, TreeVisitor, TreeWalk,
 };
-use t3dd_scene::format::syntax::{SourceTree, TableKind, read_source_tree};
+use t3dd_scene::format::syntax::{SourceTree, TableKind};
+use t3dd_scene::test_support::tree_of;
 
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-/// Reads `text` by syntax.
-fn tree_of(text: &str) -> Result<SourceTree, Box<dyn std::error::Error>> {
-    let mut tree = SourceTree::new();
-    read_source_tree(text, &mut tree)?;
-    Ok(tree)
-}
 
 // ---- the walk, without the engine ----
 
@@ -288,9 +282,10 @@ fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
 mod engine {
     use core::num::NonZeroU64;
 
-    use super::{Outcome, tree_of};
+    use super::Outcome;
     use crate::common;
     use crate::documents::{open_document, read_context};
+    use t3dd_scene::test_support::tree_of;
 
     use t3dd_base::{RawHandle, StableId};
     use t3dd_ecs::{

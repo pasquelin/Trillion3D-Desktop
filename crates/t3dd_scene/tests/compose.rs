@@ -11,8 +11,6 @@
 
 #[path = "common/documents.rs"]
 mod documents;
-#[path = "common/files.rs"]
-mod files;
 
 use core::num::NonZeroU32;
 
@@ -37,7 +35,7 @@ use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
 
 use documents::open_document;
-use files::MemoryFiles;
+use t3dd_scene::test_support::MemoryFiles;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
