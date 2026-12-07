@@ -84,10 +84,8 @@ pub fn compiler() -> Command {
 }
 
 /// A git command that acts on the repository of `root`, and on no other, with no optional
-/// lock: the one git command of the benches and the tool, `bench_runner::git_command`.
-pub fn git(root: &Path) -> Command {
-    bench_runner::git_command(root)
-}
+/// lock: the one git command of the benches and the tool.
+pub use bench_runner::git_command as git;
 
 /// The root of the repository that holds `start`.
 pub fn repository_root(start: &Path) -> Result<PathBuf> {

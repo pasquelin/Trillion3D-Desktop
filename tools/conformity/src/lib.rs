@@ -37,8 +37,9 @@ use std::path::Path;
 
 use bench_runner::{FNV_OFFSET_BASIS, fnv1a};
 
+pub use bench_runner::git_command;
 use repository::Repository;
-pub use repository::{git_command, root_of};
+pub use repository::root_of;
 pub use rust_source::WEB_LIST_LINTS;
 
 /// Fixed (format): a section of the check, each written with its number, from 1, as the

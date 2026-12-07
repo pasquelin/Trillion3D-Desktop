@@ -9,6 +9,7 @@
 //! makes) is neither read nor refused. A file git follows that is gone from the disk is not
 //! read.
 
+use bench_runner::git_command;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -178,10 +179,6 @@ pub fn root_of(start: &Path) -> Result<PathBuf, CheckError> {
     let top = git(start, &["rev-parse", "--show-toplevel"])?;
     Ok(PathBuf::from(top.trim_end_matches(['\n', '\r'])))
 }
-
-/// A git command that acts on the repository of `folder` and on no other, with no optional
-/// lock: the one git command of the benches and the tooling, `bench_runner::git_command`.
-pub use bench_runner::git_command;
 
 /// What `git <arguments>` writes, run in `folder`.
 fn git(folder: &Path, arguments: &[&str]) -> Result<String, CheckError> {
