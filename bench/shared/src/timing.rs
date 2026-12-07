@@ -211,7 +211,10 @@ mod tests {
         assert_eq!(passes_per_sample(Duration::from_secs(1), 0.3), 4);
         assert_eq!(passes_per_sample(Duration::ZERO, 0.3), 1);
         // A pace the clock could not see stays bounded: one pass a nanosecond.
-        assert_eq!(passes_per_sample(Duration::from_secs(1), 0.0), 1_000_000_000);
+        assert_eq!(
+            passes_per_sample(Duration::from_secs(1), 0.0),
+            1_000_000_000
+        );
     }
 
     #[test]
