@@ -50,11 +50,10 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::{
-    BackgroundRunner, BoundaryBudget, CallRequest, CallSource, CallTicket, InvocationId, JobPoll,
-    JobTask, PlayLimits, Registry, ServiceWaker, SpawnRefused, Status, command_args,
-    command_result, command_set,
+    BackgroundRunner, CallRequest, CallSource, CallTicket, InvocationId, JobPoll, JobTask,
+    Registry, ServiceWaker, SpawnRefused, Status, command_args, command_result, command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
@@ -80,8 +79,8 @@ use crate::l2_common::{
     INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
 };
 use crate::tally::{
-    SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_boundary,
-    spent, tally_registry,
+    SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
+    tally_registry,
 };
 use crate::trial::{add_track_in, install_copies, main_settings, service_graph};
 
@@ -941,16 +940,6 @@ fn the_service_reasons_allocate_nothing() {
         assert_eq!(bench.idle_lots(), idle + u64::from(jobs));
         assert_eq!(bench.tally(), 12);
     });
-}
-
-/// The budget of the boundary read from the copies, spent as soon as it begins when it is
-/// `SPENT_PERMILLE`: a call after the first waits for the next boundary.
-fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
-    let (budget, limits) = read_boundary(world, rate);
-    if budget.budget_permille != SPENT_PERMILLE {
-        return (budget, limits);
-    }
-    (spent(budget), limits)
 }
 
 /// The calls of the test of the track in pause, more than its boundary takes in one lot.

@@ -37,6 +37,10 @@ pub(crate) mod facts;
 pub(crate) mod commands;
 
 /// The commands of the boundary of the tests, shared with the tests of L3b.
+#[expect(
+    dead_code,
+    reason = "the commands of the boundary of the tests, shared whole: these tests spend the budget at every boundary, and never read it spent by its value (`read_spent`)"
+)]
 #[path = "../../tests/l3b_cases/tally.rs"]
 pub(crate) mod tally;
 

@@ -30,7 +30,7 @@ use super::global::{calls_source, served_tally_rig};
 use super::service::home_service;
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
-    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, spent, tally_commands,
+    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
     tally_registry,
 };
 use super::trial::{TestSettings, add_track_in, core, idle};
@@ -638,16 +638,6 @@ fn open_boundary_refuses_a_track_without_commands() {
         );
         assert!(!bench.rig.home_lot(track).boundary.is_open());
     });
-}
-
-/// `read_boundary`, but a budget of `SPENT_PERMILLE` written is spent as soon as its boundary
-/// begins (`spent`).
-fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
-    let (budget, limits) = read_boundary(world, rate);
-    if budget.budget_permille != SPENT_PERMILLE {
-        return (budget, limits);
-    }
-    (spent(budget), limits)
 }
 
 #[test]
