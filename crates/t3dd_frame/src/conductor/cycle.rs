@@ -13,8 +13,8 @@ use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
-    AttachedThread, Band, BoundGraph, GraphError, GraphSlot, PortId, RunInput, RunOutcome,
-    RunReport, Scheduler, TaskError, VersionBase,
+    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot, PortId,
+    RunInput, RunOutcome, RunReport, Scheduler, TaskError, VersionBase,
 };
 
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
@@ -410,6 +410,9 @@ pub struct FrameConductor {
     drive: ConductorDrive,
     waiter: Box<dyn ConductorWaiter>,
     attached: AttachedThread,
+    /// Its thread attached a second time as a participant, to play its lots itself while the
+    /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
+    player: Option<AttachedThread>,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
     port_id: PortId,
@@ -522,6 +525,10 @@ pub struct FrameConductor {
 /// Fixed (structure): the workers of frame a calibrated wake takes, one waking the other; with
 /// fewer, the scheduler never gives one and the propagation has no worker to share.
 const PARALLEL_LEAST_WORKERS: u32 = 2;
+
+/// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
+/// its lots itself while the frame has no worker; named for the diagnostics.
+const PLAYER_NAME: &str = "conductor-player";
 
 /// The input of a track's lots, from its carrier.
 #[inline]
@@ -757,6 +764,7 @@ impl FrameConductor {
             drive,
             waiter,
             attached,
+            player: None,
             clock,
             port,
             port_id,
@@ -1744,21 +1752,21 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Owned {
             return Err(errors::wrong_drive());
         }
-        let ended = self.cycles(scheduler, services);
-        if ended.is_ok() {
-            self.drain(scheduler, services);
+        let ended = self.cycles(scheduler, services).and_then(|()| {
+            self.drain(scheduler, services)?;
             // The stop is spent once the loop ended: a run after it starts again, and a stop
             // asked before a run is kept.
             self.stop.store(false, Ordering::Release);
-        }
+            Ok(())
+        });
         // However the loop ended, it no longer rests.
         self.leave_rest();
         self.rest.quit();
         ended.map(|()| self.status())
     }
 
-    /// The cycles of `run`, each followed by its sleep, until the stop is asked or a cycle
-    /// fails.
+    /// The cycles of `run`, each followed by its sleep, until the stop is asked or a cycle,
+    /// or the play of its lots without a worker of the frame, fails.
     fn cycles(
         &mut self,
         scheduler: &Scheduler,
@@ -1767,22 +1775,31 @@ impl FrameConductor {
         while !self.stop.load(Ordering::Acquire) {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
-            self.sleep(report.deadline);
+            self.sleep(scheduler, report.deadline)?;
         }
         Ok(())
     }
 
     /// Takes back every lot in flight, sleeping until each comes back: what the end of the
-    /// loop and `close` do, off the frame.
-    fn drain(&mut self, scheduler: &Scheduler, services: &mut dyn ServiceSource) {
+    /// loop and `close` do, off the frame. Without a worker of the frame, it plays them itself.
+    ///
+    /// # Errors
+    ///
+    /// The play of its lots refused (`play_alone`): the lots left in flight stay so.
+    fn drain(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<(), FrameError> {
         self.stop.store(true, Ordering::Release);
         while self.in_flight > 0 {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
             if self.in_flight > 0 {
-                self.sleep(None);
+                self.sleep(scheduler, None)?;
             }
         }
+        Ok(())
     }
 
     /// The output stages added.
@@ -1875,11 +1892,11 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<ConductorStatus, FrameError> {
-        self.drain(scheduler, services);
+        let drained = self.drain(scheduler, services);
         self.closed = true;
         // To the end, whatever is refused: every place it can give back is given back, and the
         // first refusal is said.
-        let mut first = Ok(());
+        let mut first = drained;
         for retired in self.retired.drain(..) {
             first = first.and(once_free(|| scheduler.unregister_port(retired.id)));
         }
@@ -1895,15 +1912,29 @@ impl FrameConductor {
 
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
     /// in flight would change what it does before then, and looks at the port once more, so
-    /// that a lot that came back meanwhile is never missed.
-    fn sleep(&mut self, deadline: Option<Nanos>) {
+    /// that a lot that came back meanwhile is never missed. Without a worker of the frame, it
+    /// first plays its lots in flight itself (`play_alone`), and sleeps only once nothing is left
+    /// for it to play.
+    ///
+    /// # Errors
+    ///
+    /// The play of its lots refused (`play_alone`).
+    fn sleep(&mut self, scheduler: &Scheduler, deadline: Option<Nanos>) -> Result<(), FrameError> {
         let (wanted, until) = self.wakes_awaited(deadline);
         for port in self.ports() {
             port.set_wake_on_return(wanted);
         }
+        if self.in_flight > 0
+            && scheduler.worker_counts().frame == 0
+            && self.play_alone(scheduler, until)?
+        {
+            // Its budget spent with work left: the next cycle comes first, then it plays on.
+            self.status.sleeps_skipped += 1;
+            return Ok(());
+        }
         if self.ports().any(FrameCompletionPort::has_returned) {
             self.status.sleeps_skipped += 1;
-            return;
+            return Ok(());
         }
         let mut until = until;
         if self
@@ -1923,13 +1954,54 @@ impl FrameConductor {
             // At rest, the system asked for an image since the cycle read the summary: served at
             // once, by the next cycle.
             self.status.sleeps_skipped += 1;
-            return;
+            return Ok(());
         }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
             WakeCause::Deadline => self.status.wakes_at_deadline += 1,
             WakeCause::Woken => self.status.wakes_woken += 1,
         }
+        Ok(())
+    }
+
+    /// Plays the lots in flight on the conductor's own thread, while the frame has no worker
+    /// (`task.frame_workers` at 0, the calling thread alone, §3.5 amendment 34): it takes the
+    /// tasks of the bands of the image as a participant until none is left, or until `until`,
+    /// the instant it would wake at, so that the next cycle is never later than its sleep would
+    /// make it. A conductor attached as a participant plays on its own attachment; otherwise its
+    /// thread attaches once more as one, the first time, off the frame, and keeps it. Whether
+    /// work is left: its budget was spent before none was.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused the attachment (`task.attached_participants_max` reached) or the
+    /// play (`task.wait_inside_task`, never from the loop): said, never swallowed.
+    fn play_alone(
+        &mut self,
+        scheduler: &Scheduler,
+        until: Option<Nanos>,
+    ) -> Result<bool, FrameError> {
+        let own = matches!(self.attached.role(), AttachedRole::Participant(_));
+        if !own && self.player.is_none() {
+            let player = scheduler
+                .attach_current_thread(
+                    AttachedRole::Participant(PLAYER_NAME),
+                    CoreOccupancy::Sleeping,
+                )
+                .map_err(|refused| errors::scheduler(&refused))?;
+            self.player = Some(player);
+        }
+        let budget = until.map_or(NanoDuration(u64::MAX), |until| {
+            until.saturating_since(self.clock.now())
+        });
+        let player = match self.player.as_mut() {
+            Some(player) => player,
+            None => &mut self.attached,
+        };
+        let report = player
+            .pump(budget)
+            .map_err(|refused| errors::scheduler(&refused))?;
+        Ok(!report.idle)
     }
 
     /// The conductor leaves the rest, if it rested: the wake of the log disarmed, and the bit of
