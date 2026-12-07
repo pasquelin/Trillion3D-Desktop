@@ -106,6 +106,10 @@ pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
 /// Fixed (math): how far back a swap of two neighbours reaches, in bytes.
 const SWAP_REACH: usize = 2;
 
+/// Fixed (math): the rows `name_distance` keeps: the one two bytes back (the reach of a swap),
+/// the one before, the one written.
+const DISTANCE_ROWS: usize = SWAP_REACH + 1;
+
 /// The edits of one byte that turn the name `typed` into the name `known` (insertion,
 /// removal, replacement, swap of two neighbours, each 1, a byte edited once), when at most
 /// `limit`; `None` past it. The one distance between two names of the engine, for the
@@ -117,7 +121,7 @@ pub fn name_distance(typed: &[u8], known: &[u8], limit: usize) -> Option<usize> 
     if known.len() >= ROW || typed.len().abs_diff(known.len()) > limit {
         return None;
     }
-    let mut rows = [[0_usize; ROW]; 3];
+    let mut rows = [[0_usize; ROW]; DISTANCE_ROWS];
     let [first, second, third] = &mut rows;
     // The rows are reached through references, which turn without moving a cell.
     let (mut before, mut previous, mut current) = (first, second, third);
