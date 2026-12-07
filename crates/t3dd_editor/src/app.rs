@@ -39,6 +39,7 @@ use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
+use crate::opening::{self, Opening};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -6242,14 +6243,6 @@ impl App {
         let window = event_loop
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
-        let adapter = presenter::choose_adapter()?;
-        let assumed = crate::presenter::period_at(assumed_rate_hz);
-        let mut gpu = Gpu::open(
-            &adapter,
-            self.proxy.clone(),
-            (images, assumed, present.late_busy_retries),
-            ends,
-        )?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6261,6 +6254,24 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
+        // What the first image needs (the text ready for the density of the window, its two
+        // images at its size) made on a thread of its own while the device, the surface and the
+        // session open: the first image finds it ready.
+        let opening = Opening::start(opening::Recipe {
+            font: self.options.font.clone(),
+            values: settings.text().clone(),
+            scale: window.scale_factor() * self.options.zoom,
+            largest_pixels,
+            size: (extent.width, extent.height),
+        });
+        let adapter = presenter::choose_adapter()?;
+        let assumed = crate::presenter::period_at(assumed_rate_hz);
+        let mut gpu = Gpu::open(
+            &adapter,
+            self.proxy.clone(),
+            (images, assumed, present.late_busy_retries),
+            ends,
+        )?;
         let presenter = Presenter::new(
             &mut gpu,
             &window,
@@ -6317,6 +6328,13 @@ impl App {
         // The buttons of the system on the line of the header from the start.
         let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
         system_buttons.place(&window, &mut self.events);
+        let (made, waited) = opening.take()?;
+        self.events.fact(format_args!(
+            "opening: what the first image needs made on its own thread in {:.1} ms, waited \
+             {:.1} ms",
+            millis(made.made_in),
+            millis(waited)
+        ));
         Ok(Running {
             presenter,
             window,
@@ -6332,11 +6350,11 @@ impl App {
             kept_versions: kept_versions(followed),
             least_size: (!self.options.self_test).then_some(least),
             adapter_name: adapter.name,
-            layer: Canvas::with_capacity(largest_pixels),
+            layer: made.layer,
             layer_stale: true,
-            frame: Canvas::with_capacity(largest_pixels),
+            frame: made.frame,
             frame_holds: None,
-            text: Text::load(self.options.font.as_deref(), session.settings.text()),
+            text: made.text,
             host,
             session,
             space,
