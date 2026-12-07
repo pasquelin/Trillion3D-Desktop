@@ -198,9 +198,8 @@ impl<'r, D: RowAccess> ChunkView<'r, D> {
     /// The rows of the run, each with its entity, in order (`rev()` for the other way): each
     /// one given says its row, in a node cut into blocks that changes the structure. A row is
     /// said when it is drawn, not before: the records of a row are made after it is drawn and
-    /// before the next one is. An iterator that draws ahead (`peekable`, `collect`, a `zip`
-    /// whose other side is drawn first) says a later row than the one the records are for, and
-    /// keys them wrong.
+    /// before the next one is. An iterator that draws ahead (`peekable`, `collect`) says a
+    /// later row than the one the records are for, and keys them wrong.
     pub fn rows(&self) -> RunRows<'r> {
         RunRows {
             entities: self.entities,

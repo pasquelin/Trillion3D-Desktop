@@ -160,8 +160,8 @@ fn create_unseeded(deferred: &mut DeferredWriter<'_>) {
 }
 
 /// Says the row of the writer it was lent, then a row past its run: both refused, the row
-/// left as it was, not said, so that the creation recorded after each is refused. Then records
-/// at a row said.
+/// left as it was, not said, so that the creation recorded after each is refused. Then says the
+/// first row, a row past the run again (refused, the row said kept), and records: kept.
 #[system(module = "rows", always)]
 fn said_past_the_run(
     mut seeds: Query<'_, &Seed>,
@@ -176,6 +176,7 @@ fn said_past_the_run(
         assert_eq!(rows.say(view.len()), Err(EcsError::NoSuchRow));
         create_unseeded(deferred);
         assert_eq!(rows.say(0), Ok(()));
+        assert_eq!(rows.say(view.len()), Err(EcsError::NoSuchRow));
         if let Some(seed) = view.split().first() {
             record(deferred, target, seed.0);
         }
@@ -202,9 +203,9 @@ fn unsaid_in_the_second_run(
     Ok(())
 }
 
-/// Says the row of its first entity by `get_mut`, then asks for a walk by runs its query is
-/// refused (it reads a keyed type), then records: refused, the walk refused at its entry says
-/// no row either.
+/// Says the row of its first entity by `get_mut` (a creation then is kept: the row is said),
+/// then asks for a walk by runs its query is refused (it reads a keyed type), then records:
+/// refused, the walk refused at its entry says no row either.
 #[system(module = "rows", always)]
 fn after_a_walk_refused(
     mut tagged: Query<'_, (&Seed, Option<&Tag>)>,
@@ -215,6 +216,7 @@ fn after_a_walk_refused(
     seeds.for_each_chunk(|view| first = first.or_else(|| view.entities().first().copied()))?;
     let entity = first.ok_or(EcsError::NoSuchRow)?;
     tagged.get_mut(entity, |_| ())?;
+    create_unseeded(deferred);
     assert!(tagged.for_each_chunk(|_| ()).is_err());
     create_unseeded(deferred);
     Ok(())
@@ -485,8 +487,10 @@ fn each_run_starts_with_no_row_said() -> Outcome {
 fn a_walk_refused_at_its_entry_leaves_no_row_said() -> Outcome {
     let [mut world, _] = worlds()?;
     world.run_alone_at(&AFTER_A_WALK_REFUSED, RANK)?;
+    // Two creations: the one after `get_mut` kept, the one after the walk refused.
     assert_eq!(world.write_queued_now()?.refused, 1);
     assert_eq!(world.status()?.rows_unsaid, 1);
+    assert_eq!(sight(&mut world)?.0.len(), 1);
     Ok(())
 }
 

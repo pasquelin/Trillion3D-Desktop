@@ -898,6 +898,15 @@ mod tests {
         }
     }
 
+    /// `at_row` refused in a system keeps the code of a row out of reach, and says that it is
+    /// forbidden there (docs/design/ecs.md amendment 39 point 8).
+    #[test]
+    fn a_row_said_by_a_system_keeps_the_code_of_no_such_row() {
+        assert_eq!(EcsError::RowSaidBySystem.code(), codes::NO_SUCH_ROW);
+        let message = EcsError::RowSaidBySystem.to_string();
+        assert!(message.contains("forbidden in a system"), "{message}");
+    }
+
     #[test]
     fn codes_are_listed_and_distinct() -> Result<(), t3dd_base::BaseError> {
         let module = NameKey::new("audio")?;

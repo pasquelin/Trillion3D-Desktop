@@ -884,7 +884,11 @@ impl World {
         }
         if let Some((found, generation)) = table.find(graph, system) {
             let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
-            if let Some(writer) = table.writers.get_mut(found) {
+            // A name given replaces the one kept; a writer asked again by hand
+            // (`World::add_writer`, no name) keeps the name its preparation gave.
+            if !name.is_empty()
+                && let Some(writer) = table.writers.get_mut(found)
+            {
                 writer.name = name;
             }
             return Ok(WriterId(index, generation));
