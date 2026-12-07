@@ -242,7 +242,8 @@ pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Resu
 }
 
 /// A text of at most `N` bytes written on the stack, for a number or a short line shown or
-/// read: no allocation. A write past its room fails (`fmt::Error`) and keeps what fitted.
+/// read: no allocation. A write past its room keeps the start of its text that fits, cut between
+/// two characters, and fails (`fmt::Error`).
 #[derive(Clone, Copy)]
 pub struct StackText<const N: usize> {
     /// Its bytes.
@@ -289,11 +290,26 @@ impl<const N: usize> core::fmt::Debug for StackText<N> {
 
 impl<const N: usize> core::fmt::Write for StackText<N> {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len + text.len();
-        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        room.copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
+        let room = N - self.len;
+        // The longest start of `text` that fits, cut between two characters.
+        let fits = if text.len() <= room {
+            text.len()
+        } else {
+            (0..=room)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0)
+        };
+        let end = self.len + fits;
+        if let (Some(into), Some(from)) = (self.bytes.get_mut(self.len..end), text.get(..fits)) {
+            into.copy_from_slice(from.as_bytes());
+            self.len = end;
+        }
+        if fits == text.len() {
+            Ok(())
+        } else {
+            Err(core::fmt::Error)
+        }
     }
 }
 

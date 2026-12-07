@@ -180,8 +180,7 @@ fn code_rank(code: ErrorCode) -> u32 {
     codes::ALL
         .iter()
         .position(|listed| **listed == code)
-        .and_then(|rank| u32::try_from(rank).ok())
-        .unwrap_or(u32::MAX)
+        .map_or(u32::MAX, t3dd_base::noise::saturated_u32)
 }
 
 /// The code of rank `rank` in `codes::ALL`; a rank past it, written by no refusal, reads as

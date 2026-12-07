@@ -538,10 +538,9 @@ fn choose(choice: Choice, rule: bool) -> bool {
 /// rounded up as the workers of a part are (`whole_rounded_up`), and one at least. Not the rounding
 /// of a duration (`fraction_of`).
 fn searchers_of(size: u32, ratio: f64) -> u32 {
-    t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(u64::from(size)) * ratio)
-        .max(1)
-        .try_into()
-        .unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32_of(
+        t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(u64::from(size)) * ratio).max(1),
+    )
 }
 
 /// What the rule and the settings give on `topology`.
