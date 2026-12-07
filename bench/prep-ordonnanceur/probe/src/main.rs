@@ -18,7 +18,6 @@
 
 mod args;
 mod count;
-mod order;
 mod participants;
 mod placement;
 mod platform;

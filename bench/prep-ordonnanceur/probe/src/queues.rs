@@ -31,13 +31,13 @@
 //! the seed the bench's command gives.
 
 use crate::args::Args;
-use crate::order;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
     CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_step,
     clock_summary, summary, to_u64,
 };
+use bench_runner::SplitMix64;
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             &|| bounded.pop().map_or(Got::Empty, Got::Item),
         )
     };
-    order::shuffle(&mut series, seed);
+    SplitMix64::new(seed).shuffle(&mut series);
     let (mut c1, mut c2, mut c3) = (Vec::new(), Vec::new(), Vec::new());
     let mut c3_fitting = Value::Null;
     let mut ran = Vec::with_capacity(series.len());

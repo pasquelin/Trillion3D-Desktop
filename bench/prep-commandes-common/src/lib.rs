@@ -166,11 +166,7 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment_or_stop(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-        "the builds behind the bench's level and profile",
-    )
+    bench_runner::level_build_environment_or_stop("the builds behind the bench's level and profile")
 }
 
 /// One release build of a measured program.
@@ -221,7 +217,7 @@ impl Build {
 
     /// The program this build makes.
     pub fn program_path(&self, root: &Path) -> PathBuf {
-        root.join(self.folder).join("release").join(self.program)
+        bench_runner::released_program(&root.join(self.folder), self.program)
     }
 
     /// Whether this build counts the allocations: its features name `count-allocations`.
@@ -866,6 +862,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::owned;
     use bench_runner::test_support::{self, cpu_level};
 
     #[test]
@@ -924,11 +921,6 @@ mod tests {
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
         // The rule as the result writes it: the common words, then where the step is read.
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
-    }
-
-    /// The names `list`, owned.
-    fn owned(list: &[&str]) -> Vec<String> {
-        list.iter().map(|f| (*f).to_owned()).collect()
     }
 
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.

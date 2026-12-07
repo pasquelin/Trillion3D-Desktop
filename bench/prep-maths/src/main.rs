@@ -334,9 +334,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::level_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?,
     })
@@ -399,9 +397,10 @@ fn replay_build(variant: &Variant) -> String {
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release/prep-maths-kernels")
+    bench_runner::released_program(
+        &root.join(BUILD_FOLDER).join(variant.name),
+        "prep-maths-kernels",
+    )
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for

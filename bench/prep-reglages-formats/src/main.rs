@@ -283,9 +283,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
         scratch: own,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::level_build_environment_or_stop(
             "the builds behind the bench's level and profiles",
         )?,
     })
@@ -353,10 +351,7 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
 }
 
 fn work_program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release")
-        .join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for: the extensions of the level of the
@@ -515,7 +510,7 @@ impl PrepReglagesFormats {
     fn sizes(&self, loads: &Path) -> Result<Value, Stop> {
         let copy = self.minimal_copy()?;
         let target = self.run_folder()?.join("f6");
-        let program = target.join("release").join(MINIMAL_PROGRAM);
+        let program = bench_runner::released_program(&target, MINIMAL_PROGRAM);
         let mut sets = Vec::new();
         for (set, features) in SIZE_SETS {
             let mut of_set = json!({ "set": set, "features": features });

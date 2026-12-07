@@ -6,37 +6,14 @@
 //! `prep-reglages-lecture` (`gdt-cpus`, the library `ordonnanceur.md` retains; the cache line on
 //! macOS by `sysctl`, the page by `getconf`), and the memory by `sysctl hw.memsize` on macOS.
 
+use bench_runner::{CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS};
 use serde_json::{Value, json};
-
-/// How the cache line is read on macOS: by the bench itself, `gdt-cpus` writing 64 for every
-/// cache when that reading fails (`platform/macos/cpu.rs`, `unwrap_or(64)`), a guess this bench
-/// does not take.
-const CACHE_LINE_ON_MACOS: &str = "sysctl -n hw.cachelinesize, read by the bench (gdt-cpus \
-     writes 64 when that reading fails: not taken)";
-/// How the cache line is read elsewhere: by `gdt-cpus`, the widest line of its caches. On Linux,
-/// `coherency_line_size` of each cache in sysfs, 0 when it cannot be read, taken here as no line
-/// read; on Windows, the `LineSize` the system gives for each cache.
-const CACHE_LINE_ELSEWHERE: &str = "gdt-cpus: the widest line of its caches (Linux: \
-     coherency_line_size in sysfs, 0 when unreadable, taken as unread; Windows: LineSize of the \
-     system)";
 
 /// A trait as the result writes it: its value, or why it was not read.
 fn written(read: Result<Value, String>) -> Value {
     match read {
         Ok(value) => json!({ "read": true, "value": value }),
         Err(why) => json!({ "read": false, "why": why }),
-    }
-}
-
-/// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none: a reading that
-/// failed, a text that is no whole number, or zero.
-fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
-    let text = text.map_err(|e| format!("sysctl hw.cachelinesize: {e}"))?;
-    match text.trim().parse::<u64>() {
-        Ok(line) if line > 0 => Ok(line),
-        _ => Err(format!(
-            "sysctl hw.cachelinesize gave '{text}', not a line in bytes"
-        )),
     }
 }
 
@@ -179,8 +156,7 @@ pub fn traits() -> Value {
     let page = page_from_getconf(bench_runner::text("getconf", &["PAGESIZE"]));
     let (memory, memory_read_with) = memory(&page);
     // On macOS, the bench reads the line itself, and writes it in every cache.
-    let bench_line = on_macos
-        .then(|| line_from_sysctl(bench_runner::text("sysctl", &["-n", "hw.cachelinesize"])));
+    let bench_line = on_macos.then(bench_runner::cache_line_by_sysctl);
     let detected = gdt_cpus::CpuInfo::detect();
     let (from_gdt, levels, caches, logical) = match &detected {
         Ok(info) => {
@@ -220,11 +196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_or_a_page_is_read_or_said_unread() {
-        assert_eq!(line_from_sysctl(Ok("128\n".into())), Ok(128));
-        assert!(line_from_sysctl(Ok("0".into())).is_err());
-        assert!(line_from_sysctl(Ok("lots".into())).is_err());
-        assert!(line_from_sysctl(Err("no sysctl".into())).is_err());
+    fn a_page_is_read_or_said_unread() {
         assert_eq!(page_from_getconf(Ok("16384\n".into())), Ok(16384));
         assert!(page_from_getconf(Ok("".into())).is_err());
         assert!(page_from_getconf(Err("no getconf".into())).is_err());

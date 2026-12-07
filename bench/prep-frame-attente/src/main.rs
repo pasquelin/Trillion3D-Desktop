@@ -25,9 +25,10 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, SplitMix64, Stop, VariantOutput, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, SplitMix64, Stop, TimedBuild, VariantOutput, machine_cpu, output_of,
+    text_in,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use settings::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -63,12 +64,7 @@ static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-frame
 #[derive(Default)]
 struct PrepFrame {
     settings: Option<Settings>,
-    environment: Map<String, Value>,
-    versions: Value,
-    toolchain: Value,
-    /// The CPU level of the machine, read in `build`.
-    cpu: Option<CpuLevel>,
-    compiled: Value,
+    built: TimedBuild,
 }
 
 fn main() -> ExitCode {
@@ -88,8 +84,7 @@ fn replay_build(cpu: &CpuLevel) -> String {
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join("release/prep-frame-attente-timed")
+    bench_runner::released_program(&root.join(BUILD_FOLDER), "prep-frame-attente-timed")
 }
 
 impl PrepFrame {
@@ -341,14 +336,12 @@ impl Bench for PrepFrame {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.built.environment = bench_runner::level_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
+        written["build_environment"] = json!(self.built.environment);
         self.settings = Some(s);
         Ok(written)
     }
@@ -375,9 +368,9 @@ impl Bench for PrepFrame {
             .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
             .collect();
         versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.built.versions = json!(versions);
         let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
-        self.toolchain = json!({
+        self.built.toolchain = json!({
             "rustc": cpu.version,
             "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
@@ -423,8 +416,8 @@ impl Bench for PrepFrame {
                 cpu.level
             );
         }
-        self.compiled = compiled;
-        self.cpu = Some(cpu);
+        self.built.compiled = compiled;
+        self.built.cpu = Some(cpu);
         Ok(())
     }
 
@@ -457,15 +450,16 @@ impl Bench for PrepFrame {
         let questions = rules::read(s, &a, &b, &c, &d);
         let conductor_class = rules::conductor_class(s, &a);
         let cpu = self
+            .built
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
         Ok(json!({
-            "toolchain": self.toolchain,
-            "resolved_versions": self.versions,
-            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
+            "toolchain": self.built.toolchain,
+            "resolved_versions": self.built.versions,
+            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
             "build": replay_build(cpu),
-            "compiled": self.compiled,
+            "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,
             "conductor_class": conductor_class,

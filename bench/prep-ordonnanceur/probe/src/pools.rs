@@ -27,10 +27,10 @@
 //! `fast` or `all`.
 
 use crate::args::Args;
-use crate::order;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary, to_u64};
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -1032,7 +1032,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             counts.iter().map(move |&t| (c.as_str(), t))
         })
         .collect();
-    order::shuffle(&mut series, seed);
+    SplitMix64::new(seed).shuffle(&mut series);
     let mut runs = Vec::new();
     for (c, t) in series {
         runs.push(candidate(c, t, &loads, &shape, ramp_threads)?);

@@ -168,14 +168,14 @@ fn replay_build(cpu: &CpuLevel, wasm: Option<&str>) -> String {
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER).join("release").join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER), PROGRAM)
 }
 
 fn wasm_program(root: &Path, target: &str) -> PathBuf {
-    root.join(WASM_BUILD_FOLDER)
-        .join(target)
-        .join("release")
-        .join(format!("{PROGRAM}.wasm"))
+    bench_runner::released_program(
+        &root.join(WASM_BUILD_FOLDER).join(target),
+        &format!("{PROGRAM}.wasm"),
+    )
 }
 
 /// A program named by the runner setting, found as the system would: a path as given, otherwise
@@ -359,9 +359,7 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.environment = bench_runner::level_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());

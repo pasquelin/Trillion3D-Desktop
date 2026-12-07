@@ -479,7 +479,7 @@ fn trial(
         let target = copy.join("target-release");
         let args = build_args(&copy, &target, leaf, true, levels);
         let built = timed_build(&copy, &args, &log)?;
-        let program = target.join("release").join(format!("leaf-{leaf}"));
+        let program = bench_runner::released_program(&target, &format!("leaf-{leaf}"));
         let size = std::fs::metadata(&program)
             .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
             .len();

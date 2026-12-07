@@ -57,6 +57,8 @@
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
 //! message ([`Reason`]), a load that cannot be read among them.
 
+mod busy_round;
+mod cache_line;
 mod clock;
 mod cpu;
 mod date;
@@ -72,6 +74,10 @@ mod thermal;
 mod variables;
 mod variant;
 
+pub use busy_round::busy_round;
+pub use cache_line::{
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, cache_line_by_sysctl, line_from_sysctl,
+};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
@@ -88,7 +94,8 @@ pub use noise::{
     noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped, release_build_args, replay_in,
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped, release_build_args,
+    released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -611,6 +618,29 @@ pub fn build_environment_or_stop(
     environment_or_stop(variables::process_environment(), refuses, records, what)
 }
 
+/// What a bench that builds one timed program keeps between its steps: the environment its
+/// build sees, the versions and the toolchain it was built with, the CPU level of the machine
+/// (read in its build) and what the program says it was compiled for.
+#[derive(Default)]
+pub struct TimedBuild {
+    /// The environment of the build, refused or recorded ([`level_build_environment_or_stop`]).
+    pub environment: Map<String, Value>,
+    /// The versions of what the program is built with.
+    pub versions: Value,
+    /// The toolchain of the build.
+    pub toolchain: Value,
+    /// The CPU level of the machine, read in the build.
+    pub cpu: Option<CpuLevel>,
+    /// What the program says it was compiled for.
+    pub compiled: Value,
+}
+
+/// [`build_environment_or_stop`] with the variables every bench that builds its programs at
+/// its level and profile refuses ([`changes_a_build`]) and records ([`situates_a_build`]).
+pub fn level_build_environment_or_stop(what: &str) -> Result<Map<String, Value>, Stop> {
+    build_environment_or_stop(changes_a_build, situates_a_build, what)
+}
+
 /// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names
 /// stop the run, by name, as a usage error that says they would change `what` (the builds of
 /// the bench, in its words); those `records` names are recorded, sorted by name.
@@ -657,6 +687,30 @@ pub fn mode_setting(
     least: u64,
 ) -> Result<u64, Stop> {
     whole_setting(name, if trial { in_trial } else { measure }, least)
+}
+
+/// The whole numbers of the list setting `name` read from `lookup` (`default` when unset),
+/// comma-separated, each at least `least`, none twice, in the order given.
+pub fn wholes_setting_in(
+    lookup: Lookup,
+    name: &str,
+    default: &str,
+    least: u64,
+) -> Result<Vec<u64>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    let mut out: Vec<u64> = Vec::new();
+    for item in text.split(',').map(str::trim) {
+        let value: u64 = item
+            .parse()
+            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
+        if value < least {
+            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
+        }
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    Ok(out)
 }
 
 /// [`whole_setting`], read from `lookup`.
@@ -2692,6 +2746,7 @@ fn owned_text(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::owned;
 
     #[test]
     fn git_acts_on_the_folder_it_is_given_with_no_optional_lock() {
@@ -3324,7 +3379,7 @@ mod tests {
         assert_eq!(whole_in_source(source, "ONE"), None);
         assert_eq!(
             listed_in_source(source, "LIST"),
-            Some(names(&["x", "a=b,c", "y"]))
+            Some(owned(&["x", "a=b,c", "y"]))
         );
         assert_eq!(listed_in_source(source, "MISSING"), None);
         assert_eq!(
@@ -3335,14 +3390,14 @@ mod tests {
 
     #[test]
     fn output_needs_a_value() {
-        assert!(arguments(&names(&["--output"])).is_err());
-        assert!(arguments(&names(&["--output", "--trial"])).is_err());
-        assert!(arguments(&names(&["--output", ""])).is_err());
+        assert!(arguments(&owned(&["--output"])).is_err());
+        assert!(arguments(&owned(&["--output", "--trial"])).is_err());
+        assert!(arguments(&owned(&["--output", ""])).is_err());
         assert!(matches!(
-            arguments(&names(&["--trial", "--output", "x.json"])),
+            arguments(&owned(&["--trial", "--output", "x.json"])),
             Ok((true, Some(_)))
         ));
-        assert!(arguments(&names(&["--other"])).is_err());
+        assert!(arguments(&owned(&["--other"])).is_err());
     }
 
     #[test]
@@ -3408,10 +3463,6 @@ mod tests {
         folder
     }
 
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|n| (*n).to_owned()).collect()
-    }
-
     fn process(pid: u32, cpu: f64, program: &str) -> Process {
         Process {
             pid,
@@ -3423,8 +3474,8 @@ mod tests {
 
     fn running_of(compilers: &[&str], tools: &[&str]) -> Running {
         Running {
-            compilers: names(compilers),
-            tools: names(tools),
+            compilers: owned(compilers),
+            tools: owned(tools),
         }
     }
 
@@ -3433,7 +3484,7 @@ mod tests {
         let quiet = running_of(&[], &[]);
         let compiler = running_of(&["12 rustc"], &[]);
         let bench = running_of(&[], &["13 xtask"]);
-        let changes = names(&[" M a.rs"]);
+        let changes = owned(&[" M a.rs"]);
         let refused = |r: Result<(), Stop>| matches!(r, Err(Stop::Refused(_)));
         assert!(refuse_unless_alone(false, false, &quiet, &[]).is_ok());
         // Another bench or a measured program stops a trial too.
@@ -3593,7 +3644,7 @@ mod tests {
             .len(),
             1
         );
-        let tree = names(&[" M a.rs"]);
+        let tree = owned(&[" M a.rs"]);
         assert_eq!(
             verdicts(&Observed {
                 tree_end: &tree,
@@ -3751,8 +3802,8 @@ mod tests {
             && s.to_json()["load_limit_setting"] == json!("auto")
             && s.to_json()["core_levels"]["logical_cores"] == json!([8, 4])
             && !s.allow_compilers
-            && s.compilers == names(&["rustc", "cargo", "clippy-driver"])
-            && s.tools == names(&["xtask"])));
+            && s.compilers == owned(&["rustc", "cargo", "clippy-driver"])
+            && s.tools == owned(&["xtask"])));
         let set = table(&[
             ("T3DD_BENCH_ALLOW_COMPILERS", "1"),
             ("T3DD_BENCH_POLL_SECONDS", "007"),
@@ -3762,7 +3813,7 @@ mod tests {
         ]);
         assert!(read(&set).is_ok_and(|s| s.allow_compilers
             && s.poll == 7
-            && s.tools == names(&["a", "b"])
+            && s.tools == owned(&["a", "b"])
             && s.thermal_limit == 2
             && s.load_limit_percent() == 250
             && s.to_json()["core_levels"].is_null()
@@ -3969,12 +4020,12 @@ mod tests {
         ];
         let launchers = HashSet::from([10]);
         assert_eq!(
-            running(&listing, &launchers, &names(&["cargo", "rustc"])),
-            names(&["11 rustc"])
+            running(&listing, &launchers, &owned(&["cargo", "rustc"])),
+            owned(&["11 rustc"])
         );
         assert_eq!(
-            running(&listing, &HashSet::new(), &names(&["prep-maths-kernels"])),
-            names(&["13 prep-maths-kernels"])
+            running(&listing, &HashSet::new(), &owned(&["prep-maths-kernels"])),
+            owned(&["13 prep-maths-kernels"])
         );
     }
 
@@ -4016,11 +4067,11 @@ mod tests {
         ];
         assert_eq!(
             busiest(&listing, 3),
-            names(&["9.5 Safari.app", "4.0 rustc", "1.0 Xcode.app"])
+            owned(&["9.5 Safari.app", "4.0 rustc", "1.0 Xcode.app"])
         );
         assert_eq!(
-            running(&listing, &HashSet::new(), &names(&["rustc", "clang"])),
-            names(&["2 rustc", "3 clang"])
+            running(&listing, &HashSet::new(), &owned(&["rustc", "clang"])),
+            owned(&["2 rustc", "3 clang"])
         );
     }
 
@@ -4064,7 +4115,7 @@ mod tests {
             process(3, 0.0, "d"),
             process(4, 4.0, "c"),
         ];
-        assert_eq!(busiest(&listing, 2), names(&["9.5 a", "4.0 c"]));
+        assert_eq!(busiest(&listing, 2), owned(&["9.5 a", "4.0 c"]));
         assert_eq!(busiest(&listing, 9).len(), 4);
         assert!(busiest(&listing, 0).is_empty());
     }

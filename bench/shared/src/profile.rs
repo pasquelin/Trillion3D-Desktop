@@ -88,6 +88,14 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
         .then(|| format!("{checked} keys of [profile.{profile}] checked: {written:?}"))
 }
 
+/// Fixed (format): the folder of a release build in a target folder of Cargo.
+const RELEASE_FOLDER: &str = "release";
+
+/// The program `program` a release build wrote into `target_dir`.
+pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::path::PathBuf {
+    target_dir.join(RELEASE_FOLDER).join(program)
+}
+
 /// The arguments of `cargo` that build a timed program in release, at the level of the machine
 /// `cpu`, into `target_dir` (relative to the program's folder), with the pinned profile.
 pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String> {

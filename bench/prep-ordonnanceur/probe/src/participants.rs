@@ -86,10 +86,7 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn words(list: &[&str]) -> Vec<String> {
-        list.iter().map(|w| (*w).to_owned()).collect()
-    }
+    use bench_runner::test_support::owned;
 
     #[test]
     fn words_say_counts_of_this_machine() {
@@ -98,7 +95,7 @@ mod tests {
             logical_processors: Some(12),
         };
         assert_eq!(
-            machine.counts(&words(&["1", "2", "4", "fast", "all"])),
+            machine.counts(&owned(&["1", "2", "4", "fast", "all"])),
             Ok(vec![1, 2, 4, 8, 12])
         );
         // A machine of four cores of one level: 4, fast and all say the same count, once.
@@ -107,17 +104,17 @@ mod tests {
             logical_processors: Some(4),
         };
         assert_eq!(
-            small.counts(&words(&["1", "2", "4", "fast", "all"])),
+            small.counts(&owned(&["1", "2", "4", "fast", "all"])),
             Ok(vec![1, 2, 4])
         );
-        assert!(machine.counts(&words(&["0"])).is_err());
-        assert!(machine.counts(&words(&["many"])).is_err());
+        assert!(machine.counts(&owned(&["0"])).is_err());
+        assert!(machine.counts(&owned(&["many"])).is_err());
         let unread = Machine {
             fastest_level_cores: None,
             logical_processors: Some(4),
         };
-        assert!(unread.counts(&words(&["fast"])).is_err());
-        assert_eq!(unread.counts(&words(&["all", "2"])), Ok(vec![2, 4]));
+        assert!(unread.counts(&owned(&["fast"])).is_err());
+        assert_eq!(unread.counts(&owned(&["all", "2"])), Ok(vec![2, 4]));
         // A quota or an affinity that gives fewer processors than the level has cores: `fast`
         // stays within them.
         let narrowed = Machine {

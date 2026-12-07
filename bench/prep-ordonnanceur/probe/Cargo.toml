@@ -43,6 +43,10 @@ st3 = "=0.4.1"
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. The bench's command gives it
 # again by `--config`.
+# For the tests only: the aids the tests of the benches share (`bench_runner::test_support`).
+[dev-dependencies]
+bench-runner = { path = "../../shared", features = ["test-support"] }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

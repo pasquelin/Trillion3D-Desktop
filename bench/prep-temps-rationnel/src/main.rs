@@ -26,7 +26,7 @@ mod settings;
 mod span;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, Stop, TimedBuild, VariantOutput, machine_cpu, output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -59,12 +59,7 @@ static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-temps
 #[derive(Default)]
 struct PrepTime {
     settings: Option<Settings>,
-    environment: Map<String, Value>,
-    versions: Value,
-    toolchain: Value,
-    /// The CPU level of the machine, read in `build`.
-    cpu: Option<CpuLevel>,
-    compiled: Value,
+    built: TimedBuild,
 }
 
 fn main() -> ExitCode {
@@ -84,7 +79,7 @@ fn replay_build(cpu: &CpuLevel) -> String {
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER).join("release").join(TIMED_PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER), TIMED_PROGRAM)
 }
 
 /// The machines the demand names that this run does not measure (DEC-142, DEC-148), each said
@@ -172,14 +167,12 @@ impl Bench for PrepTime {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.built.environment = bench_runner::level_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
         let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
+        written["build_environment"] = json!(self.built.environment);
         self.settings = Some(s);
         Ok(written)
     }
@@ -205,9 +198,9 @@ impl Bench for PrepTime {
             .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
             .collect();
         versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.built.versions = json!(versions);
         let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
-        self.toolchain = json!({
+        self.built.toolchain = json!({
             "rustc": cpu.version,
             "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
@@ -244,8 +237,8 @@ impl Bench for PrepTime {
                 cpu.level
             );
         }
-        self.compiled = compiled;
-        self.cpu = Some(cpu);
+        self.built.compiled = compiled;
+        self.built.cpu = Some(cpu);
         Ok(())
     }
 
@@ -263,15 +256,16 @@ impl Bench for PrepTime {
         let result_of = |part: &str| ran.get(part).map(|r| &r["result"]);
         let rules = rules::read(result_of("t1"), result_of("t2"), result_of("t3"));
         let cpu = self
+            .built
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
         Ok(json!({
-            "toolchain": self.toolchain,
-            "resolved_versions": self.versions,
-            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
+            "toolchain": self.built.toolchain,
+            "resolved_versions": self.built.versions,
+            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
             "build": replay_build(cpu),
-            "compiled": self.compiled,
+            "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "rules": rules,
             "designed_not_measured_here": designed_not_measured_here(&cpu.arch, std::env::consts::OS),
