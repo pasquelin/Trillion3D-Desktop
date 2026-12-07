@@ -2641,8 +2641,9 @@ impl BridgeDevice {
     /// another holds it (`gpu.queue_busy`), which it holds only for calls that never wait. The
     /// array of the token holds every run by construction, with no refusal of size: each batch
     /// open holds a place of its queue (its pool's, which its parts hold even past their pool), a
-    /// pool has one batch open at a time, and a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: the
-    /// command buffer of them, committed first and kept by the first batch); each batch ended;
+    /// pool has one batch open at a time, and a queue has as many places as its array. Then: the
+    /// waits (Metal 4: the queue's; Metal 3: the command buffer of them, committed first and kept
+    /// by the first batch); each batch ended;
     /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
     /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable
     /// and its presentation; the batches after it), each call with the options of the parts of its
@@ -2651,7 +2652,9 @@ impl BridgeDevice {
     /// Metal 3: each batch committed, the last signaling that value. The value is recorded;
     /// each batch's chain of readback slots turns `Written`; each guard closes, after the value is
     /// recorded. The batches are drained into `spent`, in their order (P72: submitted once);
-    /// refused, nothing native is done and `batches` is left as it was. Gives the value signaled.
+    /// refused, nothing native is committed and `batches` is left as it was: refused by the token
+    /// under Metal 3, the command buffer of the waits was already made and written, and is let go
+    /// uncommitted, never in the queue. Gives the value signaled.
     ///
     /// Cost on the path of an image: one comparison per batch and per wait; one pop and one push
     /// of the token's box; Metal 4: one message per wait, one end per batch, one write of the array
@@ -2660,9 +2663,11 @@ impl BridgeDevice {
     /// nothing, three around a batch that presents, with its wait, its signal and its
     /// presentation), and one signal;
     /// Metal 3: for a submission that waits, one command buffer more (its pool, one message per
-    /// wait, one commit), then one commit per batch and the signal encoded; one store of the value,
-    /// one read of the link and one swap per readback slot of a chain, one closing per guard. No
-    /// allocation when `spent` has room for the batches.
+    /// wait, one commit), made before the token: its making may wait for a command buffer of the
+    /// queue to free itself, and a refusal by the token lets it go, made for nothing, each try
+    /// again making it anew; then one commit per batch and the signal encoded; one store of the
+    /// value, one read of the link and one swap per readback slot of a chain, one closing per
+    /// guard. No allocation when `spent` has room for the batches.
     pub fn submit(
         &self,
         batches: &mut Vec<NativeBatch>,
@@ -3570,9 +3575,17 @@ mod tests {
     /// free (Apple, `makeCommandBuffer()`: it "blocks the calling CPU thread when the queue
     /// doesn't have any free command buffers"); that making comes before the token of the queue
     /// is taken, so that a submission held there never makes another refused by
-    /// `gpu.queue_busy`. The queue is filled with command buffers held on the GPU behind a brake;
-    /// a submission with a wait is held making its command buffer of waits; all that time the
-    /// token stays free; the brake released, the submission ends.
+    /// `gpu.queue_busy`. The queue is filled with command buffers held on the GPU behind a brake,
+    /// until a making waits; a submission with a wait is held making its command buffer of waits;
+    /// all that time the token stays free; the brake released, the submission ends.
+    ///
+    /// That the queue was full is proven, not guessed: behind the brake no command buffer of the
+    /// queue completes, so a making that waits waits until the brake is released, and the filler
+    /// makes nothing between the start of the submission and that release; Metal gives neither
+    /// the number of free command buffers of a queue nor a making that does not wait, so the
+    /// start is when the filler stays in one making (`FILLER_STILL`), and a start too early
+    /// fails the test with its reason. Every way out of the scope, a failure included, releases
+    /// the brake and stops the filler first (`Unbrake`): a failure never hangs the run.
     #[test]
     fn metal3_wait_buffer_is_made_off_the_token() {
         use core::sync::atomic::AtomicUsize;
@@ -3581,8 +3594,21 @@ mod tests {
         /// How long the token is looked at while the submission is held: long against the
         /// native calls of a submission, short against the delay of a fault.
         const LOOKED_AT: Duration = Duration::from_millis(300);
-        /// How long the filler stays in one making before the queue is taken as full.
-        const FULL_AFTER: Duration = Duration::from_millis(200);
+        /// How long the filler stays in one making before the submission starts: long against
+        /// a making of a queue with a command buffer free, short against the delay of a fault.
+        const FILLER_STILL: Duration = Duration::from_millis(200);
+        /// Releases the brake, then stops the filler, when it dies: at the end of the scope, or
+        /// during a failure, before the scope joins its threads.
+        struct Unbrake<'t> {
+            stop: &'t AtomicBool,
+            brake: &'t ProtocolObject<dyn MTLSharedEvent>,
+        }
+        impl Drop for Unbrake<'_> {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                self.brake.setSignaledValue(1);
+            }
+        }
         for (_, api) in paths()
             .into_iter()
             .filter(|(_, api)| *api == ApiPath::Metal3)
@@ -3624,8 +3650,12 @@ mod tests {
             );
             let mut busy = 0_u64;
             let after = std::thread::scope(|scope| {
+                let unbrake = Unbrake {
+                    stop: &stop,
+                    brake: &held,
+                };
                 // The filler: command buffers of the queue, each committed behind the brake,
-                // until Metal holds it in a making.
+                // until a making waits for one to free itself.
                 let filler = scope.spawn(|| {
                     while !stop.load(Ordering::Acquire) {
                         objc2::rc::autoreleasepool(|_| {
@@ -3639,7 +3669,7 @@ mod tests {
                 let filling = Instant::now();
                 let mut last = made.load(Ordering::Acquire);
                 let mut still = Instant::now();
-                loop {
+                let full_at = loop {
                     assert!(
                         filling.elapsed() < crate::common::FAULT_DELAY,
                         "the queue never filled"
@@ -3649,11 +3679,11 @@ mod tests {
                     if now_made != last || !inside {
                         last = now_made;
                         still = Instant::now();
-                    } else if still.elapsed() >= FULL_AFTER {
-                        break;
+                    } else if still.elapsed() >= FILLER_STILL {
+                        break now_made;
                     }
                     std::thread::yield_now();
-                }
+                };
                 // The submission with a wait: held while it makes its command buffer of waits.
                 let submitter = scope.spawn(|| {
                     let mut batches = vec![waiting];
@@ -3675,12 +3705,17 @@ mod tests {
                     }
                     std::thread::yield_now();
                 }
-                assert!(
-                    !ended.load(Ordering::Acquire),
-                    "the submission was not held: the queue was not full"
+                let (made_then, ended_then) =
+                    (made.load(Ordering::Acquire), ended.load(Ordering::Acquire));
+                drop(unbrake);
+                assert_eq!(
+                    made_then, full_at,
+                    "the filler made more after the start: the queue was not full"
                 );
-                stop.store(true, Ordering::Release);
-                held.setSignaledValue(1);
+                assert!(
+                    !ended_then,
+                    "the submission was not held: its making did not wait"
+                );
                 filler.join().must();
                 submitter.join().must()
             });
