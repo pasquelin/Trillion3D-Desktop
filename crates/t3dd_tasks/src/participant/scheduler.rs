@@ -454,6 +454,11 @@ impl SchedulerControl {
             };
             set_wanted(&shared.tunables, family, applied, config);
         }
+        if before.frame < CALIBRATION_WORKERS
+            && shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS
+        {
+            ask_wake_calibration(shared);
+        }
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
             if now != work_before[family.index()] && now != SleeperWork::Nothing {
@@ -883,6 +888,33 @@ pub(crate) fn pinger_role(shared: &Shared, place: usize) -> Option<usize> {
 pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
     let (pinger, ponger) = calibration_pair(shared)?;
     (ponger == place).then_some(pinger)
+}
+
+/// Fixed (structure): the workers of the frame a calibration of the wake throws the ball between.
+const CALIBRATION_WORKERS: u32 = 2;
+
+/// Asks the calibration of the wake (§3.9) of a scheduler that has none — started with fewer
+/// than two workers of the frame, the first ones added in play —: the first two workers of the
+/// frame take the roles, woken to play them at their rest, off every image; nothing is awaited.
+/// One already given, one asked, or none to make (`task.spin_calibration.round_trips` at 0):
+/// nothing. Off the frame: from the application of the settings.
+fn ask_wake_calibration(shared: &Shared) {
+    if shared.sleep.wake_cost().0 > 0
+        || shared.rules.round_trips == 0
+        || shared.calibration_roles.load(Ordering::Acquire) != 0
+    {
+        return;
+    }
+    let mut frame = (0..shared.worker_places)
+        .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker);
+    let (Some(pinger), Some(ponger)) = (frame.next(), frame.next()) else {
+        return;
+    };
+    crate::sleep::reset_ball(shared);
+    let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
+    shared.calibration_roles.store(roles, Ordering::Release);
+    super::unpark_participant(shared, ponger);
+    super::unpark_participant(shared, pinger);
 }
 
 /// The pinger calibrates, then tells the start.
@@ -1952,6 +1984,37 @@ mod tests {
             crate::diagnostics::status_of(&scheduler).wake_cost_ns,
             Some(calibrated.0)
         );
+    }
+
+    /// A scheduler started without a worker of the frame has no wake calibrated; the first two
+    /// workers of the frame added in play calibrate it at their rest, so that what reads it — the
+    /// costs of the propagation the conductor completes — gets it (`frame.md` §3.7).
+    #[test]
+    fn the_wake_is_calibrated_when_workers_of_the_frame_come_in_play() {
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start_with(&alone(), &topology, Box::new(NativeThreads)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        assert_eq!(scheduler.wake_cost(), None, "no worker of the frame: none");
+        let mut grown = alone();
+        grown.frame_workers = Count::Set(2);
+        if let Err(error) = scheduler.apply(&grown, &topology) {
+            panic!("the workers of the frame are added: {error}");
+        }
+        let began = std::time::Instant::now();
+        while scheduler.wake_cost().is_none()
+            && began.elapsed() < std::time::Duration::from_secs(30)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            scheduler.wake_cost().is_some(),
+            "the wake calibrated once workers of the frame came"
+        );
+        let _report = scheduler.stop_here();
     }
 
     /// Each role of a dedicated thread is made with its own class.

@@ -970,7 +970,8 @@ mod tests {
 
     /// A host started without a worker of the frame measures the costs of the propagation once
     /// workers of the frame come in play (`task.frame_workers` from 0 to 2): the measure stayed
-    /// due, and a later return of a lot of the main track posts it.
+    /// due, a later return of a lot of the main track posts it, and the conductor completes it
+    /// with the wake the scheduler calibrates then.
     #[test]
     fn a_measure_waits_for_the_workers_of_the_frame() {
         use std::sync::atomic::Ordering;
@@ -1015,26 +1016,17 @@ mod tests {
             ),
         );
         drop(commands);
-        // Measured, then handed to the conductor. Its completion waits for the wake the
-        // scheduler calibrates, which a scheduler started without a worker of the frame does not
-        // give: the conductor taking the measure is what is read here.
-        let handed = |engine: &super::Engine| {
-            super::costs::MEASURES.load(Ordering::SeqCst) > before
-                && engine
-                    .running
-                    .as_ref()
-                    .and_then(|running| running.services.measure.as_ref())
-                    .is_some_and(|measure| !measure.waits())
-        };
-        let began = std::time::Instant::now();
-        while !handed(&engine) && began.elapsed() < BOUND {
-            run_a_little(&mut engine);
-        }
-        let ended = handed(&engine);
+        // Measured, handed to the conductor, and completed by it with the wake the scheduler
+        // calibrates once the workers of the frame came.
+        let costs = run_until_costs(&mut engine);
         let _report = engine.stop();
         let _removed = std::fs::remove_dir_all(&folder);
-        assert!(ended, "measured and handed once the workers came");
         assert_eq!(super::costs::MEASURES.load(Ordering::SeqCst), before + 1);
+        assert_eq!(
+            costs.workers, 2,
+            "completed by the workers of the frame come"
+        );
+        assert!(costs.wake_ns > 0.0, "with the wake calibrated in play");
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

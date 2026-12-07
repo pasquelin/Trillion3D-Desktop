@@ -972,6 +972,12 @@ pub(crate) fn calibrate_as_pinger(
     refresh_spin(shared);
 }
 
+/// The ball of the calibration at rest, before a calibration asked in play: no "done" left by
+/// another.
+pub(crate) fn reset_ball(shared: &Shared) {
+    shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
+}
+
 /// The ponger of the calibration: sends the ball back until the pinger says it is done.
 pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize) {
     let ball = &shared.sleep.ball;

@@ -509,11 +509,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
     }
-    if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
-        calibrate_as_ponger(shared, pinger);
-    } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
-        super::scheduler::calibrate(shared, ponger);
-    }
+    plays_calibration(shared, place);
     // Born at rest, it goes to work: a worker of service the stop saw outside its loop — kept
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
@@ -913,6 +909,11 @@ fn run_turns(
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
         }
+        // At rest: a calibration of the wake asked in play (the first workers of the frame
+        // added), played by the two workers of the frame it names. One atomic read.
+        if family == Family::Frame && shared.calibration_roles.load(Ordering::Acquire) != 0 {
+            plays_calibration(shared, place);
+        }
         // At rest: a class changed is posed again on the thread itself, and read back.
         let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
         if now_class != turns.class_epoch {
@@ -1125,6 +1126,16 @@ fn asked_at_turn(
         crate::priming::play_asked(shared, place);
     }
     false
+}
+
+/// Plays the role of the worker of `place` in the calibration of the wake, when one is asked and
+/// names it: the ponger answers until the pinger is done, the pinger throws and times.
+fn plays_calibration(shared: &Shared, place: usize) {
+    if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
+        calibrate_as_ponger(shared, pinger);
+    } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
+        super::scheduler::calibrate(shared, ponger);
+    }
 }
 
 /// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must

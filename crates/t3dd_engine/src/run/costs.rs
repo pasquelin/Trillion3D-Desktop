@@ -327,11 +327,6 @@ fn measure_body(shared: &MeasureShared) {
 
 #[cfg(test)]
 impl PropagationMeasure {
-    /// For the tests: whether a measure waits in the passage, not yet handed to the conductor.
-    pub(crate) fn waits(&self) -> bool {
-        !self.shared.out.is_empty()
-    }
-
     /// For the tests: the topology the next measure is made on.
     pub(crate) fn topology(&self) -> CpuTopology {
         self.shared
