@@ -4040,13 +4040,13 @@ impl SettingsRegistry {
             return copies_for(self, ctx);
         }
         let mut own = SourceSnapshot::default();
+        let mut errors = Vec::new();
         if let Some(prepared) = scene {
-            let mut snapshot = prepared.snapshot;
-            let mut errors = prepared.errors;
-            self.validate_snapshot(FileLayer::Scene(track), &mut snapshot, &mut errors);
-            own = snapshot;
+            own = prepared.snapshot;
+            errors = prepared.errors;
+            self.validate_snapshot(FileLayer::Scene(track), &mut own, &mut errors);
         }
-        self.born(ContextName::Track(track, name), Scope::Track, own)
+        self.born(ContextName::Track(track, name), Scope::Track, own, errors)
     }
 
     /// A world is removed: its entries and values go.
@@ -4066,6 +4066,7 @@ impl SettingsRegistry {
             ContextName::Output(name),
             Scope::Output,
             SourceSnapshot::default(),
+            Vec::new(),
         )
     }
 
@@ -4093,15 +4094,7 @@ impl SettingsRegistry {
             errors = prepared.errors;
             self.validate_snapshot(FileLayer::UserProfile(id), &mut own, &mut errors);
         }
-        let copies = self.born(ContextName::User(id), Scope::User, own);
-        // Its lists refused for the cap are those of this loading, as at a swap of its file.
-        if let Some(context) = self
-            .context_of(Address::User(id))
-            .and_then(|ctx| self.context_mut(ctx))
-        {
-            lists_refused_for_cap(&errors, &mut context.refused_lists);
-        }
-        copies
+        self.born(ContextName::User(id), Scope::User, own, errors)
     }
 
     /// A user profile is created: the settings per user whose default reads the facts of
@@ -4207,11 +4200,25 @@ impl SettingsRegistry {
     }
 
     /// Makes a context, resolves its settings in the order of the dependencies, and gives
-    /// its copies.
-    fn born(&mut self, name: ContextName, scope: Scope, own: SourceSnapshot) -> PublishedCopies {
+    /// its copies. `errors` are the lines its own file `own` lost at its reading and at its
+    /// check (`validate_snapshot`): the copies say them first, before what the judgment
+    /// refuses, as the answer of a reload of the same file does.
+    fn born(
+        &mut self,
+        name: ContextName,
+        scope: Scope,
+        own: SourceSnapshot,
+        errors: Vec<FileError>,
+    ) -> PublishedCopies {
         let Some(rank) = crate::registry::scope_rank(scope) else {
             return PublishedCopies::default();
         };
+        // The lists of the file of a user profile refused for the cap are those of this
+        // loading, as at a swap of its file.
+        let mut refused_lists = Vec::new();
+        if scope == Scope::User {
+            lists_refused_for_cap(&errors, &mut refused_lists);
+        }
         // Every value is resolved below, in the order of the dependencies: nothing is read
         // before it is resolved, so nothing is copied as a provisional value.
         let values = (0..self.scoped[rank].len())
@@ -4229,7 +4236,7 @@ impl SettingsRegistry {
             values,
             session: Vec::new(),
             own,
-            refused_lists: Vec::new(),
+            refused_lists,
             imposed: Vec::new(),
             imposed_before: Vec::new(),
             before_kept: false,
@@ -4284,8 +4291,20 @@ impl SettingsRegistry {
         let own_lines = self
             .context(ctx)
             .is_some_and(|context| !context.own.values.is_empty() || !context.session.is_empty());
-        // Only the refusals of this birth go with its copies.
+        // Only the refusals of this birth go with its copies: first the lines its file lost at
+        // its reading and its check, each at its place in its file, then those the judgment
+        // takes out.
         let before = self.judging.errors.len();
+        if !errors.is_empty() {
+            let path = self
+                .context(ctx)
+                .and_then(|context| context.own.origin.as_ref())
+                .map(|origin| origin.path.clone())
+                .unwrap_or_default();
+            self.judging
+                .errors
+                .extend(errors.into_iter().map(|error| (path.clone(), error)));
+        }
         if let (Some(position), true, true) = (own, self.judging.on, own_lines) {
             self.judging.arriving = Some(Arriving {
                 position,
