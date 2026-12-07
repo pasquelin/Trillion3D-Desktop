@@ -23,6 +23,7 @@ use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
+use t3dd_journal::test_support::{count_after, settle_within};
 use t3dd_module::test_support::{host_values, present_module};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
@@ -65,53 +66,18 @@ pub fn until(mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// Fixed (structure): the drains a search of the journal waits for, the second started once
-/// the first ended, past any record written before the search.
-const DRAINS_BEFORE_SEARCH: u32 = 2;
-
-/// The count of the records of the journal that hold a text.
-struct TextSearch<'a> {
-    text: &'a str,
-    found: usize,
-}
-
-impl t3dd_journal::JournalSink for TextSearch<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,
-/// once every record written before this call is in its history: waits for drains that found
-/// no other at work, never for a time.
+/// once every record written before this call is in its history (`t3dd_journal::test_support`,
+/// the one search the tests share); a record the history overwrote before the search fails it.
 pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
-    let started = Instant::now();
-    let mut drained = 0;
-    while drained < DRAINS_BEFORE_SEARCH {
-        if started.elapsed() > WAIT_LIMIT {
-            return Err("the journal was never drained".into());
-        }
-        if t3dd_journal::drain().busy {
-            std::thread::sleep(LOOK_PAUSE);
-        } else {
-            drained += 1;
-        }
+    if !settle_within(WAIT_LIMIT) {
+        return Err("the journal was never drained".into());
     }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("module"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut search = TextSearch { text, found: 0 };
-    let read = t3dd_journal::read_after(after, &filter, &mut search);
+    let (found, read) = count_after(after, "module", text);
     if read.missed > 0 {
         return Err(format!("{} records were lost before the search", read.missed).into());
     }
-    Ok(search.found)
+    Ok(found)
 }
 
 /// A step of a witness, as its log holds it.

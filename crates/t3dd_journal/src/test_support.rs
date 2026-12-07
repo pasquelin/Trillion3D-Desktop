@@ -1,10 +1,12 @@
 //! What the tests of this crate and of the crates that read the journal share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates): two sinks of a read, and the wait for the drains that settle the history.
+//! crates): two sinks of a read, the wait for the drains that settle the history, and the count
+//! of the records of a channel that hold a text once it is settled.
 
 use core::time::Duration;
+use std::time::Instant;
 
-use crate::{JournalEntry, JournalGap, JournalSink, drain};
+use crate::{JournalEntry, JournalFilter, JournalGap, JournalSink, ReadReport, drain, read_after};
 
 /// Fixed (structure): the drains a settling waits for, each one not overlapping another: the
 /// second starts after the first has ended, past any record written before the call.
@@ -58,10 +60,35 @@ impl JournalSink for TextSearch<'_> {
 /// Drains the journal until two drains of this thread ended one after the other: every record
 /// written before the call is then in the history.
 pub fn settle() {
+    let _ = settle_within(Duration::MAX);
+}
+
+/// Drains the journal as [`settle`] does, for at most `limit`: whether every record written
+/// before the call is in the history by then. Waits for drains, never for a time, but the bound.
+pub fn settle_within(limit: Duration) -> bool {
+    let started = Instant::now();
     for _ in 0..SETTLING_DRAINS {
         while drain().busy {
+            if started.elapsed() > limit {
+                return false;
+            }
             std::thread::yield_now();
         }
         std::thread::sleep(SETTLING_PAUSE);
     }
+    true
+}
+
+/// The records of the channel `channel` numbered past `after` that hold `text`, and what the
+/// read did (its `missed` says the records the history overwrote before they were read). Read
+/// as it stands: a caller that wants every record written before settles first
+/// ([`settle_within`]).
+pub fn count_after(after: u64, channel: &str, text: &str) -> (usize, ReadReport) {
+    let filter = JournalFilter {
+        channel: Some(channel),
+        ..JournalFilter::ALL
+    };
+    let mut search = TextSearch::new(text);
+    let read = read_after(after, &filter, &mut search);
+    (search.found, read)
 }

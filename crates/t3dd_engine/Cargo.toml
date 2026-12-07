@@ -58,6 +58,7 @@ t3dd_module = { path = "../t3dd_module" }
 allocation-counter = { workspace = true }
 serde_json = { workspace = true }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 
 [lints]
 workspace = true

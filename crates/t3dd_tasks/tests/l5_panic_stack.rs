@@ -9,10 +9,10 @@ mod l5_common;
 mod l5_graphs;
 
 use core::ops::Range;
-use core::time::Duration;
 
 use t3dd_base::ModuleName;
-use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink, drain, read_after};
+use t3dd_journal::test_support::{Messages, settle};
+use t3dd_journal::{JournalFilter, read_after};
 use t3dd_tasks::{
     Count, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
     TaskEvents, TaskFault, WorkPlan,
@@ -56,28 +56,9 @@ fn panic_nobody_reports() {
     panic!("a panic nobody reports");
 }
 
-/// The messages of the channel `task` of the journal.
-#[derive(Default)]
-struct Messages(Vec<String>);
-
-impl JournalSink for Messages {
-    fn record(&mut self, entry: &JournalEntry<'_>) {
-        let mut message = String::new();
-        assert!(entry.write_message(&mut message).is_ok());
-        self.0.push(message);
-    }
-
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
-
 /// Every message of the channel `task` written so far, once the journal drained them.
 fn journal() -> Vec<String> {
-    for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    settle();
     let mut messages = Messages::default();
     let filter = JournalFilter {
         channel: Some("task"),

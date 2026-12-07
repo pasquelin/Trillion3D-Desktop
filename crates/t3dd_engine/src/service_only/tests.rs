@@ -1,7 +1,8 @@
 //! The loop of a host without a track, on a host of a test: what a refusal of the scheduler
 //! keeps, and when a topology read again reaches it.
 
-use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink};
+use t3dd_journal::JournalFilter;
+use t3dd_journal::test_support::Messages;
 use t3dd_settings::{
     EntryValue, FactSet, RegistrySettings, SettingTarget, SettingValue, SettingsEntry, Source,
     WriteRequest,
@@ -157,22 +158,10 @@ fn drain_journal() {
     panic!("the journal does not drain");
 }
 
-/// The messages a read of the journal gives.
-struct EngineMessages(Vec<String>);
-
-impl JournalSink for EngineMessages {
-    fn record(&mut self, entry: &JournalEntry<'_>) {
-        let mut message = String::new();
-        assert!(entry.write_message(&mut message).is_ok());
-        self.0.push(message);
-    }
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
-
 /// The refusals of the scheduler the journal said after the number `after`, once drained.
 fn refusals_said_after(after: u64) -> usize {
     drain_journal();
-    let mut messages = EngineMessages(Vec::new());
+    let mut messages = Messages::default();
     let filter = JournalFilter {
         channel: Some("engine"),
         ..JournalFilter::ALL

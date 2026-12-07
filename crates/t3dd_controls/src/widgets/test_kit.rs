@@ -94,7 +94,7 @@ pub(super) const TAB_BAND: i64 = 40;
 /// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be
 /// looked at.
 #[cfg(test)]
-pub(super) fn keep_sheet(canvas: &Canvas, name: &str) {
+pub(crate) fn keep_sheet(canvas: &Canvas, name: &str) {
     if let Some(path) = std::env::var_os(name)
         && let Err(error) = crate::snapshot::write(canvas, Path::new(&path))
     {
