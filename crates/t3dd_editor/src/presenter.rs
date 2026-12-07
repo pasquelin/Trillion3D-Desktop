@@ -187,14 +187,6 @@ const MAX_TEXTURES: usize = 256;
 /// Fixed (structure): the heaps: none used, one reserved.
 const MAX_HEAPS: usize = 1;
 
-/// Fixed (structure): the slots of a chunk of the table of the native objects: the default of the
-/// bridge's setting (1 024), more than the objects of the preview, so that the table makes one
-/// chunk only.
-const TABLE_CHUNK_SLOTS: NonZeroUsize = match NonZeroUsize::new(1024) {
-    Some(slots) => slots,
-    None => NonZeroUsize::MIN,
-};
-
 /// Fixed (structure): the cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
@@ -417,7 +409,6 @@ fn open_device(
         max_pipelines: 0,
         max_accels: 0,
         max_heaps: MAX_HEAPS,
-        table_chunk_slots: TABLE_CHUNK_SLOTS,
         close_wait,
         close_step: CLOSE_STEP,
         snapshots: EPOCH_SNAPSHOTS,
@@ -1020,12 +1011,12 @@ impl WindowScreen {
 
 /// Lets go the images `surface` holds, acquired and not presented, and gives how many: the one
 /// place the preview does it, after an image put off by a busy queue (editeur.md, amendment 5,
-/// point 4). The image of the newest update, the updates waiting and the generation of the
-/// surface are kept. The bridge has no call yet that lets go the held images alone (a recreation
-/// of the surface lets go the updates waiting with them, uncounted): until it has one, none is
-/// let go here, and the next acquisition takes the image held again (P150 of gpu.md).
-fn let_go_held_images(_surface: &mut BridgeSurface) -> u32 {
-    0
+/// point 4), through the bridge's `BridgeSurface::let_go_held` (gpu.md, amendment 37). The image
+/// of the newest update, the updates waiting and the generation of the surface are kept.
+///
+/// Cost: one receive per image held, and one more. No allocation.
+fn let_go_held_images(surface: &mut BridgeSurface) -> u32 {
+    surface.let_go_held()
 }
 
 /// The commands of one image: the upload copied into the output image, then the output image
