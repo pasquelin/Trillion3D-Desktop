@@ -21,6 +21,58 @@ struct Entry<T> {
     slot: Slot<T>,
 }
 
+impl<T> Entry<T> {
+    /// A new entry holding `value`, at the first generation.
+    fn holding(value: T) -> Self {
+        Self {
+            generation: 0,
+            slot: Slot::Taken(value),
+        }
+    }
+
+    /// The value it holds, whatever its generation.
+    #[inline]
+    fn value(&self) -> Option<&T> {
+        match &self.slot {
+            Slot::Taken(value) => Some(value),
+            Slot::Free { .. } => None,
+        }
+    }
+
+    /// The value it holds at `generation`.
+    #[inline]
+    fn value_at(&self, generation: u32) -> Option<&T> {
+        self.value().filter(|_| self.generation == generation)
+    }
+
+    /// Puts `value` in this free slot: the next free slot it named ([`NONE`] when it held a
+    /// value), and the generation of the handle.
+    #[inline]
+    fn fill(&mut self, value: T) -> (u32, u32) {
+        let next = match self.slot {
+            Slot::Free { next } => next,
+            Slot::Taken(_) => NONE,
+        };
+        self.slot = Slot::Taken(value);
+        (next, self.generation)
+    }
+
+    /// Takes the value it holds at `generation`, the slot freed and its generation bumped,
+    /// `next` the free slot after it; `None`, nothing changed, when it holds none at
+    /// `generation`.
+    #[inline]
+    fn release(&mut self, generation: u32, next: u32) -> Option<T> {
+        if self.generation != generation || matches!(self.slot, Slot::Free { .. }) {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        match std::mem::replace(&mut self.slot, Slot::Free { next }) {
+            Slot::Taken(value) => Some(value),
+            Slot::Free { .. } => None,
+        }
+    }
+}
+
 /// The end of the list of free slots.
 const NONE: u32 = u32::MAX;
 
@@ -39,23 +91,15 @@ impl<T> FlatPool<T> {
     }
 
     pub fn insert(&mut self, value: T) -> Handle {
-        if let Some(entry) = self.entries.get_mut(self.free as usize) {
-            let index = self.free;
-            if let Slot::Free { next } = entry.slot {
-                self.free = next;
-            }
-            entry.slot = Slot::Taken(value);
-            return Handle {
-                index,
-                generation: entry.generation,
-            };
+        let index = self.free;
+        if let Some(entry) = self.entries.get_mut(index as usize) {
+            let (next, generation) = entry.fill(value);
+            self.free = next;
+            return Handle { index, generation };
         }
         // A pool past u32::MAX slots is out of the bench's sizes.
         let index = self.entries.len() as u32;
-        self.entries.push(Entry {
-            generation: 0,
-            slot: Slot::Taken(value),
-        });
+        self.entries.push(Entry::holding(value));
         Handle {
             index,
             generation: 0,
@@ -63,34 +107,23 @@ impl<T> FlatPool<T> {
     }
 
     pub fn get(&self, handle: Handle) -> Option<&T> {
-        match self.entries.get(handle.index as usize) {
-            Some(Entry {
-                generation,
-                slot: Slot::Taken(value),
-            }) if *generation == handle.generation => Some(value),
-            _ => None,
-        }
+        self.entries
+            .get(handle.index as usize)?
+            .value_at(handle.generation)
     }
 
     pub fn remove(&mut self, handle: Handle) -> Option<T> {
-        let entry = self.entries.get_mut(handle.index as usize)?;
-        if entry.generation != handle.generation || matches!(entry.slot, Slot::Free { .. }) {
-            return None;
-        }
-        entry.generation = entry.generation.wrapping_add(1);
-        let old = std::mem::replace(&mut entry.slot, Slot::Free { next: self.free });
+        let free = self.free;
+        let value = self
+            .entries
+            .get_mut(handle.index as usize)?
+            .release(handle.generation, free)?;
         self.free = handle.index;
-        match old {
-            Slot::Taken(value) => Some(value),
-            Slot::Free { .. } => None,
-        }
+        Some(value)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.entries.iter().filter_map(|e| match &e.slot {
-            Slot::Taken(value) => Some(value),
-            Slot::Free { .. } => None,
-        })
+        self.entries.iter().filter_map(Entry::value)
     }
 
     pub fn capacity(&self) -> usize {
@@ -135,19 +168,11 @@ impl<T> BlockPool<T> {
     }
 
     pub fn insert(&mut self, value: T) -> Handle {
-        let free = self.free;
-        if let Some(entry) = self.entry_mut(free) {
-            let next = match entry.slot {
-                Slot::Free { next } => next,
-                Slot::Taken(_) => NONE,
-            };
-            entry.slot = Slot::Taken(value);
-            let generation = entry.generation;
+        let index = self.free;
+        if let Some(entry) = self.entry_mut(index) {
+            let (next, generation) = entry.fill(value);
             self.free = next;
-            return Handle {
-                index: free,
-                generation,
-            };
+            return Handle { index, generation };
         }
         if self.slots & self.mask == 0 {
             self.blocks.push(Vec::with_capacity(self.mask + 1));
@@ -156,10 +181,7 @@ impl<T> BlockPool<T> {
         let index = self.slots as u32;
         self.slots += 1;
         if let Some(block) = self.blocks.last_mut() {
-            block.push(Entry {
-                generation: 0,
-                slot: Slot::Taken(value),
-            });
+            block.push(Entry::holding(value));
         }
         Handle {
             index,
@@ -169,35 +191,23 @@ impl<T> BlockPool<T> {
 
     pub fn get(&self, handle: Handle) -> Option<&T> {
         let i = handle.index as usize;
-        match self.blocks.get(i >> self.shift)?.get(i & self.mask) {
-            Some(Entry {
-                generation,
-                slot: Slot::Taken(value),
-            }) if *generation == handle.generation => Some(value),
-            _ => None,
-        }
+        self.blocks
+            .get(i >> self.shift)?
+            .get(i & self.mask)?
+            .value_at(handle.generation)
     }
 
     pub fn remove(&mut self, handle: Handle) -> Option<T> {
         let free = self.free;
-        let entry = self.entry_mut(handle.index)?;
-        if entry.generation != handle.generation || matches!(entry.slot, Slot::Free { .. }) {
-            return None;
-        }
-        entry.generation = entry.generation.wrapping_add(1);
-        let old = std::mem::replace(&mut entry.slot, Slot::Free { next: free });
+        let value = self
+            .entry_mut(handle.index)?
+            .release(handle.generation, free)?;
         self.free = handle.index;
-        match old {
-            Slot::Taken(value) => Some(value),
-            Slot::Free { .. } => None,
-        }
+        Some(value)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.blocks.iter().flatten().filter_map(|e| match &e.slot {
-            Slot::Taken(value) => Some(value),
-            Slot::Free { .. } => None,
-        })
+        self.blocks.iter().flatten().filter_map(Entry::value)
     }
 
     /// The slots it holds without allocating.
