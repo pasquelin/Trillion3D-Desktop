@@ -618,7 +618,12 @@ impl LaneOps for EngineLane<'_> {
 
     fn run(&self, item: LaneItem) {
         if let Some(ctx) = self.ctx {
+            // The drain is a site no guard covers (amendment 34 point 22 (2)): a panic of the
+            // element, or of a task it ran on the spot whose own guard marked the thread, is
+            // one of the engine at the frontier of the worker.
+            let call = ElementCall { returned: false };
             (item.kind.run)(ctx, item.payload);
+            call.returned();
         }
     }
 
@@ -650,6 +655,31 @@ impl LaneOps for EngineLane<'_> {
             dropped += 1;
         }
         self.case.dropped.fetch_add(dropped, Ordering::Relaxed);
+    }
+}
+
+/// The call of an element of a lane: unwound by a panic, it takes off the mark of a panic of the
+/// application a guard inside it left (`clear_application_mark`); `returned` once the element
+/// returned, when it falls without a write.
+struct ElementCall {
+    /// Whether the element returned.
+    returned: bool,
+}
+
+impl ElementCall {
+    /// The element returned: the guard falls without a write.
+    #[inline]
+    fn returned(mut self) {
+        self.returned = true;
+    }
+}
+
+impl Drop for ElementCall {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            crate::diagnostics::clear_application_mark();
+        }
     }
 }
 
@@ -813,8 +843,17 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
             most,
         });
     }
+    // A table full refuses before the queue is made: a read of each case, no allocation for
+    // nothing. A case taken meanwhile by another opening still lets the queue go below.
+    if !table
+        .cases
+        .iter()
+        .any(|case| case.word.load(Ordering::Acquire) & PHASE_MASK == FREE)
+    {
+        return Err(TaskError::LaneTableFull);
+    }
     // The queue made before a case is taken: whatever its allocation does, no case is left
-    // opening. A table full lets it go.
+    // opening. A table found full after it lets it go.
     let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
     let queue = BoundedQueue::new(capacity);
     for (index, case) in table.cases.iter().enumerate() {

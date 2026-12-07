@@ -2224,4 +2224,97 @@ pub(super) mod tests {
         );
         Ok(())
     }
+
+    thread_local! {
+        /// Whether this thread runs the element of the lane of the test that posts children.
+        static IN_ELEMENT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// The mark `IN_ELEMENT`, taken off as the element ends, by its return or its panic.
+    struct InElement;
+
+    impl Drop for InElement {
+        fn drop(&mut self) {
+            IN_ELEMENT.with(|inside| inside.set(false));
+        }
+    }
+
+    /// The most children the element posts before it gives up: past it, the queues never
+    /// filled, and the test fails on its count of panics.
+    const MOST_CHILDREN: u32 = 1 << 20;
+
+    /// A child of the element: run on the spot inside it — every queue full — it panics; run
+    /// later from a queue, it does nothing.
+    fn child_of_element(_: &TaskContext<'_>, _: TaskPayload) {
+        if IN_ELEMENT.with(core::cell::Cell::get) {
+            panic!("a child run on the spot inside the element of a lane panics");
+        }
+    }
+
+    static CHILD_OF_ELEMENT: TaskKind = TaskKind {
+        name: "test.child_of_element",
+        run: child_of_element,
+    };
+
+    /// The element of the lane: it posts children in the band of the frame until one runs on
+    /// the spot, inside it, and panics there.
+    fn posts_children(ctx: &TaskContext<'_>, _: TaskPayload) {
+        IN_ELEMENT.with(|inside| inside.set(true));
+        let _inside = InElement;
+        for _ in 0..MOST_CHILDREN {
+            let _ = ctx.spawn_fixed(&CHILD_OF_ELEMENT, TaskPayload::default(), Band::Frame);
+        }
+    }
+
+    static POSTS_CHILDREN: TaskKind = TaskKind {
+        name: "test.posts_children",
+        run: posts_children,
+    };
+
+    /// Amendment 34 point 22 (2): an element of a lane of the band of the frame posts children
+    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that
+    /// child marks the thread, but the panic goes on through the drain of the lane, a site no
+    /// guard covers: it is one of the engine, not taken up — the worker leaves, and the panic
+    /// is counted as one of the engine. Fault posed: the element called without its guard, the
+    /// mark of the child read as the application's, the worker taken up with its lane left
+    /// draining.
+    #[test]
+    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
+    {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let lane = scheduler.open_lane(crate::lane::LaneSpec {
+            name: "test.lane_of_children",
+            max_concurrent: core::num::NonZeroU32::MIN,
+            capacity: core::num::NonZeroU32::MIN,
+            band: Band::Frame,
+        })?;
+        lane.push(&POSTS_CHILDREN, TaskPayload::default(), None)?;
+        assert!(
+            until(|| {
+                let status = scheduler.status();
+                status.worker_panics_application + status.worker_panics_engine != 0
+            }),
+            "the child never panicked"
+        );
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (0, 1),
+            "the panic through the lane was read as one of the application"
+        );
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the worker was taken up"
+        );
+        drop(lane);
+        Ok(())
+    }
 }

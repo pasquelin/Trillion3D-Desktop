@@ -496,6 +496,17 @@ fn refresh_budgets(shared: &Shared) {
     refresh_spin(shared);
 }
 
+/// The wait of the start on its workers, taken off as it falls: on the return of the
+/// calibration, and on its unwinding by a panic. One store, the one the start makes anyway.
+struct StartWait<'a>(&'a AtomicBool);
+
+impl Drop for StartWait<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Wakes the thread that waits for the workers (the start, the stop, a cooperative wait of
 /// the starting thread). Nobody waits — the frames between the start and the stop — it is
 /// one read and no lock. The barrier orders what the caller just wrote (a worker ready, a
@@ -793,9 +804,13 @@ impl Scheduler {
             }
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
+        // The start ended: nobody waits until the stop. Written as the guard falls, after the
+        // calibration — the same one write on the return — and on the unwinding of a panic of
+        // the calibration too, before the scheduler falls: the stop of that fall then waits for
+        // the workers it started, as after a failed `grow`.
+        let start_wait = StartWait(&scheduler.shared.waiter_waits);
         scheduler.calibrate_at_start();
-        // The start ended: nobody waits until the stop.
-        scheduler.shared.waiter_waits.store(false, Ordering::SeqCst);
+        drop(start_wait);
         Ok(scheduler)
     }
 

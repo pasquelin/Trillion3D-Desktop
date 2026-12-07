@@ -515,6 +515,17 @@ pub(crate) fn mark_application_panic() {
     let _ = APPLICATION_MARK.try_with(|mark| mark.set(number));
 }
 
+/// A panic crosses a site of the engine that no guard covers, and which runs the code of the
+/// application inside it — the element of a lane (amendment 34 point 22 (2)): a mark a guard
+/// within left, a task of the reserve run on the spot that panicked, is taken off, so that the
+/// frontier reads the panic as one of the engine and does not take it up. On the unwinding
+/// only, out of line; one access local to the thread, nothing that can panic.
+#[cold]
+#[inline(never)]
+pub(crate) fn clear_application_mark() {
+    let _ = APPLICATION_MARK.try_with(|mark| mark.set(NO_MARK));
+}
+
 /// A guard around a call to the code of the application: unwound by a panic, it marks the
 /// thread with the number of that panic (§3.24 « 1 bis »); `returned` once the call returned.
 pub(crate) struct ApplicationCall {
