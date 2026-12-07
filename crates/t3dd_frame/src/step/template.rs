@@ -1346,10 +1346,27 @@ mod tests {
         }
     }
 
+    /// Whether `item` comes back to itself through the items it comes after.
+    fn on_a_cycle(before: &[Vec<usize>], item: usize) -> bool {
+        let mut met = vec![false; before.len()];
+        let mut stack = before[item].clone();
+        while let Some(at) = stack.pop() {
+            if at == item {
+                return true;
+            }
+            if !met[at] {
+                met[at] = true;
+                stack.extend(&before[at]);
+            }
+        }
+        false
+    }
+
     /// The order `stable_order` gives, through its file of the items ready, is the order of the
-    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items.
+    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items;
+    /// on a graph with a cycle, the item it names is on the cycle.
     #[test]
-    fn topological_order_matches_the_reference_order() {
+    fn stable_order_matches_the_reference_and_names_an_item_on_the_cycle() {
         let mut draw = Draw(0x5e7);
         for graph in 0..400 {
             let count = if graph == 0 { 1_000 } else { draw.below(80) };
@@ -1375,8 +1392,11 @@ mod tests {
                 reference_order(&before),
             ) {
                 (Ok(order), Ok(reference)) => assert_eq!(order, reference, "graph {graph}"),
-                // The item named is one the plainest rule never places.
-                (Err(stuck), Err(placed)) => assert!(!placed[stuck.node], "graph {graph}"),
+                // The item named is on a cycle, which the plainest rule never places.
+                (Err(stuck), Err(placed)) => {
+                    assert!(!placed[stuck.node], "graph {graph}");
+                    assert!(on_a_cycle(&before, stuck.node), "graph {graph}");
+                }
                 (order, reference) => panic!("graph {graph}: {order:?} against {reference:?}"),
             }
         }
