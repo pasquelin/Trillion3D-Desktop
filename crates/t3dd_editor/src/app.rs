@@ -764,6 +764,8 @@ struct Running {
     /// given to, if one: its places of the pointer and its pointer stand in the main window's
     /// for that event, and the view is out of its reach.
     detached: Vec<Detached>,
+    /// The windows the self-test hid all at once ([`WindowOrder::ShowAll`]), shown again together.
+    hidden_together: Vec<WindowId>,
     apart: Option<PanelId>,
     /// The panel whose window of its own had the last press or key, if one did: a list or a
     /// menu its controls open hangs from that window.
@@ -959,13 +961,33 @@ impl Running {
         }
     }
 
-    /// The windows of the system that present while they show: the main one, the settings, the
-    /// windows of the editor and the panels in windows of their own.
+    /// The windows of the system besides the main one that present while they show, the
+    /// floating ones (lists, menus, bubbles) left out: the settings, the windows of the editor,
+    /// the panels in windows of their own and the picker of a colour.
+    fn presenting_panes(&self) -> impl Iterator<Item = &Pane> {
+        self.settings_pane
+            .iter()
+            .chain(self.windows.iter().map(|window| &window.pane))
+            .chain(self.detached.iter().map(|detached| &detached.pane))
+            .chain(self.picker.iter().map(|picker| &picker.pane))
+    }
+
+    /// The windows of the system that present while they show, the floating ones left out: the
+    /// main one and [`Self::presenting_panes`].
     fn presenting_windows(&self) -> impl Iterator<Item = &Window> {
-        std::iter::once(&self.window)
-            .chain(self.settings_pane.as_ref().map(|pane| &pane.window))
-            .chain(self.windows.iter().map(|window| &window.pane.window))
-            .chain(self.detached.iter().map(|detached| &detached.pane.window))
+        std::iter::once(&self.window).chain(self.presenting_panes().map(|pane| &pane.window))
+    }
+
+    /// What a busy queue cost every window that presents, the floating ones included.
+    ///
+    /// Cost: three atomic reads per window. No allocation.
+    fn busy_counts(&self) -> crate::handoff::BusyCounts {
+        let floating = [&self.surface, &self.sub_surface, &self.tip_surface];
+        self.presenting_panes()
+            .chain(floating.into_iter().filter_map(SurfaceHost::pane))
+            .fold(self.presenter.times().busy, |counts, pane| {
+                counts.with(pane.times().busy)
+            })
     }
 
     /// Whether the window shows anything: open, and not covered by another window.
@@ -5746,6 +5768,9 @@ impl Running {
     /// bar, the readout of the camera and the values of the bar of the view, in their rooms, before
     /// the image composed at `now`. Whether the period of the screen was read again.
     fn write_texts(&mut self, now: Instant) -> bool {
+        // What the busy queue cost the windows, said in the bubble of the readout.
+        let busy = self.busy_counts();
+        self.readout.queue_busy(busy);
         let language = self.language;
         let texts = &mut self.texts;
         // The bubble of the scene of the header: its file; written again only once the language
@@ -6218,7 +6243,12 @@ impl App {
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
         let assumed = crate::presenter::period_at(assumed_rate_hz);
-        let mut gpu = Gpu::open(&adapter, self.proxy.clone(), (images, assumed), ends)?;
+        let mut gpu = Gpu::open(
+            &adapter,
+            self.proxy.clone(),
+            (images, assumed, present.late_busy_retries),
+            ends,
+        )?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6400,6 +6430,7 @@ impl App {
             picker_front: false,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             detached: Vec::with_capacity(crate::session::PANEL_COUNT),
+            hidden_together: Vec::new(),
             apart: None,
             surface_from: None,
             densities: Densities::new(),
@@ -6677,6 +6708,11 @@ impl App {
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.tree_rows.read().count(),
                         settings: running.config.is_some() && running.settings_pane.is_some(),
+                        settings_shown: running
+                            .settings_pane
+                            .as_ref()
+                            .is_some_and(|pane| pane.window.is_visible() != Some(false)),
+                        busy: running.busy_counts(),
                         dialog: running.question.is_some(),
                         windows: WindowKind::ALL
                             .map(|kind| running.windows.iter().any(|window| window.kind == kind)),
@@ -8135,7 +8171,7 @@ impl App {
         if self.self_test_passed || self.failure.is_some() {
             return None;
         }
-        let (Some(test), Some(running)) = (self.self_test.as_mut(), self.running.as_ref()) else {
+        let (Some(test), Some(running)) = (self.self_test.as_mut(), self.running.as_mut()) else {
             return None;
         };
         match test.next(now, running.open()) {
@@ -9068,6 +9104,7 @@ impl App {
         match test.check_end(size) {
             Ok(()) => {
                 let (_, steps) = test.progress();
+                let busy = test.busy();
                 println!(
                     "t3dd-editor: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, the swarm made and \
@@ -9075,11 +9112,16 @@ impl App {
                      released off it doing nothing, a box made, undone (a second undo refused), made and removed, an \
                      entity chosen by the tree and by the view, the camera turned, brought closer \
                      and put back, the box moved along an axis, coloured, and moved by typing in \
-                     the field of its position, each undone, the tree searched, the window of settings opened by Cmd+, and by the gear and closed, every command \
-                     through the registry; back to {}x{} pixels, closed by Cmd+Q",
+                     the field of its position, each undone, the tree searched, the window of settings opened by Cmd+, and by the gear and closed, every window \
+                     hidden and shown again at once as the screen put to sleep and woken, every command \
+                     through the registry; back to {}x{} pixels, closed by Cmd+Q; the queue busy: {} \
+                     submissions sent again, {} images put off, at most {} sent again for one image",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
+                    busy.retries,
+                    busy.put_off,
+                    busy.longest_run,
                 );
                 self.self_test_passed = true;
                 event_loop.exit();
@@ -9209,9 +9251,9 @@ impl App {
             millis(times.longest_wait),
             millis(times.longest_acquire),
             millis(times.longest_gap),
-            times.busy_retries,
-            times.busy_put_off,
-            times.longest_busy_run,
+            times.busy.retries,
+            times.busy.put_off,
+            times.busy.longest_run,
         );
         let count = running.parts_count.max(1);
         let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
@@ -10581,8 +10623,9 @@ fn applies_without_image(woken: bool, showing: bool) -> bool {
 }
 
 /// Gives `order` to the main window of `running` (to all its windows that present, for
-/// [`WindowOrder::ShowAll`]), through the window library, as a person would by hand.
-fn apply(running: &Running, order: WindowOrder) {
+/// [`WindowOrder::ShowAll`]: shown again, only those it hid), through the window library, as a
+/// person would by hand.
+fn apply(running: &mut Running, order: WindowOrder) {
     let window = &running.window;
     match order {
         WindowOrder::Resize(size) => {
@@ -10590,10 +10633,24 @@ fn apply(running: &Running, order: WindowOrder) {
         }
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
-        WindowOrder::ShowAll(visible) => {
+        WindowOrder::ShowAll(false) => {
+            let mut hidden = std::mem::take(&mut running.hidden_together);
+            hidden.clear();
             for window in running.presenting_windows() {
-                window.set_visible(visible);
+                if window.is_visible() != Some(false) {
+                    window.set_visible(false);
+                    hidden.push(window.id());
+                }
             }
+            running.hidden_together = hidden;
+        }
+        WindowOrder::ShowAll(true) => {
+            for window in running.presenting_windows() {
+                if running.hidden_together.contains(&window.id()) {
+                    window.set_visible(true);
+                }
+            }
+            running.hidden_together.clear();
         }
     }
 }

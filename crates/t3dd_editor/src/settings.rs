@@ -369,6 +369,17 @@ pub(crate) struct PresentSettings {
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) display_margin_ms: u64,
 
+    /// The sendings again an update of the screen read past its deadline still gets when the
+    /// queue is busy (another window submitting at the same moment): the screen shows its image
+    /// at its next update at worst, so it is not put off at the first refusal (editeur.md,
+    /// amendment 5). Each is a turn of the thread yielded, a few microseconds.
+    #[reflect(range(0..=1000), unit = "count(sendings)", editor(title = "Sendings again of a late image", category = "rendering"))]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: the queue is held only for a few calls that never wait; a few turns yielded let the other window's submission end, far under a period of the screen",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
+    pub(crate) late_busy_retries: u32,
+
     /// How long the end of the device waits for the GPU to finish, in milliseconds.
     #[reflect(range(100..=60_000), unit = "ms", editor(title = "Wait of the end of the device", category = "rendering"))]
     #[setting(default = 2000, machine = none,

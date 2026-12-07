@@ -319,16 +319,20 @@ pub(crate) struct Gpu {
     /// How long before the deadline of rendering of an update a thread of presentation stops
     /// taking an image into it (`editor.present.display_margin_ms`).
     display_margin: Duration,
+    /// The sendings again an update read past its deadline still gets, the queue busy
+    /// (`editor.present.late_busy_retries`).
+    late_retries: u32,
 }
 
 impl Gpu {
     /// The device of `adapter`, on the path [`API`], and its queue; `wake` wakes the loop of the
     /// main thread for the threads of presentation; each window has `images` images in flight,
-    /// one at least, [`IMAGES_IN_FLIGHT_MOST`] at most. Off the images.
+    /// one at least, [`IMAGES_IN_FLIGHT_MOST`] at most; an update read past its deadline still
+    /// gets `late_retries` sendings again, the queue busy. Off the images.
     pub(crate) fn open(
         adapter: &AdapterInfo,
         wake: EventLoopProxy<Wake>,
-        (images, assumed_period_ms): (usize, f32),
+        (images, assumed_period_ms, late_retries): (usize, f32, u32),
         (display_margin, close_wait): (Duration, Duration),
     ) -> Result<Self, String> {
         let opened = open_device(adapter, close_wait)?;
@@ -349,6 +353,7 @@ impl Gpu {
             images: images.clamp(1, IMAGES_IN_FLIGHT_MOST),
             assumed_period_ms,
             display_margin,
+            late_retries,
         })
     }
 
@@ -493,7 +498,10 @@ impl Presenter {
         let images = gpu.images;
         let mut handoff = Handoff::spawn(
             PRESENT_THREAD,
-            images.saturating_mul(crate::numbers::TWICE_USIZE),
+            (
+                images.saturating_mul(crate::numbers::TWICE_USIZE),
+                gpu.late_retries,
+            ),
             wake,
         )?;
         let times = SurfaceTimes {
@@ -550,6 +558,7 @@ impl Presenter {
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
             margin: gpu.display_margin,
+            acquired_in: Duration::ZERO,
         })?;
         gpu.service()?;
         let mut presenter = Self {
@@ -852,6 +861,9 @@ struct WindowScreen {
     spent: Vec<SpentBatch>,
     /// How long before the deadline of rendering of an update it stops taking an image into it.
     margin: Duration,
+    /// How long taking the image of the screen took for the batch in `batches`, kept while the
+    /// queue is busy.
+    acquired_in: Duration,
 }
 
 impl Screen for WindowScreen {
@@ -877,11 +889,11 @@ impl Screen for WindowScreen {
     }
 
     /// The queue busy (`gpu.queue_busy`, another window submitting at the same moment), the batch
-    /// is thrown away and [`Shown::Busy`] said: the thread sends again (editeur.md, amendment 5).
+    /// is kept and [`Shown::Busy`] said: the thread sends it again (editeur.md, amendment 5).
     ///
     /// Cost: one look at the output image; one batch opened; the image of the update taken, never
-    /// waiting under the link; two copies and a presentation encoded; one submission. No
-    /// allocation.
+    /// waiting under the link; two copies and a presentation encoded; one submission
+    /// ([`Self::submit`]). No allocation.
     fn show(&mut self, region: &mut Region) -> Result<Shown, String> {
         let Some(device) = self.device.upgrade() else {
             return Err("the device ended before its window".to_owned());
@@ -922,23 +934,39 @@ impl Screen for WindowScreen {
             return Err(refused("the commands of the image", error));
         }
         self.batches.push(batch);
-        match device.submit(&mut self.batches, &[], &mut self.spent) {
-            Ok(value) => region.after = value,
-            Err(error) => {
-                // Thrown away, the image of the update goes back to the surface, held: taken
-                // again by the next `acquire`, which never waits for it.
-                for batch in self.batches.drain(..) {
-                    let _ = pool.discard(batch);
-                }
-                return refused_submission(error);
-            }
+        self.acquired_in = acquired_in;
+        self.submit(&device, region)
+    }
+
+    /// Submits again the batch the busy queue refused, kept as it was made.
+    ///
+    /// Cost: one submission. No allocation.
+    fn send_again(&mut self, region: &mut Region) -> Result<Shown, String> {
+        let Some(device) = self.device.upgrade() else {
+            return Err("the device ended before its window".to_owned());
+        };
+        if self.batches.is_empty() {
+            return Err("no batch kept to send again".to_owned());
         }
-        while let Some(spent) = self.spent.pop() {
-            pool.recycle(spent)
-                .map_err(|error| refused("the parts of a batch back to their pool", error))?;
+        self.submit(&device, region)
+    }
+
+    /// The batch the busy queue refused thrown away, its image back to the surface, held; then
+    /// let go with every image the surface holds (`recreate`, at the size the layer has: nothing
+    /// is made, the link is not touched), so that the next update presents into its own image,
+    /// never into this one, whose time is past, and its own is never left untaken.
+    ///
+    /// Cost: one batch thrown away; the images held let go. No allocation.
+    fn put_off(&mut self) -> Result<(), String> {
+        let pool = &mut self.pools[self.next];
+        for batch in self.batches.drain(..) {
+            pool.discard(batch)
+                .map_err(|error| refused("a batch thrown away", error))?;
         }
-        self.next = (self.next + 1) % self.pools.len();
-        Ok(Shown::Presented { acquired_in })
+        if let Some(surface) = self.surface.as_mut() {
+            surface.recreate();
+        }
+        Ok(())
     }
 
     fn lend(&mut self) -> Option<LentSurface> {
@@ -963,13 +991,34 @@ impl Screen for WindowScreen {
     }
 }
 
-/// What a refusal of the submission of an image says: the queue busy (`gpu.queue_busy`) is a
-/// passing refusal, [`Shown::Busy`], never a fault (gpu.md §10, invariant 6; editeur.md,
-/// amendment 5); any other refusal is a fault of the thread of presentation.
-fn refused_submission(error: BridgeError) -> Result<Shown, String> {
-    match error {
-        BridgeError::QueueBusy => Ok(Shown::Busy),
-        error => Err(refused("the submission", error)),
+impl WindowScreen {
+    /// Submits the batch made for `region`: on its acceptance, `region` notes the value of the
+    /// submission and the parts of the batch go back to its pool, the next pool turned to; the
+    /// queue busy, the batch is kept, untouched by the refusal, for [`Screen::send_again`] or
+    /// [`Screen::put_off`]; any other refusal throws it away, a fault.
+    ///
+    /// Cost: one submission; for each part spent, one return to its pool. No allocation.
+    fn submit(&mut self, device: &BridgeDevice, region: &mut Region) -> Result<Shown, String> {
+        let pool = &mut self.pools[self.next];
+        match device.submit(&mut self.batches, &[], &mut self.spent) {
+            Ok(value) => region.after = value,
+            Err(BridgeError::QueueBusy) => return Ok(Shown::Busy),
+            Err(error) => {
+                // Thrown away, the image of the update goes back to the surface, held.
+                for batch in self.batches.drain(..) {
+                    let _ = pool.discard(batch);
+                }
+                return Err(refused("the submission", error));
+            }
+        }
+        while let Some(spent) = self.spent.pop() {
+            pool.recycle(spent)
+                .map_err(|error| refused("the parts of a batch back to their pool", error))?;
+        }
+        self.next = (self.next + 1) % self.pools.len();
+        Ok(Shown::Presented {
+            acquired_in: self.acquired_in,
+        })
     }
 }
 
@@ -1110,19 +1159,6 @@ mod tests {
             target_display: 1.006,
         };
         assert_eq!(taken_until(&past, 1.0, now, margin), now, "a deadline past");
-    }
-
-    /// The fault: a submission refused because the queue was busy, another window submitting at
-    /// the same moment (all of them do as the screen wakes), was a fault that ended the thread of
-    /// presentation, and the editor with it. It is a passing refusal: sent again. Any other
-    /// refusal stays a fault.
-    #[test]
-    fn a_busy_queue_at_the_submission_is_no_fault() {
-        assert_eq!(refused_submission(BridgeError::QueueBusy), Ok(Shown::Busy));
-        let Err(message) = refused_submission(BridgeError::WrongDevice) else {
-            panic!("another refusal is no fault");
-        };
-        assert!(message.contains("the submission"), "{message}");
     }
 
     /// A window grown by hand, a few pixels at each step, from a small window to a large screen,

@@ -371,8 +371,11 @@ pub(crate) struct Seen {
     pub(crate) rows: usize,
     /// Whether a question is open in its window.
     pub(crate) dialog: bool,
-    /// Whether the window of settings is open.
+    /// Whether the window of settings is open, and its window shown.
     pub(crate) settings: bool,
+    pub(crate) settings_shown: bool,
+    /// What the busy queue cost the windows that present, since the opening.
+    pub(crate) busy: crate::handoff::BusyCounts,
     /// Whether each window of the editor is open, by its place.
     pub(crate) windows: [bool; crate::session::WINDOW_KINDS],
     /// Whether each module of the engine is on.
@@ -434,6 +437,9 @@ enum Expect {
     Size(PhysicalSize<u32>),
     Hidden,
     Shown,
+    /// Images once every window shows again together, the window of settings among them, open
+    /// and shown.
+    Woken,
     /// Images with this many entities.
     Entities(u64),
     /// Images where this piece looks so.
@@ -968,7 +974,7 @@ impl SelfTest {
             },
             Step {
                 order: Order::Window(WindowOrder::ShowAll(true)),
-                expect: Expect::Shown,
+                expect: Expect::Woken,
             },
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // A list of the window opens in a window of its own, which may pass the edge of the
@@ -1613,6 +1619,14 @@ impl SelfTest {
         self.start
     }
 
+    /// What the busy queue cost the windows that present, as the last image saw it.
+    pub(crate) fn busy(&self) -> crate::handoff::BusyCounts {
+        self.latest
+            .as_ref()
+            .map(|seen| seen.busy)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn sizes_reached(&self) -> u32 {
         self.sizes_reached
     }
@@ -1757,6 +1771,7 @@ impl SelfTest {
         let held = match step.expect {
             Expect::Size(size) => size == surface,
             Expect::Shown => true,
+            Expect::Woken => seen.settings && seen.settings_shown,
             Expect::Entities(count) => count == seen.entities && !seen.making,
             Expect::Look(_, look) => seen.look == Some(look),
             Expect::Paused(paused) => {
@@ -1937,6 +1952,8 @@ mod tests {
             chosen: None,
             rows: 5,
             settings: false,
+            settings_shown: false,
+            busy: crate::handoff::BusyCounts::default(),
             dialog: false,
             windows: [false; crate::session::WINDOW_KINDS],
             modules: [true; crate::sample_data::MODULE_COUNT],
@@ -2088,6 +2105,40 @@ mod tests {
                 }
             }
             assert_eq!(matches!(last, Next::Failed(_)), !woken, "woken: {woken}");
+        }
+    }
+
+    /// Every window shown again together, as the screen woken: the step holds only once the
+    /// window of settings shows again, open; the counts of the busy queue are read from the images.
+    #[test]
+    fn the_screen_woken_holds_the_window_of_settings_shown_and_reads_the_busy_queue() {
+        for shown in [false, true] {
+            let now = Instant::now();
+            let mut test = SelfTest::new(START, 2.0, 5, now);
+            let woken = test
+                .steps
+                .iter()
+                .position(|step| step.expect == Expect::Woken)
+                .unwrap_or_default();
+            test.step = woken;
+            assert_eq!(
+                test.next(now, true),
+                Next::Apply(Order::Window(WindowOrder::ShowAll(true)))
+            );
+            let mut seen = seen_at(START);
+            seen.settings = true;
+            seen.settings_shown = shown;
+            seen.busy.retries = 3;
+            for _ in 0..HOLD_IMAGES {
+                test.composed(&seen);
+            }
+            let next = test.next(now + SETTLE_TIMEOUT, true);
+            assert_eq!(test.busy().retries, 3, "shown: {shown}");
+            if shown {
+                assert!(test.step > woken, "shown: {next:?}");
+            } else {
+                assert!(matches!(next, Next::Failed(_)), "hidden: {next:?}");
+            }
         }
     }
 

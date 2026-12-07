@@ -373,6 +373,11 @@ impl SurfaceHost {
         self.pane.as_ref().and_then(|(pane, _)| pane.cursor)
     }
 
+    /// Its window, if it made one, shown or not.
+    pub(crate) fn pane(&self) -> Option<&Pane> {
+        self.pane.as_ref().map(|(pane, _)| pane)
+    }
+
     /// The window of the surface shown, to hear the pointer over it.
     pub(crate) fn pane_mut(&mut self) -> Option<&mut Pane> {
         self.shown?;

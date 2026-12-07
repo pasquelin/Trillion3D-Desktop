@@ -332,6 +332,11 @@ impl Pane {
         }
     }
 
+    /// What its thread of presentation measured so far.
+    pub(crate) fn times(&self) -> crate::handoff::PresentTimes {
+        self.presenter.times()
+    }
+
     /// Its identity among the windows of the loop.
     pub(crate) fn id(&self) -> WindowId {
         self.window.id()

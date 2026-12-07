@@ -17,6 +17,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use crate::handoff::BusyCounts;
 use crate::labels::{self, Label, Language};
 use crate::shell::ReadoutPlace;
 use crate::theme;
@@ -270,6 +271,8 @@ pub(crate) struct Figures {
     shown: Option<(u32, u32)>,
     /// The memory the program holds, as written (see [`size_shown`]), when the system says it.
     memory: Option<(usize, u64)>,
+    /// What the busy queue cost the windows that present, since the opening.
+    busy: BusyCounts,
 }
 
 impl Figures {
@@ -447,6 +450,29 @@ impl Words {
         }
         bubble.push(' ');
         bubble.push_str(Label::ReadoutMemorySays.text(language));
+        // The busy queue, once it was: the submissions sent again, the images put off, the most
+        // sent again for one image.
+        if figures.busy.any() {
+            let busy = figures.busy;
+            let mut counts = [
+                widgets::Small::new(),
+                widgets::Small::new(),
+                widgets::Small::new(),
+            ];
+            for (words, count) in
+                counts
+                    .iter_mut()
+                    .zip([busy.retries, busy.put_off, busy.longest_run])
+            {
+                let _ = write!(words, "{count}");
+            }
+            bubble.push(' ');
+            labels::fill(
+                bubble,
+                Label::ReadoutBusySays.text(language),
+                &[counts[0].as_str(), counts[1].as_str(), counts[2].as_str()],
+            );
+        }
     }
 }
 
@@ -504,6 +530,8 @@ pub(crate) struct Readout {
     pub(crate) button: crate::ui::Rect,
     /// The facts of the machine its memory is read with.
     facts: t3dd_alloc::MachineMemoryFacts,
+    /// What the busy queue cost the windows that present, as last told.
+    busy: BusyCounts,
 }
 
 impl Readout {
@@ -538,7 +566,14 @@ impl Readout {
             facts: t3dd_alloc::read_machine_memory_facts(
                 t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES,
             ),
+            busy: BusyCounts::default(),
         }
+    }
+
+    /// What the busy queue cost the windows that present (`gpu.queue_busy`), since the opening:
+    /// said in the bubble once it changed.
+    pub(crate) fn queue_busy(&mut self, counts: BusyCounts) {
+        self.busy = counts;
     }
 
     /// The loop asks an image at `now`: the time of the next image is counted from then if no
@@ -659,6 +694,7 @@ impl Readout {
         }
         let mut figures = self.shown;
         figures.mode = (mode, self.period.as_millis() as u32);
+        figures.busy = self.busy;
         figures.screen = (
             (f64::from(period_ms) * TENTHS).round() as u32,
             (MILLI / f64::from(period_ms)).round() as u32,
@@ -972,6 +1008,26 @@ mod tests {
             assert!(words.bubble.contains(said), "{said}\n{}", words.bubble);
         }
         assert!(!words.bubble.contains("8,3"), "{}", words.bubble);
+    }
+
+    /// What a busy queue cost the windows (editeur.md, amendment 5) is said in the bubble once it
+    /// was busy, and never before.
+    #[test]
+    fn the_bubble_says_what_the_busy_queue_cost() {
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = Words::with_room(512);
+        let (image, english) = ((SCREEN_MS, ReadoutMode::Image), Language::English);
+        let now = Instant::now();
+        readout.follow(&mut words, now, image, english);
+        assert!(!words.bubble.contains("queue"), "{}", words.bubble);
+        readout.queue_busy(BusyCounts {
+            retries: 7,
+            put_off: 2,
+            longest_run: 5,
+        });
+        readout.follow(&mut words, now, image, english);
+        let said = "7 submissions sent again, 2 images put off to the next update, at most 5";
+        assert!(words.bubble.contains(said), "{}", words.bubble);
     }
 
     /// A click at rest, its one image of the view after a hover of the interface: its budget is
