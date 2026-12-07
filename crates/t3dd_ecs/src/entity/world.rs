@@ -3535,6 +3535,21 @@ impl StorageBinding {
         self.refuse_other_types(stamp)
     }
 
+    /// The binding of the storage of `world` that `binding` holds, for a node built for that
+    /// world: refused (`ecs.bind_wrong_value`) for a value that is not a binding of the storage,
+    /// or for another world. The one reading of a binding by every node that takes a share of
+    /// it, in this crate and in the crates that make nodes of a step.
+    pub fn of_world(binding: &mut dyn Any, world: WorldId) -> Result<&mut Self, BindError> {
+        let wrong = BindError {
+            code: codes::BIND_WRONG_VALUE,
+        };
+        let binding = binding.downcast_mut::<Self>().ok_or(wrong)?;
+        if binding.world() != world {
+            return Err(wrong);
+        }
+        Ok(binding)
+    }
+
     /// The binding of an exclusive node built for the world `world` in the mode `authority`,
     /// for the types of the freeze `stamp`: it takes nothing, and refuses a value that is not a
     /// binding of the storage, then another world, another mode or other types
