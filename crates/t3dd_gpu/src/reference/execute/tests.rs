@@ -1746,15 +1746,7 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-/// The next number of `state`, a shift register of 64 bits.
-fn next_drawn(state: &mut u64) -> u64 {
-    let mut value = *state;
-    value ^= value << 13;
-    value ^= value >> 7;
-    value ^= value << 17;
-    *state = value;
-    value
-}
+use t3dd_base::test_support::scattered as next_drawn;
 
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.

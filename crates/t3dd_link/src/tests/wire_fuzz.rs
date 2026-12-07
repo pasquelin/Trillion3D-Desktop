@@ -17,13 +17,7 @@ const DRAWS: usize = 20_000;
 /// Fixed (structure): the longest message drawn.
 const LONGEST: usize = 96;
 
-/// The next number of a generator of the kind xorshift: enough to scatter bytes.
-fn next(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
+use t3dd_base::test_support::scattered as next;
 
 /// Every reader of the wire, on `bytes`: none may panic.
 fn read_all(bytes: &[u8]) {

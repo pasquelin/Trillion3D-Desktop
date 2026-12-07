@@ -30,8 +30,9 @@ mod module;
 pub mod noise;
 mod panic_text;
 mod rate;
-#[cfg(test)]
-mod test_support;
+// The aids the tests share.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod text;
 mod time;
 mod timecode;

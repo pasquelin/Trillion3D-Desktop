@@ -68,6 +68,7 @@ serde_json = { workspace = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed; without the default features, which would turn `author-files` back on
 # under `--no-default-features` and leave the code built without it untested.

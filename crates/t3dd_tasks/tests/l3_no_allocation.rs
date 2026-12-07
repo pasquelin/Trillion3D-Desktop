@@ -206,10 +206,7 @@ struct Draw(u64);
 
 impl Draw {
     fn next(&mut self, most: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % most + 1
+        t3dd_base::test_support::scattered(&mut self.0) % most + 1
     }
 }
 
