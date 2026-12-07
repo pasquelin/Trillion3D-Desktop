@@ -17,6 +17,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
+use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
@@ -840,13 +841,10 @@ fn realtime_audio_refusal_is_visible() {
     within(|| {
         let scheduler = start(&quiet(), &one_level(2));
         let registry = registry(Some(&scheduler));
-        let topic = registry
-            .topic("task.thread.class_refused")
-            .unwrap_or_else(|| panic!("declared"));
-        assert!(registry.subscribe(SourceId::live(9), &[topic]).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
+        let (heard, mut sorter) =
+            listen(&registry, &["task.thread.class_refused"], SourceId::live(9))
+                .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
+        let topic = heard[0];
         let mut events = TaskEvents::new(&registry, &scheduler);
         let thread = match scheduler.spawn_dedicated(
             DedicatedSpec {
@@ -947,18 +945,16 @@ fn state_topics_follow_the_scheduler() {
         let mut config = quiet();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
-        let topics = topics(
+        let (topics, mut sorter) = listen(
             &registry,
             &[
                 "task.workers.changed",
                 "task.graph.installed",
                 "task.system_suspended",
             ],
-        );
-        assert!(registry.subscribe(SourceId::live(11), &topics).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
+            SourceId::live(11),
+        )
+        .unwrap_or_else(|error| panic!("the topics of the scheduler heard: {error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);
         assert_eq!(events.observe(&registry, &scheduler), 0, "nothing changed");
         // One worker less: `task.workers.changed`, with the numbers applied.

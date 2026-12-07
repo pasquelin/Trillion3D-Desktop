@@ -57,6 +57,7 @@ t3dd_module = { path = "../t3dd_module" }
 [dev-dependencies]
 allocation-counter = { workspace = true }
 serde_json = { workspace = true }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 

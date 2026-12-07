@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
-use t3dd_command::test_support::ResourceList;
+use t3dd_command::test_support::{ResourceList, listen};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
     CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds,
@@ -860,13 +860,13 @@ fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {
 fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
-    let finished = registry.topic("job.finished").ok_or("the topic")?;
-    let progress = registry.topic("job.progress").ok_or("the other topic")?;
     // Both topics kept by another reader; the sorter of the engine, played by the test.
-    registry
-        .subscribe(t3dd_command::SourceId::live(99), &[finished, progress])
-        .ok_or("another reader")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let (heard, mut sorter) = listen(
+        &registry,
+        &["job.finished", "job.progress"],
+        t3dd_command::SourceId::live(99),
+    )?;
+    let (finished, progress) = (heard[0], heard[1]);
     let publish = |topic, sorter: &mut t3dd_command::EventSorter| {
         registry.emit(
             topic,

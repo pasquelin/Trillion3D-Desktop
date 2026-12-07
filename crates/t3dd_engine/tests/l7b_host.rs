@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -2260,14 +2261,12 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
-        let topic = lent
-            .topic("task.workers.changed")
-            .ok_or_else(|| String::from("the topic is declared"))?;
-        lent.subscribe(t3dd_command::SourceId::live(1), &[topic])
-            .ok_or_else(|| String::from("the subscription is taken"))?;
-        let mut sorter = lent
-            .event_sorter()
-            .ok_or_else(|| String::from("the sorter is taken"))?;
+        let (heard, mut sorter) = listen(
+            lent,
+            &["task.workers.changed"],
+            t3dd_command::SourceId::live(1),
+        )?;
+        let topic = heard[0];
         let began = std::time::Instant::now();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
         // return posts the pump that tells what the one before changed.
@@ -2344,16 +2343,15 @@ struct PanicEars {
 
 /// Listens to `engine.stopped_on_panic` on `registry`.
 fn listening(registry: &Registry) -> Result<PanicEars, String> {
-    let topic = registry
-        .topic("engine.stopped_on_panic")
-        .ok_or_else(|| String::from("the topic is declared"))?;
-    registry
-        .subscribe(t3dd_command::SourceId::live(1), &[topic])
-        .ok_or_else(|| String::from("the subscription is taken"))?;
-    let sorter = registry
-        .event_sorter()
-        .ok_or_else(|| String::from("the sorter is taken"))?;
-    Ok(PanicEars { topic, sorter })
+    let (heard, sorter) = listen(
+        registry,
+        &["engine.stopped_on_panic"],
+        t3dd_command::SourceId::live(1),
+    )?;
+    Ok(PanicEars {
+        topic: heard[0],
+        sorter,
+    })
 }
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far.

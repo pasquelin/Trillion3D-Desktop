@@ -10,7 +10,7 @@ use t3dd_command::HostFacts;
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
-use t3dd_command::test_support::{OneResource, ResourceList};
+use t3dd_command::test_support::{OneResource, ResourceList, test_command_settings};
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
     CallSource, CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
@@ -570,7 +570,7 @@ impl Host {
         let _ = (start.project, start.files, start.engine);
         let (registry, _) = builder.freeze()?;
         let catalog = SettingsCatalog::freeze(&registry);
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let settings = test_command_settings();
         let search = SettingsSearch::freeze(&registry, &catalog, &settings.search);
         let mut commands =
             RegistryBuilder::new(super::order::DIRECTORY, &settings, HostFacts::for_tests());

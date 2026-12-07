@@ -3,7 +3,8 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a registry of the tests and the result an answer carries, each written once.
+//! terminal, a registry of the tests, the topics a test hears with their sorter and the result an answer
+//! carries, each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -18,9 +19,9 @@ use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSet, CommandSettingsValues, Envelope, GlobalCommands, Grants,
+    Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter, GlobalCommands, Grants,
     HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, PlayerTable, Registry,
-    RegistryBuilder, ShippedOutput, Status, TrackCommands, apply_global_writes,
+    RegistryBuilder, ShippedOutput, SourceId, Status, TopicId, TrackCommands, apply_global_writes,
     apply_surface_writes,
 };
 
@@ -387,6 +388,29 @@ impl CommandGate {
         self.refused(lent, name, args)
             .map(|error| error.code.as_str().to_owned())
     }
+}
+
+/// The topics named `names` of `registry`, subscribed by `listener`, and the one sorter of its
+/// events: what a test that hears events takes before anything is emitted. Refused, said by a
+/// text, when a topic is not declared, the subscription refused or the sorter taken.
+pub fn listen(
+    registry: &Registry,
+    names: &[&str],
+    listener: SourceId,
+) -> Result<(Vec<TopicId>, EventSorter), String> {
+    let topics = names
+        .iter()
+        .map(|name| {
+            registry
+                .topic(name)
+                .ok_or_else(|| format!("no topic {name}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    registry
+        .subscribe(listener, &topics)
+        .ok_or("the subscription was refused")?;
+    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+    Ok((topics, sorter))
 }
 
 /// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not

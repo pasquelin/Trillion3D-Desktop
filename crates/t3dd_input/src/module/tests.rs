@@ -9,9 +9,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_base::{MonotonicClock, TrackId};
 use t3dd_command::test_support::CommandGate;
-use t3dd_command::{
-    CallRequest, CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
-};
+use t3dd_command::{CallRequest, CallSource, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
@@ -77,10 +75,8 @@ static P_INPUT: PresentModule = present("input", &[], &MODULE);
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
-    let values = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(
+    let mut builder = t3dd_command::test_support::test_registry_builder(
         DIRECTORY,
-        &values,
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
@@ -1711,14 +1707,8 @@ struct Listener {
 impl Listener {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = names
-            .iter()
-            .map(|name| commands.topic(name).ok_or(format!("no topic {name}")))
-            .collect::<Result<Vec<_>, _>>()?;
-        commands
-            .subscribe(t3dd_command::SourceId::live(1), &topics)
-            .ok_or("the subscription was refused")?;
-        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        let (topics, sorter) =
+            t3dd_command::test_support::listen(commands, names, t3dd_command::SourceId::live(1))?;
         Ok(Self {
             topics,
             sorter,

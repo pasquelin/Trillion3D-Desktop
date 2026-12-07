@@ -10,7 +10,7 @@ use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::test_support::CommandGate;
+use t3dd_command::test_support::{CommandGate, listen};
 use t3dd_command::{
     CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, RegistryBuilder,
     Status,
@@ -3470,7 +3470,7 @@ mod objects_served {
     /// What a test hears of the two topics of the memory, subscribed before anything is
     /// emitted.
     struct Heard {
-        topics: [TopicId; 2],
+        topics: Vec<TopicId>,
         sorter: EventSorter,
         last: u64,
     }
@@ -3478,16 +3478,11 @@ mod objects_served {
     impl Heard {
         /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
         fn of(registry: &Registry) -> Outcome<Self> {
-            let topic = |name: &str| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| format!("no topic {name}"))
-            };
-            let topics = [topic(PRESSURE_CHANGED.name)?, topic(TRIMMED.name)?];
-            registry
-                .subscribe(SourceId::live(1), &topics)
-                .ok_or("the subscription was refused")?;
-            let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+            let (topics, sorter) = listen(
+                registry,
+                &[PRESSURE_CHANGED.name, TRIMMED.name],
+                SourceId::live(1),
+            )?;
             Ok(Self {
                 topics,
                 sorter,

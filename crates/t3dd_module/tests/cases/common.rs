@@ -12,7 +12,7 @@ use t3dd_base::{
     NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
-use t3dd_command::test_support::{CommandGate, ResourceList, local_person};
+use t3dd_command::test_support::{CommandGate, ResourceList, listen, local_person};
 use t3dd_command::{
     CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
     JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
@@ -930,18 +930,7 @@ pub struct Heard {
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = names
-            .iter()
-            .map(|name| {
-                commands
-                    .topic(name)
-                    .ok_or_else(|| format!("no topic {name}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        commands
-            .subscribe(SourceId::live(1), &topics)
-            .ok_or("the subscription was refused")?;
-        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        let (topics, sorter) = listen(commands, names, SourceId::live(1))?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))

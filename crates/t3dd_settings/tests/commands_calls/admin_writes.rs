@@ -7,6 +7,7 @@
 //! classes under confirmation); a person, with `admin` and `approve` (the source of the host).
 
 use serde_json::{Value, json};
+use t3dd_command::test_support::listen;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Envelope, EventSorter,
     Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId,
@@ -146,16 +147,15 @@ struct Changes {
 impl Changes {
     /// Subscribed now.
     fn watch(host: &Host) -> Result<Self, Failure> {
-        let topic = host
-            .commands
-            .topic(SETTING_CHANGED.name)
-            .ok_or("setting.changed")?;
-        let listener = CallSource::interface(70);
-        host.commands
-            .subscribe(listener.id(), &[topic])
-            .ok_or("a subscription")?;
-        let sorter = host.commands.event_sorter().ok_or("the sorter")?;
-        Ok(Self { topic, sorter })
+        let (topics, sorter) = listen(
+            &host.commands,
+            &[SETTING_CHANGED.name],
+            CallSource::interface(70).id(),
+        )?;
+        Ok(Self {
+            topic: topics[0],
+            sorter,
+        })
     }
 
     /// How many times `name` changed since the subscription.
@@ -1172,16 +1172,15 @@ struct Resolutions {
 impl Resolutions {
     /// Subscribed now.
     fn watch(host: &Host) -> Result<Self, Failure> {
-        let topic = host
-            .commands
-            .topic("confirmation.resolved")
-            .ok_or("confirmation.resolved")?;
-        let listener = CallSource::interface(71);
-        host.commands
-            .subscribe(listener.id(), &[topic])
-            .ok_or("a subscription")?;
-        let sorter = host.commands.event_sorter().ok_or("the sorter")?;
-        Ok(Self { topic, sorter })
+        let (topics, sorter) = listen(
+            &host.commands,
+            &["confirmation.resolved"],
+            CallSource::interface(71).id(),
+        )?;
+        Ok(Self {
+            topic: topics[0],
+            sorter,
+        })
     }
 
     /// The outcomes said of the request `token` since the subscription.
