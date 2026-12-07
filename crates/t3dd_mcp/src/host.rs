@@ -39,7 +39,9 @@ pub trait McpHost: Send + Sync {
     /// answers. By default the text of `call`, read once; an empty answer (a call cancelled) or
     /// an unreadable one is `Null`, which the server takes as no envelope. A host in the same
     /// process as the server answers the value itself, without writing a text the server would
-    /// read again.
+    /// read again. A host that wraps another relays this method to it as it relays `call`:
+    /// otherwise the default reads the text of the host wrapped, and its own value is never
+    /// asked.
     fn call_value(&self, call: &HostCall<'_>) -> serde_json::Value {
         serde_json::from_slice(&self.call(call)).unwrap_or(serde_json::Value::Null)
     }

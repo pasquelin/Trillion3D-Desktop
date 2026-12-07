@@ -4576,6 +4576,14 @@ impl McpHost for CountedGate {
         answer
     }
 
+    /// Relayed, as `call`: the server reads the answers of the gate by their values.
+    fn call_value(&self, call: &HostCall<'_>) -> Value {
+        self.inside.fetch_add(1, Ordering::AcqRel);
+        let answer = self.gate.call_value(call);
+        self.inside.fetch_sub(1, Ordering::AcqRel);
+        answer
+    }
+
     fn call_cancelled(&self, cancelled: &AtomicBool) {
         self.gate.call_cancelled(cancelled);
     }
