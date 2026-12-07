@@ -119,10 +119,7 @@ impl PanelId {
 
     /// The panel named `name` on the command line.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .position(|known| *known == name)
-            .map(|place| Self::ALL[place])
+        by_name(&Self::NAMES, &Self::ALL, name)
     }
 
     /// The zone it takes at the opening, which the panels of one zone take in turn: the top of
@@ -145,8 +142,22 @@ impl PanelId {
 
     /// The panel of place `index`.
     pub(crate) fn of(index: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(index).ok()?).copied()
+        by_place(&Self::ALL, index)
     }
+}
+
+/// The one of `all` named `name`, `names` naming each in the same order: the lookup of a
+/// panel, a zone, by the name the command line gives.
+fn by_name<T: Copy>(names: &[&str], all: &[T], name: &str) -> Option<T> {
+    names
+        .iter()
+        .position(|known| *known == name)
+        .and_then(|place| all.get(place).copied())
+}
+
+/// The one of `all` at the place `index`, as a command or a saved layout numbers it.
+fn by_place<T: Copy>(all: &[T], index: u32) -> Option<T> {
+    all.get(usize::try_from(index).ok()?).copied()
 }
 
 /// The windows of the editor besides the main one and the settings, by their places in
@@ -183,7 +194,7 @@ impl WindowKind {
 
     /// The window of place `index`.
     pub(crate) fn of(index: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(index).ok()?).copied()
+        by_place(&Self::ALL, index)
     }
 }
 
@@ -239,10 +250,7 @@ impl PanelZone {
 
     /// The zone named `name`.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .position(|known| *known == name)
-            .map(|place| Self::ALL[place])
+        by_name(&Self::NAMES, &Self::ALL, name)
     }
 
     /// The part of the frame it lies in, that takes the focus as one: the left column, the right
@@ -301,7 +309,7 @@ impl PanelZone {
 
     /// The zone of place `index`.
     pub(crate) fn of(index: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(index).ok()?).copied()
+        by_place(&Self::ALL, index)
     }
 }
 

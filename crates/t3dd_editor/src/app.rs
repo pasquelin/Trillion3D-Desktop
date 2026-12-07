@@ -4199,8 +4199,7 @@ impl Running {
 
     /// The whole image, in pixels: the window's size (the image takes it at the next image).
     fn bounds(&self) -> widgets::Rect {
-        let size = self.window.inner_size();
-        widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+        crate::surfaces::content_rect(&self.window)
     }
 
     /// A row of a menu of the system was clicked: its command plays.
