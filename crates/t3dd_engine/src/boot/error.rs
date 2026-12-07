@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 pub use t3dd_base::EngineError;
-use t3dd_base::{ErrorMessage, MessageTemplate, error_codes};
+use t3dd_base::{MessageTemplate, error_codes};
 use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
 
@@ -79,7 +79,7 @@ fn refused(
     template: &'static MessageTemplate,
     text: String,
 ) -> EngineError {
-    EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
+    EngineError::built(code, template, text, Vec::new())
 }
 
 /// An argument refused for `why`, the arguments the host takes, `taken`, listed.

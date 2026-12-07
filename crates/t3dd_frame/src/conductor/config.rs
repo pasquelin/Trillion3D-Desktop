@@ -7,9 +7,7 @@
 use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 
-use t3dd_base::{
-    BuiltDetail, EngineError, ErrorCode, ErrorMessage, MessageTemplate, NS_PER_MS, NameKey, Rate,
-};
+use t3dd_base::{BuiltDetail, EngineError, ErrorCode, MessageTemplate, NS_PER_MS, NameKey, Rate};
 use t3dd_settings::SettingRef;
 
 use crate::clock::{
@@ -265,7 +263,7 @@ fn built(
     for (name, detail) in &details {
         text = text.replace(&format!("{{{name}}}"), &detail.to_string());
     }
-    EngineError::new(code, ErrorMessage::built(template, text, details))
+    EngineError::built(code, template, text, details)
 }
 
 /// `value` of `setting` within `range`, or the refusal that cites the range: the one check of

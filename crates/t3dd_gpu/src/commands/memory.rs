@@ -7,7 +7,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ErrorMessage, MessageTemplate, RawHandle};
+use t3dd_base::{MessageTemplate, RawHandle};
 use t3dd_collections::NameId;
 use t3dd_command::{CommandError, ObserveCtx};
 
@@ -568,7 +568,7 @@ pub(crate) fn refusal_without_device(missing: NoDevice, state: &GpuState) -> Com
         ),
         NoDevice::Closed => (t3dd_command::codes::UNAVAILABLE, CLOSED_DETAIL.to_owned()),
     };
-    CommandError::new(code, ErrorMessage::built(&NO_DEVICE, reason, Vec::new()))
+    CommandError::built(code, &NO_DEVICE, reason, Vec::new())
 }
 
 /// Fixed (format): the command that says the state of the device.

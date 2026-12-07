@@ -30,7 +30,7 @@ impl CommandError {
         text: String,
         details: Vec<(&'static str, BuiltDetail)>,
     ) -> Self {
-        Self::new(code, ErrorMessage::built(template, text, details))
+        Self(EngineError::built(code, template, text, details))
     }
 
     /// The stable code.

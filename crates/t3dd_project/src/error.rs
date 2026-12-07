@@ -14,7 +14,7 @@ pub(crate) fn fail(
     details: Vec<(&'static str, BuiltDetail)>,
 ) -> EngineError {
     let text = fill(template.text, &details);
-    EngineError::new(code, ErrorMessage::built(template, text, details))
+    EngineError::built(code, template, text, details)
 }
 
 /// What opens a mark of a template, `{name}`.

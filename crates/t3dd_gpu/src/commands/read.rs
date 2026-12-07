@@ -15,7 +15,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use t3dd_base::{ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, NanoDuration};
+use t3dd_base::{ErrorCode, HasErrorCode, MessageTemplate, NanoDuration};
 use t3dd_command::{
     CommandError, ControlCtx, FileWrite, JobCtx, Prepared, StoragePath, StorageRoot,
 };
@@ -66,7 +66,7 @@ pub(crate) fn gpu_refusal(error: &GpuError) -> CommandError {
 
 /// A refusal of code `code`, said by `text`.
 fn refusal_said(code: ErrorCode, text: String) -> CommandError {
-    CommandError::new(code, ErrorMessage::built(&GPU_REFUSAL, text, Vec::new()))
+    CommandError::built(code, &GPU_REFUSAL, text, Vec::new())
 }
 
 /// What the preparation of a read hands to its job: the device of the module, weakly, which
