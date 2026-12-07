@@ -9,6 +9,7 @@
 #[path = "../src/fixture/values/workers.rs"]
 mod workers_values;
 
+use t3dd_base::test_support::Draws;
 use t3dd_topology::{
     AbsentFact, CpuQuota, CpuTopology, DomainDescription, LevelDescription, Placement, SystemKind,
     TopologyDescription, TopologyFact, UnitSet, WorkerPlan, WorkerRules, placement_rule,
@@ -444,31 +445,13 @@ fn plan_workers_assigns_domains() {
     assert_eq!(nodes_of("256 cores on four nodes"), 4);
 }
 
-/// A generator of numbers for the drawn topologies: the same sequence on every run.
-struct Draw(u64);
-
-impl Draw {
-    fn next(&mut self) -> u64 {
-        // xorshift64*: a small generator of the literature, enough to draw shapes.
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    /// A number in `low..=high`.
-    fn within(&mut self, low: u64, high: u64) -> u64 {
-        low + self.next() % (high - low + 1)
-    }
-}
-
 /// The topologies drawn: their count, and the seed of the draw.
 const DRAWN: usize = 2_000;
 const SEED: u64 = 0x5EED_0F70_9010_6170;
 
 #[test]
 fn drawn_topologies_keep_the_rule() {
-    let mut draw = Draw(SEED);
+    let mut draw = Draws::new(SEED);
     for case in 0..DRAWN {
         let level_count = draw.within(1, 4);
         let with_capacity = draw.within(0, 1) == 1;

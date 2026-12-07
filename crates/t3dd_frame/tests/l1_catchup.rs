@@ -325,10 +325,9 @@ fn time_scale_does_not_change_results() {
         };
         // The conductor wakes at uneven instants, as a real one does.
         let mut now = 0;
-        let mut draw = 0x9e37_79b9_u64;
+        let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9);
         while clock.next_tick().0 < 1_000 {
-            draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            now += (draw >> 33) % (10 * NS_PER_MS) + 1;
+            now += draws.within(1, 10 * NS_PER_MS);
             let plan = clock.plan_lot(Nanos(now), 0);
             let ticks = plan
                 .ticks

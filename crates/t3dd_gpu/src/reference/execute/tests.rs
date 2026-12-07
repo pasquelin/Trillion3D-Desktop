@@ -4,7 +4,7 @@ use super::*;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativePlacement, ObjectBackend, RegionOutcome};
 use crate::binding::{ViewDesc, ViewResource};
-use crate::conformance::whole;
+use crate::conformance::{every_word_is, whole};
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
 use crate::encode::tests::{at_the_case_floor, images, kept_back, lend_all};
@@ -259,7 +259,7 @@ fn a_buffer_fill_writes_every_word() {
     assert_eq!(report.commands, 1);
     let read = content(&device, target);
     assert_eq!(read.len(), 64);
-    assert!(every_word_is(&read, 0xA5C3_0F1E_u32.to_le_bytes()));
+    assert!(every_word_is(&read, 0xA5C3_0F1E_u32));
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn a_transient_target_lives_through_its_pass() {
     assert_eq!(report.first_skip, None);
     assert!(every_word_is(
         &texture_content(&device, texture),
-        [255, 0, 0, 255]
+        u32::from_le_bytes([255, 0, 0, 255])
     ));
 }
 
@@ -570,10 +570,7 @@ fn a_discarded_batch_frees_its_case() {
         reference(&device).encode(&[&fill], &device.handles(), 0, HeadCuts::NONE, &mut second);
     assert_eq!(report.refused, None);
     assert!(submitted(&device, second).is_ok());
-    assert!(every_word_is(
-        &content(&device, target),
-        7_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 7_u32));
 }
 
 #[test]
@@ -620,10 +617,7 @@ fn a_batch_of_another_generation_is_refused() {
     ));
     assert!(content(&device, target).iter().all(|byte| *byte == 0));
     assert!(submitted(&device, next).is_ok());
-    assert!(every_word_is(
-        &content(&device, target),
-        9_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 9_u32));
 }
 
 #[test]
@@ -656,10 +650,7 @@ fn an_object_released_after_encoding_is_skipped_at_submit() {
     assert!(reference.objects.completed(MAIN) > value);
     assert!(submitted(&device, batch).is_ok());
     assert_eq!(reference.skipped_at_submit(), 1);
-    assert!(every_word_is(
-        &content(&device, target),
-        3_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 3_u32));
 }
 
 #[test]
@@ -955,10 +946,7 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
             "copy {at}: {report:?}"
         );
     }
-    assert!(every_word_is(
-        &content(&device, target),
-        3_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 3_u32));
     assert!(content(&device, unwritable).iter().all(|byte| *byte == 0));
     assert!(
         texture_content(&device, sealed)
@@ -1066,10 +1054,7 @@ fn a_held_token_refuses_before_anything() {
     assert_eq!(list.as_slice().len(), 1, "the list is left as it was");
     reference.hold_token(MAIN, false);
     assert!(reference.submit(MAIN, &mut list, &[]).is_ok());
-    assert!(every_word_is(
-        &content(&device, target),
-        1_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 1_u32));
 }
 
 /// A kept copy of the whole of `source` into `target`, both of 16 bytes, its native form made.
@@ -1183,10 +1168,7 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
     );
     let kept = kept_copy(&device, source, target);
     assert!(resubmitted(&device, &kept).is_ok());
-    assert!(every_word_is(
-        &content(&device, target),
-        7_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 7_u32));
     run(
         &device,
         &[&tape(&device, |pass| {
@@ -1196,19 +1178,13 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
     // The source retiring, not released yet: the form is refused before anything runs.
     assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
     assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
-    assert!(every_word_is(
-        &content(&device, target),
-        2_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 2_u32));
     // Its tape encoded anew: the command at fault is skipped and said.
     let (batch, report) = encoded(&device, &[kept.tape()], BatchKind::Image);
     assert_eq!(report.commands, 0);
     assert_eq!(report.skipped[SkipReason::UseAfterDestroy as usize], 1);
     assert!(submitted(&device, batch).is_ok());
-    assert!(every_word_is(
-        &content(&device, target),
-        2_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, target), 2_u32));
     // The native rank of the source given back, then made again: a form that names its new
     // occupant is received, never stale.
     drop(kept);
@@ -1308,7 +1284,7 @@ fn stale_at_the_plan_in_an_image() {
     lend_all(&device, vec![fill(x, 1), ImageTape::Kept(kept), fill(x, 2)]);
     images.run();
     assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
-    assert!(every_word_is(&content(&device, y), 1_u32.to_le_bytes()));
+    assert!(every_word_is(&content(&device, y), 1_u32));
     let last = device.last_submitted(MAIN);
     // Z destroyed: the next plan finds the form stale, its tape encoded at its place.
     let kept = kept_back(&device);
@@ -1325,7 +1301,7 @@ fn stale_at_the_plan_in_an_image() {
         "the fill of Z skipped"
     );
     assert!(
-        every_word_is(&content(&device, y), 1_u32.to_le_bytes()),
+        every_word_is(&content(&device, y), 1_u32),
         "the tape ran at its place"
     );
     let kept = kept_back(&device);
@@ -1469,7 +1445,7 @@ fn wrong_device_is_refused() {
         "nothing submitted on either"
     );
     assert!(
-        !every_word_is(&content(&one, target), 7_u32.to_le_bytes()),
+        !every_word_is(&content(&one, target), 7_u32),
         "the copy never ran"
     );
     assert!(reference(&one).verify_kept(main, &form).is_ok());
@@ -1502,7 +1478,7 @@ fn wrong_device_is_refused() {
         })],
     );
     assert!(
-        every_word_is(&content(&other, twin_buffer), 5_u32.to_le_bytes()),
+        every_word_is(&content(&other, twin_buffer), 5_u32),
         "the twin is written after the release of the slot of the one"
     );
     // A placement in a heap of the one, and a view of a buffer of the one, asked of the
@@ -1579,15 +1555,9 @@ fn kept_batch_after_reopen_is_refused() {
         "nothing submitted"
     );
     assert!(
-        every_word_is(&content(&reopened, again), 9_u32.to_le_bytes()),
+        every_word_is(&content(&reopened, again), 9_u32),
         "nothing of the old form ran"
     );
-}
-
-/// Whether `bytes` are whole words, each `word`.
-fn every_word_is(bytes: &[u8], word: [u8; 4]) -> bool {
-    let (words, rest) = bytes.as_chunks::<4>();
-    rest.is_empty() && !words.is_empty() && words.iter().all(|each| *each == word)
 }
 
 #[test]
@@ -1988,13 +1958,10 @@ fn usage_mismatch_is_refused() {
     for tape in [fill(writable), copy(readable, either), cleared] {
         assert_eq!(run(&device, &[&tape]).commands, 1);
     }
-    assert!(every_word_is(
-        &content(&device, writable),
-        6_u32.to_le_bytes()
-    ));
+    assert!(every_word_is(&content(&device, writable), 6_u32));
     assert!(every_word_is(
         &texture_content(&device, target),
-        [255, 0, 0, 255]
+        u32::from_le_bytes([255, 0, 0, 255])
     ));
     // An indirect batch reads its arguments and its count only in buffers made with
     // `indirect`: without it, skipped at fault and nothing drawn; with it, executed.

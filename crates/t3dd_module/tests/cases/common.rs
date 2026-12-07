@@ -217,11 +217,12 @@ impl ModuleDefinition for Witness {
         // A length drawn from the seed and the name: the order the preparations end in changes
         // from one launch to the next.
         let seed = self.log.seed.load(Ordering::Relaxed);
-        let mut draw = seed ^ self.name.len() as u64 ^ u64::from(self.name.as_bytes()[0]);
+        let mut draws = t3dd_base::test_support::Draws::new(
+            seed ^ self.name.len() as u64 ^ u64::from(self.name.as_bytes()[0]),
+        );
         let mut turns = 0;
-        for _ in 0..(seed % 7) * 1_000 + (draw % 5_000) {
-            draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            turns ^= draw;
+        for _ in 0..(seed % 7) * 1_000 + draws.within(0, 4_999) {
+            turns ^= draws.number();
         }
         core::hint::black_box(turns);
         self.log.write(Step::Prepare, self.name);

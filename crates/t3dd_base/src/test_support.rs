@@ -1,8 +1,9 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5):
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
-//! of every crate, a generator of scattered numbers, the same on every machine, and the one wait
-//! for a fact.
+//! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
+//! a fact, and the list of the Rust files of a folder, which the tests that read a crate's source
+//! walk.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -70,6 +71,36 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state
 }
 
+/// A generator of numbers for the tests, the same on every machine ([`scattered`]): the cases a
+/// test draws (lengths, shapes, mutations of a text).
+pub struct Draws(u64);
+
+impl Draws {
+    /// The generator seeded by `seed` (made odd: [`scattered`] stays at 0 from 0).
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    /// The next number.
+    pub fn number(&mut self) -> u64 {
+        scattered(&mut self.0)
+    }
+
+    /// A number below `bound` (below 1 when `bound` is 0), to index a list.
+    pub fn below(&mut self, bound: usize) -> usize {
+        let bound = u64::try_from(bound.max(1)).unwrap_or(u64::MAX);
+        usize::try_from(self.number() % bound).unwrap_or(0)
+    }
+
+    /// A number in `low..=high` (`low` when `high` is below it).
+    pub fn within(&mut self, low: u64, high: u64) -> u64 {
+        match high.saturating_sub(low).checked_add(1) {
+            Some(span) => low + self.number() % span,
+            None => self.number(),
+        }
+    }
+}
+
 /// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
 /// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
 /// said (never a time the test measures), and its pause.
@@ -86,4 +117,23 @@ pub fn until_within(
         std::thread::sleep(pause);
     }
     true
+}
+
+/// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check
+/// what the compiler does not (a name refused, a type kept out of a signature).
+pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }

@@ -7,6 +7,7 @@
 mod l4_common;
 
 use t3dd_alloc::{FrameBuffer, declare_account};
+use t3dd_base::test_support::Draws;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_frame::clock::SimInstant;
 use t3dd_frame::interp::{
@@ -42,20 +43,6 @@ fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
     slot
 }
 
-/// A generator of numbers, the same on every machine.
-struct Draw(u64);
-
-impl Draw {
-    /// A number below `bound`.
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % bound.max(1)
-    }
-}
-
 /// The states of the entities of a test at the end of each step, and whether each jumped.
 struct Truth {
     /// `positions[k][e]`: the position of entity `e` at the end of step `k`.
@@ -68,7 +55,7 @@ impl Truth {
     /// `steps` steps of `entities` entities that move one step in three at random, rest
     /// between, and jump now and then: positions of a few quarters of a metre, which the two
     /// `f32` of a record carry exactly.
-    fn drawn(draw: &mut Draw, steps: usize, entities: usize) -> Self {
+    fn drawn(draw: &mut Draws, steps: usize, entities: usize) -> Self {
         let mut positions = vec![
             (0..entities)
                 .map(|entity| [entity as f64, 0.0, 0.0])
@@ -153,7 +140,7 @@ fn by_instance(out: &[InterpolatedTransform], entities: usize) -> Vec<[f64; 3]> 
 fn interpolation_matches_the_computed_truth() {
     const STEPS: usize = 400;
     const ENTITIES: usize = 24;
-    let mut draw = Draw(0x14);
+    let mut draw = Draws::new(0x14);
     let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
     let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
@@ -162,7 +149,7 @@ fn interpolation_matches_the_computed_truth() {
     let mut images = 0;
     while published < STEPS {
         // A lot of one to three steps, published in one slot.
-        let lot = (1 + draw.below(3) as usize).min(STEPS - published);
+        let lot = (1 + draw.below(3)).min(STEPS - published);
         let steps: Vec<_> = (published..published + lot)
             .map(|k| truth.published(k))
             .collect();
@@ -171,7 +158,7 @@ fn interpolation_matches_the_computed_truth() {
         // A few images, at instants that never pass what is published.
         for _ in 0..draw.below(4) {
             let newest_end = published as u64 * STEP;
-            tau = (tau + draw.below(STEP)).min(newest_end);
+            tau = (tau + draw.within(0, STEP - 1)).min(newest_end);
             let at = DisplayInstant {
                 tau: SimInstant(tau),
                 fraction: 0.0,
@@ -495,7 +482,7 @@ fn interpolation_follows_the_set_in_and_out() {
 fn sample_at_instant_is_exact_between_steps() {
     const STEPS: usize = 12;
     const ENTITIES: usize = 6;
-    let mut draw = Draw(0x5a);
+    let mut draw = Draws::new(0x5a);
     let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
     let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
@@ -537,7 +524,7 @@ fn shutter_instants_use_kept_steps() {
     // across its steps, each between two states kept.
     const PER_IMAGE: u64 = 4;
     const ENTITIES: usize = 5;
-    let mut draw = Draw(0x0b5);
+    let mut draw = Draws::new(0x0b5);
     let truth = Truth::drawn(&mut draw, 3 * PER_IMAGE as usize, ENTITIES);
     let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
