@@ -6,23 +6,20 @@
 //! its window is open.
 
 use std::sync::Arc;
+use t3dd_gpu::test_images::TestImages;
+use t3dd_topology::test_support::one_level_machine;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
     DeviceOptions, FloorVerdict, GpuDevice, GpuSystem, ImageTape, ImageTapes, MemoryKind,
-    NativeEncodeTask, PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket,
-    ReadbackRing, SubmitTask, TimelinePoint,
+    PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    TimelinePoint,
 };
-use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
-};
-use t3dd_topology::CpuTopology;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -37,85 +34,13 @@ const COUNTED_ROUNDS: u32 = 16;
 const TAPES: u32 = 6;
 /// Fixed (test): the frame workers that encode.
 const FRAME_WORKERS: u32 = 2;
+/// Fixed (test): the cores of the machine the images run on.
+const MACHINE_CORES: u16 = 4;
 /// Fixed (test): the bytes of a word the tapes fill, and the case reads back.
 const WORD_BYTES: u64 = 4;
 /// Fixed (test): the bound of the wait for the value of an image, far past what the reference
 /// takes.
 const WAIT: NanoDuration = NanoDuration(1_000_000_000);
-
-/// The graph of an image of one device on a scheduler of its own: its encoding by blocks on the
-/// frame workers, then its submission, run from the thread of the test.
-struct Images {
-    me: AttachedThread,
-    slot: GraphSlot,
-    // Dropped last: the thread attached and the graph go before it.
-    _scheduler: Scheduler,
-}
-
-impl Images {
-    /// The graph of the images of `device`.
-    fn new(device: &Arc<GpuDevice>) -> Self {
-        let topology =
-            CpuTopology::given_one_level(4).unwrap_or_else(|error| panic!("a topology: {error}"));
-        let config = SchedulerConfig {
-            frame_workers: Count::Set(FRAME_WORKERS),
-            service_workers: Count::Set(1),
-            max_participants: Count::Set(FRAME_WORKERS + 2),
-            service_helps_frame: Choice::Off,
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
-            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("attached: {error}"));
-        let module = ModuleName("gpu");
-        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-        let spec = GraphSpec::new(
-            "image",
-            vec![
-                NodeSpec::new(
-                    "encode",
-                    module,
-                    NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-                ),
-                NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
-            ],
-        );
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
-        let compiled = scheduler
-            .compile_graph(spec)
-            .unwrap_or_else(|error| panic!("compiled: {error}"));
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("the graph of an image is bound");
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("installed: {}", refused.error);
-        }
-        Self {
-            me,
-            slot,
-            _scheduler: scheduler,
-        }
-    }
-
-    /// Runs the graph of one image, to its end.
-    fn run(&mut self) {
-        let ticket = self
-            .me
-            .run_graph(self.slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("a run: {error}"));
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("a wait: {error}"),
-            }
-        }
-    }
-}
 
 /// What one image of the test holds: its buffer, its ring of reading back, its tapes.
 struct Round {
@@ -130,7 +55,7 @@ struct Round {
 /// One image on `device`: its tapes recorded, the last reading a word back; encoded and
 /// submitted by `images`; its value waited for; its case taken. The tapes are dropped after,
 /// and their room kept for the next image.
-fn image(device: &GpuDevice, images: &mut Images, round: &mut Round) {
+fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
     let mut tapes = round
         .tapes
         .take()
@@ -245,7 +170,12 @@ fn image_without_allocation() {
         region: 0,
         submitted: 0,
     };
-    let mut images = Images::new(&device);
+    let mut images = TestImages::new(
+        &device,
+        &one_level_machine(MACHINE_CORES),
+        FRAME_WORKERS,
+        true,
+    );
     for _ in 0..cases.saturating_mul(WARM_ROUNDS_PER_CASE) {
         image(&device, &mut images, &mut round);
     }
