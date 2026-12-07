@@ -463,12 +463,9 @@ impl SchedulerControl {
         }
         // A calibration of the wake wanted while two workers of the frame or more run and no
         // cost is known: the first two at rest ask it.
-        let calibrable = shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS;
-        shared.calibration_wanted.store(
-            calibrable && shared.sleep.wake_cost().0 == 0,
-            Ordering::Release,
-        );
-        if before.frame < CALIBRATION_WORKERS && calibrable {
+        let due = calibration_due(shared);
+        shared.calibration_wanted.store(due, Ordering::Release);
+        if before.frame < CALIBRATION_WORKERS && due {
             ask_wake_calibration(shared);
         }
         for family in Family::ALL {
@@ -890,7 +887,11 @@ fn roles_word(pinger: usize, ponger: usize) -> u64 {
 
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
-    let roles = shared.calibration_roles.load(Ordering::Acquire);
+    pair_of(shared.calibration_roles.load(Ordering::Acquire))
+}
+
+/// The pinger and the ponger the word of the roles `roles` names; none when it is 0.
+fn pair_of(roles: u64) -> Option<(usize, usize)> {
     let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
     let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
     Some((pinger, ponger))
@@ -910,6 +911,12 @@ pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
 
 /// Fixed (structure): the workers of the frame a calibration of the wake throws the ball between.
 const CALIBRATION_WORKERS: u32 = 2;
+
+/// Whether a calibration of the wake is to be made: two workers of the frame or more that stay,
+/// and no cost known.
+fn calibration_due(shared: &Shared) -> bool {
+    shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS && shared.sleep.wake_cost().0 == 0
+}
 
 /// Asks the calibration of the wake (§3.9) of a scheduler that has none — started with fewer
 /// than two workers of the frame, the first ones added in play, or one asked in play that
@@ -969,7 +976,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
     #[cfg(test)]
     shared.throttle.hold_calibration_point();
     shared.calibration_roles.store(0, Ordering::SeqCst);
-    if !measured && shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS {
+    if !measured && calibration_due(shared) {
         shared.calibration_wanted.store(true, Ordering::Release);
         if !shared.calibration_failure_said.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
@@ -987,7 +994,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
 /// it is not named.
 pub(crate) fn calibration_left(shared: &Shared, place: usize) {
     let roles = shared.calibration_roles.load(Ordering::SeqCst);
-    let Some((pinger, ponger)) = calibration_pair(shared) else {
+    let Some((pinger, ponger)) = pair_of(roles) else {
         return;
     };
     let other = if place == pinger {
@@ -1003,9 +1010,7 @@ pub(crate) fn calibration_left(shared: &Shared, place: usize) {
         .is_ok()
     {
         crate::sleep::ball_abandoned(shared, other);
-        if shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS
-            && shared.sleep.wake_cost().0 == 0
-        {
+        if calibration_due(shared) {
             shared.calibration_wanted.store(true, Ordering::Release);
         }
         wake_waiter(shared);

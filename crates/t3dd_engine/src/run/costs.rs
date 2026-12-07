@@ -27,8 +27,9 @@ use crate::settings::resolved;
 
 /// The measure the process keeps, with the topology and the rules it was made on: taken by every
 /// host of the process on the same machine (`CpuTopology::same_machine`) whose world lays its
-/// rows the same way and whose tree is shaped the same, replaced at a change of the topology. Read at the start of a host and
-/// written by the task of the measure, never on the path of an image.
+/// rows the same way and whose tree is shaped the same, replaced at a change of the topology.
+/// Read at the start of a host and written by the task of the measure, never on the path of an
+/// image.
 static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 
 /// A measure the process keeps, and what it was made on.

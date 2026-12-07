@@ -1137,8 +1137,8 @@ fn asked_at_turn(
 /// names it, at its birth or at its rest. In a calibration asked in play, the pinger throws and
 /// times only while no work of a frame is in flight, and the ponger answers only once the pinger
 /// threw — it wakes it at each throw —, so that neither waits for the other away from its work;
-/// not now, at a later rest. The calibration of the start plays at once. Counted among the players for as long as it plays (`Sleep::players`), named
-/// again in the roles once counted.
+/// not now, at a later rest. The calibration of the start plays at once. Counted among the
+/// players for as long as it plays (`Sleep::players`), named again in the roles once counted.
 fn plays_calibration(shared: &Shared, place: usize) {
     shared.sleep.players.fetch_add(1, Ordering::SeqCst);
     let in_play = shared.calibration_in_play.load(Ordering::SeqCst);

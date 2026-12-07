@@ -1344,8 +1344,8 @@ mod calibration_tests {
                         .map(|id| id.0);
                     let _ = place_sender.send(place);
                     // Not attached, it does not play: the test fails, it does not hang.
-                    if place.is_some() {
-                        calibrate_as_ponger(shared, pinger_place, place.unwrap_or(usize::MAX));
+                    if let Some(place) = place {
+                        calibrate_as_ponger(shared, pinger_place, place);
                         let _ = end_sender.send(());
                     }
                     drop(ponger);
