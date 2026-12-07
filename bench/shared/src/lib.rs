@@ -85,7 +85,7 @@ pub use noise::{
     MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
 };
-pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped};
+pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, pinned_release_stripped};
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
@@ -605,6 +605,13 @@ pub fn build_environment_or_stop(
     what: &str,
 ) -> Result<Map<String, Value>, Stop> {
     environment_or_stop(variables::process_environment(), refuses, records, what)
+}
+
+/// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
+/// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
+/// ([`situates_a_build`]).
+pub fn rust_build_environment_or_stop(what: &str) -> Result<Map<String, Value>, Stop> {
+    build_environment_or_stop(changes_a_build, situates_a_build, what)
 }
 
 /// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names

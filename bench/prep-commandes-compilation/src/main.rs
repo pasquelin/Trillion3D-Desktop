@@ -333,9 +333,7 @@ fn build_args(
     if !release && HOST_FORMS.iter().any(|(_, host)| *host == leaf) {
         profile.extend(ECHO_DEV);
     }
-    for setting in profile {
-        args.extend(["--config".into(), setting.into()]);
-    }
+    args.extend(bench_runner::config_args(&profile));
     args
 }
 

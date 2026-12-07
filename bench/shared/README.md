@@ -69,7 +69,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   de son manifeste (`prep-ecs`, `prep-reglages-formats`, `prep-commandes-compilation`), qui
   prennent les deux ensemble par `pinned_release_stripped()`. L'essai
   `the_pinned_release_is_the_engine_s` le tient égal au profil de la racine (une clé épinglée
-  que la racine n'écrit pas vaut le défaut de Cargo). Servent : `prep-commandes-common` (et
+  que la racine n'écrit pas vaut le défaut de Cargo). `config_args(réglages)` les donne en
+  arguments d'un build (`--config` devant chacun), une écriture pour tous les bancs. Servent : `prep-commandes-common` (et
   les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,
   `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
   `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
@@ -246,8 +247,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `build_environment_or_stop`, son arrêt (une erreur d'usage, « these variables would change
   <ce que dit le banc>; unset them: … ») écrit une seule fois aussi : il lit l'environnement
   du processus en un seul endroit et le passe à une fonction d'arrêt qui prend la liste des
-  variables, celle que son essai lui donne en table, quel que soit le système ; chaque banc n'y ajoute que ce que changeraient les variables
-  refusées, en ses mots, et ses propres tests de variables pour `prep-memoire` : les refusées
+  variables, celle que son essai lui donne en table, quel que soit le système ;
+  `rust_build_environment_or_stop`, le même pour un banc qui ne construit que du Rust (refusées
+  par `changes_a_build`, enregistrées par `situates_a_build`). Chaque banc n'y ajoute que ce que
+  changeraient les variables refusées, en ses mots, et ses propres tests de variables pour
+  `prep-memoire` et `ordonnanceur` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa

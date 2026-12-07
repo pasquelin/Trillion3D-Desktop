@@ -46,7 +46,7 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line,
+    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
     given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped, setting_text,
     text_in, whole_setting,
 };
@@ -283,20 +283,10 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
         scratch: own,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profiles",
         )?,
     })
-}
-
-/// `--config` arguments for each of `settings`.
-fn configs(settings: &[&str]) -> Vec<String> {
-    settings
-        .iter()
-        .flat_map(|s| ["--config".to_owned(), (*s).to_owned()])
-        .collect()
 }
 
 /// The build of `variant` of the measured program, run in its folder.
@@ -315,7 +305,7 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
     .to_vec();
     // The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, `strip` with it: F6
     // reads a size, which it changes.
-    args.extend(configs(&pinned_release_stripped()));
+    args.extend(config_args(&pinned_release_stripped()));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -345,9 +335,9 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
     }
     args.extend(["--target-dir".to_owned(), target.display().to_string()]);
     args.extend(if release {
-        configs(&pinned_release_stripped())
+        config_args(&pinned_release_stripped())
     } else {
-        configs(&PINNED_DEV)
+        config_args(&PINNED_DEV)
     });
     args
 }

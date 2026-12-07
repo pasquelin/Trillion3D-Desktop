@@ -35,6 +35,14 @@ pub fn pinned_release_stripped() -> Vec<&'static str> {
         .collect()
 }
 
+/// `settings` as the arguments of a Cargo build: `--config` before each.
+pub fn config_args(settings: &[&str]) -> Vec<String> {
+    settings
+        .iter()
+        .flat_map(|setting| ["--config".to_owned(), (*setting).to_owned()])
+        .collect()
+}
+
 /// Fixed (structure): the fewest keys of a profile [`pinned_profile_mismatch`] checks: a table
 /// that writes fewer was not read as a profile; four is the least a release profile writes (opt-level, lto,
 /// codegen-units, panic), a shape of the manifest and not a threshold of a measure.
