@@ -56,19 +56,11 @@ const fn shard_text_bytes(head: &str) -> usize {
 /// bytes: the bytes and their length.
 const fn shard_text<const N: usize>(head: &str) -> ([u8; N], usize) {
     let mut bytes = [0_u8; N];
-    let mut len = put_text(&mut bytes, 0, head);
+    let mut len = t3dd_base::put_text(&mut bytes, 0, head);
     len = put_number(&mut bytes, len, SHARD_COUNT_MIN);
-    len = put_text(&mut bytes, len, SHARD_COUNT_THROUGH);
+    len = t3dd_base::put_text(&mut bytes, len, SHARD_COUNT_THROUGH);
     len = put_number(&mut bytes, len, SHARD_COUNT_MAX);
     (bytes, len)
-}
-
-/// Writes `text` into `bytes` from `at`; the length then.
-const fn put_text(bytes: &mut [u8], at: usize, text: &str) -> usize {
-    let (_, rest) = bytes.split_at_mut(at);
-    let (into, _) = rest.split_at_mut(text.len());
-    into.copy_from_slice(text.as_bytes());
-    at + text.len()
 }
 
 /// Writes `value` in decimal into `bytes` from `at`; the length then.

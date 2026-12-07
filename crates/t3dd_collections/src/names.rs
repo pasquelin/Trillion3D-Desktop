@@ -236,8 +236,7 @@ fn shards_for_a_new_table() -> u32 {
 /// The processing units the process may use, as the standard library reads them; one where
 /// it cannot tell. Read only before the facade applies the settings: a test, a tool.
 fn available_processing_units() -> u32 {
-    std::thread::available_parallelism()
-        .map_or(1, |units| t3dd_base::noise::saturated_u32(units.get()))
+    t3dd_base::processing_units_seen().unwrap_or(1)
 }
 
 /// The index in `TEXTS` of a name number.

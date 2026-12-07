@@ -126,7 +126,7 @@ fn read_levels(line_bytes: u32, page_bytes: u32) -> Option<TopologyDescription> 
     let mut description = TopologyDescription::of_levels(levels, line_bytes, page_bytes);
     description.domains = domains;
     description.capacity_source = CapacitySource::NamesOnly;
-    description.units_bound = super::standard_count();
+    description.units_bound = t3dd_base::processing_units_seen();
     description.absent.push(AbsentFact {
         fact: TopologyFact::LevelCapacity,
         reason: NO_CAPACITY,
