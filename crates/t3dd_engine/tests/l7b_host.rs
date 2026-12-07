@@ -2568,7 +2568,7 @@ fn engine_stops_in_order_on_a_template_node_panic_in_a_host() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _declared) = watched(&project, &["--set=frame.idle.sleep=false"]);
-    t3dd_frame::step::panic_a_template_node_once();
+    let _asked = t3dd_frame::step::panic_a_template_node_once();
     stopped_in_order_on_panic(
         run_to_a_stop_on_panic(engine, lent),
         "a node of the template",

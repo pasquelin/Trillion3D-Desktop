@@ -362,7 +362,7 @@ mod tests {
     }
 
     /// An engine of `launch`, without a module, started on the calling thread.
-    pub(super) fn engine_of(launch: &HostLaunch) -> super::Engine {
+    fn engine_of(launch: &HostLaunch) -> super::Engine {
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -376,7 +376,7 @@ mod tests {
     }
 
     /// A folder of a test, removed when the test ends, failed or not.
-    pub(super) struct RemovedFolder(pub(super) std::path::PathBuf);
+    struct RemovedFolder(std::path::PathBuf);
 
     impl Drop for RemovedFolder {
         fn drop(&mut self) {
@@ -394,6 +394,8 @@ mod tests {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder =
             std::env::temp_dir().join(format!("t3dd-refused-start-{}", std::process::id()));
+        // Removed whatever ends the test.
+        let _folder = RemovedFolder(folder.clone());
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -431,7 +433,6 @@ mod tests {
         let engine = super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
         let report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert!(
             report.stop.is_some_and(|stop| stop.registry_ended_here),
             "the second host ends its registry on its thread"
@@ -446,6 +447,8 @@ mod tests {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!("t3dd-second-run-{}", std::process::id()));
+        // Removed whatever ends the test.
+        let _folder = RemovedFolder(folder.clone());
         let mut engine = engine_of(&launch_in(&folder, None));
         let Some(commands) = engine
             .running
@@ -466,7 +469,6 @@ mod tests {
             runs.push((first, report.cause));
         }
         let _report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(
             runs,
             [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
@@ -531,7 +533,7 @@ mod tests {
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
-    pub(super) fn called(
+    fn called(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,
@@ -542,7 +544,7 @@ mod tests {
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
-    pub(super) fn answer_of(
+    fn answer_of(
         commands: &t3dd_command::Registry,
         ticket: t3dd_command::CallTicket,
     ) -> Option<serde_json::Value> {
@@ -581,6 +583,8 @@ mod tests {
                 "t3dd-without-workers-{}-{case}",
                 std::process::id()
             ));
+            // Removed whatever ends the test.
+            let _folder = RemovedFolder(folder.clone());
             let (lent, commands) = std::sync::mpsc::channel();
             let (done, ended) = std::sync::mpsc::channel();
             let launched = folder.clone();
@@ -627,7 +631,6 @@ mod tests {
             let (cause, cycles) = ended.recv_timeout(BOUND).unwrap_or_else(|_| {
                 panic!("{arguments:?}: the run and its stop did not end within {BOUND:?}")
             });
-            let _removed = std::fs::remove_dir_all(&folder);
             assert_eq!(cause, ExitCause::Asked, "{arguments:?}");
             assert!(
                 cycles.is_some_and(|cycles| cycles >= CYCLES),
@@ -647,6 +650,8 @@ mod tests {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder =
             std::env::temp_dir().join(format!("t3dd-panic-at-stop-{}", std::process::id()));
+        // Removed whatever ends the test.
+        let _folder = RemovedFolder(folder.clone());
         let (done, ended) = std::sync::mpsc::channel();
         let launched = folder.clone();
         let _engine = std::thread::spawn(move || {
@@ -695,7 +700,6 @@ mod tests {
             let _sent = done.send((run.cause, report.cause, report.exit_code()));
         });
         let ended = ended.recv_timeout(BOUND);
-        let _removed = std::fs::remove_dir_all(&folder);
         let Ok((run, stop, code)) = ended else {
             panic!("the run and its stop did not end within {BOUND:?}");
         };
@@ -801,6 +805,8 @@ mod tests {
             "t3dd-module-resources-{name}-{}",
             std::process::id()
         ));
+        // Removed whatever ends the test.
+        let _folder = RemovedFolder(folder.clone());
         let conductor = ConductorLaunch {
             present,
             directory: &[],
@@ -814,7 +820,6 @@ mod tests {
         };
         let types = super::world::main_types(host);
         drop(parts);
-        let _removed = std::fs::remove_dir_all(&folder);
         types
     }
 
@@ -1079,6 +1084,8 @@ mod tests {
     fn boot_order_holds_with_a_conductor() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!("t3dd-boot-order-{}", std::process::id()));
+        // Removed whatever ends the test.
+        let _folder = RemovedFolder(folder.clone());
         let made = |name: &str| {
             let path = folder.join(name);
             std::fs::create_dir_all(&path)
@@ -1106,7 +1113,6 @@ mod tests {
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");
         drop(super::start::with_conductor(parts));
-        let _removed = std::fs::remove_dir_all(&folder);
         let order = [
             BootStep::SetsInscribed,
             BootStep::ModulesDeclared,
