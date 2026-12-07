@@ -8,14 +8,13 @@
 //! is read in. A template that plays the commands of its tracks places node 2, the reads of the
 //! boundary, after node 1, and the systems of `simulate` after it.
 
-use core::cmp::Reverse;
 use core::num::NonZeroU32;
-use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
 };
+use t3dd_collections::stable_order;
 use t3dd_command::Registry;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
@@ -999,22 +998,21 @@ fn order_of(
             .and_then(|unit| unit.members.first())
             .map_or("", |&place| systems[place].decl.name)
     };
-    let order = topological(&before).map_err(|placed| {
+    let order = stable_order(&successors_of(&before)).map_err(|stuck| {
         // A system that should sit between two members of a family of several passes: a unit
-        // not placed that the family follows and that follows the family.
-        let unplaced = |unit: usize| !placed.get(unit).copied().unwrap_or(true);
-        let crossing = (0..units.len())
-            .filter(|&unit| unplaced(unit))
-            .find_map(|unit| {
-                let family = family_of_unit.get(unit).copied().flatten()?;
-                let other = before.get(unit)?.iter().copied().find(|&other| {
-                    unplaced(other) && before.get(other).is_some_and(|of| of.contains(&unit))
-                })?;
-                Some((family, first_of(other)))
-            });
+        // the family follows and that follows the family (a cycle of two, never placed).
+        let crossing = (0..units.len()).find_map(|unit| {
+            let family = family_of_unit.get(unit).copied().flatten()?;
+            let other = before
+                .get(unit)?
+                .iter()
+                .copied()
+                .find(|&other| before.get(other).is_some_and(|of| of.contains(&unit)))?;
+            Some((family, first_of(other)))
+        });
         match crossing {
             Some((family, system)) => errors::order_cycle_in_family(family, system),
-            None => errors::order_cycle(first_of(on_cycle(&before, &placed))),
+            None => errors::order_cycle(first_of(stuck.node)),
         }
     })?;
     // The members of each unit in the order of their own constraints, ties by declaration.
@@ -1038,15 +1036,14 @@ fn order_of(
                         .collect()
                 })
                 .collect();
-            let inside = topological(&after).map_err(|placed| {
+            let inside = stable_order(&successors_of(&after)).map_err(|stuck| {
                 let family = unit
                     .members
                     .first()
                     .and_then(|&first| systems[first].decl.family);
-                let stuck = on_cycle(&after, &placed);
                 let system = unit
                     .members
-                    .get(stuck)
+                    .get(stuck.node)
                     .map_or("", |&place| systems[place].decl.name);
                 match family {
                     Some(family) => errors::order_cycle_in_family(family, system),
@@ -1063,81 +1060,18 @@ fn order_of(
     Ok(result)
 }
 
-/// An item on a cycle among the items not `placed`: from the first of them, the walk through
-/// predecessors not placed comes back to an item it met, which is on the cycle. Off the steady
-/// state: only when an assembly is refused.
-fn on_cycle(before: &[Vec<usize>], placed: &[bool]) -> usize {
-    let unplaced = |item: usize| !placed.get(item).copied().unwrap_or(true);
-    let mut met = vec![false; before.len()];
-    let mut item = (0..before.len()).find(|&item| unplaced(item)).unwrap_or(0);
-    while let Some(seen) = met.get_mut(item) {
-        if *seen {
-            return item;
-        }
-        *seen = true;
-        match before
-            .get(item)
-            .and_then(|of| of.iter().copied().find(|&other| unplaced(other)))
-        {
-            Some(next) => item = next,
-            None => return item,
-        }
-    }
-    item
-}
-
-/// The order of `count` items where `before[i]` holds the items `i` comes after: each item
-/// after those it follows, ties broken by the smallest place first; when they make a cycle,
-/// which items were placed. The items ready wait in a file, smallest place first: each step
-/// takes the smallest item whose items before are all placed, as a walk of every item would,
-/// at the cost of the file and of one count per constraint.
-fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
-    let count = before.len();
-    // How many items before each is not placed yet (a constraint written twice counts twice,
-    // and is met twice), and the items that wait for each, item by item.
-    let mut waiting: Vec<usize> = before.iter().map(Vec::len).collect();
-    let mut start = vec![0; count + 1];
-    for of in before {
-        for &first in of {
-            if let Some(at) = start.get_mut(first + 1) {
-                *at += 1;
-            }
-        }
-    }
-    for item in 0..count {
-        start[item + 1] += start[item];
-    }
-    let mut fill = start.clone();
-    let mut then = vec![0; start[count]];
+/// The items each item of `before` comes before: `before[i]` holds the items `i` comes
+/// after, a constraint written twice kept twice. One pass, at the assembly.
+fn successors_of(before: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut successors = vec![Vec::new(); before.len()];
     for (item, of) in before.iter().enumerate() {
         for &first in of {
-            if let Some(at) = fill.get_mut(first) {
-                then[*at] = item;
-                *at += 1;
+            if let Some(then) = successors.get_mut(first) {
+                then.push(item);
             }
         }
     }
-    let mut ready: BinaryHeap<Reverse<usize>> = (0..count)
-        .filter(|&item| waiting[item] == 0)
-        .map(Reverse)
-        .collect();
-    let mut placed = vec![false; count];
-    let mut order = Vec::with_capacity(count);
-    while let Some(Reverse(next)) = ready.pop() {
-        placed[next] = true;
-        order.push(next);
-        for &item in &then[start[next]..start[next + 1]] {
-            waiting[item] -= 1;
-            if waiting[item] == 0 {
-                ready.push(Reverse(item));
-            }
-        }
-    }
-    if order.len() < count {
-        Err(placed)
-    } else {
-        Ok(order)
-    }
+    successors
 }
 
 /// The graph of a step, assembled: its spec, the systems it holds, their families and where
@@ -1374,13 +1308,13 @@ mod tests {
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
-    use super::{StepSystem, StepTarget, StepTemplate, topological};
+    use super::{StepSystem, StepTarget, StepTemplate, stable_order, successors_of};
     use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
     use crate::step::tests::{Outcome, scheduler, world};
 
-    /// The order of the items by the plainest rule, written apart from `topological`: at each
+    /// The order of the items by the plainest rule, written apart from `stable_order`: at each
     /// step, a walk of every item takes the smallest one not placed whose items before are all
-    /// placed; the items placed when none is left to take. What `topological` is compared with.
+    /// placed; the items placed when none is left to take. What `stable_order` is compared with.
     fn reference_order(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
         let count = before.len();
         let mut placed = vec![false; count];
@@ -1412,7 +1346,7 @@ mod tests {
         }
     }
 
-    /// The order `topological` gives, through its file of the items ready, is the order of the
+    /// The order `stable_order` gives, through its file of the items ready, is the order of the
     /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items.
     #[test]
     fn topological_order_matches_the_reference_order() {
@@ -1436,11 +1370,15 @@ mod tests {
                         .collect()
                 })
                 .collect();
-            assert_eq!(
-                topological(&before),
+            match (
+                stable_order(&successors_of(&before)),
                 reference_order(&before),
-                "graph {graph}"
-            );
+            ) {
+                (Ok(order), Ok(reference)) => assert_eq!(order, reference, "graph {graph}"),
+                // The item named is one the plainest rule never places.
+                (Err(stuck), Err(placed)) => assert!(!placed[stuck.node], "graph {graph}"),
+                (order, reference) => panic!("graph {graph}: {order:?} against {reference:?}"),
+            }
         }
     }
 
