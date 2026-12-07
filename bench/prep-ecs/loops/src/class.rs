@@ -14,15 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const LEVEL: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
 
 /// What a read can say, in the order of a tally's counts.
-const READ: [&str; 7] = [
-    "interactive",
-    "user-initiated",
-    "default",
-    "utility",
-    "background",
-    "other",
-    bench_runner::CLASS_NOT_READ,
-];
+const READ: [&str; 7] = bench_runner::CLASS_NAMES;
 
 /// What the threads of one form read back after posing the class.
 pub struct Tally {

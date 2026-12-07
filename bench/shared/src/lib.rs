@@ -103,7 +103,7 @@ pub use profile::{
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, shuffle_by};
-pub use thread_class::{CLASS_NOT_READ, thread_class};
+pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};
 pub use variables::{

@@ -5,6 +5,18 @@
 /// What a reading says outside macOS.
 pub const CLASS_NOT_READ: &str = "not read on this system";
 
+/// Every name a reading can say, in a fixed order: the five classes, from the most to the least
+/// urgent, `other`, then [`CLASS_NOT_READ`]. A bench that counts the readings counts by it.
+pub const CLASS_NAMES: [&str; 7] = [
+    "interactive",
+    "user-initiated",
+    "default",
+    "utility",
+    "background",
+    "other",
+    CLASS_NOT_READ,
+];
+
 /// The name of the class of the calling thread: `interactive`, `user-initiated`, `default`,
 /// `utility`, `background` or `other`; [`CLASS_NOT_READ`] outside macOS.
 #[cfg(target_os = "macos")]
@@ -28,12 +40,12 @@ pub fn thread_class_raw() -> isize {
 pub fn class_name(raw: isize) -> &'static str {
     use objc2_foundation::NSQualityOfService;
     match NSQualityOfService(raw) {
-        NSQualityOfService::UserInteractive => "interactive",
-        NSQualityOfService::UserInitiated => "user-initiated",
-        NSQualityOfService::Default => "default",
-        NSQualityOfService::Utility => "utility",
-        NSQualityOfService::Background => "background",
-        _ => "other",
+        NSQualityOfService::UserInteractive => CLASS_NAMES[0],
+        NSQualityOfService::UserInitiated => CLASS_NAMES[1],
+        NSQualityOfService::Default => CLASS_NAMES[2],
+        NSQualityOfService::Utility => CLASS_NAMES[3],
+        NSQualityOfService::Background => CLASS_NAMES[4],
+        _ => CLASS_NAMES[5],
     }
 }
 
