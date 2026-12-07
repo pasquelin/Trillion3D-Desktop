@@ -1134,16 +1134,17 @@ fn asked_at_turn(
 }
 
 /// Plays the role of the worker of `place` in the calibration of the wake, when one is asked and
-/// names it, at its birth or at its rest. In a calibration asked in play, the pinger throws and
-/// times only while no work of a frame is in flight, and the ponger answers only once the pinger
-/// threw — it wakes it at each throw —, so that neither waits for the other away from its work;
-/// not now, at a later rest. The calibration of the start plays at once. Counted among the
-/// players for as long as it plays (`Sleep::players`), named again in the roles once counted.
+/// names it, at its birth or at its rest. The ponger answers only once the pinger threw — the
+/// pinger wakes it at each throw —, so that it never waits for a pinger away from its own work.
+/// In a calibration asked in play, the pinger throws only while no work of a frame is in flight
+/// (the close of the last run wakes it), and ends as soon as an image comes; the calibration of
+/// the start plays at once. Counted among the players for as long as it plays
+/// (`Sleep::players`), named again in the roles once counted.
 fn plays_calibration(shared: &Shared, place: usize) {
     shared.sleep.players.fetch_add(1, Ordering::SeqCst);
     let in_play = shared.calibration_in_play.load(Ordering::SeqCst);
     if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
-        if !in_play || crate::sleep::ball_thrown(shared) {
+        if crate::sleep::ball_thrown(shared) {
             calibrate_as_ponger(shared, pinger, place);
         }
     } else if let Some(ponger) = super::scheduler::pinger_role(shared, place)

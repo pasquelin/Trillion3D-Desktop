@@ -885,13 +885,22 @@ fn roles_word(pinger: usize, ponger: usize) -> u64 {
     ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1)
 }
 
+/// Fixed (format): the word of the roles of a calibration reserved by the one that asks it,
+/// before it sets the ball at rest: it names no place, so that no worker plays on it, and no
+/// other asker writes the ball.
+const ROLES_RESERVED: u64 = u64::MAX;
+
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
     pair_of(shared.calibration_roles.load(Ordering::Acquire))
 }
 
-/// The pinger and the ponger the word of the roles `roles` names; none when it is 0.
+/// The pinger and the ponger the word of the roles `roles` names; none when it is 0 or
+/// reserved.
 fn pair_of(roles: u64) -> Option<(usize, usize)> {
+    if roles == ROLES_RESERVED {
+        return None;
+    }
     let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
     let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
     Some((pinger, ponger))
@@ -930,8 +939,12 @@ pub(crate) fn ask_wake_calibration(shared: &Shared) {
         shared.calibration_wanted.store(false, Ordering::Release);
         return;
     }
-    if shared.calibration_roles.load(Ordering::SeqCst) != 0
-        || shared.sleep.players.load(Ordering::SeqCst) != 0
+    // The roles reserved first: of two askers at once, the one that loses never touches the
+    // ball.
+    if shared
+        .calibration_roles
+        .compare_exchange(0, ROLES_RESERVED, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
     {
         return;
     }
@@ -939,26 +952,23 @@ pub(crate) fn ask_wake_calibration(shared: &Shared) {
         let slot = &shared.slots[*place];
         slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
     });
-    let (Some(pinger), Some(ponger)) = (frame.next(), frame.next()) else {
+    let pair = (frame.next(), frame.next());
+    let (Some(pinger), Some(ponger)) = pair else {
+        shared.calibration_roles.store(0, Ordering::SeqCst);
         return;
     };
-    // No player of a calibration before is in its role: the ball is at rest for this one.
-    crate::sleep::reset_ball(shared);
-    shared.calibration_in_play.store(true, Ordering::SeqCst);
-    if shared
-        .calibration_roles
-        .compare_exchange(
-            0,
-            roles_word(pinger, ponger),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        )
-        .is_err()
-    {
+    // A player of the calibration before still in its role reads the ball: not now.
+    if shared.sleep.players.load(Ordering::SeqCst) != 0 {
+        shared.calibration_roles.store(0, Ordering::SeqCst);
         return;
     }
+    crate::sleep::reset_ball(shared);
+    shared.calibration_in_play.store(true, Ordering::SeqCst);
+    shared
+        .calibration_roles
+        .store(roles_word(pinger, ponger), Ordering::SeqCst);
     shared.calibration_wanted.store(false, Ordering::Release);
-    super::unpark_participant(shared, ponger);
+    // The pinger throws first; it wakes the ponger at each throw.
     super::unpark_participant(shared, pinger);
 }
 
@@ -971,7 +981,10 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
         shared.rules.round_trips,
         shared.rules.max_dispersion,
         shared.rules.fallback_percentile,
-        shared.rules.max_duration,
+        (
+            shared.rules.max_duration,
+            shared.calibration_in_play.load(Ordering::SeqCst),
+        ),
     );
     #[cfg(test)]
     shared.throttle.hold_calibration_point();
@@ -1425,6 +1438,13 @@ impl Scheduler {
     pub fn wake_cost(&self) -> Option<NanoDuration> {
         let cost = self.shared.sleep.wake_cost();
         (cost.0 > 0).then_some(cost)
+    }
+
+    /// Whether a calibration of the wake is to come: two workers of the frame or more and no
+    /// cost of a wake known yet (`wake_cost`), with round trips to make. What waits for that cost
+    /// reads it, so that it does not take the two workers the calibration plays on meanwhile.
+    pub fn wake_calibration_pending(&self) -> bool {
+        self.shared.rules.round_trips > 0 && calibration_due(&self.shared)
     }
 
     /// The places of participants: what a `WorkerLocal` holds one cell for.
@@ -1931,6 +1951,14 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
+    // The last run closed while a calibration asked in play waits for no image in flight: its
+    // pinger, at rest since an image held it back, is woken to throw. One atomic read.
+    if before == Ok(1)
+        && shared.calibration_in_play.load(Ordering::Acquire)
+        && let Some((pinger, _)) = calibration_pair(shared)
+    {
+        super::unpark_participant(shared, pinger);
+    }
 }
 
 /// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
@@ -2199,6 +2227,32 @@ mod tests {
         assert!(
             calibrated_in_time(&scheduler),
             "asked again at a later rest, and calibrated"
+        );
+        let _report = scheduler.stop_here();
+    }
+
+    /// Images that follow each other, each run closed by the thread that drives them: the two
+    /// workers of the frame come in play rest while an image is in flight, and the pinger, held
+    /// back, is woken when the last run closes, so that the calibration happens between two
+    /// images.
+    #[test]
+    fn a_calibration_held_back_by_images_happens_between_them() {
+        let (scheduler, topology) = with_frame(0);
+        scheduler.open_frame_run();
+        frame_of(&scheduler, &topology, 2);
+        // Born and at rest while the image is in flight: the pinger does not throw.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let began = std::time::Instant::now();
+        while scheduler.wake_cost().is_none() && began.elapsed() < CALIBRATION_BOUND {
+            scheduler.close_frame_run();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            scheduler.open_frame_run();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        scheduler.close_frame_run();
+        assert!(
+            scheduler.wake_cost().is_some(),
+            "the wake calibrated between two images"
         );
         let _report = scheduler.stop_here();
     }

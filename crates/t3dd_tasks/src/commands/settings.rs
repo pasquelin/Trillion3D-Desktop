@@ -1640,8 +1640,9 @@ pub struct TaskSpinCalibrationSettings {
     pub fallback_percentile: u32,
 
     /// The longest a calibration of the spinning lasts — at start, or asked in play when the
-    /// first workers of the frame come, then on two workers of the frame at rest, no image in
-    /// flight —: past it, it stops with what it measured.
+    /// first workers of the frame come, then on two workers of the frame at rest, begun with no
+    /// image in flight and ended as soon as one comes —: past it, it stops with what it
+    /// measured.
     #[reflect(range(1..=1000), unit = "ms")]
     #[setting(default = 20, machine = none,
               origin = "reasoning: a bound of the start, a few hundred round trips of a wake hold in it",

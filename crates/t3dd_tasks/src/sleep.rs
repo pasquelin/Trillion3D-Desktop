@@ -922,17 +922,20 @@ impl Sleep {
 
 /// The pinger of the calibration (§3.9): `round_trips` wakes thrown to `ponger` and back,
 /// each timed, at most as many as the room kept at the start; the median (or, too dispersed,
-/// the percentile of the setting) is the cost of a wake on this machine. Off every image;
-/// bounded by `max_duration` (`task.spin_calibration.max_ms`); a ponger that leaves ends it
-/// (`BALL_DONE`). Nothing allocated: the samples go in the room kept. Whether it measured: no
-/// round trip timed, or a cost of zero, leaves the cost as it was.
+/// the percentile of the setting) is the cost of a wake on this machine. Bounded by
+/// `max_duration` (`task.spin_calibration.max_ms`); a ponger that leaves ends it
+/// (`BALL_DONE`); asked in play (`in_play`), it ends too as soon as work of a frame is in
+/// flight, before its next throw, so that an image never waits for it longer than one round
+/// trip. Ended early, it keeps what it timed, as at its bound. Nothing allocated: the samples go
+/// in the room kept. Whether it measured: no round trip timed, or a cost of zero, leaves the
+/// cost as it was.
 pub(crate) fn calibrate_as_pinger(
     shared: &Shared,
     ponger: usize,
     round_trips: u32,
     max_dispersion: f64,
     fallback_percentile: u32,
-    max_duration: NanoDuration,
+    (max_duration, in_play): (NanoDuration, bool),
 ) -> bool {
     let ball = &shared.sleep.ball;
     let started = shared.clock.now();
@@ -947,7 +950,8 @@ pub(crate) fn calibrate_as_pinger(
         .min(usize::try_from(round_trips).unwrap_or(usize::MAX));
     'trips: while samples.len() < trips {
         let thrown = shared.clock.now();
-        if thrown.saturating_since(started) > max_duration {
+        if thrown.saturating_since(started) > max_duration || (in_play && shared.frame_in_flight())
+        {
             break;
         }
         // A ponger that left wrote "done": nothing is thrown to it any more.
@@ -1258,7 +1262,7 @@ mod calibration_tests {
         let lasted = |bound: t3dd_base::NanoDuration| {
             let started = std::time::Instant::now();
             // A place nobody holds: no ponger ever answers.
-            calibrate_as_pinger(shared, 0, ROUND_TRIPS, 1.5, 90, bound);
+            calibrate_as_pinger(shared, 0, ROUND_TRIPS, 1.5, 90, (bound, false));
             shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
             started.elapsed()
         };
@@ -1278,6 +1282,46 @@ mod calibration_tests {
         assert!(
             shortest_seen < Duration::from_nanos(default.0),
             "{shortest_seen:?}"
+        );
+        Ok(())
+    }
+
+    /// A calibration asked in play ends as soon as work of a frame is in flight, before its
+    /// next throw: with a run of a frame band open and the longest bound the setting admits, it
+    /// returns long before that bound, having measured nothing.
+    #[test]
+    fn a_calibration_in_play_gives_way_to_an_image() -> Result<(), TaskError> {
+        use crate::commands::TaskSpinCalibrationSettings;
+
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &given_machine(&[("Performance", 2)])?,
+            Box::new(NoThreads),
+        )?;
+        let shared = &scheduler.shared;
+        let longest = t3dd_base::NanoDuration(
+            u64::from(*TaskSpinCalibrationSettings::MAX_MS_RANGE.end()) * t3dd_base::NS_PER_MS,
+        );
+        shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
+        scheduler.open_frame_run();
+        let started = std::time::Instant::now();
+        // A place nobody holds: only the image ends it before its bound.
+        let measured = calibrate_as_pinger(
+            shared,
+            0,
+            shared.rules.round_trips,
+            1.5,
+            90,
+            (longest, true),
+        );
+        let lasted = started.elapsed();
+        scheduler.close_frame_run();
+        assert!(!measured, "nothing measured");
+        assert!(
+            lasted < Duration::from_nanos(longest.0),
+            "it gave way to the image: {lasted:?}"
         );
         Ok(())
     }
@@ -1304,7 +1348,7 @@ mod calibration_tests {
         let calibrate = || {
             shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
             let _measured =
-                calibrate_as_pinger(shared, 0, shared.rules.round_trips, 1.5, 90, bound);
+                calibrate_as_pinger(shared, 0, shared.rules.round_trips, 1.5, 90, (bound, false));
         };
         calibrate();
         let allocated = allocation_counter::measure(calibrate);
@@ -1360,7 +1404,7 @@ mod calibration_tests {
                     ROUND_TRIPS,
                     1.5,
                     90,
-                    shared.rules.max_duration,
+                    (shared.rules.max_duration, false),
                 );
                 let ended = end_receiver.recv_timeout(Duration::from_secs(60)).is_ok();
                 if !ended {
