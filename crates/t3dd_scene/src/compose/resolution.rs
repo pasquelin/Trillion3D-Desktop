@@ -428,6 +428,7 @@ impl Resolution {
         numbers.clear();
         // The columns are those of `types` (`forget_decoded_types` drops them under others),
         // each at the rank of its key.
+        debug_assert!(values.len() <= types.len(), "the columns of another freeze");
         for (key, column) in types.keys().zip(values.iter_mut()) {
             let Some(column) = column.as_mut() else {
                 continue;
@@ -497,7 +498,7 @@ impl Resolution {
             return Ok(false);
         };
         let mut value = scratch.take_value(key, types)?;
-        let holds = types.may_hold_references(key);
+        let holds = may_hold_references(types, key);
         let written =
             self.write_override(found, (decoded, &mut *value, holds), scratch, rename, out);
         scratch.put_value(key, value);
@@ -781,7 +782,8 @@ impl Resolution {
     /// own document names, from an instance, that object in the same instance. `out` is a
     /// value of the type of `key`, a key of `types`, the freeze the resolution was made with,
     /// which says whether a value of that type can hold a reference: when it cannot, the
-    /// value is not walked. Whether the object has the component.
+    /// value is not walked; a key it does not know is walked. Whether the object has the
+    /// component.
     pub fn write_component(
         &self,
         (index, key): (u32, ComponentKey),
@@ -797,7 +799,7 @@ impl Resolution {
             document,
             sources,
         };
-        let holds = types.may_hold_references(key);
+        let holds = may_hold_references(types, key);
         self.write_value(from, (key, holds), &mut scratch.marks, out, ids)
     }
 
@@ -1051,7 +1053,7 @@ impl Resolution {
             let written = self
                 .write_value(
                     from,
-                    (key, types.may_hold_references(key)),
+                    (key, may_hold_references(types, key)),
                     &mut scratch.marks,
                     &mut *value,
                     &mut refs,
@@ -1404,6 +1406,13 @@ fn rewrite(
         }
     });
     refused.map_or(Ok(()), Err)
+}
+
+/// Whether a value of the type of `key` can hold a reference, read from the freeze `types`:
+/// a key outside its table, a type it does not know, says yes and is walked, so that no
+/// reference is missed (amendment 16 point 15, amendment 25 point 1).
+pub(crate) fn may_hold_references(types: &FrozenTypes, key: ComponentKey) -> bool {
+    usize::from(key.raw()) >= types.len() || types.may_hold_references(key)
 }
 
 /// The handle `ids` gives for `id`.

@@ -1762,6 +1762,7 @@ mod tests {
 
     use super::*;
     use crate::compose::ValueScratch;
+    use crate::compose::resolution::may_hold_references;
     use crate::document::walk::RENUMBERED;
     use crate::document::{DocumentLimits, DocumentRead};
     use crate::identity::derived_id;
@@ -1895,6 +1896,25 @@ mod tests {
         assert_eq!(out.affected(level_key, own).count(), 1);
         assert_eq!(out.steps.get(), 1);
         assert_eq!(out.affected(source_key, own).count(), 0);
+        Ok(())
+    }
+
+    /// A type the freeze does not know, a key outside its table, is walked for references:
+    /// nothing is missed; a type of numbers it knows is not (amendment 25 point 1).
+    #[test]
+    fn a_type_the_freeze_does_not_know_is_walked() -> Result<(), Box<dyn std::error::Error>> {
+        let socle = TypeRegistry::new().freeze()?;
+        let things = crate::document::things()?;
+        let pointer = things.type_by_name("test.pointer")?;
+        let thing = things.type_by_name("test.thing")?;
+        assert!(
+            usize::from(pointer.raw()) >= socle.len(),
+            "outside the socle"
+        );
+        assert!(may_hold_references(&socle, pointer));
+        assert!(may_hold_references(&socle, thing));
+        assert!(may_hold_references(&things, pointer));
+        assert!(!may_hold_references(&things, thing));
         Ok(())
     }
 
