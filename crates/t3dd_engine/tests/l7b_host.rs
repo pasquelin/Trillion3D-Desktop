@@ -358,13 +358,19 @@ fn the_foundation_commands_answer_in_every_host() {
         answer(host.commands(), "engine.stop", "{}").is_none(),
         "engine.stop waits for the boundary"
     );
-    // Returns by the stop asked, or past `DRIVER_LIMIT`, which fails.
-    let began = std::time::Instant::now();
-    host.service_loop()
-        .run_until(&|_| began.elapsed() > DRIVER_LIMIT);
+    // Returns by the stop asked, or once its patience is spent, which fails.
+    let commands = Arc::clone(host.commands());
+    let patience = std::cell::RefCell::new(Patience::new());
+    let spent = std::cell::Cell::new(false);
+    host.service_loop().run_until(&|_| {
+        spent.set(patience.borrow_mut().spent(&commands));
+        spent.get()
+    });
+    drop(commands);
     assert!(
-        began.elapsed() <= DRIVER_LIMIT,
-        "engine.stop ends the loop without a track"
+        !spent.get(),
+        "engine.stop ends the loop without a track: {}",
+        patience.borrow().said()
     );
     drop(host);
     let (mut engine, lent, _declared) = watched(&project, &[]);
@@ -952,10 +958,6 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     }
 }
 
-/// Fixed (test): the services of the module of the tests that reads the rules of its world past
-/// which it stops the engine, the rules never seen.
-const RULED_SERVES_MOST: u32 = 4_096;
-
 /// Fixed (test): the pause between two requests of the service of the module that reads the rules
 /// of its world.
 const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
@@ -971,7 +973,7 @@ static RULED_SERVES: AtomicU32 = AtomicU32::new(0);
 static RULED_SAW: AtomicBool = AtomicBool::new(false);
 
 /// Whether the module that reads the rules of its world is done: it saw the share written, or
-/// gave up; the thread that asks its service stops then.
+/// the thread that asks its service gave up; that thread stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
 
 /// Says the module that reads the rules of its world done when dropped, a test that fails
@@ -988,8 +990,10 @@ impl Drop for RuledDoneOnDrop {
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
 /// A module of the tests that reads, at each service, the share of a step a batch of a service
-/// may take in the world of the main track; once it sees the one the test writes, or past
-/// `RULED_SERVES_MOST` services, it stops the engine.
+/// may take in the world of the main track; once it sees the one the test writes, it stops the
+/// engine. Its services are not a bound: the share comes once the file of the project is written,
+/// on a worker of service, which a machine under load may keep from a core while the main track
+/// serves the module thousands of times.
 struct Ruled;
 
 /// The module that reads the rules of its world, running.
@@ -1033,12 +1037,9 @@ impl RunningModule for RuledRunning {
         if RULED_DONE.load(Ordering::Relaxed) {
             return;
         }
-        let served = RULED_SERVES.fetch_add(1, Ordering::Relaxed) + 1;
-        let saw = ctx.world.rules().apply_batch_budget_fraction == RULED_FRACTION;
-        if saw {
+        RULED_SERVES.fetch_add(1, Ordering::Relaxed);
+        if ctx.world.rules().apply_batch_budget_fraction == RULED_FRACTION {
             RULED_SAW.store(true, Ordering::Relaxed);
-        }
-        if saw || served >= RULED_SERVES_MOST {
             RULED_DONE.store(true, Ordering::Relaxed);
             let _stop = self
                 .commands
@@ -1084,13 +1085,13 @@ fn ecs_rules_reach_every_world() {
             &format!(r#"{{"name":"ecs.apply.batch_budget_fraction","value":"{RULED_FRACTION}"}}"#),
         ),
     );
-    // The service of the module asked until it is done, at most `DRIVER_LIMIT`: past it, the
-    // thread stops the engine itself, the share never seen.
+    // The service of the module asked until it is done, or the patience of the thread spent:
+    // then the thread stops the engine itself, the share never seen.
     let _done = RuledDoneOnDrop;
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
-        let began = std::time::Instant::now();
-        while !RULED_DONE.load(Ordering::Relaxed) && began.elapsed() <= DRIVER_LIMIT {
+        let mut patience = Patience::new();
+        while !RULED_DONE.load(Ordering::Relaxed) && !patience.spent(&commands) {
             requester.request();
             std::thread::sleep(RULED_ASK_EVERY);
         }
@@ -1117,20 +1118,92 @@ fn ecs_rules_reach_every_world() {
 /// Fixed (test): how often the driver of a running engine reads its state.
 const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// Fixed (test): the longest the driver of a running engine waits for a rest, an answer or an
-/// effect, past which it fails: a bound on a machine under load, never what the test measures.
+/// Fixed (test): the longest the engine may rest — every worker of service asleep — while the
+/// driver of a running engine waits for a rest, an answer or an effect it owes, past which the
+/// driver fails. A wake lost leaves the engine at rest for good: any bound finds it, and this one
+/// only decides how long such a failure takes. Never what the test measures.
 const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Waits until `holds` says true of `registry`, at most `DRIVER_LIMIT`; `what` names it.
+/// Fixed (test): the longest a wait of the driver lasts whatever the engine does, past which it
+/// fails: a worker of service that never sleeps again, which no rest of `DRIVER_LIMIT` would
+/// ever end. Far past what a machine under load holds the workers of service from their cores.
+const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long a wait of the driver has lasted, counted in the time the engine rested.
+///
+/// The work a call waits for — the writing of a file, a preparation, the pump that reads a panic
+/// — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
+/// host plays images): on a machine under load, the system may keep them from a core for tens of
+/// seconds, the engine owing nothing meanwhile. The time a worker of service is awake — at work,
+/// or woken and waiting for a core — is the machine's; only the time every one of them sleeps,
+/// the engine with nothing left to do, counts against `DRIVER_LIMIT`.
+struct Patience {
+    /// When the wait began.
+    began: std::time::Instant,
+    /// When the engine was last looked at.
+    looked: std::time::Instant,
+    /// The time the engine rested since the wait began.
+    rested: std::time::Duration,
+}
+
+impl Patience {
+    /// A wait beginning now.
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            began: now,
+            looked: now,
+            rested: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Whether the wait is spent: the engine of `registry` rested `DRIVER_LIMIT` since it began,
+    /// or it lasted `DRIVER_HANG`. The time since the last look counts as rest when every worker
+    /// of service sleeps now.
+    fn spent(&mut self, registry: &Registry) -> bool {
+        let now = std::time::Instant::now();
+        if engine_rests(registry) {
+            self.rested += now.duration_since(self.looked);
+        }
+        self.looked = now;
+        self.rested > DRIVER_LIMIT || now.duration_since(self.began) > DRIVER_HANG
+    }
+
+    /// What a spent wait says of itself.
+    fn said(&self) -> String {
+        format!(
+            "{:?} of the engine at rest, {:?} in all",
+            self.rested,
+            self.looked.duration_since(self.began)
+        )
+    }
+}
+
+/// Whether the engine of `registry` rests: every worker of service asleep or held by the test
+/// (`HELD_BY_THE_TEST`), or its scheduler gone (the engine stopped).
+fn engine_rests(registry: &Registry) -> bool {
+    scheduler_of(registry).map_or(true, |scheduler| {
+        let status = scheduler.status();
+        let held = HELD_BY_THE_TEST.load(Ordering::Acquire);
+        t3dd_tasks::Family::ALL
+            .iter()
+            .position(|family| *family == t3dd_tasks::Family::Service)
+            .and_then(|service| status.asleep.get(service))
+            .is_none_or(|asleep| asleep.saturating_add(held) >= status.counts.service)
+    })
+}
+
+/// Waits until `holds` says true of `registry`, its patience spent at most (`Patience`); `what`
+/// names it.
 fn wait_until(
     registry: &Registry,
     what: &str,
     mut holds: impl FnMut(&Registry) -> bool,
 ) -> Result<(), String> {
-    let began = std::time::Instant::now();
+    let mut patience = Patience::new();
     while !holds(registry) {
-        if began.elapsed() > DRIVER_LIMIT {
-            return Err(format!("{what}: not within {DRIVER_LIMIT:?}"));
+        if patience.spent(registry) {
+            return Err(format!("{what}: not within {}", patience.said()));
         }
         std::thread::sleep(DRIVER_LOOK);
     }
@@ -1268,8 +1341,22 @@ static SLOW_HELD: AtomicBool = AtomicBool::new(false);
 /// Whether the preparation of the slow module began since the test armed it.
 static SLOW_PREPARING: AtomicBool = AtomicBool::new(false);
 
+/// The workers of service the test itself holds at work: a preparation of the slow module held.
+/// The engine owes nothing while the test holds them: they count as asleep (`engine_rests`).
+static HELD_BY_THE_TEST: AtomicU32 = AtomicU32::new(0);
+
+/// Lowers `SLOW_HELD` when dropped, a driver that fails included: no preparation of the slow
+/// module outlives the driver that holds it.
+struct SlowLetGoOnDrop;
+
+impl Drop for SlowLetGoOnDrop {
+    fn drop(&mut self) {
+        SLOW_HELD.store(false, Ordering::Release);
+    }
+}
+
 /// A module of the tests whose preparation, once the test holds it, ends only when the test
-/// lets it go: at most `DRIVER_LIMIT` later.
+/// lets it go, or past `DRIVER_HANG`.
 struct Slow;
 
 impl ModuleDefinition for Slow {
@@ -1287,9 +1374,11 @@ impl ModuleDefinition for Slow {
         SLOW_BEGAN.store(clock.now().0, Ordering::Relaxed);
         SLOW_PREPARING.store(true, Ordering::Release);
         let began = std::time::Instant::now();
-        while SLOW_HELD.load(Ordering::Acquire) && began.elapsed() <= DRIVER_LIMIT {
+        HELD_BY_THE_TEST.fetch_add(1, Ordering::AcqRel);
+        while SLOW_HELD.load(Ordering::Acquire) && began.elapsed() <= DRIVER_HANG {
             std::thread::sleep(DRIVER_LOOK);
         }
+        HELD_BY_THE_TEST.fetch_sub(1, Ordering::AcqRel);
         let prepared = Watcher.prepare(context);
         SLOW_ENDED.store(clock.now().0, Ordering::Relaxed);
         prepared
@@ -1325,6 +1414,7 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
     SLOW_PREPARING.store(false, Ordering::Release);
     SLOW_HELD.store(true, Ordering::Release);
     let found = driven(engine, lent, |lent| {
+        let _let_go = SlowLetGoOnDrop;
         switched_off_then_on(lent, "slow", |lent| {
             wait_until(lent, "the preparation begins", |_| {
                 SLOW_PREPARING.load(Ordering::Acquire)
@@ -1338,7 +1428,6 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
             Ok(())
         })
     });
-    SLOW_HELD.store(false, Ordering::Release);
     found.unwrap_or_else(|said| panic!("{said}"));
 }
 
@@ -1470,7 +1559,7 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64, bool), String> {
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
-    let began = std::time::Instant::now();
+    let mut patience = Patience::new();
     let mut seen = u64::MAX;
     let mut since = std::time::Instant::now();
     loop {
@@ -1482,8 +1571,11 @@ fn at_rest(registry: &Registry) -> Result<u64, String> {
         } else if since.elapsed() >= IDLE_QUIET {
             return Ok(seen);
         }
-        if began.elapsed() > DRIVER_LIMIT {
-            return Err(format!("the loop never rests: {seen} waits"));
+        if patience.spent(registry) {
+            return Err(format!(
+                "the loop never rests: {seen} waits, {}",
+                patience.said()
+            ));
         }
     }
 }
@@ -1539,7 +1631,7 @@ fn waits_of_a_call(
         }
         CallTicket::Queued(invocation) => invocation,
     };
-    let began = std::time::Instant::now();
+    let mut patience = Patience::new();
     let mut answered = false;
     while !(answered && effect.seen(registry)) {
         while let Some(envelope) = registry.take_outbound() {
@@ -1552,9 +1644,10 @@ fn waits_of_a_call(
             }
             answered = true;
         }
-        if began.elapsed() > DRIVER_LIMIT {
+        if patience.spent(registry) {
             return Err(format!(
-                "{name}: no answer or no effect within {DRIVER_LIMIT:?}"
+                "{name}: no answer or no effect within {}",
+                patience.said()
             ));
         }
         std::thread::sleep(DRIVER_LOOK);
@@ -2268,7 +2361,7 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
         let mut sorter = lent
             .event_sorter()
             .ok_or_else(|| String::from("the sorter is taken"))?;
-        let began = std::time::Instant::now();
+        let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
         // return posts the pump that tells what the one before changed.
         for workers in ["1", "2"].into_iter().cycle() {
@@ -2285,9 +2378,10 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
             {
                 return Ok(());
             }
-            if began.elapsed() > DRIVER_LIMIT {
+            if patience.spent(lent) {
                 return Err(format!(
-                    "task.workers.changed: not told within {DRIVER_LIMIT:?}"
+                    "task.workers.changed: not told within {}",
+                    patience.said()
                 ));
             }
         }
@@ -2371,8 +2465,8 @@ fn stops_on_panic(
 }
 
 /// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
-/// that reads the panic: once `ears` heard `engine.stopped_on_panic`, at most `DRIVER_LIMIT`
-/// after.
+/// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
+/// most (`Patience`).
 fn a_worker_panic_stops(registry: &Registry, ears: &mut PanicEars) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
@@ -2502,12 +2596,9 @@ static CRASHING: PresentModule = PresentModule {
 /// The modules of a program of the tests whose module's system panics.
 static CRASHING_LIST: [&PresentModule; 1] = [&CRASHING];
 
-/// Fixed (test): past it, the run of an engine that should stop on a panic is stopped from
-/// outside, and the test fails on its cause.
-const PANIC_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Runs `engine` to its end on a panic, a watch stopping it from outside past
-/// `PANIC_STOP_BOUND`, then stops it: the report of the run and of the stop.
+/// Runs `engine` to its end on a panic, a watch stopping it from outside once its patience is
+/// spent (`Patience`), the test failing then on its cause; then stops it: the report of the run
+/// and of the stop.
 fn run_to_a_stop_on_panic(
     mut engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
@@ -2515,8 +2606,14 @@ fn run_to_a_stop_on_panic(
     let (ended, watch_end) = std::sync::mpsc::channel::<()>();
     let watched = Arc::clone(&lent);
     let watch = std::thread::spawn(move || {
-        if watch_end.recv_timeout(PANIC_STOP_BOUND).is_err() {
-            let _stop = watched.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        let mut patience = Patience::new();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            watch_end.recv_timeout(DRIVER_LOOK)
+        {
+            if patience.spent(&watched) {
+                let _stop = watched.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+                return;
+            }
         }
     });
     let run = engine
