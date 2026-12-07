@@ -405,12 +405,6 @@ fn winnow_simd_on(tree: &str) -> bool {
         .any(|l| l.contains("feature \"simd\"") && l.contains("winnow"))
 }
 
-/// The samples of a run of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// The bench's own folder under the folder the setting `name` gives (by default, the system's
 /// temporary folder), resolved and compared with the repository (bench/shared,
 /// `bench_folder`).
@@ -912,7 +906,7 @@ impl PrepSceneFormats {
                 .partition(|c| c.starts_with(PARSER_CASES));
             let mut runs = Vec::new();
             for run in 0..p.runs {
-                let samples = samples_of_run(p.samples, p.runs, run);
+                let samples = bench_runner::share_of_run(p.samples, p.runs, run);
                 let launches = bench_runner::variant_order(variants.len(), run as usize)
                     .map(|k| (variants[k], &parser_cases, "toml_parser"))
                     .chain(std::iter::once((base, &other_cases, "others")));
@@ -1266,9 +1260,16 @@ mod tests {
             bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
             vec![1, 0]
         );
-        assert_eq!((0..3).map(|r| samples_of_run(15, 3, r)).sum::<u64>(), 15);
         assert_eq!(
-            (0..2).map(|r| samples_of_run(15, 2, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(15, 3, r))
+                .sum::<u64>(),
+            15
+        );
+        assert_eq!(
+            (0..2)
+                .map(|r| bench_runner::share_of_run(15, 2, r))
+                .collect::<Vec<_>>(),
             vec![8, 7]
         );
     }

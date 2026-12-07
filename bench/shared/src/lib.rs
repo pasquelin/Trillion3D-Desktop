@@ -633,6 +633,99 @@ pub struct TimedBuild {
     pub compiled: Value,
 }
 
+/// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it.
+pub struct TimedProgram<'a> {
+    /// The name of the bench, at the head of what the build says.
+    pub bench: &'a str,
+    /// The folder of the timed program's project.
+    pub folder: PathBuf,
+    /// The packages whose version, and licence, the result records.
+    pub recorded_packages: &'a [&'a str],
+    /// The arguments of `cargo` that build the program at a CPU level.
+    pub build_args: fn(&CpuLevel) -> Vec<String>,
+    /// The program built, and its name.
+    pub program: (PathBuf, &'a str),
+}
+
+impl TimedBuild {
+    /// Builds `timed` at the CPU level of the machine, the log of the build in `raw`: keeps the
+    /// versions of the recorded packages, the toolchain, the CPU level and what the program says
+    /// it was compiled for, refused when it is not the build asked for.
+    pub fn build_at_machine_level(
+        &mut self,
+        timed: &TimedProgram<'_>,
+        raw: &Path,
+    ) -> Result<(), Stop> {
+        let folder = &timed.folder;
+        let metadata = text_in(
+            folder,
+            "cargo",
+            &["metadata", "--format-version", "1", "--locked"],
+        )
+        .map_err(Stop::Failed)?;
+        let metadata = json_of("cargo metadata", &metadata)?;
+        let mut versions: Vec<Value> = metadata["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| {
+                p["name"]
+                    .as_str()
+                    .is_some_and(|n| timed.recorded_packages.contains(&n))
+            })
+            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
+            .collect();
+        versions.sort_by_key(|v| v.to_string());
+        self.versions = json!(versions);
+        let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
+        self.toolchain = json!({
+            "rustc": cpu.version,
+            "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
+        });
+        eprintln!(
+            "{}: building the timed program for {} at the CPU level of the machine, {}",
+            timed.bench, cpu.host, cpu.level
+        );
+        let output = Command::new("cargo")
+            .args((timed.build_args)(&cpu))
+            .current_dir(folder)
+            .output()
+            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+        let log = raw.join("build.log");
+        let mut text = output.stdout;
+        text.extend(output.stderr);
+        fs::write(&log, &text).map_err(failed_on(&log))?;
+        if !output.status.success() {
+            return Err(Stop::Failed(format!(
+                "the build failed; its log: {}",
+                log.display()
+            )));
+        }
+        let (program, name) = &timed.program;
+        let described =
+            output_of(name, Command::new(program).arg("--describe")).map_err(Stop::Failed)?;
+        let compiled = json_of("--describe", &described)?;
+        if let Err(why) = cpu.check_release_described(&compiled) {
+            return Err(Stop::Failed(format!(
+                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
+                 for {compiled}",
+                cpu.host, cpu.level
+            )));
+        }
+        // Said, not refused: on a machine whose level is the default, the build is right.
+        if cpu.described_differing_from_default(&compiled).is_empty() {
+            eprintln!(
+                "{}: the check cannot tell native (the level {} plus its gap) from the default: \
+                 no reported feature differs",
+                timed.bench, cpu.level
+            );
+        }
+        self.compiled = compiled;
+        self.cpu = Some(cpu);
+        Ok(())
+    }
+}
+
 /// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
 /// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
 /// ([`situates_a_build`]).
@@ -2108,6 +2201,39 @@ pub fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
     (0..count).map(move |k| (k + run) % count)
 }
 
+/// `duration` in whole nanoseconds: `u64::MAX` past 584 years, never reached.
+#[inline]
+pub fn whole_nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The arguments of a timed program, each with its value: `--describe` has none, each of
+/// `valued` takes the word that follows it; any other word is refused.
+pub fn timed_arguments(valued: &[&str]) -> Result<Vec<(String, String)>, String> {
+    let mut args = std::env::args().skip(1);
+    let mut given = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--describe" {
+            given.push((arg, String::new()));
+        } else if valued.contains(&arg.as_str()) {
+            let value = args.next().ok_or(format!("{arg} needs a value"))?;
+            given.push((arg, value));
+        } else {
+            return Err(format!(
+                "unknown argument '{arg}'; see the head of src/main.rs"
+            ));
+        }
+    }
+    Ok(given)
+}
+
+/// The part `run` of `total` split over `runs`: the first runs take one more when it does not
+/// divide; `runs` of zero counts as one.
+pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
+    let runs = runs.max(1);
+    total / runs + u64::from(run < total % runs)
+}
+
 /// The words of a command line, each quoted for a POSIX shell when it needs it: the line runs
 /// again as it is written.
 pub fn command_line(words: &[String]) -> String {
@@ -3469,6 +3595,20 @@ mod tests {
         let _absent = fs::remove_dir_all(&folder);
         assert!(fs::create_dir_all(&folder).is_ok());
         folder
+    }
+
+    /// A folder of its own for one test, holding `files`: each a path under it and its text.
+    pub(crate) fn scratch_with(test: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = scratch(test);
+        for (path, text) in files {
+            let file = root.join(path);
+            let written = file
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&file, text));
+            assert!(written.is_ok(), "{written:?}");
+        }
+        root
     }
 
     fn process(pid: u32, cpu: f64, program: &str) -> Process {

@@ -567,11 +567,6 @@ fn launches_of_run(timed: &[Launch], memory_rounds: u64, seed: u64, run: u64) ->
         .collect()
 }
 
-/// The samples of run `run` of `total` split over `runs`.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// One launch of the loads.
 #[derive(Clone, Debug, PartialEq)]
 enum Launch {
@@ -900,9 +895,9 @@ impl PrepEcs {
         };
         let seed = p.loads["seed"].as_u64().unwrap_or(0);
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             let memory_rounds = if p.wants("A8") {
-                samples_of_run(p.a8_samples, p.runs, run)
+                bench_runner::share_of_run(p.a8_samples, p.runs, run)
             } else {
                 0
             };
@@ -1028,9 +1023,16 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len(), MEMORY_CANDIDATES.len());
         }
-        assert_eq!((0..3).map(|r| samples_of_run(21, 3, r)).sum::<u64>(), 21);
         assert_eq!(
-            (0..3).map(|r| samples_of_run(10, 3, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(21, 3, r))
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(
+            (0..3)
+                .map(|r| bench_runner::share_of_run(10, 3, r))
+                .collect::<Vec<_>>(),
             vec![4, 3, 3]
         );
     }

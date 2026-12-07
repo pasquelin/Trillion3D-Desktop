@@ -358,11 +358,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The samples of a run of `total` split over `runs`.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// The run folders an interrupted run left in `own`, the bench's folder in the scratch folder:
 /// this bench holds the machine's lock, no other run of it is going on. Only a folder that
 /// holds the marker of a run is removed.
@@ -841,7 +836,7 @@ impl Bench for PrepReglagesFormats {
         let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             for k in bench_runner::variant_order(VARIANTS.len(), run as usize) {
                 let variant = &VARIANTS[k];
                 eprintln!(
@@ -1236,9 +1231,16 @@ mod tests {
             bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
             vec![1, 0]
         );
-        assert_eq!((0..3).map(|r| samples_of_run(30, 3, r)).sum::<u64>(), 30);
         assert_eq!(
-            (0..4).map(|r| samples_of_run(30, 4, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(30, 3, r))
+                .sum::<u64>(),
+            30
+        );
+        assert_eq!(
+            (0..4)
+                .map(|r| bench_runner::share_of_run(30, 4, r))
+                .collect::<Vec<_>>(),
             vec![8, 8, 7, 7]
         );
     }

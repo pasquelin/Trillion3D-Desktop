@@ -13,12 +13,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-/// A duration in nanoseconds, saturated (no run lasts 584 years).
-pub fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-}
+// A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
+pub use bench_runner::whole_nanos as nanos;
 
 /// The command line of a measured program: a mode, then `--name value` pairs.
 pub struct Args {

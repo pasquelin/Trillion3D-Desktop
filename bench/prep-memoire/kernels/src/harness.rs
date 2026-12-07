@@ -456,11 +456,9 @@ pub fn low_byte(i: usize) -> u8 {
     i.to_le_bytes()[0]
 }
 
-/// A duration in whole nanoseconds, for a histogram; held at `u64::MAX` beyond it (some 584
-/// years).
-pub fn whole_nanos(d: Duration) -> u64 {
-    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
-}
+// A duration in whole nanoseconds, for a histogram, saturated: written once, in the machine side
+// of the benches.
+pub use bench_runner::whole_nanos;
 
 /// Mebibytes, for the readings of memory.
 pub fn mib(bytes: u64) -> f64 {

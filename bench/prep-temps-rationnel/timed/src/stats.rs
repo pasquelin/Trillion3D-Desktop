@@ -9,7 +9,7 @@ use std::time::Instant;
 /// The time since `start`, in whole nanoseconds; past 584 years, the largest. The one reading of
 /// a timed pass (T1, T3).
 pub fn nanos(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    bench_runner::whole_nanos(start.elapsed())
 }
 
 /// The summary of the samples of a series, in the order they were taken: the samples, their
