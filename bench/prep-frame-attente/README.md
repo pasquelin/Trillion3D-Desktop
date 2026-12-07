@@ -335,7 +335,9 @@ ramène le temps à 152 octets.
     défaut, et le résultat ne prouve pas que le niveau a agi (sur un M1, par exemple, `native`
     vaut le défaut) ; le lancement continue, et une ligne le dit sur la sortie d'erreur (« the
     check cannot tell native (the level … plus its gap) from the default: no reported feature
-    differs »).
+    differs »). Depuis le 2026-12-07, ce que le programme dit avoir reçu (`--describe`,
+    `result.compiled`) porte aussi sa stratégie de panique (`panic`) : un champ de plus, rien
+    de mesuré ne change.
 
   L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
   commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit

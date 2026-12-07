@@ -1,11 +1,10 @@
 //! Reading the files of the author, in TOML (`docs/design/reglages.md` §3.11): every form
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
-use crate::common::{
-    effective, errors_at, index, key, origin, own, platform, project, registry, setting,
-};
+use crate::common::{effective, errors_at, index, origin, own, platform, project, registry};
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
+use t3dd_settings::test_support::{name_key, setting_key};
 use t3dd_settings::{
     Address, ConditionTest, EntryValue, FactValue, FileCondition, FileLayer, FileLimit,
     FilePosition, SettingValue, codes,
@@ -46,7 +45,7 @@ fn author_file_reads_every_form() {
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.values.len(), 11);
     assert_eq!(parsed.profiles.len(), 2);
-    let atlas = setting(&index, "shadow.atlas_size");
+    let atlas = setting_key(&index, "shadow.atlas_size");
     assert!(
         parsed
             .values
@@ -56,7 +55,7 @@ fn author_file_reads_every_form() {
     let cascades = parsed
         .values
         .iter()
-        .find(|entry| entry.key == setting(&index, "shadow.cascades"));
+        .find(|entry| entry.key == setting_key(&index, "shadow.cascades"));
     assert_eq!(
         cascades.map(|entry| entry.at),
         Some(FilePosition { line: 6, column: 1 })
@@ -106,7 +105,7 @@ fn author_file_reads_every_form() {
     );
     assert_eq!(
         effective(&registry, "shadow.tint_space", common),
-        t3dd_settings::SettingType::to_value(&ColorSpace::Named(key("studio_log")))
+        t3dd_settings::SettingType::to_value(&ColorSpace::Named(name_key("studio_log")))
     );
 }
 
@@ -238,7 +237,7 @@ os = "macos"
     assert_eq!(
         parsed.limits,
         [FileLimit {
-            key: setting(&index, "shadow.atlas_size"),
+            key: setting_key(&index, "shadow.atlas_size"),
             min: None,
             max: Some(SettingValue::Unsigned(4096)),
             at: FilePosition {

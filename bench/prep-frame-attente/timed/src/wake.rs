@@ -11,7 +11,8 @@
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
 use crate::stats;
-use crate::{Line, NS_PER_US, load, nanos};
+use crate::{Line, NS_PER_US, load};
+use bench_runner::whole_nanos;
 use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -63,7 +64,7 @@ struct Shared {
 
 impl Shared {
     fn now(&self) -> u64 {
-        nanos(self.base.elapsed())
+        whole_nanos(self.base.elapsed())
     }
 }
 
@@ -552,7 +553,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     }
     Ok((
         json!({
-            "settle_us": nanos(p.settle) / NS_PER_US,
+            "settle_us": whole_nanos(p.settle) / NS_PER_US,
             "channel_capacity": p.channel_capacity,
             "clock_tick_ns": tick,
             "kept_percent": p.kept_percent,

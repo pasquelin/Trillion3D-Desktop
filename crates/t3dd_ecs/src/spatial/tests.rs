@@ -6,10 +6,9 @@
 //! `tests/common/machine.rs`.
 
 use t3dd_base::MonotonicClock;
-use t3dd_tasks::NodeRank;
 
 use crate::change::step::{next_test_time, one_version};
-use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
 use crate::entity::world::{StorageShare, World};
@@ -26,6 +25,7 @@ use crate::spatial::rows::write_row;
 use crate::spatial::table::{HierarchyTable, PropagationCosts};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::stage::{NeedPlan, SystemNeed};
+use crate::test_support::close_step;
 
 #[path = "../../tests/common/machine.rs"]
 mod machine;
@@ -321,13 +321,6 @@ fn plan_and_run(
     Ok(blocks)
 }
 
-/// Closes `step`, its one node run.
-fn close_step(world: &mut World, step: VersionRange) {
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
-}
-
 /// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
 /// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
 /// ran, abandoned otherwise or on an error. The blocks of each pass.
@@ -513,9 +506,9 @@ fn the_plan_looks_up_its_columns_once_per_archetype() -> Result<(), EcsError> {
         // The first run compares nothing: the second compares every column.
         play(&mut world, &share, &mut passes, &[], 0, true)?;
         let step = open_moved_step(&mut world, &made, 1)?;
-        let before = crate::storage::resolutions();
+        crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         let planned = plan_and_run(&mut passes[0], &share, step.start, None);
-        let looked_up = crate::storage::resolutions() - before;
+        let looked_up = crate::thread_counts::take(&crate::storage::RESOLUTIONS);
         world.abandon_step();
         seen.push((planned?, looked_up));
         paths.push(chunks_by_path(&world)?);

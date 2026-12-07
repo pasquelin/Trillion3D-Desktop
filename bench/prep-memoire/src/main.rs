@@ -1264,13 +1264,6 @@ fn described_sizes(p: &Params) -> String {
         .join(",")
 }
 
-/// The part `index` of `total` split over `parts`: the first parts take one more when it does
-/// not divide.
-fn split(total: u64, parts: u64, index: u64) -> u64 {
-    let parts = parts.max(1);
-    total / parts + u64::from(index < total % parts)
-}
-
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
 /// every allocator runs alike, and A1 at the counting threads, run alike by the counters and the
 /// allocators they wrap.
@@ -1373,7 +1366,7 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             ));
         }
         let modes = p.modes_of(variant);
-        for i in 0..split(p.whole("a5_processes"), runs, run) {
+        for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
             for &mode in &modes {
                 let mut l = launch(
                     format!("a5-{mode}-{i}"),
@@ -1431,8 +1424,10 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
         }
         if p.runs(variant, "D1") {
             let total = p.whole("d1_monotony_processes");
-            let first: u64 = (0..run).map(|r| split(total, runs, r)).sum();
-            for i in 0..split(total, runs, run) {
+            let first: u64 = (0..run)
+                .map(|r| bench_runner::share_of_run(total, runs, r))
+                .sum();
+            for i in 0..bench_runner::share_of_run(total, runs, run) {
                 let mut l = launch(
                     format!("d1-monotony-{i}"),
                     vec!["D1-monotony"],
@@ -1444,7 +1439,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             }
         }
         if variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6")) {
-            for i in 0..split(p.whole("a5_processes"), runs, run) {
+            for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
                 if p.has("A5") {
                     for &mode in &p.a5_modes {
                         let mut l =
@@ -1458,7 +1453,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             }
         } else if p.runs(variant, "A6") {
             // A build without A5 (`count-cap`): A6 alone, in fresh processes.
-            for i in 0..split(p.whole("a5_processes"), runs, run) {
+            for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
                 out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
             }
         }
@@ -1471,7 +1466,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
 fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     let runs = p.whole("runs");
     let mut values = p.values.clone();
-    let share = |key: &str| split(p.whole(key), runs, run);
+    let share = |key: &str| bench_runner::share_of_run(p.whole(key), runs, run);
     values.insert("allocator".into(), json!(launch.variant.name));
     values.insert("parts".into(), json!(launch.parts));
     values.insert("samples".into(), json!(share("samples_total")));
@@ -1480,7 +1475,7 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     }
     values.insert(
         "d1_monotony_calls".into(),
-        json!(split(
+        json!(bench_runner::share_of_run(
             p.whole("d1_monotony_calls"),
             p.whole("d1_monotony_processes"),
             launch.monotony_process
@@ -3538,7 +3533,7 @@ mod tests {
         // As many as this run's share of the processes of A5.
         assert_eq!(
             launches.len() as u64,
-            split(alone.whole("a5_processes"), alone.whole("runs"), 0)
+            bench_runner::share_of_run(alone.whole("a5_processes"), alone.whole("runs"), 0)
         );
         // Over all runs, every process of A5 once.
         let all: u64 = (0..alone.whole("runs"))
@@ -4493,6 +4488,11 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..8).collect::<Vec<_>>());
-        assert_eq!((0..3).map(|r| split(1000, 3, r)).sum::<u64>(), 1000);
+        assert_eq!(
+            (0..3)
+                .map(|r| bench_runner::share_of_run(1000, 3, r))
+                .sum::<u64>(),
+            1000
+        );
     }
 }

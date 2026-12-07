@@ -29,7 +29,7 @@ mod settings;
 
 use bench_runner::{
     Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on, machine_cpu,
-    output_of, text_in,
+    output_of, recorded_versions, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -368,27 +368,7 @@ impl Bench for PrepPistes {
         // nothing.
         self.traits = machine::traits();
         let timed = context.root.join(TIMED);
-        let metadata = text_in(
-            &timed,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value = serde_json::from_str(&metadata)
-            .map_err(|e| Stop::Failed(format!("cargo metadata: {e}")))?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&timed, &RECORDED_PACKAGES)?);
         let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
         self.toolchain = json!({
             "rustc": cpu.version,

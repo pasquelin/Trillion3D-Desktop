@@ -223,7 +223,9 @@ Pour (a), les deux viennent des ticks relus, convertis exactement : 0 attendu.
   niveau de CPU de la machine, **lus sur elle** (`bench_runner::machine_cpu`, DEC-148) ; le
   programme mesuré dit pour quoi il a été construit (`--describe`), et la commande le vérifie
   (contrôle commun `check_described`, puis pas d'assertions de débogage). Un environnement qui
-  changerait le build (`RUSTFLAGS`, `CARGO_PROFILE_*`…) est refusé.
+  changerait le build (`RUSTFLAGS`, `CARGO_PROFILE_*`…) est refusé. Depuis le 2026-12-07, ce que
+  le programme dit avoir reçu (`--describe`, `result.compiled`) porte aussi sa stratégie de
+  panique (`panic`) : un champ de plus, rien de mesuré ne change.
 - **Machine** : la partie « machine » de `bench/shared` (verrou, refus, pause de 60 s, attente
   d'une machine calme, conditions avant et après, `machine_at_rest`) ; les conditions relevées
   aussi après chaque partie (`conditions_after_each_part`). Une machine qui ne se calme pas :

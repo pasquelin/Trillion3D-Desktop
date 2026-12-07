@@ -42,5 +42,9 @@ pub mod save;
 pub mod settings;
 #[cfg(feature = "engine")]
 pub mod state;
+// The aids the tests of this crate share, behind two barriers: the option `test-support`, which
+// only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 
 pub use format::scan_types;

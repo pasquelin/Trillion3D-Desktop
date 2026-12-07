@@ -1504,11 +1504,25 @@ impl BridgeSurface {
         self.let_go_waiting();
     }
 
+    /// Lets go the images held alone (acquired, not presented: P150), and gives how many, for the
+    /// count of the caller (F21 `let_go_held`). The generation of the chain does not move, and
+    /// neither the image of the newest update `link_update` took nor what waits in the sink of the
+    /// link is touched. Never waits.
+    ///
+    /// Cost: one receive per image held, and one more. No allocation.
+    pub fn let_go_held(&mut self) -> u32 {
+        let mut let_go = 0;
+        while self.held.try_recv().is_ok() {
+            let_go += 1;
+        }
+        let_go
+    }
+
     /// The images held, the image of the newest update, and those waiting in the sink, all of
     /// the layer as it was, are let go.
     fn let_go_waiting(&mut self) {
         self.link_image = None;
-        while self.held.try_recv().is_ok() {}
+        self.let_go_held();
         if let Some(sink) = &self.sink {
             while sink.pop().is_some() {}
         }

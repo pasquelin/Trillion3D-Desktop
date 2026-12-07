@@ -1658,19 +1658,7 @@ thread_local! {
     /// The columns looked up on this thread (`DenseStore::column_index`, the one point every
     /// search of a column passes: its rows, its marks, its version), counted for the tests
     /// only.
-    static RESOLUTIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
-/// The columns found on this thread so far, for the tests only.
-#[cfg(test)]
-pub(crate) fn resolutions() -> u64 {
-    RESOLUTIONS.with(core::cell::Cell::get)
-}
-
-/// Counts one column looked up, for the tests only.
-#[cfg(test)]
-fn count_resolution() {
-    RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
+    pub(crate) static RESOLUTIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The store of `T` behind its erased form.

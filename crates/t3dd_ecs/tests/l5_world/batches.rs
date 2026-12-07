@@ -12,8 +12,8 @@ use t3dd_ecs::{
 use crate::batch::apply_all;
 use crate::script::Census;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Mood, Outcome, PartOf, Position, Remembers, Velocity, key, read,
-    types,
+    Aims, Bundle, CHUNK_SIZES, Mood, Outcome, PartOf, Position, Remembers, Velocity, read,
+    type_key, types,
 };
 
 /// Rules of chunks of a page, a batch of the game cut at `rows` rows.
@@ -35,9 +35,9 @@ fn counted(rules: &EcsRules) -> Result<(World, Census), EcsError> {
 fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outcome {
     let (mut world, census) = counted(&rules(2))?;
     let (position, aims, part_of) = (
-        key::<Position>(&world)?,
-        key::<Aims>(&world)?,
-        key::<PartOf>(&world)?,
+        type_key::<Position>(&world)?,
+        type_key::<Aims>(&world)?,
+        type_key::<PartOf>(&world)?,
     );
     let mut batch = CreationBatch::new(world.types());
     // The parts first, the whole after them; each part aims at the whole.
@@ -147,7 +147,7 @@ fn extract_keeps_references_without_a_link() -> Outcome {
 #[test]
 fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
     let (mut world, _) = counted(&rules(1))?;
-    let (position, aims) = (key::<Position>(&world)?, key::<Aims>(&world)?);
+    let (position, aims) = (type_key::<Position>(&world)?, type_key::<Aims>(&world)?);
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[position, aims])?;
     for row in 0..5 {
@@ -178,7 +178,7 @@ fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
 fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
     let (mut world, _) = counted(&rules(16_384))?;
     let other = World::new(&types()?, &rules(16_384))?;
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     // Made for the types of another freeze.
     let mut foreign = CreationBatch::new(other.types());
     let section = foreign.section(&[position])?;
@@ -193,7 +193,7 @@ fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
         Some(EcsError::WrongType)
     );
     // Columns of unequal lengths.
-    let velocity = key::<Velocity>(&world)?;
+    let velocity = type_key::<Velocity>(&world)?;
     let mut uneven = CreationBatch::new(world.types());
     let section = uneven.section(&[position, velocity])?;
     uneven
@@ -235,9 +235,9 @@ fn a_link_to_a_refused_row_is_given_up_and_counted() -> Outcome {
         ..Bundle::default()
     })?;
     let (position, stable, part_of) = (
-        key::<Position>(&world)?,
-        key::<StableIdentity>(&world)?,
-        key::<PartOf>(&world)?,
+        type_key::<Position>(&world)?,
+        type_key::<StableIdentity>(&world)?,
+        type_key::<PartOf>(&world)?,
     );
     let mut batch = CreationBatch::new(world.types());
     let parts = batch.section(&[position])?;
@@ -261,7 +261,7 @@ fn a_service_group_past_the_clock_is_counted() -> Outcome {
     let mut one_nanosecond = rules(16_384);
     one_nanosecond.facts.step_nanos = 1;
     let (mut world, _) = counted(&one_nanosecond)?;
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[position])?;
     for _ in 0..1000 {
@@ -295,8 +295,8 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
         ..Bundle::at(2.0)
     })?;
     let watcher = from.create_now(&mut Bundle::at(3.0))?;
-    from.relate_now(key::<PartOf>(&from)?, part, whole, &PartOf)?;
-    from.relate_now(key::<Remembers>(&from)?, watcher, whole, &Remembers)?;
+    from.relate_now(type_key::<PartOf>(&from)?, part, whole, &PartOf)?;
+    from.relate_now(type_key::<Remembers>(&from)?, watcher, whole, &Remembers)?;
     let (notices, observer) = crate::batch::Seen::new();
     from.add_structure_observer(observer);
     let (mut to, _) = counted(&rules(16_384))?;
@@ -328,7 +328,7 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
 #[test]
 fn a_batch_applied_once_takes_nothing_more() -> Outcome {
     let (mut world, _) = counted(&rules(2))?;
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     // A section of another batch, past the sections of this one.
     let mut other = CreationBatch::new(world.types());
     other.section(&[position])?;
@@ -359,7 +359,7 @@ fn a_batch_applied_once_takes_nothing_more() -> Outcome {
         Some(EcsError::Busy)
     );
     assert_eq!(batch.column(section, position).err(), Some(EcsError::Busy));
-    let part_of = key::<PartOf>(&world)?;
+    let part_of = type_key::<PartOf>(&world)?;
     assert_eq!(
         batch
             .link(part_of, (section, 0), (section, 1), &PartOf)
@@ -427,14 +427,14 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
     apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     let arrived = *census.live().first().ok_or("arrived")?;
     assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
-    assert!(to.has(arrived, key::<crate::support::Frozen>(&to)?)?);
+    assert!(to.has(arrived, type_key::<crate::support::Frozen>(&to)?)?);
     Ok(())
 }
 
 #[test]
 fn a_row_whose_handle_is_no_longer_reserved_is_refused_and_counted() -> Outcome {
     let (mut world, census) = counted(&rules(16_384))?;
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     let mut handles = [EntityHandle::DANGLING; 3];
     world.reserve_entities(&mut handles)?;
     // The caller gives the second one back before the batch is applied.

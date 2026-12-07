@@ -9,6 +9,7 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, FrameSettings};
 use crate::{builder, file, freeze, key, names, run, value, write};
+use t3dd_settings::test_support::name_key;
 
 #[test]
 fn rate_setting_round_trips_exactly() {
@@ -79,7 +80,7 @@ fn color_space_setting_lists_its_values() {
         Err(Refusal::NotInChoices)
     ));
     // A space a project names, a key kept in place.
-    let studio_log = ColorSpace::Named(crate::sets::key("studio_log")).to_value();
+    let studio_log = ColorSpace::Named(name_key("studio_log")).to_value();
     assert!(write(&mut registry, "frame.color_space", studio_log.clone()).is_ok());
     let Some(set) = registry.current(&FRAME_SET, None) else {
         panic!("the frame is present");

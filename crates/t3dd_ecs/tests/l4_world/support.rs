@@ -287,18 +287,12 @@ pub const NODES: u32 = 4;
 /// of the boundary between the two, which no step holds.
 pub const STRIDE: u64 = NODES as u64 + 1;
 
-/// The versions of the step of base `base` and `nodes` nodes.
-pub fn step(base: u64, nodes: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + nodes),
-    }
-}
+pub use t3dd_ecs::test_support::step_versions;
 
 /// The versions of the step of base `base` and `NODES` nodes: every step of these tests but
 /// those that need another count.
 pub fn nodes(base: u64) -> VersionRange {
-    step(base, u64::from(NODES))
+    step_versions(base, u64::from(NODES))
 }
 
 /// Opens the step of base `base` and `NODES` nodes, then enters its node of rank `rank`.

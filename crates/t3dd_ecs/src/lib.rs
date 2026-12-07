@@ -70,6 +70,8 @@ mod storage;
 // which only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
+#[cfg(test)]
+mod thread_counts;
 
 pub use change::step::StepTime;
 pub use deferred::{

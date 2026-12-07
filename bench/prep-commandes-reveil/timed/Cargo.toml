@@ -23,6 +23,9 @@ count-allocations = ["prep-commandes-probe/count-allocations"]
 # The three forms at rest (the cost of the entry point with no work).
 prep-commandes-echo = { path = "../../prep-commandes-common/echo" }
 prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# A duration in whole nanoseconds (`whole_nanos`). Already in the graph through
+# `prep-commandes-probe`: it adds no crate and changes no option.
+bench-runner = { path = "../../shared" }
 # B1: `mio::Waker`.
 mio = { version = "=1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
 # C1, C2, C3: the `current_thread` runtime, its socket, `Notify`, `mpsc`.

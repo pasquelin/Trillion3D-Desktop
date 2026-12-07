@@ -2,10 +2,7 @@
 //! components, of resources and of events, frozen in one order then in the other, so that every
 //! key of their types moves while the types stay the same.
 
-#[path = "../common/type_key.rs"]
-mod type_key;
-
-pub use type_key::key;
+pub use t3dd_ecs::test_support::type_key;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,12 +10,13 @@ use t3dd_base::StableId;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
-    AppliedFrom, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl,
-    ComponentSet, EcsError, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, RelationDecl, RelationTargets, Resource, ResourceDecl, ResourceSet, Role,
-    StableIdentity, Storage, StructureKind, StructureObserver, StructureRecord, Tracking,
-    TypeRegistry, World, component_set,
+    AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
+    EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey, OnTargetDestroyed,
+    RelationDecl, RelationTargets, Resource, ResourceDecl, ResourceSet, Role, StableIdentity,
+    Storage, StructureKind, StructureObserver, StructureRecord, Tracking, TypeRegistry, World,
+    component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -703,13 +701,6 @@ pub struct Bundle {
     pub lamp: Option<Lamp>,
 }
 
-/// Gives `visitor` the value of `value`, moved, when there is one.
-fn give<T: Component>(visitor: &mut dyn BundleVisitor, value: &mut Option<T>) {
-    if value.is_some() {
-        visitor.component(T::DECL, BundleValue::Moved(value));
-    }
-}
-
 impl ComponentBundle for Bundle {
     fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
         give(visitor, &mut self.identity);
@@ -765,7 +756,7 @@ pub fn peopled_of(
     next_boundary(&mut world)?;
     for (at, &[first, second]) in made.as_chunks::<2>().0.iter().enumerate().step_by(16) {
         world.insert_now(first, Heat(u32::try_from(at)?))?;
-        world.relate_now(key::<Leads>(&world)?, first, second, &Leads)?;
+        world.relate_now(type_key::<Leads>(&world)?, first, second, &Leads)?;
     }
     world.insert_resource(Score { points: 7 })?;
     world.insert_resource(Gauge(3))?;
@@ -913,9 +904,9 @@ impl StructureObserver for Keeper {
 /// says after each which of the three it has: each move through the edges of its archetypes.
 pub fn give_each(world: &mut World, entity: EntityHandle) -> Result<[[bool; 3]; 3], EcsError> {
     let keys = [
-        key::<Anchor>(world)?,
-        key::<Mark>(world)?,
-        key::<Band>(world)?,
+        type_key::<Anchor>(world)?,
+        type_key::<Mark>(world)?,
+        type_key::<Band>(world)?,
     ];
     let has_each = |world: &World| -> Result<[bool; 3], EcsError> {
         Ok([

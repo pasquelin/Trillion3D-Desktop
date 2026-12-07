@@ -3,8 +3,9 @@
 //! the calling thread, which starts each pass for every reader at once, waits for all of them,
 //! and writes R1 between two passes. Who writes is decided once ([`Writing::of`]).
 
+use crate::NS_PER_SECOND;
 use crate::forms::{Form, Sources};
-use crate::{NS_PER_SECOND, nanos};
+use bench_runner::whole_nanos;
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -228,7 +229,7 @@ fn lead(
         if let Writing::Leader(schedule) = writing {
             let due = match schedule {
                 Schedule::Continuous => true,
-                Schedule::Rate => steps.due(nanos(begun.elapsed())),
+                Schedule::Rate => steps.due(whole_nanos(begun.elapsed())),
             };
             if due {
                 writes += 1;
@@ -237,7 +238,8 @@ fn lead(
         }
     };
     let mut warmed = 0;
-    while warmed < run.warmup && (warmed == 0 || nanos(begun.elapsed()) < run.warmup_limit_ns) {
+    while warmed < run.warmup && (warmed == 0 || whole_nanos(begun.elapsed()) < run.warmup_limit_ns)
+    {
         pass(WARMUP);
         warmed += 1;
     }
@@ -245,7 +247,7 @@ fn lead(
     let mut kept = 0;
     let mut cut_short = false;
     while kept < run.passes {
-        if kept > 0 && nanos(kept_since.elapsed()) >= run.limit_ns {
+        if kept > 0 && whole_nanos(kept_since.elapsed()) >= run.limit_ns {
             cut_short = true;
             break;
         }
@@ -256,7 +258,7 @@ fn lead(
     start.wait();
     Led {
         writes,
-        span_ns: nanos(begun.elapsed()),
+        span_ns: whole_nanos(begun.elapsed()),
         warmed,
         cut_short,
     }
@@ -326,7 +328,7 @@ fn write_on_a_thread(
         Schedule::Rate => {
             let mut steps = Steps::new(period_ns);
             while !stop.load(Ordering::Relaxed) {
-                let now_ns = nanos(begun.elapsed());
+                let now_ns = whole_nanos(begun.elapsed());
                 if !steps.due(now_ns) {
                     thread::park_timeout(Duration::from_nanos(steps.next_ns - now_ns));
                     continue;
@@ -336,7 +338,7 @@ fn write_on_a_thread(
             }
         }
     });
-    (writes, nanos(begun.elapsed()), counted.count_total)
+    (writes, whole_nanos(begun.elapsed()), counted.count_total)
 }
 
 /// The steps of [`Schedule::Rate`], in ns since the run began, one every `period_ns` from the

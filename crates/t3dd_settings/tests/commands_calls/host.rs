@@ -24,6 +24,7 @@ use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
+use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
@@ -76,14 +77,6 @@ pub struct CallSettings {
               sources = "project, platform, user, session", writer = player,
               selects = free("night"))]
     pub night: bool,
-}
-
-/// The name `name`, interned: the tier and the budget chosen when nothing chooses.
-fn interned(name: &str) -> NameId {
-    match t3dd_collections::intern(name) {
-        Ok(id) => id,
-        Err(error) => panic!("the name {name} interns: {error:?}"),
-    }
 }
 
 /// Whether a machine runs the profile `turbo`: with two units or more.
@@ -304,23 +297,15 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
     ..*LaneSettings::DECL
 };
 
-/// The key of the lane `text`.
-pub fn lane_key(text: &str) -> t3dd_base::NameKey {
-    match t3dd_base::NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// The keys of the lanes: `fast`, whose default the module `swift` gives, then `slow`, which
 /// takes the default of the declaration.
 pub fn lane_keys() -> [DeclaredKey; 2] {
     [
         DeclaredKey::with_default(
-            lane_key("fast"),
+            name_key("fast"),
             t3dd_settings::key_default!(SWIFT_MODULE, crate::host::FAST_LANE_WEIGHT),
         ),
-        DeclaredKey::plain(lane_key("slow")),
+        DeclaredKey::plain(name_key("slow")),
     ]
 }
 
@@ -903,9 +888,7 @@ impl Host {
     /// Writes `text` at `path`, as a person editing the file by hand.
     #[cfg(feature = "author-files")]
     pub fn put(&self, path: &StoragePath, text: &str) {
-        if let Err(error) = self.storage.write(path, text.as_bytes()) {
-            panic!("{} written: {error:?}", path.to_text());
-        }
+        t3dd_settings::test_support::put_text(&self.storage, path, text);
     }
 
     /// The world of the main track born in the registry of the settings: `name@0` names it.

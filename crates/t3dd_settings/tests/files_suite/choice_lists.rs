@@ -3,9 +3,10 @@
 //! author and the command line; and a list refused at `setting.max_list_items` while it is
 //! read.
 
-use crate::common::{index_with_choices, own, player, setting};
+use crate::common::{index_with_choices, own, player};
 use t3dd_base::ColorSpace;
 use t3dd_settings::file::read_command_line;
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     DeclIndex, EntryValue, ParsedSettingsFile, SettingKey, SettingType, SettingValue,
 };
@@ -46,7 +47,7 @@ fn expected() -> [EntryValue; 2] {
 
 /// What `parsed` gives the list of choices and the list of spaces of `index`.
 fn both(index: &DeclIndex, parsed: &ParsedSettingsFile) -> [Option<EntryValue>; 2] {
-    ["pick.choices", "pick.spaces"].map(|name| value_of(parsed, setting(index, name)).cloned())
+    ["pick.choices", "pick.spaces"].map(|name| value_of(parsed, setting_key(index, name)).cloned())
 }
 
 #[test]
@@ -138,7 +139,7 @@ fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> 
     // at the cap resolved: a list past it is read whole, the registry judges it.
     #[cfg(feature = "author-files")]
     {
-        let notes = setting(&index, "pick.notes");
+        let notes = setting_key(&index, "pick.notes");
         let (toml, _) = long_notes(at_cap + 1, None);
         let parsed = crate::common::project(&toml, &index);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);

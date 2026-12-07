@@ -17,6 +17,9 @@ publish = false
 [dependencies]
 prep-commandes-recherche-ranking = { path = "../ranking" }
 prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# A duration in whole nanoseconds (`whole_nanos`). Already in the graph through
+# `prep-commandes-probe`: it adds no crate and changes no option.
+bench-runner = { path = "../../shared" }
 # `float_roundtrip`: without it, serde_json may read a decimal number one unit in the last place
 # away from the value written (a `k1` or a `b` of 17 digits), and the fingerprint of the results
 # would refuse the run wrongly.

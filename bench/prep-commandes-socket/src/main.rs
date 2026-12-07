@@ -361,7 +361,7 @@ impl Bench for PrepCommandesSocket {
             pair("sizes", joined(&p.sizes));
             pair(
                 "round-trips",
-                common::share_of_run(p.round_trips, p.runs, run).to_string(),
+                bench_runner::share_of_run(p.round_trips, p.runs, run).to_string(),
             );
             pair("warmup", p.warmup.to_string());
             pair("clients", joined(&p.clients));
@@ -376,7 +376,7 @@ impl Bench for PrepCommandesSocket {
             );
             pair(
                 "saturated-round-trips",
-                common::share_of_run(p.saturated_round_trips, p.runs, run).to_string(),
+                bench_runner::share_of_run(p.saturated_round_trips, p.runs, run).to_string(),
             );
             pair("load-threads", load_threads.to_string());
             pair("server-class", p.server_class.clone());

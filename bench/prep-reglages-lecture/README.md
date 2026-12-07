@@ -163,7 +163,13 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   (`CpuLevel::check_described`), puis par le sien (pas d'assertions de débogage). Les extensions
   contrôlées comptent `rcpc` et `lse`, qui changent les instructions des rivales atomiques sur
   aarch64. Rust 1.100.0 (`rust-toolchain.toml`, DEC-118). La ligne du build est écrite dans le
-  résultat (`result.build`) et se rejoue telle quelle.
+  résultat (`result.build`) et se rejoue telle quelle. Depuis le 2026-12-07, le build est celui
+  commun de `bench/shared` : quand aucune extension relevée ne diffère du niveau par défaut, une
+  ligne le dit sur la sortie d'erreur (« the check cannot tell native (the level … plus its
+  gap) from the default: no reported feature differs ») ; ce que le programme dit avoir reçu
+  (`compiled`) et le niveau lu (`cpu`) sont gardés avant le contrôle de `lines_hold`, qui refuse
+  ensuite comme avant. Ce que le programme dit avoir reçu (`--describe`) porte aussi sa stratégie
+  de panique (`panic`), qui ne change rien de mesuré.
 - **Machine** : la partie « machine » de `bench/shared` (verrou, refus, pause de 60 s après le
   build, attente d'une machine calme, conditions avant et après, un seul JSON) ; les conditions
   sont relevées aussi après chaque nombre de lecteurs. Machine pas au repos : mesurée quand même

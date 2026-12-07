@@ -5,6 +5,7 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -18,10 +19,7 @@ use crate::support::{Clock, Outcome, Ping, Score, world};
 
 /// The versions of the step of base `base`: four nodes.
 fn step(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + 4),
-    }
+    step_versions(base, 4)
 }
 
 /// The nodes 1, 2 and 3 ran.

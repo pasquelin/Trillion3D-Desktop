@@ -10,7 +10,7 @@ use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
-use crate::support::{Bundle, Outcome, Position, Velocity, key, layout, read};
+use crate::support::{Bundle, Outcome, Position, Velocity, layout, read, type_key};
 
 /// Every live entity of `census` reads its position: the layouts and the columns agree.
 fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
@@ -63,7 +63,7 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
     })?;
     let known = census.live();
     let share = world.storage_binding()?.share();
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     world.begin_writes(writers[0], 1)?;
     world.write_deferred(writers[0], 0, 0, &mut |deferred| {
         deferred.destroy(known[0]);
@@ -247,7 +247,7 @@ fn set_refs_then_apply(
     step: Option<u64>,
 ) -> Result<t3dd_ecs::ApplyReport, Box<dyn std::error::Error>> {
     let keys = crate::script::Keys::of(world)?;
-    let position = key::<Position>(world)?;
+    let position = type_key::<Position>(world)?;
     // The first field of each type: `Position.x`, `Mood.level`, `Aims.target`.
     let first = keys.target;
     let mut absent = t3dd_base::FieldPath::EMPTY;
@@ -330,7 +330,7 @@ fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() ->
     let types = crate::support::types_of(&[&crate::support::GAME_TYPES, &AIM_TYPES])?;
     let (mut world, _, writers) =
         crate::apply::deferred_world_with(&types, &crate::support::rules(4096), 1, 1)?;
-    let aiming = key::<Aiming>(&world)?;
+    let aiming = type_key::<Aiming>(&world)?;
     let idle = world.create_now(&mut Bundle::at(0.0))?;
     world.insert_now(idle, Aiming::default())?;
     let aimed = world.create_now(&mut Bundle::at(1.0))?;

@@ -37,9 +37,8 @@ default = ["author-files"]
 # crate without it, which then reads only the cooked table and the file of the player:
 # `toml_edit` and the table of the machines are then not built.
 author-files = ["dep:toml_edit"]
-# The aids the tests of other crates share (`test_support`: the origin of a file, a file that
-# gives values, the effective common value of a setting). Asked only by a
-# `[dev-dependencies]`; what it opens is under
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
 # it (docs/regles/07-conventions-rust.md).
 test-support = []

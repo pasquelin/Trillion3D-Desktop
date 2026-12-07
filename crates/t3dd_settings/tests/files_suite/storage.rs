@@ -9,12 +9,13 @@ use t3dd_settings::file::{
     FileLimits, SettingsFileError, SettingsText, UserFilePlace, migrate_player_file, origin_of,
     parse_player_file, read_settings_text, set_aside_unreadable, write_player_file,
 };
+use t3dd_settings::test_support::user_profile;
 use t3dd_settings::{
-    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, UserProfileId, codes,
+    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, codes,
 };
 
 use crate::common::{
-    GAME_VERSION, NEWER_DEEP, bytes, effective, index, key, own, player_within, registry, snapshot,
+    GAME_VERSION, NEWER_DEEP, bytes, effective, index, own, player_within, registry, snapshot,
     written_again,
 };
 
@@ -82,13 +83,13 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
 #[cfg(feature = "author-files")]
 #[test]
 fn settings_round_trip_on_memory_storage() {
-    use crate::common::setting;
     use t3dd_collections::ContentHash;
     use t3dd_command::persist::copies_of;
     use t3dd_settings::file::{
         FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
         parse_settings_file, schema_directive,
     };
+    use t3dd_settings::test_support::setting_key;
 
     let storage = MemoryStorage::new();
     let index = index();
@@ -102,12 +103,12 @@ fn settings_round_trip_on_memory_storage() {
         &[
             FileEdit::Set {
                 section: FileSection::Values,
-                key: setting(&index, "shadow.cascades"),
+                key: setting_key(&index, "shadow.cascades"),
                 value: EntryValue::Value(SettingValue::Unsigned(5)),
             },
             FileEdit::Set {
                 section: FileSection::Values,
-                key: setting(&index, "shadow.distance"),
+                key: setting_key(&index, "shadow.distance"),
                 value: EntryValue::Value(SettingValue::Float(300.0)),
             },
         ],
@@ -174,7 +175,7 @@ fn settings_round_trip_on_memory_storage() {
         &project_read.text,
         &[FileEdit::Set {
             section: FileSection::Values,
-            key: setting(&index, "shadow.cascades"),
+            key: setting_key(&index, "shadow.cascades"),
             value: EntryValue::Value(SettingValue::Unsigned(6)),
         }],
         &index,
@@ -252,7 +253,7 @@ fn user_profile_file_round_trips() {
     let Some(place) = UserFilePlace::development("t3dd/projects", "demo") else {
         panic!("a place");
     };
-    let profile = UserProfileId(key("ann"));
+    let profile = user_profile("ann");
     let Some(path) = place.profile_file(profile) else {
         panic!("the file of the profile has a place");
     };

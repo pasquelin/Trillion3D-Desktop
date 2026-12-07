@@ -427,20 +427,7 @@ mod tests {
     /// A folder of devices made by hand under the temporary folder, for one test: each file
     /// of `files` written in it, its path relative to it.
     fn devices(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "bench-runner-devices-{}-{test}",
-            std::process::id()
-        ));
-        let _absent = std::fs::remove_dir_all(&root);
-        for (path, text) in files {
-            let file = root.join(path);
-            let made = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, text));
-            assert!(made.is_ok(), "{made:?}");
-        }
-        root
+        crate::tests::scratch_with(&format!("devices-{test}"), files)
     }
 
     #[test]

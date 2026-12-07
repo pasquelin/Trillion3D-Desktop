@@ -25,8 +25,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, SplitMix64, Stop, TimedBuild, VariantOutput, machine_cpu, output_of,
-    text_in,
+    Bench, Context, CpuLevel, SplitMix64, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
 };
 use serde_json::{Value, json};
 use settings::Settings;
@@ -347,78 +346,16 @@ impl Bench for PrepFrame {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let timed = context.root.join(TIMED);
-        let metadata = text_in(
-            &timed,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
+        self.built.build_at_machine_level(
+            &TimedProgram {
+                bench: "prep-frame-attente",
+                folder: context.root.join(TIMED),
+                recorded_packages: &RECORDED_PACKAGES,
+                build_args,
+                program: (program(&context.root), "prep-frame-attente-timed"),
+            },
+            &context.raw,
         )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.built.versions = json!(versions);
-        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
-        self.built.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
-        eprintln!(
-            "prep-frame-attente: building the timed program for {} at the CPU level of the \
-             machine, {}",
-            cpu.host, cpu.level
-        );
-        let output = Command::new("cargo")
-            .args(build_args(&cpu))
-            .current_dir(&timed)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = context.raw.join("build.log");
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build failed; its log: {}",
-                log.display()
-            )));
-        }
-        let described = output_of(
-            "prep-frame-attente-timed",
-            Command::new(program(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
-        }
-        // Said, not refused: on a machine whose level is the default, the build is right.
-        if cpu.described_differing_from_default(&compiled).is_empty() {
-            eprintln!(
-                "prep-frame-attente: the check cannot tell native (the level {} plus its gap) \
-                 from the default: no reported feature differs",
-                cpu.level
-            );
-        }
-        self.built.compiled = compiled;
-        self.built.cpu = Some(cpu);
-        Ok(())
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -474,8 +411,8 @@ impl Bench for PrepFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::PINNED_RELEASE;
     use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::{PINNED_RELEASE, machine_cpu};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {

@@ -799,7 +799,7 @@ impl Bench for PrepCommandesRecherche {
             &TIMED.program_path(&context.root),
             p.runs,
             &|run, output| {
-                let share = common::share_of_run(p.passes, p.runs, run);
+                let share = bench_runner::share_of_run(p.passes, p.runs, run);
                 [
                     "run",
                     "--workload",

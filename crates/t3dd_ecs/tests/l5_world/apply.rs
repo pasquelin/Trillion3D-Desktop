@@ -9,7 +9,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Outcome, Position, Velocity, key, layout, read, world,
+    Aims, Bundle, CHUNK_SIZES, Outcome, Position, Velocity, layout, read, type_key, world,
 };
 
 /// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,
@@ -227,7 +227,7 @@ fn a_change_is_seen_only_after_its_application() -> Outcome {
         deferred.create(&mut Bundle::at(3.0));
     })?;
     // Recorded, not applied: the world is as it was.
-    let velocity = key::<Velocity>(&world)?;
+    let velocity = type_key::<Velocity>(&world)?;
     assert!(!world.has(kept, velocity)?);
     assert_eq!(world.status()?.entities, 1);
     let report = world.write_queued_now()?;

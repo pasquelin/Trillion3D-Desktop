@@ -61,7 +61,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
-    mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -405,12 +406,6 @@ fn winnow_simd_on(tree: &str) -> bool {
         .any(|l| l.contains("feature \"simd\"") && l.contains("winnow"))
 }
 
-/// The samples of a run of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// The bench's own folder under the folder the setting `name` gives (by default, the system's
 /// temporary folder), resolved and compared with the repository (bench/shared,
 /// `bench_folder`).
@@ -600,14 +595,6 @@ impl Bench for PrepSceneFormats {
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let work = context.root.join(WORK);
-        let metadata = text_in(
-            &work,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "toml_parser",
             "toml",
@@ -622,15 +609,7 @@ impl Bench for PrepSceneFormats {
             "serde",
             "libc",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&work, &wanted)?);
         self.toolchain = json!({
             "rustc": text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,
@@ -912,7 +891,7 @@ impl PrepSceneFormats {
                 .partition(|c| c.starts_with(PARSER_CASES));
             let mut runs = Vec::new();
             for run in 0..p.runs {
-                let samples = samples_of_run(p.samples, p.runs, run);
+                let samples = bench_runner::share_of_run(p.samples, p.runs, run);
                 let launches = bench_runner::variant_order(variants.len(), run as usize)
                     .map(|k| (variants[k], &parser_cases, "toml_parser"))
                     .chain(std::iter::once((base, &other_cases, "others")));
@@ -1266,9 +1245,16 @@ mod tests {
             bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
             vec![1, 0]
         );
-        assert_eq!((0..3).map(|r| samples_of_run(15, 3, r)).sum::<u64>(), 15);
         assert_eq!(
-            (0..2).map(|r| samples_of_run(15, 2, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(15, 3, r))
+                .sum::<u64>(),
+            15
+        );
+        assert_eq!(
+            (0..2)
+                .map(|r| bench_runner::share_of_run(15, 2, r))
+                .collect::<Vec<_>>(),
             vec![8, 7]
         );
     }

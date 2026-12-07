@@ -11,7 +11,7 @@ use t3dd_ecs::{
 
 use crate::support::{
     Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, Outcome, PartOf, Position, Remembers,
-    Velocity, key, read, rules, types_of,
+    Velocity, read, rules, type_key, types_of,
 };
 
 /// The module `game` without the mood and without the link `Remembers`.
@@ -55,7 +55,7 @@ fn tree(
             velocity: Some(Velocity { x: f32::from(at) }),
             ..Bundle::at(f32::from(at))
         })?;
-        world.relate_now(key::<PartOf>(world)?, part, whole, &PartOf)?;
+        world.relate_now(type_key::<PartOf>(world)?, part, whole, &PartOf)?;
         made.push(part);
     }
     for pair in made.windows(2) {
@@ -67,7 +67,7 @@ fn tree(
         world.insert_now(last, Aims { target: whole })?;
     }
     if let Some(&first) = made.first() {
-        world.relate_now(key::<Holds>(world)?, first, outside, &Holds)?;
+        world.relate_now(type_key::<Holds>(world)?, first, outside, &Holds)?;
     }
     Ok((whole, made, outside))
 }
@@ -85,7 +85,7 @@ fn apply(world: &mut World, batch: &mut CreationBatch) -> Result<(), EcsError> {
 fn extract_apply_roundtrip() -> Outcome {
     let mut from = world_of(&[&crate::support::GAME_TYPES])?;
     let (whole, parts, outside) = tree(&mut from, 6)?;
-    let part_of = key::<PartOf>(&from)?;
+    let part_of = type_key::<PartOf>(&from)?;
     // Only the parts' identities and their authored content, before.
     let before = from.fingerprint(FingerprintForm::Content)?;
     let mut to = world_of(&[&crate::support::OTHER_TYPES, &crate::support::GAME_TYPES])?;
@@ -118,7 +118,9 @@ fn extract_apply_roundtrip() -> Outcome {
         previous = Some(part);
     }
     let mut sources = 0;
-    to.for_each_source(key::<PartOf>(&to)?, arrived_whole, &mut |_, _| sources += 1)?;
+    to.for_each_source(type_key::<PartOf>(&to)?, arrived_whole, &mut |_, _| {
+        sources += 1
+    })?;
     assert_eq!(sources, 6);
     Ok(())
 }
@@ -162,10 +164,10 @@ fn extract_absent_type_reported() -> Outcome {
     let mut from = world_of(&[&crate::support::GAME_TYPES])?;
     let (whole, _, _) = tree(&mut from, 4)?;
     let rememberer = from.create_now(&mut Bundle::at(5.0))?;
-    from.relate_now(key::<Remembers>(&from)?, rememberer, whole, &Remembers)?;
+    from.relate_now(type_key::<Remembers>(&from)?, rememberer, whole, &Remembers)?;
     let mut to = world_of(&[&GAME_WITHOUT_MOOD])?;
     let mut batch = CreationBatch::new(to.types());
-    let part_of = key::<PartOf>(&from)?;
+    let part_of = type_key::<PartOf>(&from)?;
     let report = from.extract(
         &ExtractSelection::entities(&[whole, rememberer], &[part_of]),
         ExtractMode::Move,

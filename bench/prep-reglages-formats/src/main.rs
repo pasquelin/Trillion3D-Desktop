@@ -47,8 +47,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
-    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped, setting_text,
-    text_in, whole_setting,
+    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped,
+    recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -358,11 +358,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The samples of a run of `total` split over `runs`.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// The run folders an interrupted run left in `own`, the bench's folder in the scratch folder:
 /// this bench holds the machine's lock, no other run of it is going on. Only a folder that
 /// holds the marker of a run is removed.
@@ -653,13 +648,6 @@ impl PrepReglagesFormats {
 
 /// The versions of the candidates a project resolves, with their licence.
 fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
-    let metadata = text_in(
-        folder,
-        "cargo",
-        &["metadata", "--format-version", "1", "--locked"],
-    )
-    .map_err(Stop::Failed)?;
-    let metadata = parsed(&metadata)?;
     let wanted = [
         "toml_edit",
         "toml",
@@ -674,15 +662,7 @@ fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
         "serde",
         "serde_core",
     ];
-    let mut versions: Vec<Value> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-        .collect();
-    versions.sort_by_key(Value::to_string);
-    Ok(json!(versions))
+    Ok(json!(recorded_versions(folder, &wanted)?))
 }
 
 impl Bench for PrepReglagesFormats {
@@ -841,7 +821,7 @@ impl Bench for PrepReglagesFormats {
         let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             for k in bench_runner::variant_order(VARIANTS.len(), run as usize) {
                 let variant = &VARIANTS[k];
                 eprintln!(
@@ -1236,9 +1216,16 @@ mod tests {
             bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
             vec![1, 0]
         );
-        assert_eq!((0..3).map(|r| samples_of_run(30, 3, r)).sum::<u64>(), 30);
         assert_eq!(
-            (0..4).map(|r| samples_of_run(30, 4, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(30, 3, r))
+                .sum::<u64>(),
+            30
+        );
+        assert_eq!(
+            (0..4)
+                .map(|r| bench_runner::share_of_run(30, 4, r))
+                .collect::<Vec<_>>(),
             vec![8, 8, 7, 7]
         );
     }

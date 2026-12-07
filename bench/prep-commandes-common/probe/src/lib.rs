@@ -13,12 +13,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-/// A duration in nanoseconds, saturated (no run lasts 584 years).
-pub fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-}
+use std::time::Instant;
 
 /// The command line of a measured program: a mode, then `--name value` pairs.
 pub struct Args {
@@ -379,7 +374,7 @@ pub fn clock_read_ns(tries: u32) -> u64 {
     let mut samples: Vec<u64> = (0..tries)
         .map(|_| {
             let a = Instant::now();
-            nanos(black_box(Instant::now()) - a)
+            bench_runner::whole_nanos(black_box(Instant::now()) - a)
         })
         .collect();
     samples.sort_unstable();

@@ -25,43 +25,26 @@ use harness::{Column, Kept, Ran, Run, Writer, Writing, run_series};
 use serde_json::{Value, json};
 use stats::summary;
 use std::process::ExitCode;
-use std::time::Duration;
 
 /// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
 pub const NS_PER_SECOND: u64 = 1_000_000_000;
 /// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
 
-/// A duration in whole nanoseconds; a duration past 584 years is held at the largest.
-pub fn nanos(d: Duration) -> u64 {
-    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
-}
+// A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
 /// What this build was compiled for.
 fn compiled() -> Value {
-    json!({
-        "debug_assertions": cfg!(debug_assertions),
-        "target_arch": std::env::consts::ARCH,
-        // A few extensions of each architecture the engine targets: the command checks that
-        // each is on exactly when the level read turns it on, and that one at least is on.
-        // `rcpc` and `lse` change the instructions of the atomic rivals on aarch64 (the
-        // acquiring load, the read-modify-write of a lock).
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-            "rcpc": cfg!(target_feature = "rcpc"),
-            "lse": cfg!(target_feature = "lse"),
-            "sse2": cfg!(target_feature = "sse2"),
-            "sse4.2": cfg!(target_feature = "sse4.2"),
-            "avx2": cfg!(target_feature = "avx2"),
-            "fma": cfg!(target_feature = "fma"),
-            "avx512f": cfg!(target_feature = "avx512f"),
-        },
-        "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
-        // What each source is aligned to: the command refuses a cache line wider than this.
-        "own_line_bytes": forms::LINE_ALIGNMENT,
-    })
+    // The description every timed program gives, and what this one adds: `rcpc` and `lse` change
+    // the instructions of the atomic rivals on aarch64 (the acquiring load, the read-modify-write
+    // of a lock); what each source is aligned to, the command refusing a cache line wider.
+    let mut compiled = bench_runner::build_description();
+    compiled["target_features"]["rcpc"] = json!(cfg!(target_feature = "rcpc"));
+    compiled["target_features"]["lse"] = json!(cfg!(target_feature = "lse"));
+    compiled["available_parallelism"] =
+        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled["own_line_bytes"] = json!(forms::LINE_ALIGNMENT);
+    compiled
 }
 
 /// What a launch is asked, read from `--params`.
@@ -295,28 +278,9 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
     ))
 }
 
-fn arguments() -> Result<Vec<(String, String)>, String> {
-    let mut args = std::env::args().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => given.push((arg, String::new())),
-            "--params" | "--output" | "--raw" => {
-                let value = args.next().ok_or(format!("{arg} needs a value"))?;
-                given.push((arg, value));
-            }
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
-        }
-    }
-    Ok(given)
-}
-
 fn run() -> Result<(), String> {
-    let given = arguments()?;
+    let given =
+        bench_runner::timed_arguments(std::env::args(), &["--params", "--output", "--raw"])?;
     let get = |name: &str| {
         given
             .iter()

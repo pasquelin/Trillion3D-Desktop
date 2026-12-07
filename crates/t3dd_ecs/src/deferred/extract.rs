@@ -26,7 +26,7 @@ use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::{AppliedFrom, StructureRecord};
 use crate::entity::pairs::PairColumn;
 use crate::entity::table::{EntityTable, Location};
-use crate::entity::world::{World, WorldCells};
+use crate::entity::world::{World, WorldCells, index_of};
 use crate::registry::archetype::Archetype;
 use crate::registry::decl::{OnTargetDestroyed, Storage};
 use crate::registry::detached::DetachedColumn;
@@ -161,7 +161,7 @@ impl Sections {
             Some((held, first)) if held == archetype => first,
             _ => {
                 #[cfg(test)]
-                counts::add(&counts::FIRST_LOOKS);
+                crate::thread_counts::add(&counts::FIRST_LOOKS);
                 let first = self.first.get(&archetype).copied().unwrap_or(NO_SECTION);
                 if first != NO_SECTION {
                     self.recent = Some((archetype, first));
@@ -172,7 +172,7 @@ impl Sections {
         let mut last = NO_SECTION;
         while at != NO_SECTION {
             #[cfg(test)]
-            counts::add(&counts::SIGNATURES_COMPARED);
+            crate::thread_counts::add(&counts::SIGNATURES_COMPARED);
             let rank = usize::try_from(at).map_err(|_| EcsError::Full)?;
             let range = self.keyed.get(rank).cloned().ok_or(EcsError::NoSuchRow)?;
             if self.keyed_keys.get(range) == Some(keyed) {
@@ -248,7 +248,7 @@ impl SectionType {
         keyed: &KeyedStores<'_>,
     ) -> Result<Self, EcsError> {
         #[cfg(test)]
-        counts::add(&counts::TYPES_JUDGED);
+        crate::thread_counts::add(&counts::TYPES_JUDGED);
         let source = match cells.types.decl(key)?.storage {
             Storage::Dense if cells.stores.has_store(key) => Source::Column,
             Storage::Dense => Source::Marker,
@@ -418,7 +418,7 @@ impl World {
                 keyed_present.clear();
                 for (key, store) in &live_keyed {
                     #[cfg(test)]
-                    counts::add(&counts::KEYED_PROBES);
+                    crate::thread_counts::add(&counts::KEYED_PROBES);
                     if store.value(entity).is_some() {
                         keyed_present.push(*key);
                     }
@@ -481,7 +481,7 @@ impl World {
                                 .default_value
                                 .ok_or(EcsError::NoComponent)?;
                             #[cfg(test)]
-                            counts::add(&counts::DEFAULTS_MADE);
+                            crate::thread_counts::add(&counts::DEFAULTS_MADE);
                             types.markers.push((made(), there));
                         }
                     }
@@ -548,7 +548,7 @@ impl World {
             }
             let name = cells.types.name_of(relation);
             #[cfg(test)]
-            counts::add(&counts::LINK_STORES_READ);
+            crate::thread_counts::add(&counts::LINK_STORES_READ);
             for placed in &placed {
                 pairs.sources_of(placed.entity, &mut |source, _| {
                     if local(source).is_none() {
@@ -734,7 +734,7 @@ impl World {
             next += 1;
             for &(relation, for_move) in &closing {
                 #[cfg(test)]
-                counts::add(&counts::CLOSING_LINKS_ASKED);
+                crate::thread_counts::add(&counts::CLOSING_LINKS_ASKED);
                 found.clear();
                 cells
                     .pairs(relation)?
@@ -825,7 +825,7 @@ fn matching(
             walked = layouts.chunk_entities(id, block).map(|rows| {
                 for &entity in rows {
                     if outside_matches(&outside, entity) {
-                        bits.insert(usize::try_from(entity.raw().index()).unwrap_or(usize::MAX));
+                        bits.insert(index_of(entity));
                     }
                 }
             });
@@ -873,7 +873,7 @@ impl<'a> Outside<'a> {
 fn outside_matches(outside: &[(Outside<'_>, bool)], entity: EntityHandle) -> bool {
     outside.iter().all(|(store, wanted)| {
         #[cfg(test)]
-        counts::add(&counts::ENTITIES_JUDGED);
+        crate::thread_counts::add(&counts::ENTITIES_JUDGED);
         store.has(entity) == *wanted
     })
 }
@@ -996,7 +996,7 @@ impl MoveAll<'_> {
             return there;
         }
         #[cfg(test)]
-        counts::add(&counts::ARRIVAL_LOOKS);
+        crate::thread_counts::add(&counts::ARRIVAL_LOOKS);
         self.arrival.get(&key).copied().flatten()
     }
 }
@@ -1058,7 +1058,6 @@ fn localize_row(
 #[cfg(test)]
 mod counts {
     use core::cell::Cell;
-    use std::thread::LocalKey;
 
     thread_local! {
         /// The keyed types and links judged entity by entity, for a filter.
@@ -1081,16 +1080,6 @@ mod counts {
         pub(super) static LINK_STORES_READ: Cell<u64> = const { Cell::new(0) };
         /// The stores of links asked entity by entity, to close the selection.
         pub(super) static CLOSING_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
-    }
-
-    /// One more of `counter`.
-    pub(super) fn add(counter: &'static LocalKey<Cell<u64>>) {
-        counter.with(|count| count.set(count.get().saturating_add(1)));
-    }
-
-    /// The count of `counter`, set back to zero.
-    pub(super) fn take(counter: &'static LocalKey<Cell<u64>>) -> u64 {
-        counter.with(|count| count.replace(0))
     }
 }
 
@@ -1418,7 +1407,7 @@ mod tests {
         for &entity in entities.iter().step_by(4) {
             world.insert_now(entity, Note(1))?;
         }
-        counts::take(&counts::ENTITIES_JUDGED);
+        crate::thread_counts::take(&counts::ENTITIES_JUDGED);
         let (chosen, _) = world.selection(
             &ExtractSelection::filter(&DENSE_ONLY, &[]),
             ExtractMode::Copy,
@@ -1426,7 +1415,7 @@ mod tests {
         let expected: Vec<EntityHandle> = entities.iter().copied().step_by(3).collect();
         assert_eq!(chosen, expected);
         assert_eq!(
-            counts::take(&counts::ENTITIES_JUDGED),
+            crate::thread_counts::take(&counts::ENTITIES_JUDGED),
             0,
             "types of archetypes only"
         );
@@ -1442,7 +1431,7 @@ mod tests {
             .collect();
         assert_eq!(chosen, expected);
         // The 60 entities of the two archetypes with a spot, one keyed type each.
-        assert_eq!(counts::take(&counts::ENTITIES_JUDGED), 60);
+        assert_eq!(crate::thread_counts::take(&counts::ENTITIES_JUDGED), 60);
         Ok(())
     }
 
@@ -1453,11 +1442,14 @@ mod tests {
         let mut world = world()?;
         let entities = made(&mut world, 310, |at| at % 31 + 1)?;
         let arrival = types_of(&[&PASS_TYPES])?;
-        counts::take(&counts::SIGNATURES_COMPARED);
+        crate::thread_counts::take(&counts::SIGNATURES_COMPARED);
         let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         assert_eq!(batch.section_count(), 31);
         // Each entity after the first of its section: one comparison.
-        assert_eq!(counts::take(&counts::SIGNATURES_COMPARED), 310 - 31);
+        assert_eq!(
+            crate::thread_counts::take(&counts::SIGNATURES_COMPARED),
+            310 - 31
+        );
         Ok(())
     }
 
@@ -1467,15 +1459,15 @@ mod tests {
         let mut world = world()?;
         let entities = made(&mut world, 50, |_| 0b1)?;
         let arrival = types_of(&[&PASS_TYPES])?;
-        counts::take(&counts::KEYED_PROBES);
+        crate::thread_counts::take(&counts::KEYED_PROBES);
         extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
-        assert_eq!(counts::take(&counts::KEYED_PROBES), 0);
+        assert_eq!(crate::thread_counts::take(&counts::KEYED_PROBES), 0);
         if let Some(&first) = entities.first() {
             world.insert_now(first, Note(2))?;
         }
         extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         // One store holds a value: asked once per entity; the other, empty, never.
-        assert_eq!(counts::take(&counts::KEYED_PROBES), 50);
+        assert_eq!(crate::thread_counts::take(&counts::KEYED_PROBES), 50);
         Ok(())
     }
 
@@ -1487,10 +1479,10 @@ mod tests {
         // Ten of one archetype, ten of another, ten of the first again.
         let entities = made(&mut world, 30, |at| if at / 10 == 1 { 0b11 } else { 0b1 })?;
         let arrival = types_of(&[&PASS_TYPES])?;
-        counts::take(&counts::FIRST_LOOKS);
+        crate::thread_counts::take(&counts::FIRST_LOOKS);
         let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         assert_eq!(batch.section_count(), 2);
-        assert_eq!(counts::take(&counts::FIRST_LOOKS), 3);
+        assert_eq!(crate::thread_counts::take(&counts::FIRST_LOOKS), 3);
         Ok(())
     }
 
@@ -1526,9 +1518,9 @@ mod tests {
                 world.insert_now(entity, Mark(at + 100))?;
             }
         }
-        counts::take(&counts::ARRIVAL_LOOKS);
+        crate::thread_counts::take(&counts::ARRIVAL_LOOKS);
         let mut batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
-        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 0);
+        assert_eq!(crate::thread_counts::take(&counts::ARRIVAL_LOOKS), 0);
         // The section of the even ranks (with a mark), then the one of the odd ranks.
         let weight = arrival.key_of::<Weight>().ok_or(EcsError::UnknownType)?;
         let note = arrival.key_of::<Note>().ok_or(EcsError::UnknownType)?;
@@ -1615,13 +1607,13 @@ mod tests {
             calls: types.calls(0)?,
             cursor: 0,
         };
-        counts::take(&counts::ARRIVAL_LOOKS);
+        crate::thread_counts::take(&counts::ARRIVAL_LOOKS);
         // The weight first, while the spot is under the cursor; then the spot.
         let column = super::RowTarget::column(&mut all, weight.0).ok_or(EcsError::NoComponent)?;
         column.push_reflected(&Weight(9))?;
         let column = super::RowTarget::column(&mut all, spot.0).ok_or(EcsError::NoComponent)?;
         column.push_reflected(&Spot(4.5))?;
-        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 1);
+        assert_eq!(crate::thread_counts::take(&counts::ARRIVAL_LOOKS), 1);
         assert_eq!(
             values_of::<Weight>(&mut out, made, weight.1)?,
             vec![Weight(9)]
@@ -1641,10 +1633,14 @@ mod tests {
             for &entity in &entities {
                 world.insert_now(entity, Note(4))?;
             }
-            counts::take(&counts::TYPES_JUDGED);
+            crate::thread_counts::take(&counts::TYPES_JUDGED);
             let mut batch = extract(&mut world, &entities, mode, &arrival)?;
             // One section of six types of the archetype and one keyed type.
-            assert_eq!(counts::take(&counts::TYPES_JUDGED), 7, "{mode:?}");
+            assert_eq!(
+                crate::thread_counts::take(&counts::TYPES_JUDGED),
+                7,
+                "{mode:?}"
+            );
             let note = arrival.key_of::<Note>().ok_or(EcsError::UnknownType)?;
             let column = batch.column(section(&arrival, 0)?, note)?;
             let notes = (0..column.len())
@@ -1664,9 +1660,13 @@ mod tests {
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             let mut world = world()?;
             let entities = made(&mut world, 40, |_| 0b10_0001)?;
-            counts::take(&counts::DEFAULTS_MADE);
+            crate::thread_counts::take(&counts::DEFAULTS_MADE);
             let batch = extract(&mut world, &entities, mode, &arrival)?;
-            assert_eq!(counts::take(&counts::DEFAULTS_MADE), 1, "{mode:?}");
+            assert_eq!(
+                crate::thread_counts::take(&counts::DEFAULTS_MADE),
+                1,
+                "{mode:?}"
+            );
             let flag = arrival.key_of::<Flag>().ok_or(EcsError::UnknownType)?;
             let mut batch = batch;
             assert_eq!(
@@ -1744,12 +1744,12 @@ mod tests {
             for &entity in &entities {
                 world.insert_now(entity, Note(1))?;
             }
-            counts::take(&counts::LINK_STORES_READ);
-            destroy_counts::take();
+            crate::thread_counts::take(&counts::LINK_STORES_READ);
+            crate::thread_counts::take(&destroy_counts::STORES_ASKED);
             extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
             asked.push((
-                counts::take(&counts::LINK_STORES_READ),
-                destroy_counts::take(),
+                crate::thread_counts::take(&counts::LINK_STORES_READ),
+                crate::thread_counts::take(&destroy_counts::STORES_ASKED),
             ));
         }
         // The one store that holds something, the notes, asked once per entity as it leaves;
@@ -1770,11 +1770,14 @@ mod tests {
         if let (Some(&source), Some(&target)) = (entities.first(), entities.last()) {
             world.relate_now(tie, source, target, &Tie)?;
         }
-        counts::take(&counts::LINK_STORES_READ);
-        destroy_counts::take();
+        crate::thread_counts::take(&counts::LINK_STORES_READ);
+        crate::thread_counts::take(&destroy_counts::STORES_ASKED);
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
-        assert_eq!(counts::take(&counts::LINK_STORES_READ), 1);
-        assert_eq!(destroy_counts::take(), 20 + 2 * 20);
+        assert_eq!(crate::thread_counts::take(&counts::LINK_STORES_READ), 1);
+        assert_eq!(
+            crate::thread_counts::take(&destroy_counts::STORES_ASKED),
+            20 + 2 * 20
+        );
         // The link left with its entities.
         assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
         Ok(())
@@ -1920,10 +1923,10 @@ mod tests {
             .ok_or(EcsError::UnknownType)?;
         let follow = [tie];
         let selection = ExtractSelection::entities(&entities, &follow);
-        counts::take(&counts::CLOSING_LINKS_ASKED);
+        crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED);
         let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
         assert_eq!((chosen.len(), closed), (10, 0));
-        assert_eq!(counts::take(&counts::CLOSING_LINKS_ASKED), 0);
+        assert_eq!(crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED), 0);
         // A grip from outside fills its store: it is asked about each entity chosen, the one
         // it brings in included; the ties, still empty, never.
         let holder = make(&mut world, 0b1, 99)?;
@@ -1932,7 +1935,7 @@ mod tests {
         }
         let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
         assert_eq!((chosen.len(), closed), (11, 1));
-        assert_eq!(counts::take(&counts::CLOSING_LINKS_ASKED), 11);
+        assert_eq!(crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED), 11);
         Ok(())
     }
 

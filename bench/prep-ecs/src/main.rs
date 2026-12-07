@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, setting_text, text,
-    text_in, whole_setting,
+    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
+    setting_text, text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -567,11 +567,6 @@ fn launches_of_run(timed: &[Launch], memory_rounds: u64, seed: u64, run: u64) ->
         .collect()
 }
 
-/// The samples of run `run` of `total` split over `runs`.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
-}
-
 /// One launch of the loads.
 #[derive(Clone, Debug, PartialEq)]
 enum Launch {
@@ -716,22 +711,7 @@ impl Bench for PrepEcs {
             folders.push(&derive_folder);
         }
         for folder in folders {
-            let meta = text_in(
-                folder,
-                "cargo",
-                &["metadata", "--format-version", "1", "--locked"],
-            )
-            .map_err(Stop::Failed)?;
-            let meta: Value =
-                serde_json::from_str(&meta).map_err(|e| Stop::Failed(e.to_string()))?;
-            versions.extend(
-                meta["packages"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-                    .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] })),
-            );
+            versions.extend(recorded_versions(folder, &wanted)?);
         }
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
@@ -900,9 +880,9 @@ impl PrepEcs {
         };
         let seed = p.loads["seed"].as_u64().unwrap_or(0);
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             let memory_rounds = if p.wants("A8") {
-                samples_of_run(p.a8_samples, p.runs, run)
+                bench_runner::share_of_run(p.a8_samples, p.runs, run)
             } else {
                 0
             };
@@ -1028,9 +1008,16 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len(), MEMORY_CANDIDATES.len());
         }
-        assert_eq!((0..3).map(|r| samples_of_run(21, 3, r)).sum::<u64>(), 21);
         assert_eq!(
-            (0..3).map(|r| samples_of_run(10, 3, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(21, 3, r))
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(
+            (0..3)
+                .map(|r| bench_runner::share_of_run(10, 3, r))
+                .collect::<Vec<_>>(),
             vec![4, 3, 3]
         );
     }

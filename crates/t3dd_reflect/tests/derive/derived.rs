@@ -4,8 +4,6 @@
 //! serves the refusals of a value read, which a twin would not add to; and `TimecodePair`, a
 //! list written by hand, has no derived form.
 
-use core::num::NonZeroU32;
-
 use t3dd_base::{
     AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
     TickIndex, Timecode, TimecodeFormat,
@@ -14,7 +12,7 @@ use t3dd_collections::NameId;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{CellCoords, Reflect};
 
-use crate::handwritten::{FILM, MIDNIGHT, SixLists};
+use crate::handwritten::{self, FILM, MIDNIGHT, SixLists};
 
 // A wrapper: read and written as its one field.
 #[derive(Clone, Debug, PartialEq, Default, Reflect)]
@@ -104,23 +102,41 @@ pub struct Kinds {
 }
 
 impl Default for Kinds {
+    /// The default of its twin written by hand, field by field: the values are written once.
     fn default() -> Self {
+        let handwritten::Kinds {
+            target,
+            mesh,
+            rate,
+            at,
+            source_format,
+            mark,
+            cell,
+            title,
+            name,
+            link: _,
+            big,
+            exact,
+            stable,
+            elapsed,
+            color,
+        } = handwritten::Kinds::default();
         Self {
-            target: RawHandle::new(0, NonZeroU32::MIN),
-            mesh: AssetId::from_bits(0),
-            rate: Rate::whole(1),
-            at: MIDNIGHT,
-            source_format: FILM,
-            mark: MIDNIGHT,
-            cell: CellCoords::default(),
-            title: String::from("menu.start"),
-            name: None,
+            target,
+            mesh,
+            rate,
+            at,
+            source_format,
+            mark,
+            cell,
+            title,
+            name,
             link: Link::default(),
-            big: 0,
-            exact: 0,
-            stable: StableId::from_bits(0),
-            elapsed: Nanos(0),
-            color: [0.0; 4],
+            big,
+            exact,
+            stable,
+            elapsed,
+            color,
         }
     }
 }
