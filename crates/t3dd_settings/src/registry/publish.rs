@@ -267,6 +267,29 @@ impl PublishedCopies {
         &self.refused
     }
 
+    /// Writes each refusal of the birth to the journal, each fault on its own line, at its
+    /// place in its file: no answer takes them, the journal says them. The one writing of
+    /// these refusals, which each owner that installs copies born of a file calls before it
+    /// keeps them.
+    pub fn journal_refused(&self) {
+        for (path, refused) in &self.refused {
+            let mut said = |at: crate::source::FilePosition, message: &str| {
+                t3dd_journal::journal!(
+                    warn,
+                    "setting",
+                    "{}: {}:{}:{}: {}",
+                    refused.code.as_str(),
+                    &**path,
+                    at.line,
+                    at.column,
+                    message
+                );
+            };
+            said(refused.at, &refused.message);
+            refused.write_further(&mut said);
+        }
+    }
+
     /// Forgets the refusals of the birth, their room given back: what an owner that keeps the
     /// copies past their reading does once it has read them (a world, which keeps its copies
     /// to its end).

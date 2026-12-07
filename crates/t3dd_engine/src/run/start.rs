@@ -441,6 +441,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let key =
         NameKey::new(MAIN_TRACK_NAME).map_err(|refused| error::part("the main track", &refused))?;
     let copies = service.registry_mut().track_born(main, Some(key), None);
+    // The lines of its files their sets refused: the journal says them, as at the birth of
+    // any other track.
+    copies.journal_refused();
     conductor
         .track_lot(main)
         .ok_or_else(|| error::part("the main track", &"its lot is out at its birth"))?

@@ -1696,6 +1696,7 @@ Le point 2 de l'amendement 5 se lit désormais « le fil **attend, endormi, que 
 
 - `Canvas::pixels(&self) -> &[Pixel]`, publique : les pixels de la toile, rangée par rangée ; la lecture qu'écrivaient à la main `Glyph::picture` (`widgets/marks.rs`), les essais du texte, de la fonte et de la vue de l'éditeur (`bytes()` coupé en morceaux de quatre). Rien ne change de son coût : la même tranche, sans copie.
 - `widgets::test_kit::count_of(canvas, color)`, dans les aides d'essai de l'amendement 3 : le nombre des pixels d'une couleur ; écrit une fois au lieu de `lit` (essais de `font.rs`) et de `count` (essais de `space.rs` de l'éditeur).
+- Le court texte sur la pile des composants (`widgets::Small`, `SMALL_BYTES` octets) devient un alias du texte sur la pile du socle (`t3dd_base::StackText<SMALL_BYTES>`, `core.md` amendement 39 point 6), qui garde le début qui tient, coupé entre deux caractères ; `t3dd_controls` gagne donc `t3dd_base` parmi ses dépendances publiques (`public-deps` de son `Cargo.toml`), puisque le type paraît dans son API. Rien d'autre ne change : la même place sur la pile, le même texte coupé.
 
 ## 16. Validation
 

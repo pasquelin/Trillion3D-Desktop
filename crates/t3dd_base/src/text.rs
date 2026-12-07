@@ -354,6 +354,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stack_text_keeps_the_start_that_fits_cut_between_two_characters() {
+        use core::fmt::Write as _;
+        // A text of several bytes per character past the room: the characters that fit are
+        // kept, the one cut is dropped whole, and the writing says it was cut.
+        let mut cut = StackText::<2>::new();
+        assert!(cut.write_str("a\u{2318}").is_err());
+        assert_eq!(cut.as_str(), "a");
+        // A text that fits exactly: kept whole, and the writing goes through; the room full,
+        // a further character is refused and the text stays.
+        let mut exact = StackText::<4>::new();
+        assert!(exact.write_str("a\u{2318}").is_ok());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        assert!(exact.write_str("b").is_err());
+        assert_eq!(exact.as_str(), "a\u{2318}");
+        // Written whole through `of`: cut at its end the same way.
+        assert_eq!(StackText::<3>::of(&"\u{2318}\u{2318}").as_str(), "\u{2318}");
+    }
+
+    #[test]
     fn decimal_written_and_read_back() {
         let mut out = [0u8; DECIMAL_64_BYTES];
         for value in [

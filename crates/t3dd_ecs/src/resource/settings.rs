@@ -42,8 +42,8 @@ pub(crate) struct SettingsCopies {
 
 impl SettingsCopies {
     /// The copies of `copies`, at the version `version`, their changed fields cleared and the
-    /// refusals of their birth forgotten (read by the facade before; the world keeps its copies
-    /// to its end).
+    /// refusals of their birth forgotten (written to the journal by the owner that installs
+    /// them, `PublishedCopies::journal_refused`; the world keeps its copies to its end).
     fn from_published(mut copies: PublishedCopies, version: u64) -> Self {
         copies.clear_changed();
         copies.forget_refused();
@@ -243,10 +243,12 @@ impl World {
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_reflect::Reflect;
+    use t3dd_settings::test_support::{file_origin, file_with_values};
     use t3dd_settings::{
-        Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-        Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, Source,
-        TrackName, VersionOut, WriteRequest,
+        Address, CombinationError, EntryValue, FieldIndex, FileLayer, PublishTarget, SettingRef,
+        SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
+        SettingsEntry, SettingsRegistry, Source, SourceSnapshot, TrackName, VersionOut,
+        WriteRequest, prepare_source,
     };
 
     use super::*;
@@ -265,16 +267,33 @@ mod tests {
         count: u8,
     }
 
-    /// A second set of one field a version changes.
+    /// A second set: a width a version changes, and a margin that stays at or under it.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
     #[reflect(name = "probe.second", version = 1, default)]
-    #[settings(domain = "probe", group = none)]
+    #[settings(domain = "probe", group = none, check = margin_within_width)]
     struct SecondSettings {
         /// A width.
         #[reflect(range(1..=8), unit = "count(columns)")]
         #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-                  scope = track, sources = "project, session", writer = player)]
+                  scope = track, sources = "project, scene, session", writer = player)]
         width: u8,
+        /// A margin, at most the width.
+        #[reflect(range(0..=8), unit = "count(columns)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a value of a test",
+                  scope = track, sources = "project, scene, session", writer = player)]
+        margin: u8,
+    }
+
+    /// The check of the second set: its margin stays at or under its width.
+    fn margin_within_width(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+        CombinationError::unless_at_most(
+            set,
+            (SecondSettings::MARGIN.field, SecondSettings::WIDTH.field),
+            CombinationError {
+                settings: &["probe.margin", "probe.width"],
+                reason: "the margin stays at or under the width",
+            },
+        )
     }
 
     /// The buffer of the track that writes `value` into the first field of each of `sets`.
@@ -311,22 +330,39 @@ mod tests {
             .ok_or("no delta")?)
     }
 
-    /// A registry of the two sets of the tests, and a track born of it.
-    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+    /// A registry of the two sets of the tests, and a track born of it with the scene that
+    /// gives `scene`.
+    fn born_with(
+        scene: &[(&str, SettingValue)],
+    ) -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
         builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
         let (mut registry, _) = builder.freeze()?;
         let track = TrackId::from_raw(0);
-        let copies = registry.track_born(track, None, None);
+        let parsed = file_with_values(
+            registry.decl_index(),
+            file_origin(FileLayer::Scene(track), "scenes/probe.toml"),
+            scene,
+        );
+        let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+        let copies = registry.track_born(track, None, Some(prepared));
         Ok((registry, track, copies))
+    }
+
+    /// A registry of the two sets of the tests, and a track born of it without a scene.
+    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+        born_with(&[])
     }
 
     #[test]
     fn copies_born_hold_every_set_at_the_version_given_nothing_changed() -> Outcome {
-        // Copies a buffer changed before the world took them: the world takes them at its
-        // version, every set, none of their fields marked, no refusal kept.
-        let (mut registry, track, mut copies) = born()?;
+        // Copies born with a refused line of their scene, then changed by a buffer before the
+        // world took them: the world takes them at its version, every set, none of their
+        // fields marked, the refusal of their birth forgotten.
+        let (mut registry, track, mut copies) =
+            born_with(&[("probe.margin", SettingValue::Unsigned(5))])?;
+        assert_eq!(copies.refused().len(), 1, "{:?}", copies.refused());
         copies.apply_delta(&mut delta_of(
             &mut registry,
             track,
