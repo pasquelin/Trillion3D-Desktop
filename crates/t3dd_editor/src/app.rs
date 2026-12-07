@@ -6263,7 +6263,7 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
-        let opening = opening.sized(opening::WindowFacts {
+        let opening = opening.told(opening::WindowFacts {
             scale: window.scale_factor() * self.options.zoom,
             largest_pixels,
             size: (extent.width, extent.height),
@@ -6332,14 +6332,34 @@ impl App {
         // The buttons of the system on the line of the header from the start.
         let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
         system_buttons.place(&window, &mut self.events);
-        let (made, waited) = opening.take()?;
-        self.events.fact(format_args!(
-            "opening: the fonts read in {:.1} ms and the rest made in {:.1} ms on their own \
-             thread; the window waited {:.1} ms",
-            millis(made.read_in),
-            millis(made.ready_in),
-            millis(waited)
-        ));
+        let (made, made_on, waited) = opening.take();
+        let (read_in, ready_in, waited) =
+            (millis(made.read_in), millis(made.ready_in), millis(waited));
+        match made_on {
+            opening::MadeOn::Thread => self.events.fact(format_args!(
+                "opening: the fonts read in {read_in:.1} ms and the rest made in {ready_in:.1} ms \
+                 on their own thread; the window waited {waited:.1} ms"
+            )),
+            opening::MadeOn::Window => self.events.fact(format_args!(
+                "opening: no thread of its own could be started; the fonts read in {read_in:.1} \
+                 ms and the rest made in {ready_in:.1} ms on the thread of the window"
+            )),
+            opening::MadeOn::WindowAfterTheThreadFailed
+            | opening::MadeOn::WindowAfterTheThreadEnded => {
+                let failed = made_on == opening::MadeOn::WindowAfterTheThreadFailed;
+                eprintln!(
+                    "t3dd-editor: the thread of the opening {} without the text; made on the \
+                     thread of the window",
+                    if failed { "failed" } else { "ended" }
+                );
+                self.events.fact(format_args!(
+                    "opening: its thread {} without the text; the fonts read in {read_in:.1} ms \
+                     and the rest made in {ready_in:.1} ms on the thread of the window, after \
+                     {waited:.1} ms",
+                    if failed { "failed" } else { "ended" }
+                ));
+            }
+        }
         Ok(Running {
             presenter,
             window,

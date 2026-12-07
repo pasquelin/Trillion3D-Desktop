@@ -7,9 +7,10 @@
 //!
 //! The thread lives for the opening alone. It reads the fonts at once; it is told the density and
 //! the size of the window once the window is made, makes the rest, and is joined before the first
-//! image. If it cannot be started, the same is made on the thread of the window, as before: the
-//! opening is slower, never wrong. An opening that fails before the window is made lets the
-//! thread end by itself once the fonts are read.
+//! image. If it cannot be started, or stops without what it was to make, the same is made on the
+//! thread of the window, as before: the opening is slower, never wrong. An opening that fails
+//! before the window is made lets the thread end by itself once the fonts are read; one that fails
+//! after it joins the thread as it lets go of it.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
@@ -55,18 +56,34 @@ pub(crate) struct Made {
 
 /// The opening started, the window not yet made.
 pub(crate) enum Opening {
-    /// The fonts read on its thread, which waits for the window.
-    Thread(JoinHandle<Option<Made>>, Sender<WindowFacts>),
+    /// The fonts read on its thread, which waits for the window; the fonts kept, to make it all
+    /// on the thread of the window should the thread stop.
+    Thread(JoinHandle<Option<Made>>, Sender<WindowFacts>, Box<Fonts>),
     /// No thread could be started: made on the thread of the window when taken.
     Here(Box<Fonts>),
 }
 
-/// The opening told the window, not yet taken.
-pub(crate) enum Sized {
-    /// Made on its thread.
-    Thread(JoinHandle<Option<Made>>),
-    /// Made on the thread of the window when taken.
-    Here(Box<Fonts>, WindowFacts),
+/// The opening told the window, not yet taken: its thread, if one makes it, and what to make it
+/// all again with on the thread of the window. Let go of untaken (the opening failed), it joins
+/// its thread.
+pub(crate) struct Told {
+    thread: Option<JoinHandle<Option<Made>>>,
+    fonts: Box<Fonts>,
+    facts: WindowFacts,
+}
+
+/// Where what the first image needs was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MadeOn {
+    /// On its thread, during the opening.
+    Thread,
+    /// On the thread of the window: no thread could be started.
+    Window,
+    /// On the thread of the window, its thread having stopped without it (it failed).
+    WindowAfterTheThreadFailed,
+    /// On the thread of the window, its thread having ended without it (it never heard of the
+    /// window).
+    WindowAfterTheThreadEnded,
 }
 
 /// A canvas able to hold `largest_pixels`, at `size`: its pixels written once, so that the first
@@ -112,39 +129,60 @@ impl Opening {
                 let facts = told.recv().ok()?;
                 Some(finish(text, facts))
             }) {
-            Ok(thread) => Self::Thread(thread, tell),
+            Ok(thread) => Self::Thread(thread, tell, Box::new(fonts)),
             Err(_) => Self::Here(Box::new(fonts)),
         }
     }
 
     /// Tells the window made: its thread makes the rest now.
-    pub(crate) fn sized(self, facts: WindowFacts) -> Sized {
+    pub(crate) fn told(self, facts: WindowFacts) -> Told {
         match self {
             // A thread already ended says so when taken.
-            Self::Thread(thread, tell) => {
+            Self::Thread(thread, tell, fonts) => {
                 let _ = tell.send(facts);
-                Sized::Thread(thread)
+                Told {
+                    thread: Some(thread),
+                    fonts,
+                    facts,
+                }
             }
-            Self::Here(fonts) => Sized::Here(fonts, facts),
+            Self::Here(fonts) => Told {
+                thread: None,
+                fonts,
+                facts,
+            },
         }
     }
 }
 
-impl Sized {
-    /// What was made, waited for if its thread has not finished, and how long the thread of the
-    /// window waited for it; an error if the thread stopped without it.
-    pub(crate) fn take(self) -> Result<(Made, Duration), String> {
+impl Told {
+    /// What was made, waited for if its thread has not finished; where it was made, and how long
+    /// the thread of the window waited for it. A thread that stopped without it costs the opening
+    /// its time, never the opening: it is made here.
+    pub(crate) fn take(mut self) -> (Made, MadeOn, Duration) {
         let began = Instant::now();
-        let made = match self {
-            Self::Thread(thread) => match thread.join() {
-                Ok(Some(made)) => made,
-                _ => {
-                    return Err("the thread that makes the opening ready stopped".to_owned());
-                }
-            },
-            Self::Here(fonts, facts) => finish(read(&fonts), facts),
+        let thread = self.thread.take().map(JoinHandle::join);
+        let (made, on) = match thread {
+            Some(Ok(Some(made))) => (made, MadeOn::Thread),
+            None => (self.here(), MadeOn::Window),
+            Some(Err(_)) => (self.here(), MadeOn::WindowAfterTheThreadFailed),
+            Some(Ok(None)) => (self.here(), MadeOn::WindowAfterTheThreadEnded),
         };
-        Ok((made, began.elapsed()))
+        (made, on, began.elapsed())
+    }
+
+    /// All of it made on the thread of the window.
+    fn here(&self) -> Made {
+        finish(read(&self.fonts), self.facts)
+    }
+}
+
+impl Drop for Told {
+    /// An opening failed after its window: its thread is joined, never left running.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -168,10 +206,16 @@ mod tests {
         size: (64, 48),
     };
 
-    fn take(sized: Sized) -> Made {
-        match sized.take() {
-            Ok((made, _)) => made,
-            Err(message) => panic!("{message}"),
+    fn take(told: Told) -> Made {
+        told.take().0
+    }
+
+    /// The opening told the window, its thread being `thread`.
+    fn told_with(thread: JoinHandle<Option<Made>>) -> Told {
+        Told {
+            thread: Some(thread),
+            fonts: Box::new(fonts()),
+            facts: FACTS,
         }
     }
 
@@ -180,11 +224,12 @@ mod tests {
     /// the thread of the window.
     #[test]
     fn the_opening_is_ready_for_the_density_and_the_size_of_the_window() {
-        for sized in [
-            Opening::start(fonts()).sized(FACTS),
-            Opening::Here(Box::new(fonts())).sized(FACTS),
+        for (told, on) in [
+            (Opening::start(fonts()).told(FACTS), MadeOn::Thread),
+            (Opening::Here(Box::new(fonts())).told(FACTS), MadeOn::Window),
         ] {
-            let made = take(sized);
+            let (made, made_on, _) = told.take();
+            assert_eq!(made_on, on);
             assert_eq!(made.text.scale(), FACTS.scale);
             for canvas in [&made.layer, &made.frame] {
                 assert_eq!((canvas.width(), canvas.height()), FACTS.size);
@@ -195,8 +240,8 @@ mod tests {
     /// The text is made the same on its thread as on the thread of the window: the same lines.
     #[test]
     fn the_text_made_on_its_thread_measures_as_the_one_made_here() {
-        let threaded = take(Opening::start(fonts()).sized(FACTS)).text;
-        let here = take(Opening::Here(Box::new(fonts())).sized(FACTS)).text;
+        let threaded = take(Opening::start(fonts()).told(FACTS)).text;
+        let here = take(Opening::Here(Box::new(fonts())).told(FACTS)).text;
         for style in [Style::Label, Style::Body, Style::Title, Style::Value] {
             assert_eq!(threaded.line_height(style), here.line_height(style));
             assert_eq!(
@@ -210,10 +255,45 @@ mod tests {
     /// waits for a window that never comes.
     #[test]
     fn an_opening_left_before_its_window_ends_its_thread() {
-        let Opening::Thread(thread, tell) = Opening::start(fonts()) else {
+        let Opening::Thread(thread, tell, _) = Opening::start(fonts()) else {
             panic!("the thread of the opening starts");
         };
         drop(tell);
         assert!(matches!(thread.join(), Ok(None)));
+    }
+
+    /// A thread that stops without what it was to make, failed or ended, costs the opening its
+    /// time, never the opening: all of it is made on the thread of the window, and says so.
+    #[test]
+    fn a_thread_that_stops_without_the_opening_leaves_it_made_here() {
+        let failed = std::thread::spawn(|| -> Option<Made> {
+            std::panic::resume_unwind(Box::new(()));
+        });
+        let ended = std::thread::spawn(|| None);
+        for (thread, on) in [
+            (failed, MadeOn::WindowAfterTheThreadFailed),
+            (ended, MadeOn::WindowAfterTheThreadEnded),
+        ] {
+            let (made, made_on, _) = told_with(thread).take();
+            assert_eq!(made_on, on);
+            assert_eq!(made.text.scale(), FACTS.scale);
+            assert_eq!((made.layer.width(), made.layer.height()), FACTS.size);
+        }
+    }
+
+    /// An opening that fails after its window joins its thread as it lets go of it.
+    #[test]
+    fn an_opening_let_go_after_its_window_joins_its_thread() {
+        let (done, finished) = channel();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = done.send(());
+            None
+        });
+        drop(told_with(thread));
+        assert!(
+            finished.try_recv().is_ok(),
+            "the thread ended before the drop returned"
+        );
     }
 }
