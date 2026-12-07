@@ -359,15 +359,6 @@ mod lock_system {
                 Err(error) => Err(io_failed("read", lock_path, &error)),
             }
         }
-
-        /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
-        /// creation that opens it next meets a new file, never the lock that a passing copy
-        /// of this one, held by a child process started at that moment, may still keep.
-        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
-            // A lock file left behind is the worst that happens; the next creation takes it.
-            let _ = std::fs::remove_file(lock_path);
-            drop(lock);
-        }
     }
 
     /// A lock file on Windows: opened without letting it be removed, so that it is never
@@ -487,13 +478,16 @@ mod lock_system {
         ) -> Result<bool, EngineError> {
             Ok(true)
         }
+    }
 
-        /// Lets go of the lock file `lock` at `lock_path`, removed first.
-        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
-            // A lock file left behind is the worst that happens; the next creation takes it.
-            let _ = std::fs::remove_file(lock_path);
-            drop(lock);
-        }
+    /// Lets go of the lock file `lock` at `lock_path`, on every system but Windows. It is removed
+    /// first, so that a creation that opens it next meets a new file, never the lock that a
+    /// passing copy of this one, held by a child process started at that moment, may still keep.
+    #[cfg(not(windows))]
+    pub(super) fn let_go(lock: std::fs::File, lock_path: &std::path::Path) {
+        // A lock file left behind is the worst that happens; the next creation takes it.
+        let _ = std::fs::remove_file(lock_path);
+        drop(lock);
     }
 
     #[cfg(not(any(unix, windows)))]
