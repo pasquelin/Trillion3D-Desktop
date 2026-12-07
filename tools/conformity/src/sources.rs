@@ -10,16 +10,14 @@
 //! A source file added to the package and not listed here makes every binary refuse, a fresh
 //! one included: the list follows the package, and a test says when it does not.
 
+use conformity_check::layout::{MANIFEST, RUST_FILE_SUFFIX};
 use conformity_check::{FileFingerprint, fingerprint};
 
 /// The package, relative to the root of the repository, with its last `/`.
 const PACKAGE: &str = "tools/conformity/";
 
-/// The manifest of the package, relative to it.
-const MANIFEST: &str = "Cargo.toml";
-/// The folder of its code, and the extension of a file of Rust.
+/// The folder of its code.
 const CODE_FOLDER: &str = "src/";
-const RUST_EXTENSION: &str = ".rs";
 /// The folder of its templates, and the extensions of a template.
 const TEMPLATE_FOLDER: &str = "templates/";
 const TEMPLATE_EXTENSIONS: &[&str] = &[".md", ".txt"];
@@ -39,6 +37,7 @@ macro_rules! source {
 const SOURCES: &[(&str, u64)] = &[
     source!("Cargo.toml", "../Cargo.toml"),
     source!("src/crate_map.rs", "crate_map.rs"),
+    source!("src/layout.rs", "layout.rs"),
     source!("src/lib.rs", "lib.rs"),
     source!("src/main.rs", "main.rs"),
     source!("src/maintainer_rules.rs", "maintainer_rules.rs"),
@@ -75,7 +74,7 @@ pub fn is_source(path: &str) -> bool {
         .rsplit('/')
         .next()
         .is_some_and(|name| name.starts_with('.'));
-    let code = rest.starts_with(CODE_FOLDER) && rest.ends_with(RUST_EXTENSION);
+    let code = rest.starts_with(CODE_FOLDER) && rest.ends_with(RUST_FILE_SUFFIX);
     let template = rest.starts_with(TEMPLATE_FOLDER)
         && TEMPLATE_EXTENSIONS
             .iter()

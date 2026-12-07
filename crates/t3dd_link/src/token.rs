@@ -5,23 +5,13 @@
 
 use std::fmt;
 
+use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value, write_hex};
+
 /// Fixed (format): the length of the token, in bytes; a shorter one would be a defect (§9.4).
 pub const TOKEN_BYTES: usize = 32;
 
-/// Fixed (math): the digits of base 16 that write one byte.
-const DIGITS_PER_BYTE: usize = 2;
-
 /// Fixed (format): the digits of the token as text.
-pub const TOKEN_TEXT_BYTES: usize = DIGITS_PER_BYTE * TOKEN_BYTES;
-
-/// Fixed (format): the digits of the text of the token, in the order of their values.
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-/// Fixed (math): the bits of one digit of base 16.
-const DIGIT_BITS: u32 = 4;
-
-/// Fixed (math): the mask of the low digit of a byte.
-const LOW_DIGIT: u8 = 0x0f;
+pub const TOKEN_TEXT_BYTES: usize = HEX_DIGITS_PER_BYTE * TOKEN_BYTES;
 
 /// The token of a session, kept as its text: the digits its file holds and a client sends,
 /// written once, so that a greeting is compared without a copy. It offers no `==`: a
@@ -52,15 +42,7 @@ impl SessionToken {
     /// The token of `bytes`: their digits of base 16, the high one first, in small letters.
     fn from_bytes(bytes: [u8; TOKEN_BYTES]) -> Self {
         let mut text = [0_u8; TOKEN_TEXT_BYTES];
-        for ([high, low], byte) in text
-            .as_chunks_mut::<DIGITS_PER_BYTE>()
-            .0
-            .iter_mut()
-            .zip(bytes)
-        {
-            *high = HEX_DIGITS[usize::from(byte >> DIGIT_BITS)];
-            *low = HEX_DIGITS[usize::from(byte & LOW_DIGIT)];
-        }
+        write_hex(&bytes, &mut text);
         Self(text)
     }
 
@@ -70,7 +52,7 @@ impl SessionToken {
         let digits: [u8; TOKEN_TEXT_BYTES] = text.as_bytes().try_into().ok()?;
         digits
             .iter()
-            .all(|digit| HEX_DIGITS.contains(digit))
+            .all(|digit| hex_digit_value(*digit).is_some())
             .then_some(Self(digits))
     }
 
@@ -147,7 +129,7 @@ mod tests {
         assert!(token.matches(KNOWN_TEXT.as_bytes()));
         // Other bytes of the same length: refused.
         let mut other = KNOWN;
-        other[TOKEN_BYTES - 1] ^= LOW_DIGIT;
+        other[TOKEN_BYTES - 1] ^= 0x0f;
         assert!(!token.matches(SessionToken::from_bytes(other).to_text().as_bytes()));
         // Each byte drawn reaches the text: at each place, the draws do not all agree.
         let draws = (0..DRAWS)

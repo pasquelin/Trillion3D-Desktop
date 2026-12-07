@@ -14,6 +14,7 @@ pub use mix::mix;
 pub use read_value::read;
 pub use type_key::key;
 
+pub use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey, OnTargetDestroyed,
@@ -454,13 +455,4 @@ impl<T> Recorder<T> {
             .write()
             .unwrap_or_else(|_| panic!("the recorder is poisoned"))
     }
-}
-
-/// The types of the modules `sets`, in this order.
-pub fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    for set in sets {
-        registry.declare(set);
-    }
-    registry.freeze()
 }

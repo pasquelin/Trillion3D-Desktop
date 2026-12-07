@@ -103,14 +103,11 @@ fn split_list<T: FromStr>(name: &str, text: &str) -> Result<Vec<T>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn words(list: &[&str]) -> Vec<String> {
-        list.iter().map(|w| (*w).to_owned()).collect()
-    }
+    use bench_runner::test_support::owned;
 
     #[test]
     fn settings_are_read_once_and_all() {
-        let parsed = Args::parse(&words(&["wake", "--a", "1,2", "--b", "yes"]));
+        let parsed = Args::parse(&owned(&["wake", "--a", "1,2", "--b", "yes"]));
         assert!(parsed.is_ok());
         let Ok((part, mut args)) = parsed else {
             return;
@@ -124,10 +121,10 @@ mod tests {
 
     #[test]
     fn a_setting_left_over_is_an_error() {
-        let parsed = Args::parse(&words(&["wake", "--a", "1"]));
+        let parsed = Args::parse(&owned(&["wake", "--a", "1"]));
         assert!(parsed.is_ok_and(|(_, args)| args.finish().is_err()));
-        assert!(Args::parse(&words(&["wake", "--a"])).is_err());
-        assert!(Args::parse(&words(&["wake", "--a", "1", "--a", "2"])).is_err());
-        assert!(Args::parse(&words(&["--a", "1"])).is_err());
+        assert!(Args::parse(&owned(&["wake", "--a"])).is_err());
+        assert!(Args::parse(&owned(&["wake", "--a", "1", "--a", "2"])).is_err());
+        assert!(Args::parse(&owned(&["--a", "1"])).is_err());
     }
 }

@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, command_line,
-    given_folder, mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
+    mode_setting, noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -383,16 +383,11 @@ fn build_args(variant: &Variant) -> Vec<String> {
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
 fn replay_build(variant: &Variant) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant));
-    format!("(cd {WORK} && {})", command_line(&words))
+    bench_runner::replay_in(WORK, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release")
-        .join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for.
@@ -408,11 +403,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
 fn winnow_simd_on(tree: &str) -> bool {
     tree.lines()
         .any(|l| l.contains("feature \"simd\"") && l.contains("winnow"))
-}
-
-/// The order of the builds in run `run`: A, B, then B, A…
-fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
-    (0..count).map(move |k| (k + run) % count)
 }
 
 /// The samples of a run of `total` split over `runs`: the first runs take one more when it
@@ -472,9 +462,7 @@ fn peak_of(report: &str) -> Option<(u64, u64)> {
 
 impl PrepSceneFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -925,7 +913,7 @@ impl PrepSceneFormats {
             let mut runs = Vec::new();
             for run in 0..p.runs {
                 let samples = samples_of_run(p.samples, p.runs, run);
-                let launches = variant_order(variants.len(), run as usize)
+                let launches = bench_runner::variant_order(variants.len(), run as usize)
                     .map(|k| (variants[k], &parser_cases, "toml_parser"))
                     .chain(std::iter::once((base, &other_cases, "others")));
                 for (variant, cases, group) in launches {
@@ -1270,8 +1258,14 @@ mod tests {
 
     #[test]
     fn the_builds_take_turns_and_share_the_samples() {
-        assert_eq!(variant_order(2, 0).collect::<Vec<_>>(), vec![0, 1]);
-        assert_eq!(variant_order(2, 1).collect::<Vec<_>>(), vec![1, 0]);
+        assert_eq!(
+            bench_runner::variant_order(2, 0).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
+            vec![1, 0]
+        );
         assert_eq!((0..3).map(|r| samples_of_run(15, 3, r)).sum::<u64>(), 15);
         assert_eq!(
             (0..2).map(|r| samples_of_run(15, 2, r)).collect::<Vec<_>>(),

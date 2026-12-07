@@ -1601,7 +1601,7 @@ pub(crate) mod tests {
         AttachedRole, Band, Choice, Count, NativeThreads, Scheduler, SchedulerConfig, TaskContext,
         TaskKind, TaskPayload, TaskTraits,
     };
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+    use t3dd_topology::CpuTopology;
 
     use super::*;
     use crate::backend::DeviceOptions;
@@ -1626,12 +1626,7 @@ pub(crate) mod tests {
     /// A scheduler of one frame worker and one worker of service, which never helps the frame:
     /// a task of the frame band runs on the frame worker.
     pub(crate) fn scheduler() -> Outcome<Scheduler> {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 4)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)?;
+        let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig {
             frame_workers: Count::Set(1),
             service_workers: Count::Set(1),

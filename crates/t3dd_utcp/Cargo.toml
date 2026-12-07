@@ -17,6 +17,12 @@ kind = "tool"
 # t3dd_command is public: every refusal is its error of a command, with a stable code.
 public-deps = ["t3dd_command"]
 
+[features]
+# The aids the tests share (`test_support`). Asked only by a `[dev-dependencies]`; what it
+# opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no
+# shipped build holds it (docs/regles/07-conventions-rust.md).
+test-support = []
+
 # The manual UTCP 1.1 (docs/design/commandes.md §3.12.3), written by a pure function from the
 # catalogue `t3dd.catalog.v1` of the registry: its names, its schemas (the one writer of
 # schemas of t3dd_command, envelope included) and its texts. No UTCP crate (DEC-061). The
@@ -30,6 +36,9 @@ serde_json = { workspace = true }
 # of the manual (schema/manual-1.1.schema.json) and each example against its tool's inputs;
 # draws the composition of modules of the parity test by the engine's draws.
 [dev-dependencies]
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_utcp = { path = ".", features = ["test-support"] }
 jsonschema = { workspace = true }
 t3dd_math = { path = "../t3dd_math" }
 

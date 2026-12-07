@@ -9,6 +9,9 @@ use std::path::Path;
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
+/// What the table writes for a crate without a design.
+pub const NO_DESIGN: &str = "-";
+
 /// The table of the crates, relative to the root of the repository.
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
 

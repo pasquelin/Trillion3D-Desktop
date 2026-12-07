@@ -28,6 +28,7 @@
 //! launches of the mode `purge-zero` alone (`purge_delay_zero` in their parameters), and a
 //! launch so marked refuses to run without it.
 
+mod bucket;
 mod global;
 mod harness;
 mod part_a;

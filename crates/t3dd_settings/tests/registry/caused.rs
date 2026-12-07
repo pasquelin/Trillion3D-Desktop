@@ -14,7 +14,7 @@ use t3dd_settings::{
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, in_world, key, noted_refusals, origin, position, prepared,
+    builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
 
@@ -372,7 +372,7 @@ fn bm_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// The profiles of the modes: `fast` gives a wide cap, `slow` a narrow one.
 fn modes(index: &t3dd_settings::DeclIndex) -> ParsedSettingsFile {
     let mut parsed =
-        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/modes.toml"));
+        ParsedSettingsFile::new(file_origin(FileLayer::EngineProfiles, "engine/modes.toml"));
     let profile = |profile: &str, cap: u64| ProfileDef {
         selector: key(index, "am.mode"),
         name: name_key(profile),

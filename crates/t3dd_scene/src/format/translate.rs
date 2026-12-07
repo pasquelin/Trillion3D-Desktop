@@ -225,34 +225,3 @@ fn variant_expect(desc: &'static TypeDesc, name: &str) -> Expect {
         _ => Expect::Named(variant),
     }
 }
-
-/// Whether a value of `root` may hold a reference to an entity, at any depth: every type it
-/// reaches visited once (`seen`, a buffer kept by the caller), so that a type holding itself
-/// ends the search.
-pub(crate) fn holds_entities(root: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> bool {
-    seen.clear();
-    seen.push(root);
-    let mut at = 0;
-    while let Some(&desc) = seen.get(at) {
-        at += 1;
-        if desc.value_kind == ValueKind::EntityHandle {
-            return true;
-        }
-        let fields = desc
-            .fields
-            .iter()
-            .chain(desc.variants.iter().flat_map(|variant| variant.fields));
-        for field in fields {
-            if field.value_kind == ValueKind::EntityHandle
-                || field.item_kind == ValueKind::EntityHandle
-            {
-                return true;
-            }
-            let inner = field.type_desc();
-            if !seen.iter().any(|known| core::ptr::eq(*known, inner)) {
-                seen.push(inner);
-            }
-        }
-    }
-    false
-}

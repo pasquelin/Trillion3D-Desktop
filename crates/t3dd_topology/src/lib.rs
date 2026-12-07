@@ -29,6 +29,12 @@ mod pin;
 mod probe;
 mod rule;
 mod system;
+// The machines the tests of other crates are given. Exception (1) of the rule of the aids of
+// tests (docs/regles/07-conventions-rust.md; ordonnanceur.md amendment 40 point 1): under the
+// option `test-support` alone, without the debug assertions, because the tests of
+// `t3dd_gpu_metal` call them under the profile `bridge-alloc`, which turns those off.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod topology;
 mod units;
 

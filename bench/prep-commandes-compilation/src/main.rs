@@ -290,9 +290,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -479,7 +477,7 @@ fn trial(
         let target = copy.join("target-release");
         let args = build_args(&copy, &target, leaf, true, levels);
         let built = timed_build(&copy, &args, &log)?;
-        let program = target.join("release").join(format!("leaf-{leaf}"));
+        let program = bench_runner::released_program(&target, &format!("leaf-{leaf}"));
         let size = std::fs::metadata(&program)
             .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
             .len();

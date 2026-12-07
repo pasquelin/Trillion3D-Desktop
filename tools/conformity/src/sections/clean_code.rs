@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{CRATES, Found, in_bench_results, in_crate, is_manifest};
+use crate::layout::RUST_EXTENSION;
 use crate::repository::{File, Repository};
 use crate::rust_source::{self, Unreadable};
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -29,8 +30,6 @@ pub const BOUNDARY_LIST: &str = "tools/frontieres-autorisees.txt";
 const LIST_COMMENT: &str = "#";
 /// The manifest of the root, which sets the lints of the workspace.
 const ROOT_MANIFEST: &str = "Cargo.toml";
-/// The extension of a file of Rust.
-const RUST_EXTENSION: &str = "rs";
 /// The folder of the configuration of Cargo, and the names of its file.
 const CARGO_FOLDER: &str = ".cargo";
 const CARGO_CONFIGURATIONS: &[&str] = &["config", "config.toml"];

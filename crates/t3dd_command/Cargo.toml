@@ -32,6 +32,11 @@ rollback = []
 # The in-process shortcut of paired tracks (`PairQueue`; docs/design/commandes.md §3.16).
 # Off by default. Marker: t3dd-option:t3dd_command:paired-tracks.
 paired-tracks = []
+# The aids the tests of other crates share (`test_support`: the two forms of a world of the
+# tests; docs/design/commandes.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
+# what it opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so
+# no shipped build holds it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 # The registry of commands (docs/design/commandes.md §4): the foundation types, the
 # engine's containers (bounded queues, rings, tables, content hashes, interned names) and
@@ -55,6 +60,9 @@ serde_json = { workspace = true }
 [dev-dependencies]
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_command = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

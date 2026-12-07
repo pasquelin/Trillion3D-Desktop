@@ -1,7 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Lookup, Stop, setting_text, text, whole_setting};
+use bench_runner::{Lookup, Stop, setting_text, text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -146,24 +146,6 @@ fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, St
     Ok(out)
 }
 
-/// The whole numbers of a list setting, each at least `least`, in the order given, none twice.
-fn wholes(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let mut out: Vec<u64> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        let value: u64 = item
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
-        if value < least {
-            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
-        }
-        if !out.contains(&value) {
-            out.push(value);
-        }
-    }
-    Ok(out)
-}
-
 /// A count that is `auto` by default: read on the machine.
 fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
     match setting_text(name)?.as_deref() {
@@ -267,7 +249,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             (l, threads)
         })
         .collect();
-    let margins = wholes("T3DD_PREP_FRAME_A_MARGINS_US", DEFAULT_MARGINS_US, 1)?;
+    let margins = wholes_setting_in(
+        &setting_text,
+        "T3DD_PREP_FRAME_A_MARGINS_US",
+        DEFAULT_MARGINS_US,
+        1,
+    )?;
     let forms: Vec<String> = names("T3DD_PREP_FRAME_A_FORMS", &FORMS, &FORMS)?
         .into_iter()
         .flat_map(|f| {
@@ -291,12 +278,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "tick_changes": tick_change_count,
         "forms": forms,
         "margins_us": margins,
-        "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
+        "deadlines_ns": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
         "waits": whole_setting("T3DD_PREP_FRAME_A_WAITS", DEFAULT_WAITS, least_waits)?,
         "series_limit_ns": whole_setting("T3DD_PREP_FRAME_A_SERIES_LIMIT_S", DEFAULT_SERIES_LIMIT_S, 1)?
             .saturating_mul(NS_PER_SECOND),
         "round_waits": whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
-        "grid_hz": wholes("T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
+        "grid_hz": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
         "grid_seconds": whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
         "warmup_waits": whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
         "settle_ms": whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
@@ -373,7 +360,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     // Part D.
     let mut threads: Vec<u64> = match setting_text("T3DD_PREP_FRAME_D_THREADS")?.as_deref() {
         None | Some(AUTO) => (1..=cores).collect(),
-        Some(_) => wholes("T3DD_PREP_FRAME_D_THREADS", "", 1)?,
+        Some(_) => wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_D_THREADS", "", 1)?,
     };
     // The frame workers take every performance core (`ordonnanceur.md`, DEC-108 Q4).
     let performance = performance_cores();
@@ -392,7 +379,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         threads.push(frame_workers);
     }
     threads.sort_unstable();
-    let sizes = wholes("T3DD_PREP_FRAME_D_SIZES", DEFAULT_D_SIZES, 1)?;
+    let sizes = wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_D_SIZES", DEFAULT_D_SIZES, 1)?;
     if let Some(big) = sizes.iter().find(|&&n| n > LARGEST_D_SIZE) {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_FRAME_D_SIZES: {big} is above {LARGEST_D_SIZE}"
@@ -478,17 +465,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn texts(list: &[&str]) -> Vec<String> {
-        list.iter().map(|p| (*p).to_owned()).collect()
-    }
+    use bench_runner::test_support::owned;
 
     #[test]
     fn a_variant_never_takes_the_published_name() {
         let named = |parts: &[&str], classes: &[&str]| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-frame-attente.json",
-                &variant_parts(&texts(parts), &texts(classes)),
+                &variant_parts(&owned(parts), &owned(classes)),
             )
         };
         assert_eq!(
@@ -513,12 +497,12 @@ mod tests {
     #[test]
     fn classes_without_part_a_are_refused() {
         assert!(matches!(
-            classes_need_part_a(&texts(&["D"]), &texts(&["unset", "critical"])),
+            classes_need_part_a(&owned(&["D"]), &owned(&["unset", "critical"])),
             Err(Stop::Usage(_))
         ));
-        assert!(classes_need_part_a(&texts(&["D"]), &texts(&["unset"])).is_ok());
-        assert!(classes_need_part_a(&texts(&["A", "D"]), &texts(&["critical"])).is_ok());
-        assert_eq!(variant_parts(&texts(&["D"]), &texts(&["critical"])), ["d"]);
+        assert!(classes_need_part_a(&owned(&["D"]), &owned(&["unset"])).is_ok());
+        assert!(classes_need_part_a(&owned(&["A", "D"]), &owned(&["critical"])).is_ok());
+        assert_eq!(variant_parts(&owned(&["D"]), &owned(&["critical"])), ["d"]);
     }
 
     /// The bench's own count of the changes of the clock is bounded as the setting every bench

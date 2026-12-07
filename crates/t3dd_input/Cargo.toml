@@ -58,8 +58,10 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # of an input allocates nothing; a machine given rather than read, for the scheduler the
 # conformance suite and the module start their threads on.
 [dev-dependencies]
+# The test aids of the commands: a world of one resource (`test_support::OneResource`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
-t3dd_topology = { path = "../t3dd_topology" }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true

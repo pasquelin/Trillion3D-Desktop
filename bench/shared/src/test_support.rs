@@ -13,7 +13,7 @@ pub use crate::profile::{pinned_profile_mismatch, profile_table};
 /// A level `level` of `arch` on `host`, its name and `native` with the same `features` (no
 /// gap), the compiler's default with none.
 pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
-    let features: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
+    let features = owned(features);
     CpuLevel {
         version: String::new(),
         host: host.to_owned(),
@@ -33,4 +33,9 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
         .map(|n| ((*n).to_owned(), json!(on.contains(n))))
         .collect();
     json!({ DESCRIBED_ARCH: arch, DESCRIBED_FEATURES: features, DESCRIBED_DEBUG_ASSERTIONS: debug })
+}
+
+/// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
+pub fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|text| (*text).to_owned()).collect()
 }

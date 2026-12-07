@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
+use t3dd_journal::test_support::settle;
 use t3dd_journal::{
     ChannelDeclaration, JOURNAL_CHANNEL, JournalEntry, JournalError, JournalFilter, JournalGap,
     JournalLevel, JournalSink, JournalSite, RECORD_BYTES, SubjectFilter, channels, clear, drain,
@@ -60,15 +61,6 @@ impl JournalSink for Collected {
 
     fn gap(&mut self, gap: &JournalGap) {
         self.gaps.push(*gap);
-    }
-}
-
-/// Drains until a drain that started after every record written so far has run: the second
-/// pass starts later than any instant read before the call.
-fn settle() {
-    for _ in 0..2 {
-        drain_once();
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

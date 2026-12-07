@@ -29,7 +29,7 @@ use t3dd_tasks::{
     OrderConstraint, PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
     TaskContext, TaskFault, VersionBase,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// The bound of time of a lot.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -42,12 +42,7 @@ pub const MODULE: ModuleName = ModuleName("test");
 
 /// A machine of `cores` cores of one level, given rather than read.
 fn one_level(cores: u16) -> Result<CpuTopology, Box<dyn std::error::Error>> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    Ok(CpuTopology::from_description(&description)?)
+    Ok(CpuTopology::given_one_level(cores)?)
 }
 
 /// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does

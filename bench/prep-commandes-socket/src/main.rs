@@ -268,9 +268,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 impl PrepCommandesSocket {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -338,10 +336,7 @@ impl Bench for PrepCommandesSocket {
             TIMED.features,
             &["tokio", "mio", "nix", "gdt-cpus", "serde_json"],
         )?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        let level = bench_runner::read_before(&self.level)?;
         self.build = TIMED.run(context, level)?;
         Ok(())
     }

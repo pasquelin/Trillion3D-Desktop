@@ -21,6 +21,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::{Document, Value};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
@@ -29,7 +30,7 @@ use crate::process::{self, say};
 use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 
 /// The folder of the projects, relative to the root of the repository.
-const BENCH: &str = "bench";
+const BENCH: &str = BENCH_FOLDER;
 /// The library of the machine side: a member of the workspace, checked by its steps.
 const MEMBER: &str = "bench/shared";
 /// Folders under `bench/` that hold no project: the build directories and the results.

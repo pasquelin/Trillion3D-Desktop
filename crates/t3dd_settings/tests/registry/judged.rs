@@ -17,7 +17,7 @@ use t3dd_settings::{
 
 use crate::sets::{base, key as name_key, name, settings_set};
 use crate::{
-    builder, entry, file, file_at, freeze, in_world, key, noted_refusals, origin, position,
+    builder, entry, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position,
     prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
 
@@ -284,7 +284,7 @@ fn a_profile_not_chosen_keeps_its_coherent_values() {
     // with its own values together, it keeps both, and gives them once chosen.
     let probe = judged_names();
     let mut parsed =
-        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/levels.toml"));
+        ParsedSettingsFile::new(file_origin(FileLayer::EngineProfiles, "engine/levels.toml"));
     parsed.profiles = vec![
         level_profile(
             &probe,
@@ -977,7 +977,7 @@ fn a_session_import_keeps_the_session_value_of_a_refused_line() {
 fn levels() -> ParsedSettingsFile {
     let probe = rule_names();
     let mut parsed =
-        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/levels.toml"));
+        ParsedSettingsFile::new(file_origin(FileLayer::EngineProfiles, "engine/levels.toml"));
     parsed.profiles = vec![
         level_profile(probe, "high", &[("pair.high", SettingValue::Float(1.5))]),
         level_profile(probe, "ultra", &[("pair.high", SettingValue::Float(6.0))]),
@@ -1518,7 +1518,7 @@ fn a_file_that_goes_is_judged() {
     ));
     let mut registry = freeze(start);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
-    let gone = ParsedSettingsFile::new(origin(FileLayer::User, "settings.json"));
+    let gone = ParsedSettingsFile::new(file_origin(FileLayer::User, "settings.json"));
     assert_eq!(
         swap_refused(&swap_held(&mut registry, &mut held, gone)),
         [(

@@ -3,12 +3,12 @@
 //! settings, stopped. Its settings are those a registry of settings derives for a folder of run
 //! of the user of the test's own, which goes with the test.
 
-use core::any::{Any, TypeId};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration};
-use t3dd_command::{CallSource, WorldAccess, WorldRead};
+use t3dd_command::CallSource;
+use t3dd_command::test_support::OneResource;
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
     PrepareInputs, PresentModule, RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
@@ -20,7 +20,7 @@ use t3dd_settings::{
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::{Count, DedicatedRole, NativeThreads, Scheduler, SchedulerConfig, ThreadKind};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -80,12 +80,7 @@ fn values() -> ModuleHostValues {
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
 fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
+    let topology = CpuTopology::given_one_level(4)?;
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
@@ -119,46 +114,13 @@ pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService),
     Ok((world, settings))
 }
 
-/// One resource of a host of the tests lent to a node as a service lot lends it — the settings
-/// service to node S2, the table of reads to the boundary of the main track —: the one resource
-/// it presents.
-pub(super) struct Lent<T>(pub(super) T);
-
-impl<T: Any + Send + Sync> WorldRead for Lent<T> {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<T>() {
-            return false;
-        }
-        f(&self.0);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl<T: Any + Send + Sync> WorldAccess for Lent<T> {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<T>() {
-            return false;
-        }
-        f(&mut self.0);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
 /// A host of the module `link` alone, off at its launch, on a scheduler of its own, its world
 /// reading the settings of a folder of run of its own.
 pub(super) struct Hosted {
     host: ModuleHost,
     world: World,
     /// The settings service of the host, in which a test writes.
-    pub(super) settings: Lent<SettingsService>,
+    pub(super) settings: OneResource<SettingsService>,
     /// The registry of the commands of the host.
     pub(super) commands: Arc<Registry>,
     scheduler: Scheduler,
@@ -196,7 +158,7 @@ impl Hosted {
         Ok(Self {
             host,
             world,
-            settings: Lent(settings),
+            settings: OneResource(settings),
             commands: Arc::clone(registry),
             scheduler,
             run,

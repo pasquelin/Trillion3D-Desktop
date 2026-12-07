@@ -517,8 +517,8 @@ mod tests {
     use crate::query::{RowsChanged, With};
     use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
-    use crate::registry::frozen::TypeRegistry;
     use crate::registry::rules::{EcsRules, test_facts};
+    use crate::test_support::types_of;
 
     /// Marks of the tests, nine of them, each its own type.
     macro_rules! gauges {
@@ -563,9 +563,7 @@ mod tests {
     );
 
     fn types() -> Result<FrozenTypes, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&GAUGES);
-        registry.freeze()
+        types_of(&[&GAUGES])
     }
 
     #[test]

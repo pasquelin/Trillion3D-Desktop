@@ -14,10 +14,10 @@ use crate::board::BoardShape;
 use crate::codes;
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::producer::ProducerKind;
-use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
+use crate::record::{InputKind, NO_WINDOW, RecordFlags, TouchPhase};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::Background;
-use crate::test_support::{LOOKS, Outcome};
+use crate::test_support::{LOOKS, Outcome, drained};
 
 /// Rings of `records` records over a board of four slots, two places of fingers, and a door
 /// of `injected` injected devices.
@@ -67,13 +67,6 @@ fn key(code: u16, down: bool, at: u64) -> InjectedEvent<'static> {
 fn push_ok(port: &InjectionPort, event: &InjectedEvent<'_>) -> Outcome {
     port.push(event).map_err(|error| format!("{error:?}"))?;
     Ok(())
-}
-
-/// The records a boundary at `now` hands over.
-fn drained(rings: &mut InputRings, now: u64) -> Vec<InputRecord> {
-    let mut seen = Vec::new();
-    rings.drain(Nanos(now), &mut |record| seen.push(*record));
-    seen
 }
 
 #[test]

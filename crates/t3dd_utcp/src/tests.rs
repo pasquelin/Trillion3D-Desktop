@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use t3dd_command::{CommandError, SCHEMA_DIALECT, codes};
 
 use crate::manual::{ARGS_FIELD, ARGS_PLACEHOLDER};
+use crate::test_support::asked;
 use crate::{
     ClientSystem, HttpEndpoint, PROGRAM, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet,
     UNIX_INHERITED_VARIABLES, UTCP_VERSION, UtcpEndpoints, WINDOWS_INHERITED_VARIABLES,
@@ -56,13 +57,6 @@ fn two_commands() -> Vec<u8> {
         command(STREAMED_COMMAND, None, "Read the events."),
         command("demo.sum.get", Some("demo"), "Add two numbers."),
     ])
-}
-
-/// The templates `templates`.
-fn asked(templates: &[Template]) -> TemplateSet {
-    templates
-        .iter()
-        .fold(TemplateSet::EMPTY, |set, template| set.with(*template))
 }
 
 /// The HTTP server of the tests.

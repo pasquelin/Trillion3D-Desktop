@@ -30,7 +30,7 @@ kind = "tool"
 # never in [dependencies] nor from a feature, and it turns on nothing. Two barriers: the code it
 # opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so a build
 # without the debug assertions holds none of it, even with the option on
-# (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates »).
+# (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates).
 test-support = []
 
 [dependencies]

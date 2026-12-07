@@ -1113,10 +1113,11 @@ mod tests {
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
     use crate::registry::rules::test_facts;
+    use crate::test_support::types_of;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsRules, EntityHandle,
         ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
-        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, World,
     };
 
     /// A place.
@@ -1266,15 +1267,6 @@ mod tests {
         components: &[Memo::DECL, Label::DECL, Tie::DECL],
     };
 
-    /// The frozen types of `sets`.
-    fn types(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {
-        let mut registry = TypeRegistry::new();
-        for set in sets {
-            registry.declare(set);
-        }
-        registry.freeze()
-    }
-
     /// A world of the module `pass`, on a machine of a cache of 128 KiB.
     fn world() -> Result<World, EcsError> {
         world_of(&[&PASS_TYPES])
@@ -1283,7 +1275,7 @@ mod tests {
     /// A world of the types of `sets`, on a machine of a cache of 128 KiB.
     fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
         let facts = test_facts();
-        World::new(&types(sets)?, &EcsRules::with_rules(facts))
+        World::new(&types_of(sets)?, &EcsRules::with_rules(facts))
     }
 
     /// An entity of the types whose bits `shape` sets, in the order spot, weight, size, speed,
@@ -1366,8 +1358,8 @@ mod tests {
     fn the_types_of_arrival_are_not_copied() -> Result<(), EcsError> {
         let mut world = world()?;
         let entities = made(&mut world, 8, |_| 0b11)?;
-        let small = types(&[&PASS_TYPES])?;
-        let large = types(&[&PASS_TYPES, &FAR_TYPES])?;
+        let small = types_of(&[&PASS_TYPES])?;
+        let large = types_of(&[&PASS_TYPES, &FAR_TYPES])?;
         let with_small = bytes_of(&mut world, &entities, &small)?;
         let with_large = bytes_of(&mut world, &entities, &large)?;
         assert_eq!(with_small, with_large);
@@ -1378,7 +1370,7 @@ mod tests {
     /// world ask the same bytes as out of a small one.
     #[test]
     fn a_list_takes_room_for_the_list_not_the_world() -> Result<(), EcsError> {
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let mut bytes = Vec::new();
         for size in [64, 40_000] {
             let mut world = world()?;
@@ -1395,7 +1387,7 @@ mod tests {
     /// archetypes and the types of two modules.
     #[test]
     fn a_list_takes_room_for_the_list_not_the_archetypes_nor_the_types() -> Result<(), EcsError> {
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let mut small = world()?;
         let three = made(&mut small, 3, |_| 0b1)?;
         let with_small = bytes_of(&mut small, &three, &arrival)?;
@@ -1460,7 +1452,7 @@ mod tests {
     fn a_section_is_found_in_one_comparison() -> Result<(), EcsError> {
         let mut world = world()?;
         let entities = made(&mut world, 310, |at| at % 31 + 1)?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         counts::take(&counts::SIGNATURES_COMPARED);
         let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         assert_eq!(batch.section_count(), 31);
@@ -1474,7 +1466,7 @@ mod tests {
     fn empty_keyed_stores_are_not_asked() -> Result<(), EcsError> {
         let mut world = world()?;
         let entities = made(&mut world, 50, |_| 0b1)?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         counts::take(&counts::KEYED_PROBES);
         extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         assert_eq!(counts::take(&counts::KEYED_PROBES), 0);
@@ -1494,7 +1486,7 @@ mod tests {
         let mut world = world()?;
         // Ten of one archetype, ten of another, ten of the first again.
         let entities = made(&mut world, 30, |at| if at / 10 == 1 { 0b11 } else { 0b1 })?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         counts::take(&counts::FIRST_LOOKS);
         let batch = extract(&mut world, &entities, ExtractMode::Copy, &arrival)?;
         assert_eq!(batch.section_count(), 2);
@@ -1508,7 +1500,7 @@ mod tests {
     #[test]
     fn a_moved_value_finds_its_key_of_arrival_by_the_cursor() -> Result<(), EcsError> {
         // The types of `far` come first here: the keys here differ from those of arrival.
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let mut world = world_of(&[&FAR_TYPES, &PASS_TYPES])?;
         for (key_here, key_there) in [
             (
@@ -1583,8 +1575,8 @@ mod tests {
     #[test]
     fn a_column_asked_out_of_order_is_the_column_of_its_type() -> Result<(), EcsError> {
         // The keys here differ from those of arrival: the types of `far` come first here.
-        let here = types(&[&FAR_TYPES, &PASS_TYPES])?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let here = types_of(&[&FAR_TYPES, &PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let spot = (
             here.key_of::<Spot>().ok_or(EcsError::UnknownType)?,
             arrival.key_of::<Spot>().ok_or(EcsError::UnknownType)?,
@@ -1642,7 +1634,7 @@ mod tests {
     /// whether they may hold references), not once per row, in both modes.
     #[test]
     fn a_type_is_judged_once_per_section() -> Result<(), EcsError> {
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             let mut world = world()?;
             let entities = made(&mut world, 20, |_| 0b11_1111)?;
@@ -1668,7 +1660,7 @@ mod tests {
     /// modes.
     #[test]
     fn a_marker_value_is_made_once_per_section() -> Result<(), EcsError> {
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             let mut world = world()?;
             let entities = made(&mut world, 40, |_| 0b10_0001)?;
@@ -1694,7 +1686,7 @@ mod tests {
     {
         let mut world = world()?;
         let entities = made(&mut world, 10, |at| if at % 2 == 0 { 0b1 } else { 0b11 })?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let weight = world
             .cells
             .types
@@ -1722,7 +1714,7 @@ mod tests {
     fn a_passage_holds_each_archetype_once() -> Result<(), EcsError> {
         let mut world = world()?;
         let entities = made(&mut world, 20, |at| if at % 2 == 0 { 0b1 } else { 0b11 })?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         let before = world.cells.stores.column_holds.load(Ordering::Relaxed);
         let mut batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         let holds = world.cells.stores.column_holds.load(Ordering::Relaxed) - before;
@@ -1744,7 +1736,7 @@ mod tests {
     /// something, never the keyed types and types of link of the world.
     #[test]
     fn empty_stores_are_not_asked_as_entities_leave() -> Result<(), EcsError> {
-        let arrival = types(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES, &IDLE_TYPES])?;
         let mut asked = Vec::new();
         for sets in [&[&PASS_TYPES][..], &[&PASS_TYPES, &IDLE_TYPES][..]] {
             let mut world = world_of(sets)?;
@@ -1802,7 +1794,7 @@ mod tests {
             .types
             .key_of_decl(Tie::DECL)
             .ok_or(EcsError::UnknownType)?;
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         // Refused once the lists are filled: a store of columns borrowed elsewhere.
         let entities = made(&mut world, 8, |_| 0b11)?;
         for &entity in &entities {
@@ -1862,13 +1854,13 @@ mod tests {
     fn an_observer_that_rekeys_keeps_the_lists_made_for_the_new_types() -> Result<(), EcsError> {
         let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
         let entities = made(&mut world, 4, |_| 0b1)?;
-        let larger = types(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES, &KEEP_TYPES])?;
+        let larger = types_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES, &KEEP_TYPES])?;
         let done = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         world.add_structure_observer(Box::new(Rekeys {
             next: Some(larger),
             done: std::sync::Arc::clone(&done),
         }));
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert!(done.load(Ordering::Acquire));
         assert!(world.cells.types.key_of_decl(Grip::DECL).is_some());
@@ -1981,7 +1973,7 @@ mod tests {
         let held_keyed = cells.keyed(memo)?.exclusive()?;
         let follow = [tie];
         let selection = ExtractSelection::entities(&[], &follow);
-        let arrival = types(&[&PASS_TYPES])?;
+        let arrival = types_of(&[&PASS_TYPES])?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
             assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
             // The whole passage of an empty selection borrows no store either: an empty
