@@ -12,17 +12,10 @@ use t3dd_reflect::{
 };
 
 use crate::Outcome;
+use crate::frames::ntsc;
 use crate::reader::{path, read_into, span_of};
 use crate::trace::trace;
 use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
-
-/// The drop-frame format of NTSC video: 30000/1001, frame numbers dropped.
-fn ntsc() -> Result<TimecodeFormat, t3dd_base::BaseError> {
-    Ok(TimecodeFormat {
-        rate: Rate::new(30_000, 1001)?,
-        drop_frame: true,
-    })
-}
 
 /// A value of every kind.
 pub fn kinds_sample() -> Result<Kinds, Box<dyn std::error::Error>> {

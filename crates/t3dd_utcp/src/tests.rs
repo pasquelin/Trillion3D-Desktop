@@ -1,6 +1,7 @@
 //! The manual of a catalogue written by hand: the template of each tool, the protocols it
 //! names, its inputs and outputs, its texts, and the refusals.
 
+use crate::test_support::asked;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde_json::{Value, json};
@@ -56,13 +57,6 @@ fn two_commands() -> Vec<u8> {
         command(STREAMED_COMMAND, None, "Read the events."),
         command("demo.sum.get", Some("demo"), "Add two numbers."),
     ])
-}
-
-/// The templates `templates`.
-fn asked(templates: &[Template]) -> TemplateSet {
-    templates
-        .iter()
-        .fold(TemplateSet::EMPTY, |set, template| set.with(*template))
 }
 
 /// The HTTP server of the tests.

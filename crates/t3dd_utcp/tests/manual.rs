@@ -11,6 +11,7 @@
 //!   absent module is one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use t3dd_utcp::test_support::asked;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
@@ -19,7 +20,7 @@ use t3dd_command::{
     RegistryBuilder, ShippedOutput, command_args, command_result, command_set, envelope_schema,
     nested_schema,
 };
-use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
+use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -206,13 +207,6 @@ fn registry(present: &[&str]) -> Result<Registry, Box<dyn std::error::Error>> {
 /// The HTTP server of the tests, on `ip`.
 fn http(ip: IpAddr) -> Result<HttpEndpoint, Box<dyn std::error::Error>> {
     Ok(HttpEndpoint::loopback(SocketAddr::new(ip, PORT))?)
-}
-
-/// The templates `templates`.
-fn asked(templates: &[Template]) -> TemplateSet {
-    templates
-        .iter()
-        .fold(TemplateSet::EMPTY, |set, template| set.with(*template))
 }
 
 /// Every way of asking for a manual the tests try: HTTP off, then on, for both client systems.

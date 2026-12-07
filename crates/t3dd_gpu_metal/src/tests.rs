@@ -211,17 +211,6 @@ pub(crate) const fn header(pass: u32) -> PassHeader<'static> {
     }
 }
 
-/// The first texel of `texture`.
-const fn corner(texture: TextureId) -> TextureRegion {
-    TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    }
-}
-
 /// The description of a buffer of `bytes` for `usage`.
 pub(crate) fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
     BufferDesc {
@@ -453,7 +442,7 @@ impl Card {
             .read_back(
                 &self.ring,
                 ReadSource::Texture {
-                    from: corner(texture),
+                    from: TextureRegion::corner(texture),
                     extent: EXTENT,
                     format,
                 },
@@ -509,7 +498,7 @@ fn a_read_back_skipped_reads_unwritten() {
     );
     card.settle();
     let clear = card.render(&[ColorAttachment {
-        target: corner(bgra),
+        target: TextureRegion::corner(bgra),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
@@ -568,7 +557,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
         ring.is_ready(&card.device)
     });
     let clear = card.render(&[ColorAttachment {
-        target: corner(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
@@ -580,7 +569,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
                 .read_back(
                     &ring,
                     ReadSource::Texture {
-                        from: corner(texture),
+                        from: TextureRegion::corner(texture),
                         extent: [1, 1],
                         format,
                     },
@@ -610,18 +599,18 @@ fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: T
     let refused = card.texture(refused_format, refused_usage);
     card.settle();
     let first = card.render(&[ColorAttachment {
-        target: corner(cleared),
+        target: TextureRegion::corner(cleared),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
     let second = card.render(&[
         ColorAttachment {
-            target: corner(cleared),
+            target: TextureRegion::corner(cleared),
             load: LoadAction::Clear(SECOND),
             store: StoreAction::Store,
         },
         ColorAttachment {
-            target: corner(refused),
+            target: TextureRegion::corner(refused),
             load: LoadAction::Clear(SECOND),
             store: StoreAction::Store,
         },
@@ -651,7 +640,7 @@ fn a_pass_past_the_colour_targets_clears_nothing() {
         .collect();
     card.settle();
     let attachment = |texture: &TextureId, colour: [f32; 4]| ColorAttachment {
-        target: corner(*texture),
+        target: TextureRegion::corner(*texture),
         load: LoadAction::Clear(colour),
         store: StoreAction::Store,
     };
@@ -717,7 +706,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
             },
             row_bytes: step,
         },
-        to: corner(depth),
+        to: TextureRegion::corner(depth),
         extent: EXTENT,
     };
     let report = card.encode_alone(|pass| pass.copy_texture(&copy));
@@ -772,7 +761,7 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
     let rows = card.buffer(BufferUsage::COPY_SOURCE);
     card.settle();
     let first = card.render(&[ColorAttachment {
-        target: corner(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
@@ -787,7 +776,7 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
             },
             row_bytes: ROW_BYTES,
         },
-        to: corner(texture),
+        to: TextureRegion::corner(texture),
         extent: EXTENT,
     };
     let (reads, ticket) = card.read_texture(
@@ -834,7 +823,7 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
                 },
                 row_bytes,
             },
-            to: corner(into),
+            to: TextureRegion::corner(into),
             extent: part,
         };
         let report = card.encode_alone(|pass| pass.copy_texture(&copy));
@@ -916,21 +905,21 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
     let copy_into = |into: TextureId| {
         copy(TextureCopy::BufferToTexture {
             from: texels,
-            to: corner(into),
+            to: TextureRegion::corner(into),
             extent: EXTENT,
         })
     };
     let copy_out = |from: TextureId| {
         copy(TextureCopy::TextureToBuffer {
-            from: corner(from),
+            from: TextureRegion::corner(from),
             to: texels,
             extent: EXTENT,
         })
     };
     let copy_between = |from: TextureId| {
         copy(TextureCopy::TextureToTexture {
-            from: corner(from),
-            to: corner(other),
+            from: TextureRegion::corner(from),
+            to: TextureRegion::corner(other),
             extent: EXTENT,
         })
     };
@@ -941,7 +930,7 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
                 .read_back(
                     &card.ring,
                     ReadSource::Texture {
-                        from: corner(from),
+                        from: TextureRegion::corner(from),
                         extent: EXTENT,
                         format: TextureFormat::Depth32Float,
                     },
@@ -1003,7 +992,7 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
                 .read_back(
                     &card.ring,
                     ReadSource::Texture {
-                        from: corner(from),
+                        from: TextureRegion::corner(from),
                         extent,
                         format: TextureFormat::Bgra8Unorm,
                     },
@@ -2091,7 +2080,7 @@ fn export_after_a_fresh_ring_is_read_whole() {
     );
     card.settle();
     let clear = card.render(&[ColorAttachment {
-        target: corner(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
@@ -2117,7 +2106,7 @@ fn export_after_a_fresh_ring_is_read_whole() {
             .read_back(
                 &ring,
                 ReadSource::Texture {
-                    from: corner(texture),
+                    from: TextureRegion::corner(texture),
                     extent: EXTENT,
                     format: TextureFormat::Rgba8Unorm,
                 },
@@ -2301,7 +2290,7 @@ impl Folded {
     /// A tape on `role` that clears `texture` to `color` by a render pass.
     fn clear(&self, role: QueueRole, texture: TextureId, color: [f32; 4]) -> CommandTape {
         let colors = [ColorAttachment {
-            target: corner(texture),
+            target: TextureRegion::corner(texture),
             load: LoadAction::Clear(color),
             store: StoreAction::Store,
         }];
@@ -2316,8 +2305,8 @@ impl Folded {
     /// The copy of the whole source into the shared texture.
     fn source_copy(&self) -> TextureCopy {
         TextureCopy::TextureToTexture {
-            from: corner(self.source),
-            to: corner(self.shared),
+            from: TextureRegion::corner(self.source),
+            to: TextureRegion::corner(self.shared),
             extent: [FOLDED_SIDE, FOLDED_SIDE],
         }
     }
@@ -2332,7 +2321,7 @@ impl Folded {
                 .read_back(
                     &self.ring,
                     ReadSource::Texture {
-                        from: corner(self.shared),
+                        from: TextureRegion::corner(self.shared),
                         extent: EXTENT,
                         format: TextureFormat::Rgba8Unorm,
                     },
@@ -2428,8 +2417,8 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
             let (small, source) = (folded.small, folded.source);
             let leading = folded.copies(QueueRole::Main, |pass| {
                 pass.copy_texture(&TextureCopy::TextureToTexture {
-                    from: corner(small),
-                    to: corner(source),
+                    from: TextureRegion::corner(small),
+                    to: TextureRegion::corner(source),
                     extent: [1, 1],
                 });
             });
@@ -2490,11 +2479,11 @@ fn a_background_round_allocates_nothing() {
             },
             row_bytes: ROW_BYTES,
         },
-        to: corner(texture),
+        to: TextureRegion::corner(texture),
         extent: EXTENT,
     };
     let clear = card.render(&[ColorAttachment {
-        target: corner(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
@@ -2515,7 +2504,7 @@ fn a_background_round_allocates_nothing() {
             .read_back(
                 &card.ring,
                 ReadSource::Texture {
-                    from: corner(texture),
+                    from: TextureRegion::corner(texture),
                     extent: EXTENT,
                     format: TextureFormat::Rgba8Unorm,
                 },

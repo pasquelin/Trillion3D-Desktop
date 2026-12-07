@@ -34,7 +34,8 @@ const MINUTE_AND_TWO: Timecode = Timecode {
     frames: 2,
 };
 
-fn ntsc() -> Result<TimecodeFormat, t3dd_base::BaseError> {
+/// The drop-frame format of NTSC video: 30000/1001, frame numbers dropped.
+pub fn ntsc() -> Result<TimecodeFormat, t3dd_base::BaseError> {
     Ok(TimecodeFormat {
         rate: Rate::new(30_000, 1001)?,
         drop_frame: true,
