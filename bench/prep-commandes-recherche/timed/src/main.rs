@@ -14,7 +14,7 @@
 //! `series` (`id`, `synonyms`).
 
 use bench_runner::whole_nanos;
-use prep_commandes_probe::{Args, Series, describe, write_output};
+use prep_commandes_probe::{Args, Series, describe};
 use prep_commandes_recherche_ranking::{Bm25, Document, Fingerprint, Index, Searcher, Synonyms};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -144,8 +144,8 @@ fn run(args: &Args) -> Result<(), String> {
         .map(|plan| time_series(&workload, &index, plan, (passes, warmup)))
         .collect();
     series.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    write_output(
-        args.text("output")?,
+    bench_runner::write_json(
+        std::path::Path::new(args.text("output")?),
         &json!({ "describe": describe(), "series": series }),
     )
 }

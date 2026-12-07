@@ -83,7 +83,7 @@ mod stats;
 
 use bench_runner::{
     Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
-    setting_text, text, text_in, whole_setting,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -224,8 +224,7 @@ fn read_l1d() -> Option<u64> {
 }
 
 fn read_page() -> Option<u64> {
-    bench_runner::sysctl_number("hw.pagesize")
-        .or_else(|| text("getconf", &["PAGESIZE"]).ok()?.trim().parse().ok())
+    bench_runner::page_by_getconf().ok()
 }
 
 fn read_fast_cores() -> Option<u64> {

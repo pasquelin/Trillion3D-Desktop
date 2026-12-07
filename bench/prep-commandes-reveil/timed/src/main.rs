@@ -22,7 +22,7 @@ mod idle;
 mod wake;
 
 use bench_runner::whole_nanos;
-use prep_commandes_probe::{Allocations, Args, Load, Series, allocations, set_class, write_output};
+use prep_commandes_probe::{Allocations, Args, Load, Series, allocations, set_class};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::Barrier;
@@ -152,8 +152,8 @@ impl Plan {
                 series.push(self.contention(candidate)?);
             }
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "series": series.iter().map(Series::to_json).collect::<Vec<_>>(),

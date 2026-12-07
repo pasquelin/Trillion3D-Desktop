@@ -1252,11 +1252,7 @@ fn described_sizes(p: &Params) -> String {
         .collect();
     sizes.sort_unstable();
     sizes.dedup();
-    sizes
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    bench_runner::joined(&sizes, ",")
 }
 
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch

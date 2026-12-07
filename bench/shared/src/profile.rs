@@ -150,9 +150,14 @@ pub fn release_build_args_with(
 /// The command line that replays, from the root of the repository, `cargo` with `args` in
 /// `folder`: what a result writes so that its build can be made again.
 pub fn replay_in(folder: &str, args: Vec<String>) -> String {
+    format!("(cd {folder} && {})", cargo_line(args))
+}
+
+/// `cargo` with `args`, as a command line.
+pub fn cargo_line(args: Vec<String>) -> String {
     let mut words = vec!["cargo".to_owned()];
     words.extend(args);
-    format!("(cd {folder} && {})", crate::command_line(&words))
+    crate::command_line(&words)
 }
 
 #[cfg(test)]

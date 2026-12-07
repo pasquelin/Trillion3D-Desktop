@@ -35,8 +35,7 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, recorded_versions,
-    text_in,
+    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, output_of, recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -263,9 +262,7 @@ fn probe_build_args() -> Vec<String> {
 
 /// The build of the probe, as a line that runs again from the root of the repository.
 fn replay_probe_build() -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(probe_build_args());
-    format!("(cd {PROBE} && {})", command_line(&words))
+    bench_runner::replay_in(PROBE, probe_build_args())
 }
 
 fn probe_program(root: &Path) -> PathBuf {

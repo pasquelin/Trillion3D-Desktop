@@ -20,7 +20,7 @@ use prep_commandes_echo::{
     Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_USAGE_VALUES, REPORT_VALUES,
     announce, serve,
 };
-use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, set_class, write_output};
+use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, set_class};
 use serde_json::json;
 use std::process::ExitCode;
 use std::sync::{Barrier, OnceLock};
@@ -224,8 +224,8 @@ impl Plan {
             log.push(json!({ "form": form, "transport": transport,
                              "seconds": started.elapsed().as_secs_f64() }));
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "groups": log,

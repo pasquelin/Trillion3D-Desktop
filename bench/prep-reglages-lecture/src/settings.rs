@@ -2,7 +2,8 @@
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
 use bench_runner::{
-    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Lookup, Stop, setting_text, whole_setting,
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Lookup, Stop, known_names_in, setting_text,
+    whole_setting,
 };
 use serde_json::{Value, json};
 
@@ -89,10 +90,7 @@ pub fn topology() -> Topology {
         .ok()
         .and_then(|n| u64::try_from(usize::from(n)).ok())
         .unwrap_or(1);
-    let page = bench_runner::text("getconf", &["PAGESIZE"]).and_then(|text| {
-        text.parse::<u64>()
-            .map_err(|e| format!("getconf PAGESIZE gave '{text}': {e}"))
-    });
+    let page = bench_runner::page_by_getconf();
     let on_macos = cfg!(target_os = "macos");
     let cache_line_read_with = if on_macos {
         CACHE_LINE_ON_MACOS
@@ -230,28 +228,6 @@ pub struct Settings {
     pub clock_changes: u64,
 }
 
-/// The names of a list setting, each one of `known`, none twice, in the order of `known`; the
-/// default when unset.
-fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.join(","));
-    names_in(name, &text, known)
-}
-
-fn names_in(name: &str, text: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let given: Vec<&str> = text.split(',').map(str::trim).collect();
-    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
-        return Err(Stop::Usage(format!(
-            "{name}: unknown '{unknown}'; known: {}",
-            known.join(", ")
-        )));
-    }
-    Ok(known
-        .iter()
-        .filter(|k| given.contains(k))
-        .map(|k| (*k).to_owned())
-        .collect())
-}
-
 /// The counts of readers: `auto` (by default) or whole numbers of one at least, sorted, each
 /// once.
 fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), Stop> {
@@ -296,8 +272,12 @@ fn clock_changes(lookup: Lookup) -> Result<u64, Stop> {
 }
 
 pub fn read(trial: bool) -> Result<Settings, Stop> {
-    let forms = names("T3DD_PREP_REGLAGES_LECTURE_FORMS", &FORMS, &FORMS)?;
-    let writers = names("T3DD_PREP_REGLAGES_LECTURE_WRITERS", &WRITERS, &WRITERS)?;
+    let forms = known_names_in(&setting_text, "T3DD_PREP_REGLAGES_LECTURE_FORMS", &FORMS)?;
+    let writers = known_names_in(
+        &setting_text,
+        "T3DD_PREP_REGLAGES_LECTURE_WRITERS",
+        &WRITERS,
+    )?;
     let topology = topology();
     let (readers, readers_from) = readers_in(
         setting_text("T3DD_PREP_REGLAGES_LECTURE_READERS")?.as_deref(),
@@ -365,8 +345,7 @@ fn variant_parts(
         out.push(writers.join("-"));
     }
     if let Some(counts) = readers {
-        let counts: Vec<String> = counts.iter().map(u64::to_string).collect();
-        out.push(format!("readers-{}", counts.join("-")));
+        out.push(format!("readers-{}", bench_runner::joined(counts, "-")));
     }
     for (name, value, default) in measure {
         if value != default {
@@ -472,12 +451,6 @@ mod tests {
         assert!(matches!(readers_in(Some("8,1,8"), 8), Ok((r, _)) if r == [1, 8]));
         assert!(matches!(readers_in(Some("0"), 8), Err(Stop::Usage(_))));
         assert!(matches!(readers_in(Some("two"), 8), Err(Stop::Usage(_))));
-    }
-
-    #[test]
-    fn names_are_kept_in_the_order_of_the_demand_or_refused() {
-        assert!(matches!(names_in("X", "R4,R0,R4", &FORMS), Ok(n) if n == ["R0", "R4"]));
-        assert!(matches!(names_in("X", "R5", &FORMS), Err(Stop::Usage(_))));
     }
 
     /// One cache of a kind present that gives no line while its size is read is a line unread,

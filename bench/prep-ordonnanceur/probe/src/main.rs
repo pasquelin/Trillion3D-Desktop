@@ -70,8 +70,7 @@ fn run(words: &[String]) -> Result<(), String> {
         other => return Err(format!("unknown part '{other}'")),
     };
     args.finish()?;
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&output, text + "\n").map_err(|e| format!("{output}: {e}"))
+    bench_runner::write_json(std::path::Path::new(&output), &result)
 }
 
 /// What this build was compiled for: the bench's command checks it before measuring.

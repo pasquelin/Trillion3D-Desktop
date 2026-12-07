@@ -46,7 +46,7 @@ use bench_runner::{
     Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, setting_text, whole_setting,
 };
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting, metric,
+    self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting, metric,
     numbers_setting,
 };
 use serde_json::{Map, Value, json};
@@ -358,20 +358,20 @@ impl Bench for PrepCommandesSocket {
             pair("scratch", scratch.path().display().to_string());
             pair("forms", p.forms.join(","));
             pair("transports", p.transports.join(","));
-            pair("sizes", joined(&p.sizes));
+            pair("sizes", bench_runner::joined(&p.sizes, ","));
             pair(
                 "round-trips",
                 bench_runner::share_of_run(p.round_trips, p.runs, run).to_string(),
             );
             pair("warmup", p.warmup.to_string());
-            pair("clients", joined(&p.clients));
-            pair("hops", joined(&p.hops));
+            pair("clients", bench_runner::joined(&p.clients, ","));
+            pair("hops", bench_runner::joined(&p.hops, ","));
             pair(
                 "saturated-sizes",
                 if p.saturated_sizes.is_empty() {
                     "-".into()
                 } else {
-                    joined(&p.saturated_sizes)
+                    bench_runner::joined(&p.saturated_sizes, ",")
                 },
             );
             pair(

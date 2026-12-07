@@ -121,11 +121,6 @@ fn compiled() -> Value {
     })
 }
 
-fn write_output(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The scene files at each size, the expected checksums, and what each form weighs (Q-SC7).
 fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -151,7 +146,7 @@ fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
             std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
             bytes.insert(form.to_owned(), json!(text.len()));
         }
-        write_output(&read::expected_file(dir, n), &expected.to_json())?;
+        bench_runner::write_json(&read::expected_file(dir, n), &expected.to_json())?;
         out.push(json!({ "objects": n, "bytes": bytes, "expected_checksum": expected.to_json() }));
     }
     Ok(json!({ "seed": seed, "floats_written_by": "std-debug ({:?})", "sizes": out }))
@@ -235,7 +230,7 @@ fn main() -> ExitCode {
     let outcome = Args::parse(words).and_then(|a| {
         let value = run(&part, &a)?;
         if let Some(value) = value {
-            write_output(&a.path("output")?, &value)?;
+            bench_runner::write_json(&a.path("output")?, &value)?;
         }
         Ok(())
     });

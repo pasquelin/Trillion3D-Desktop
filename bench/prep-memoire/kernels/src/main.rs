@@ -393,8 +393,7 @@ fn run(started: Startup) -> Result<(), String> {
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
-    let text = serde_json::to_string(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))
+    bench_runner::write_json(&output, &result)
 }
 
 /// The step of `Instant` on this machine, in ns, read the one way every bench shares

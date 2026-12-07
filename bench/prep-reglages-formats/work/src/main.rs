@@ -376,11 +376,6 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
     Ok(json!({ "load": load.name, "values": load.values(), "bytes": files }))
 }
 
-fn write_json(path: &str, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
-}
-
 fn run(args: &[String]) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -392,8 +387,8 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", loads(&read_settings(settings)?, Path::new(folder))?);
             Ok(())
         }
-        ["measure", settings, output] => write_json(output, &measure(&read_settings(settings)?)?),
-        ["faults", output] => write_json(output, &json!({ "build": describe(), "faults": faults::record() })),
+        ["measure", settings, output] => bench_runner::write_json(Path::new(output), &measure(&read_settings(settings)?)?),
+        ["faults", output] => bench_runner::write_json(Path::new(output), &json!({ "build": describe(), "faults": faults::record() })),
         _ => Err("usage: describe | loads <settings> <folder> | measure <settings> <output> | faults <output>".into()),
     }
 }

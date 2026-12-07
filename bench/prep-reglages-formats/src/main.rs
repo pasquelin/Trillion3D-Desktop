@@ -356,25 +356,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The run folders an interrupted run left in `own`, the bench's folder in the scratch folder:
-/// this bench holds the machine's lock, no other run of it is going on. Only a folder that
-/// holds the marker of a run is removed.
-fn remove_left_runs(own: &Path) -> Result<Vec<String>, Stop> {
-    let mut removed = Vec::new();
-    let Ok(entries) = std::fs::read_dir(own) else {
-        return Ok(removed);
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        if name.starts_with(RUN_PREFIX) && path.join(RUN_MARKER).is_file() {
-            std::fs::remove_dir_all(&path).map_err(bench_runner::failed_on(&path))?;
-            removed.push(name);
-        }
-    }
-    Ok(removed)
-}
-
 /// The crates a build compiled, from Cargo's progress lines.
 fn compiled(log: &str) -> Vec<String> {
     log.lines()
@@ -711,16 +692,10 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The bench's folder in the scratch folder: its run folder, marked, removed at the end
         // whatever happens; the run folders an interrupted run left, removed first.
-        let (folder, removed) = RunFolder::make(
-            &p.scratch,
-            &format!("{RUN_PREFIX}{}", std::process::id()),
-            "prep-reglages-formats",
-            remove_left_runs,
-        )?;
-        let marker = folder.path().join(RUN_MARKER);
+        let (folder, removed) =
+            RunFolder::make_marked(&p.scratch, RUN_PREFIX, RUN_MARKER, "prep-reglages-formats")?;
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);
-        std::fs::write(&marker, "").map_err(bench_runner::failed_on(&marker))?;
 
         let work = root.join(WORK);
         let minimal = root.join(MINIMAL);
@@ -1144,22 +1119,6 @@ mod tests {
         assert_eq!(with_option("", Some(COMMON_STD)), COMMON_STD);
         assert_eq!(with_option("json", Some(COMMON_STD)), "json,common-std");
         assert_eq!(with_option("json", None), "json");
-    }
-
-    #[test]
-    fn only_the_marked_run_folders_are_removed() {
-        let own =
-            std::env::temp_dir().join(format!("{SCRATCH_FOLDER}-test-{}", std::process::id()));
-        let (marked, unmarked) = (own.join("run-1"), own.join("run-2"));
-        let made = std::fs::create_dir_all(&marked)
-            .and_then(|()| std::fs::create_dir_all(&unmarked))
-            .and_then(|()| std::fs::write(marked.join(RUN_MARKER), ""));
-        assert!(made.is_ok(), "{made:?}");
-        let removed = remove_left_runs(&own).map_err(|_| ());
-        let kept = unmarked.is_dir();
-        let _ = std::fs::remove_dir_all(&own);
-        assert_eq!(removed, Ok(vec!["run-1".to_owned()]));
-        assert!(kept);
     }
 
     #[test]

@@ -519,12 +519,7 @@ impl Bench for PrepMaths {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let sizes = p
-            .sizes
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let sizes = bench_runner::joined(&p.sizes, ",");
         let loops = p.loops.as_ref().map(|names| names.join(","));
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();

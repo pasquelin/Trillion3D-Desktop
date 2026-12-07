@@ -115,12 +115,6 @@ impl Series {
     }
 }
 
-/// Writes the output of a run.
-pub fn write_output(path: &str, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
-}
-
 /// A child process of the measured program (a server, a relay), killed and waited for when
 /// dropped.
 pub struct Spawned {

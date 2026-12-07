@@ -293,8 +293,7 @@ fn run(p: &Params) -> Result<bool, String> {
             out
         }).collect::<Vec<_>>(),
     });
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&p.output, text + "\n").map_err(|e| format!("{}: {e}", p.output.display()))?;
+    bench_runner::write_json(&p.output, &result)?;
     Ok(passed)
 }
 

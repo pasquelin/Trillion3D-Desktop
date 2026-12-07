@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu, mean,
+    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, machine_cpu, mean,
     noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -208,9 +208,7 @@ impl Build {
 
     /// The build at `level` as a line that runs again from the root.
     fn replay(&self, level: &Level) -> String {
-        let mut words = vec!["cargo".to_owned()];
-        words.extend(self.args(level));
-        command_line(&words)
+        bench_runner::cargo_line(self.args(level))
     }
 
     /// The program this build makes.
@@ -837,15 +835,6 @@ pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Str
         )));
     }
     Ok(value)
-}
-
-/// A list of numbers as one argument of a measured program.
-pub fn joined(values: &[u64]) -> String {
-    values
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// The thread classes of `ordonnanceur.md` a setting may name (`prep-commandes-probe`).

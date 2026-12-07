@@ -403,31 +403,16 @@ fn own_folder(root: &Path, name: &str) -> Result<Resolved, Stop> {
     bench_folder(root, name, &given_folder(name)?, BENCH_FOLDER)
 }
 
-/// The name of this run's folder in the bench's own folder.
-fn run_name() -> String {
-    format!("run-{}", std::process::id())
-}
+/// What starts the name of a run folder in the bench's own folder, the number of the process
+/// following.
+const RUN_PREFIX: &str = "run-";
+
+/// The mark of a run folder this bench made: only a marked folder is taken for one an
+/// interrupted run left.
+const RUN_MARKER: &str = ".prep-scene-formats-run";
 
 /// The bench, as its messages name it.
 const WHO: &str = "prep-scene-formats";
-
-/// The run folders an interrupted run left in the bench's own folder: this bench holds the
-/// machine's lock, no other run of it is going on. Nothing outside that folder is touched.
-fn remove_left_runs(bench: &Path) -> Result<Vec<String>, Stop> {
-    let mut removed = Vec::new();
-    let Ok(entries) = std::fs::read_dir(bench) else {
-        return Ok(removed);
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("run-") {
-            std::fs::remove_dir_all(entry.path())
-                .map_err(|e| Stop::Failed(format!("{}: {e}", entry.path().display())))?;
-            removed.push(name);
-        }
-    }
-    Ok(removed)
-}
 
 /// The peak memory a run of `time -l` reports: (`peak memory footprint`, `maximum resident set
 /// size`), in bytes.
@@ -514,13 +499,6 @@ impl Runner<'_> {
             self.warmup_ms.to_string(),
         ]
     }
-}
-
-fn words<T: ToString>(list: &[T]) -> String {
-    list.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 impl Bench for PrepSceneFormats {
@@ -709,8 +687,7 @@ impl Progress {
 /// Writes `value` to `<name>.json` in the raw folder, in place of what was there.
 fn write_raw(context: &Context, name: &str, value: &Value) -> Result<(), String> {
     let path = context.raw.join(format!("{name}.json"));
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    bench_runner::write_json(&path, value)
 }
 
 /// The stop of a run that failed, saying what was measured before it and where that is kept
@@ -752,12 +729,12 @@ impl PrepSceneFormats {
     /// The parts, in turn; each raw result kept in `progress` and in the raw folder as it comes.
     fn measure(&self, context: &Context, progress: &mut Progress) -> Result<Value, Stop> {
         let p = self.params()?;
-        let (scratch_run, left) = RunFolder::make(&p.scratch, &run_name(), WHO, remove_left_runs)?;
+        let (scratch_run, left) = RunFolder::make_marked(&p.scratch, RUN_PREFIX, RUN_MARKER, WHO)?;
         // Q-SC6's own run folder, unless its folder is the scratch's.
         let (durable_run, durable_left) =
             if p.runs_part("durable") && p.durable_dir.folder != p.scratch.folder {
                 let (folder, left) =
-                    RunFolder::make(&p.durable_dir, &run_name(), WHO, remove_left_runs)?;
+                    RunFolder::make_marked(&p.durable_dir, RUN_PREFIX, RUN_MARKER, WHO)?;
                 (Some(folder), left)
             } else {
                 (None, Vec::new())
@@ -783,7 +760,7 @@ impl PrepSceneFormats {
                     "--dir".into(),
                     runner.data().display().to_string(),
                     "--sizes".into(),
-                    words(&p.sizes),
+                    bench_runner::joined(&p.sizes, ","),
                     "--seed".into(),
                     p.seed.to_string(),
                 ],
@@ -890,7 +867,7 @@ impl PrepSceneFormats {
                         "--dir".into(),
                         runner.data().display().to_string(),
                         "--sizes".into(),
-                        words(&p.sizes),
+                        bench_runner::joined(&p.sizes, ","),
                         "--cases".into(),
                         cases.join(","),
                         "--skip".into(),
@@ -929,9 +906,9 @@ impl PrepSceneFormats {
                 "--objects".into(),
                 p.largest().to_string(),
                 "--chunks".into(),
-                words(&p.chunks),
+                bench_runner::joined(&p.chunks, ","),
                 "--threads".into(),
-                words(&p.threads),
+                bench_runner::joined(&p.threads, ","),
             ];
             args.extend(runner.timed(p.samples, p.seed));
             let value = runner.part(base, "parallel", &args, "parallel")?;
@@ -997,9 +974,9 @@ impl PrepSceneFormats {
                 "--dir".into(),
                 run_folder.path().join("durable").display().to_string(),
                 "--counts".into(),
-                words(&p.durable_counts),
+                bench_runner::joined(&p.durable_counts, ","),
                 "--sizes".into(),
-                words(&p.durable_bytes),
+                bench_runner::joined(&p.durable_bytes, ","),
                 "--warmup-rounds".into(),
                 p.durable_warmup_rounds.to_string(),
                 "--samples".into(),

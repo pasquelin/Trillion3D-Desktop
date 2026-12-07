@@ -79,7 +79,10 @@ mod variables;
 mod variant;
 
 pub use busy_round::busy_round;
-pub use cache_line::{CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, cache_line_by_sysctl};
+pub use cache_line::{
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
+    page_by_getconf,
+};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
@@ -97,8 +100,9 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, named_level_config, pinned_release_stripped,
-    release_build_args, release_build_args_with, released_program, replay_in,
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, cargo_line, config_args, named_level_config,
+    pinned_release_stripped, release_build_args, release_build_args_with, released_program,
+    replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -799,8 +803,26 @@ pub fn wholes_setting_in(
     Ok(out)
 }
 
+/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
+/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
+pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| known.join(LIST_SEPARATOR));
+    let given: Vec<&str> = text.split(LIST_SEPARATOR).map(str::trim).collect();
+    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
+        return Err(Stop::Usage(format!(
+            "{name}: unknown '{unknown}'; known: {}",
+            known.join(", ")
+        )));
+    }
+    Ok(known
+        .iter()
+        .filter(|k| given.contains(k))
+        .map(|k| (*k).to_owned())
+        .collect())
+}
+
 /// [`whole_setting`], read from `lookup`.
-fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
+pub fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     let value = match lookup(name)? {
         None => default,
         Some(text) => whole(name, &text)?,
@@ -1611,6 +1633,13 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", target.display()))
 }
 
+/// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
+/// there: the output of a timed program, a raw result.
+pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `path` without its `.` and `..`, read as written (an absolute path).
 fn normalized(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -2129,6 +2158,16 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
 }
 
+/// `values` written in turn, `separator` between two: a list of numbers as one argument of a
+/// measured program, a part of the name of a result, a text.
+pub fn joined(values: &[u64], separator: &str) -> String {
+    values
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
 /// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
 /// it is not read or not a number.
 pub fn sysctl_number(key: &str) -> Option<u64> {
@@ -2516,10 +2555,6 @@ pub fn bench_folder(
     Ok(own)
 }
 
-/// What a bench removes in its own folder before making its run folder (the run folders an
-/// interrupted run left): the names removed.
-pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
-
 /// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
 /// then the folders that making the bench's folder made, the bench's folder among them, while
 /// they are empty ([`Resolved::remove_made`]): never a bench's folder that was there before.
@@ -2532,19 +2567,6 @@ pub struct RunFolder {
 }
 
 impl RunFolder {
-    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
-    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
-    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
-    /// `left_runs` removed.
-    pub fn make(
-        bench: &Resolved,
-        run_name: &str,
-        who: &'static str,
-        left_runs: LeftRuns,
-    ) -> Result<(RunFolder, Vec<String>), Stop> {
-        RunFolder::make_with(bench, run_name, who, left_runs)
-    }
-
     /// Makes the bench's folder, removes there the run folders an interrupted run left, then
     /// makes the run folder of this process and marks it, the same step: the run folder is
     /// `prefix` then the number of the process, and its mark the empty file `marker` in it. A
@@ -2567,7 +2589,10 @@ impl RunFolder {
         Ok((folder, removed))
     }
 
-    /// [`RunFolder::make`], `left_runs` any step that removes the left run folders.
+    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
+    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
+    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
+    /// `left_runs` removed.
     fn make_with(
         bench: &Resolved,
         run_name: &str,
@@ -2922,6 +2947,20 @@ fn owned_text(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::test_support::owned;
+
+    #[test]
+    fn known_names_are_kept_in_their_order_or_refused() {
+        let known = ["R0", "R1", "R4"];
+        let given = |text: &'static str| move |_: &str| Ok(Some(text.to_owned()));
+        assert!(
+            matches!(known_names_in(&given("R4,R0,R4"), "X", &known), Ok(n) if n == ["R0", "R4"])
+        );
+        assert!(matches!(
+            known_names_in(&given("R5"), "X", &known),
+            Err(Stop::Usage(_))
+        ));
+        assert!(matches!(known_names_in(&|_| Ok(None), "X", &known), Ok(n) if n == known));
+    }
 
     #[test]
     fn the_shares_of_the_runs_add_up_to_the_total() {
@@ -3371,16 +3410,16 @@ mod tests {
         let run = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left));
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", none_left));
         let inside = run.as_ref().is_ok_and(|(r, _)| r.path().is_dir());
         drop(run);
         let gone = !base.join("new").exists();
         // A step that fails after the bench's folder is made: nothing made is left either.
-        let failing: LeftRuns = |_| Err(Stop::Failed("left runs".into()));
+        let failing = |_: &Path| Err(Stop::Failed("left runs".into()));
         let failed = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", failing))
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", failing))
             .is_err();
         let gone_again = !base.join("new").exists();
         let _ = fs::remove_dir_all(&base);
@@ -3401,7 +3440,7 @@ mod tests {
         for (given, kept) in [(&plain, &plain), (&link, &target)] {
             let run = resolved(given)
                 .map_err(Stop::Failed)
-                .and_then(|b| RunFolder::make(&b, "run-1", "test", none_left));
+                .and_then(|b| RunFolder::make_with(&b, "run-1", "test", none_left));
             let ran = run.is_ok();
             drop(run);
             stayed.push(ran && kept.is_dir() && !kept.join("run-1").exists());
@@ -3423,7 +3462,7 @@ mod tests {
         let failed = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left))
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", none_left))
             .is_err();
         let folder = |run_made| RunFolder {
             run: base.join("own/run-1"),

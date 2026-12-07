@@ -119,8 +119,7 @@ fn launch() -> Result<bool, String> {
         }
         other => return Err(format!("unknown mode {other:?}")),
     };
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))?;
+    bench_runner::write_json(&output, &result)?;
     Ok(passed)
 }
 

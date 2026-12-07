@@ -11,7 +11,7 @@
 
 use bench_runner::whole_nanos;
 use prep_commandes_echo::{Client, Config, Endpoint, Form, serve};
-use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count, write_output};
+use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -171,8 +171,8 @@ pub fn main(args: &Args) -> Result<(), String> {
         .samples("voluntary_switches", &[used.voluntary_switches])
         .samples("involuntary_switches", &[used.involuntary_switches])
         .samples("threads_of_process", &[threads]);
-    write_output(
-        args.text("output")?,
+    bench_runner::write_json(
+        std::path::Path::new(args.text("output")?),
         &json!({
             "describe": prep_commandes_probe::describe(),
             "series": [series.to_json()],

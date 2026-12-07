@@ -17,7 +17,7 @@
 use crate::catalog::{self, ECHO, PROTOCOL};
 use crate::server::SERVERS;
 use bench_runner::whole_nanos;
-use prep_commandes_probe::{Args, Series, Spawned, write_output};
+use prep_commandes_probe::{Args, Series, Spawned};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -126,8 +126,8 @@ impl Plan {
             }
             checks.extend(compare(&transport, tools, &answers)?);
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "answers_compared": checks,
