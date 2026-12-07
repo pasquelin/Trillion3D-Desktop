@@ -762,6 +762,50 @@ fn a_play_slice_changed_in_play_takes_effect_at_the_next_boundary() {
     });
 }
 
+/// Under `park_then_spin` with a margin of 0 — a wait that reads as a park —, a slice changed
+/// alone does not make the wait again: the conductor compares with the method it asked, not with
+/// the one its wait reads (`frame.md` amendment 35 point 5). The window carried, out of the
+/// bounds of its setting, would refuse a wait made again.
+#[test]
+fn a_slice_alone_under_a_spin_of_no_margin_keeps_the_wait() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let spin = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: 0,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait: spin.clone(),
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert_eq!(facade.refused, 0, "the spin of no margin made");
+        facade.change = Some(WaitChange {
+            wait: FrameWaitSettings {
+                play_slice_us: NEW_SLICE_US,
+                precision_window: 0,
+                ..spin
+            },
+            helpers: FrameWaitHelperSettings::default(),
+        });
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 0, "the wait was not made again");
+        assert_eq!(
+            rig.conductor.play_slice_in_force().0,
+            u64::from(NEW_SLICE_US) * t3dd_base::NS_PER_US
+        );
+    });
+}
+
 /// A wait refused in play (a margin past the bounds of its setting, refused on every system) is
 /// told to the facade, once, and the wait in force stays: the facade no longer takes it for the
 /// wait in force (`frame.md` amendment 34).

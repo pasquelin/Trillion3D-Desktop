@@ -409,10 +409,10 @@ pub struct FrameConductor {
     settings: FrameSettings,
     drive: ConductorDrive,
     waiter: Box<dyn ConductorWaiter>,
-    /// The margin of the wait in force under `park_then_spin`, once a change made it: the wait
-    /// the conductor is made with does not say it, and a change under that method makes the wait
-    /// again the first time.
-    wait_margin_us: Option<u32>,
+    /// The method and the margin the wait in force was asked with, once a change made it: the
+    /// wait the conductor is made with says neither for sure (a park then spin of no margin reads
+    /// as a park), so that the first change of method or margin makes the wait again.
+    wait_asked: Option<(WaitMethod, u32)>,
     attached: AttachedThread,
     /// Its thread attached a second time as a participant, to play its lots itself while the
     /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
@@ -767,7 +767,7 @@ impl FrameConductor {
             settings: *settings,
             drive,
             waiter,
-            wait_margin_us: None,
+            wait_asked: None,
             attached,
             player: None,
             clock,
@@ -1099,7 +1099,8 @@ impl FrameConductor {
     }
 
     /// The longest it plays in one go what has no worker (`frame.wait.play_slice_us`), as in
-    /// force now: taken at the boundary after a change.
+    /// force now: taken at the boundary after a change. Read by the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn play_slice_in_force(&self) -> NanoDuration {
         self.settings.play_slice()
     }
@@ -2807,15 +2808,18 @@ impl FrameConductor {
     /// changes, the slice included. Only after a change: off the steady state. Whether it was
     /// taken.
     fn take_wait_change(&mut self, scheduler: &Scheduler, change: &WaitChange) -> bool {
-        let method = self.waiter.lateness().method();
-        let remade = change.wait.method != method
-            || (method == WaitMethod::ParkThenSpin
-                && self.wait_margin_us != Some(change.wait.spin_margin_us));
+        let (method, margin) = (change.wait.method, change.wait.spin_margin_us);
+        let remade = match self.wait_asked {
+            Some((asked, asked_margin)) => {
+                method != asked || (method == WaitMethod::ParkThenSpin && margin != asked_margin)
+            }
+            None => method != self.waiter.lateness().method() || method == WaitMethod::ParkThenSpin,
+        };
         if remade {
             if !self.change_wait(scheduler, change) {
                 return false;
             }
-            self.wait_margin_us = Some(change.wait.spin_margin_us);
+            self.wait_asked = Some((method, margin));
         }
         self.settings.wait_play_slice_us = change.wait.play_slice_us;
         true
