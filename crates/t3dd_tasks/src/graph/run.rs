@@ -585,7 +585,7 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     } = task
     {
         exec.fail(node, codes::BOUND_THREAD_GONE);
-        if let Some(next) = exec.units_done(node, task_units(start, end)) {
+        if let Some(next) = exec.units_done(node, task_units(start, end), false) {
             exec.post_or_spill(next, true);
         }
         exec.play_spill();
@@ -797,7 +797,7 @@ impl<'a> Exec<'a> {
             GraphWork::Release {
                 node, start, end, ..
             } => self.release_range(node, start, end),
-            GraphWork::Child { node, .. } => self.units_done(node, 1),
+            GraphWork::Child { node, .. } => self.units_done(node, 1, false),
         }
     }
 
@@ -828,7 +828,7 @@ impl<'a> Exec<'a> {
                 node, start, end, ..
             } => {
                 self.fail(node, full);
-                self.units_done(node, task_units(start, end))
+                self.units_done(node, task_units(start, end), false)
             }
             GraphWork::Release {
                 node, start, end, ..
@@ -845,7 +845,7 @@ impl<'a> Exec<'a> {
             }
             GraphWork::Child { node, .. } => {
                 self.fail(node, full);
-                self.units_done(node, 1)
+                self.units_done(node, 1, false)
             }
         };
         if let Some(next) = next {
@@ -987,13 +987,13 @@ impl<'a> Exec<'a> {
         Some(node)
     }
 
-    /// `units` units of node `node` done; the last ends it and releases its successors — for
-    /// an exclusive node, what it gave applies then, once its children ended (amendment 14
-    /// point 6).
-    fn units_done(&mut self, node: u32, units: u32) -> Option<GraphWork> {
+    /// `units` units of node `node` done, a batch run among them when `batch`; the last ends
+    /// it and releases its successors — for an exclusive node, what it gave applies then, once
+    /// its children ended (amendment 14 point 6).
+    fn units_done(&mut self, node: u32, units: u32, batch: bool) -> Option<GraphWork> {
         let body = self.body;
         let state = &body.state.get(node as usize)?.0;
-        if state.units_left.fetch_sub(units, Ordering::AcqRel) != units {
+        if !state.units_done(units, batch) {
             return None;
         }
         // Only an exclusive node stores an outcome; any other node keeps `OUTCOME_CONTINUE`.
@@ -1178,8 +1178,14 @@ impl<'a> Exec<'a> {
                 // The plan and its batch in one word, written once: a reading never mixes a
                 // plan with another, nor with the batch of another.
                 state.set_plan(plan, self.batch_size(node, plan, participants));
-                state.unclaimed.store(plan.blocks, Ordering::Relaxed);
-                state.units_left.store(plan.blocks, Ordering::Release);
+                // The rule of the last batches as it is at the start of this run: its count
+                // of blocks not begun is kept only when it is on (amendment 40 point 6).
+                let tail_rule = self.tail_rule_on();
+                state.tail_rule.store(tail_rule, Ordering::Relaxed);
+                if tail_rule {
+                    state.unclaimed.store(plan.blocks, Ordering::Relaxed);
+                }
+                state.set_units(plan.blocks, Ordering::Release);
                 (
                     GraphWork::Node {
                         slot: self.index,
@@ -1250,7 +1256,7 @@ impl<'a> Exec<'a> {
             GraphWork::Node { start, end, .. } => task_units(start, end),
             _ => 1,
         };
-        if let Some(next) = self.units_done(node, units) {
+        if let Some(next) = self.units_done(node, units, false) {
             self.spill(next);
         }
     }
@@ -1305,7 +1311,9 @@ impl<'a> Exec<'a> {
         // helper gives it back to the global shelf, where it leaves a lone task — only when a
         // worker of frame sleeps or searches to take it at once; otherwise, or refused there,
         // it runs it: never a back and forth (amendment 16 point 4).
-        if spec.band.is_frame()
+        let tail_rule = state.tail_rule.load(Ordering::Relaxed);
+        if tail_rule
+            && spec.band.is_frame()
             && spec.affinity.is_none()
             && self.occupant == Some(Occupant::ServiceWorker)
             && state.unclaimed.load(Ordering::Relaxed) <= blocks
@@ -1341,11 +1349,21 @@ impl<'a> Exec<'a> {
         if state.handed_back.load(Ordering::Relaxed) {
             state.handed_back.store(false, Ordering::Relaxed);
         }
-        state.unclaimed.fetch_sub(blocks, Ordering::Relaxed);
-        if !state.panicked.load(Ordering::Relaxed) {
-            self.run_batch(node, task.as_ref(), start, end);
+        if tail_rule {
+            state.unclaimed.fetch_sub(blocks, Ordering::Relaxed);
         }
-        self.units_done(node, blocks)
+        let ran = !state.panicked.load(Ordering::Relaxed)
+            && self.run_batch(node, task.as_ref(), start, end);
+        self.units_done(node, blocks, ran)
+    }
+
+    /// Whether the rule of the last batches is on now: the resolved `task.tail_fast_only`,
+    /// which holds the fact of the levels, with the service helping the frame. Read once at
+    /// the start of each run of a node.
+    fn tail_rule_on(&self) -> bool {
+        let tunables = &self.shared.tunables;
+        tunables.tail_fast_only.load(Ordering::Relaxed)
+            && tunables.service_helps.load(Ordering::Relaxed)
     }
 
     /// Whether this worker of service is a slow helper that leaves a last batch to the fast
@@ -1362,13 +1380,20 @@ impl<'a> Exec<'a> {
     /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the
     /// run is (`task.node_timing` as the run read it at its start), or one batch in
     /// `task.cost_sample_period`; the time covers the batch alone, not its zone of the
-    /// profiler nor the windows of the probe.
-    fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
+    /// profiler nor the windows of the probe. Whether it ran, to count it among the batches of
+    /// the run.
+    fn run_batch(
+        &mut self,
+        node: u32,
+        task: &dyn super::spec::FrameTask,
+        start: u32,
+        end: u32,
+    ) -> bool {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
-            return;
+            return false;
         };
         let Some(spec) = self.body.nodes.get(node as usize) else {
-            return;
+            return false;
         };
         let shared = self.shared;
         let ctx = self.node_context(node, spec.band, place, scratch);
@@ -1395,20 +1420,18 @@ impl<'a> Exec<'a> {
         #[cfg(feature = "allocation-probe")]
         crate::probe::close(probed, spec.name);
         crate::probe::outside(|| drop(zone));
-        if let Some(state) = self.body.state.get(node as usize) {
-            state.batches.fetch_add(1, Ordering::Relaxed);
-            if let Some(took) = took {
-                if every {
-                    state.run_ns.fetch_add(took.0, Ordering::Relaxed);
-                }
-                self.learn(node, took, end - start);
+        if let Some(took) = took {
+            if every && let Some(state) = self.body.state.get(node as usize) {
+                state.run_ns.fetch_add(took.0, Ordering::Relaxed);
             }
+            self.learn(node, took, end - start);
         }
         match result {
             Ok(Ok(())) => {}
             Ok(Err(fault)) => self.fail(node, fault.code),
             Err(payload) => self.caught_panic(node, payload.as_ref()),
         }
+        true
     }
 
     /// Learns the cost per row of node `node` from a batch of `blocks` blocks that took
@@ -1618,7 +1641,7 @@ impl<'a> Exec<'a> {
         if let Some(state) = body.state.get(node as usize) {
             state.outcome.store(outcome, Ordering::Release);
         }
-        self.units_done(node, 1)
+        self.units_done(node, 1, false)
     }
 
     /// The final node arms the next step (§3.7, point 5): its counter set back, the base of
@@ -1686,7 +1709,7 @@ impl<'a> Exec<'a> {
         // Timed or not as the run read `task.node_timing` at its start, for all of it.
         let timed = run.timed.load(Ordering::Relaxed);
         for state in body.state.iter() {
-            let ran = state.batches.swap(0, Ordering::Relaxed);
+            let ran = state.take_batches();
             batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
             state.last_batches.store(ran, Ordering::Relaxed);
@@ -2049,8 +2072,28 @@ mod tests {
 
     /// `with_graph`, with the settings `config`: no worker, the probe off.
     fn with_config(
-        mut config: SchedulerConfig,
+        config: SchedulerConfig,
         before: Vec<NodeSpec>,
+    ) -> (
+        Scheduler,
+        crate::participant::AttachedThread,
+        crate::graph::GraphSlot,
+    ) {
+        let mut nodes = before;
+        nodes.push(NodeSpec::new(
+            "loaded",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Milestone,
+        ));
+        with_nodes(&[("Performance", 1)], config, nodes)
+    }
+
+    /// A scheduler of the settings `config` on a machine of `levels`, without worker, the probe
+    /// off, the test thread attached, and a graph of `nodes` installed.
+    fn with_nodes(
+        levels: &[(&str, u16)],
+        mut config: SchedulerConfig,
+        nodes: Vec<NodeSpec>,
     ) -> (
         Scheduler,
         crate::participant::AttachedThread,
@@ -2059,7 +2102,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = given_machine(levels) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -2070,12 +2113,6 @@ mod tests {
         else {
             panic!("not attached");
         };
-        let mut nodes = before;
-        nodes.push(NodeSpec::new(
-            "loaded",
-            t3dd_base::ModuleName("test"),
-            NodeKind::Milestone,
-        ));
         let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
             panic!("not compiled");
         };
@@ -2574,5 +2611,157 @@ mod tests {
             left.is_none(),
             "the stack of a mark of step that panicked outlives it"
         );
+    }
+
+    /// The blocks of the node of the tests of the counts of a node: a batch of one block each,
+    /// so a thousand batches.
+    const COUNTED_BLOCKS: u32 = 1_000;
+
+    /// A value no run gives the count of the blocks not begun: what a run that keeps no count
+    /// leaves.
+    const UNTOUCHED: u32 = u32::MAX;
+
+    /// A node of `COUNTED_BLOCKS` blocks that counts the batches it runs.
+    struct Counted(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+    impl FrameTask for Counted {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: COUNTED_BLOCKS,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// A scheduler on a machine of `levels`, with the service helping the frame and the rule
+    /// of the last batches as the levels decide, a batch per block; the test thread attached,
+    /// and a graph of one `Counted` node installed, its batches counted in the count given.
+    fn with_counted(
+        levels: &[(&str, u16)],
+    ) -> (
+        Scheduler,
+        crate::participant::AttachedThread,
+        crate::graph::GraphSlot,
+        std::sync::Arc<core::sync::atomic::AtomicU32>,
+    ) {
+        let config = SchedulerConfig {
+            service_helps_frame: crate::participant::Choice::On,
+            ..SchedulerConfig::default()
+        };
+        let ran = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let node = NodeSpec::new(
+            "counted",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Parallel(Box::new(Counted(std::sync::Arc::clone(&ran)))),
+        );
+        let (scheduler, me, slot) = with_nodes(levels, config, vec![node]);
+        // A batch of one block: as many batches as blocks.
+        let tunables = &scheduler.shared.graphs.tunables;
+        tunables
+            .batches_per_participant
+            .store(COUNTED_BLOCKS, Ordering::Relaxed);
+        tunables.min_blocks_per_batch.store(1, Ordering::Relaxed);
+        (scheduler, me, slot, ran)
+    }
+
+    /// The body of the graph of `slot`, whose first node is the one of the test.
+    fn body_of(
+        scheduler: &Scheduler,
+        slot: crate::graph::GraphSlot,
+    ) -> std::sync::Arc<crate::graph::body::GraphBody> {
+        let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        let Some(body) = state.body.try_borrow().ok().and_then(|body| body.clone()) else {
+            panic!("no body");
+        };
+        body
+    }
+
+    /// One run of the graph of `slot`, played by the test thread to its end.
+    fn run_once(me: &mut crate::participant::AttachedThread, slot: crate::graph::GraphSlot) {
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert_eq!(pumped(me, ticket), Some(RunOutcome::Done));
+    }
+
+    /// The count of the blocks not begun is kept only in a run where the rule of the last
+    /// batches is on (amendment 40 point 6): on a machine of one level, a run of a thousand
+    /// batches leaves it as it was; on two levels, the rule on, it falls to zero.
+    #[test]
+    fn unclaimed_is_kept_only_when_the_tail_rule_runs() {
+        let (scheduler, mut me, slot, ran) = with_counted(&[("Performance", 1)]);
+        let body = body_of(&scheduler, slot);
+        body.state[0].unclaimed.store(UNTOUCHED, Ordering::Relaxed);
+        run_once(&mut me, slot);
+        assert_eq!(ran.load(Ordering::Relaxed), COUNTED_BLOCKS);
+        assert!(!body.state[0].tail_rule.load(Ordering::Relaxed));
+        assert_eq!(
+            body.state[0].unclaimed.load(Ordering::Relaxed),
+            UNTOUCHED,
+            "a batch wrote the count of a rule that is off"
+        );
+        drop(me);
+        let _ = scheduler.stop();
+
+        let (scheduler, mut me, slot, _ran) =
+            with_counted(&[("Performance", 1), ("Efficiency", 1)]);
+        let body = body_of(&scheduler, slot);
+        body.state[0].unclaimed.store(UNTOUCHED, Ordering::Relaxed);
+        run_once(&mut me, slot);
+        assert!(body.state[0].tail_rule.load(Ordering::Relaxed));
+        assert_eq!(body.state[0].unclaimed.load(Ordering::Relaxed), 0);
+        drop(me);
+        let _ = scheduler.stop();
+    }
+
+    /// The rule of the last batches turned on between two runs: the first follows it off, the
+    /// next on (a setting taken at the next boundary, amendment 40 point 6).
+    #[test]
+    fn a_tail_rule_turned_on_takes_the_next_run() {
+        let (scheduler, mut me, slot, _ran) = with_counted(&[("Performance", 1)]);
+        let body = body_of(&scheduler, slot);
+        body.state[0].unclaimed.store(UNTOUCHED, Ordering::Relaxed);
+        run_once(&mut me, slot);
+        assert!(!body.state[0].tail_rule.load(Ordering::Relaxed));
+        assert_eq!(body.state[0].unclaimed.load(Ordering::Relaxed), UNTOUCHED);
+        scheduler
+            .shared
+            .tunables
+            .tail_fast_only
+            .store(true, Ordering::Relaxed);
+        run_once(&mut me, slot);
+        assert!(
+            body.state[0].tail_rule.load(Ordering::Relaxed),
+            "the next run kept the rule as it was"
+        );
+        assert_eq!(body.state[0].unclaimed.load(Ordering::Relaxed), 0);
+        drop(me);
+        let _ = scheduler.stop();
+    }
+
+    /// The batches of a run share the word of the units of the node: the report of each run
+    /// gives the batches it ran, set back to none for the next.
+    #[test]
+    fn batches_and_units_share_a_word() {
+        let (scheduler, mut me, slot, ran) = with_counted(&[("Performance", 1)]);
+        let body = body_of(&scheduler, slot);
+        for runs in 1..=2 {
+            run_once(&mut me, slot);
+            assert_eq!(ran.load(Ordering::Relaxed), runs * COUNTED_BLOCKS);
+            assert_eq!(
+                body.state[0].last_batches.load(Ordering::Relaxed),
+                COUNTED_BLOCKS,
+                "the report of run {runs} lost its batches"
+            );
+        }
+        drop(me);
+        let _ = scheduler.stop();
     }
 }
