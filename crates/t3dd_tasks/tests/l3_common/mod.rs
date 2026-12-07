@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{ModuleName, NanoDuration};
-use t3dd_collections::BoundedQueue;
+use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, ExclusiveOutcome,
-    ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, PortId,
-    RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
+    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
+    GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, RunWait, Scheduler,
+    SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, ThreadProvider, VersionBase,
+    WorkPlan,
 };
 use t3dd_topology::CpuTopology;
 
@@ -49,34 +49,14 @@ pub fn config(frame: u32) -> SchedulerConfig {
     config
 }
 
-/// What a run gave back.
-pub struct Back {
-    pub input: Box<dyn RunInput>,
-    pub report: RunReport,
-    pub outcome: RunOutcome,
-}
-
-/// A port of end that keeps what comes back, in a queue of fixed size.
-pub struct Keep {
-    back: BoundedQueue<Back>,
-}
-
-impl CompletionPort for Keep {
-    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
-        let _ = self.back.push(Back {
-            input,
-            report: *report,
-            outcome,
-        });
-    }
-}
+pub use t3dd_tasks::test_support::{Back, KeptRuns};
 
 /// The conductor of a test: the scheduler, an attached participant, a registered port.
 pub struct Harness {
     pub scheduler: Scheduler,
     pub me: AttachedThread,
     pub port: PortId,
-    keep: Arc<Keep>,
+    keep: Arc<KeptRuns>,
 }
 
 impl Harness {
@@ -105,9 +85,7 @@ impl Harness {
             Ok(me) => me,
             Err(error) => panic!("the test thread was not attached: {error}"),
         };
-        let keep = Arc::new(Keep {
-            back: BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3)),
-        });
+        let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));
         let port = match scheduler.register_port(keep.clone()) {
             Ok(port) => port,
             Err(error) => panic!("no port: {error}"),
@@ -169,7 +147,7 @@ impl Harness {
         }
         // The port is called right after the ticket ends, on the worker that ended the run.
         loop {
-            if let Some(back) = self.keep.back.pop() {
+            if let Some(back) = self.keep.take() {
                 return back;
             }
             assert!(self.me.pump(NanoDuration(10_000)).is_ok());
@@ -233,22 +211,6 @@ impl FrameTask for Par {
     }
 }
 
-/// What an exclusive node of a closure runs.
-pub type RunWhole = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync;
-
-/// An exclusive node of a closure.
-pub struct Excl(pub Box<RunWhole>);
-
-impl ExclusiveTask for Excl {
-    fn run(
-        &self,
-        ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        Ok((self.0)(ctx, input))
-    }
-}
-
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
 
@@ -273,11 +235,7 @@ pub fn excl(
     name: &'static str,
     run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    )
+    exclusive_node(name, MODULE, move |ctx, input| Ok(run(ctx, input)))
 }
 
 /// The final node of a lot of steps: it counts the step, then arms the next one until the

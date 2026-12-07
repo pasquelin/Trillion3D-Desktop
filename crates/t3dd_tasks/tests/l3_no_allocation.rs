@@ -13,9 +13,10 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
+use t3dd_tasks::test_support::WholeNode;
 
 use l3_common::{
-    Excl, Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
+    Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
     one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
@@ -182,7 +183,9 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     let mut nodes = vec![NodeSpec::new(
         "opens",
         MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(opens)))),
+        NodeKind::Exclusive(Box::new(WholeNode(Box::new(|ctx, input| {
+            Ok(opens(ctx, input))
+        })))),
     )];
     for _ in 0..systems {
         nodes.push(par("system", 16, |_, _| {
@@ -194,7 +197,9 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     let mut end = NodeSpec::new(
         "closes",
         MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(closes)))),
+        NodeKind::Exclusive(Box::new(WholeNode(Box::new(|ctx, input| {
+            Ok(closes(ctx, input))
+        })))),
     );
     end.origin = origin;
     nodes.push(end);
