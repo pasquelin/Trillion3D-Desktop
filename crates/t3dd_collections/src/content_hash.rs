@@ -57,7 +57,6 @@ impl ContentHash {
     }
 }
 
-/// The value of a lowercase hexadecimal digit: the letters come after the ten decimal
 impl fmt::Display for ContentHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut text = [0_u8; CONTENT_HASH_TEXT_BYTES];

@@ -30,7 +30,6 @@
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
-// The probe's shuffle, one file for both: the order of A5 is drawn the same way.
 mod params;
 mod rules;
 mod weight;
