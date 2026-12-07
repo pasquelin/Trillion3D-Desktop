@@ -15,9 +15,9 @@ use super::common::{
     serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
-use super::service_due::DueSeen;
+use super::service_due::{DueRule, DueSeen, Timed};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, NanoDuration};
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
@@ -32,81 +32,10 @@ const STEP: NanoDuration = NanoDuration(8_333_334);
 /// Fixed (structure): how long the test of a due passed serves its module.
 const SERVED_FOR: Duration = Duration::from_millis(200);
 
-/// A module whose `serve` gives a due: the instant 0 of the clock (`delay` `None`), or `delay`
-/// after the instant it is served.
-struct Dated {
-    seen: &'static DueSeen,
-    delay: Option<NanoDuration>,
-}
-
-impl ModuleDefinition for Dated {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
-
-    fn prepare(
-        &self,
-        context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.seen.opener.keep(context.opener());
-        let clock = context.clock();
-        *self
-            .seen
-            .clock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(clock);
-        Ok(Box::new(DatedRunning {
-            seen: self.seen,
-            delay: self.delay,
-            clock,
-            due: None,
-        }))
-    }
-}
-
-/// The dated module prepared, then running.
-struct DatedRunning {
-    seen: &'static DueSeen,
-    delay: Option<NanoDuration>,
-    clock: MonotonicClock,
-    due: Option<Nanos>,
-}
-
-impl PreparedModule for DatedRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
-}
-
-impl RunningModule for DatedRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
-
-    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
-        self.seen.served.fetch_add(1, Ordering::Relaxed);
-        let due = self.delay.map_or(Nanos(0), |delay| {
-            Nanos(self.clock.now().0.saturating_add(delay.0))
-        });
-        self.due = Some(due);
-        self.seen
-            .last_due
-            .store(due.0.saturating_add(1), Ordering::Relaxed);
-    }
-
-    fn service_due(&self) -> Option<Nanos> {
-        self.due
-    }
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
-}
-
 static PAST_SEEN: DueSeen = DueSeen::new();
-static PAST: Dated = Dated {
+static PAST: Timed = Timed {
     seen: &PAST_SEEN,
-    delay: None,
+    rule: DueRule::Past,
 };
 static P_PAST: PresentModule = present("due_in_past", &[], &PAST);
 
@@ -156,9 +85,9 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
 }
 
 static SOON_SEEN: DueSeen = DueSeen::new();
-static SOON: Dated = Dated {
+static SOON: Timed = Timed {
     seen: &SOON_SEEN,
-    delay: Some(NanoDuration(1_000_000)),
+    rule: DueRule::After(NanoDuration(1_000_000)),
 };
 static P_SOON: PresentModule = present("due_soon", &[], &SOON);
 

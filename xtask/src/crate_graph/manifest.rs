@@ -192,6 +192,37 @@ impl<'a> MemberFolders<'a> {
 }
 
 impl Package {
+    /// A package of the tests named `name`, its manifest at `manifest`, with `features` (each
+    /// with what it turns on) and `dependencies`, and nothing else its manifest could declare.
+    #[cfg(test)]
+    pub fn of_test(
+        name: &str,
+        manifest: PathBuf,
+        features: &[(&str, &[&str])],
+        dependencies: Vec<Dependency>,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            manifest,
+            kind: None,
+            public_deps: Vec::new(),
+            build_script: None,
+            web_target: false,
+            module: None,
+            platform_features: Vec::new(),
+            dependencies,
+            features: features
+                .iter()
+                .map(|(feature, turned_on)| {
+                    let turned_on = turned_on.iter().map(|entry| (*entry).to_owned()).collect();
+                    ((*feature).to_owned(), turned_on)
+                })
+                .collect(),
+            has_build_script: false,
+            malformed: Vec::new(),
+        }
+    }
+
     /// Whether the package declares the kind `kind`.
     pub fn is_kind(&self, kind: &str) -> bool {
         self.kind.as_deref() == Some(kind)

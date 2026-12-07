@@ -203,21 +203,14 @@ mod tests {
     use super::*;
     use crate::test_support::{TemporaryDirectory, commit};
 
+    /// A member named `name` whose manifest lies in `directory`, under `root`.
     fn member(root: &Path, directory: &str, name: &str) -> Package {
-        Package {
-            name: name.to_owned(),
-            manifest: root.join(directory).join("Cargo.toml"),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
-            dependencies: Vec::new(),
-            features: Vec::new(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        }
+        Package::of_test(
+            name,
+            root.join(directory).join("Cargo.toml"),
+            &[],
+            Vec::new(),
+        )
     }
 
     /// Whether a source of one line, or of several, turns on a feature of a nightly

@@ -262,20 +262,7 @@ mod tests {
 
     /// A member named `name` whose manifest lies in `folder`, under `root`.
     fn member(root: &Path, folder: &str, name: &str) -> Package {
-        Package {
-            name: name.to_owned(),
-            manifest: root.join(folder).join("Cargo.toml"),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
-            dependencies: Vec::new(),
-            features: Vec::new(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        }
+        Package::of_test(name, root.join(folder).join("Cargo.toml"), &[], Vec::new())
     }
 
     /// The build setting `key` of the variable `variable`, declared in `file`.
