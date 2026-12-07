@@ -21,10 +21,11 @@ use std::sync::{Arc, RwLock};
 use t3dd_base::TickIndex;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
-    AppliedFrom, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl,
-    ComponentFilter, ComponentSet, EcsError, EcsRules, EntityHandle, IdentityKeys, StructureKind,
-    StructureObserver, StructureRecord, TypeRegistry, World, WriterId,
+    AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
+    ComponentSet, EcsError, EcsRules, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
+    StructureRecord, TypeRegistry, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
@@ -117,15 +118,9 @@ struct Body {
 
 impl ComponentBundle for Body {
     fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-        if self.orbit.is_some() {
-            visitor.component(Orbit::DECL, BundleValue::Moved(&mut self.orbit));
-        }
-        if self.place.is_some() {
-            visitor.component(Place::DECL, BundleValue::Moved(&mut self.place));
-        }
-        if self.glow.is_some() {
-            visitor.component(Glow::DECL, BundleValue::Moved(&mut self.glow));
-        }
+        give(visitor, &mut self.orbit);
+        give(visitor, &mut self.place);
+        give(visitor, &mut self.glow);
     }
 }
 
