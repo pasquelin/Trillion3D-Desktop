@@ -6,20 +6,20 @@
 //! its window is open.
 
 use std::sync::Arc;
-use t3dd_gpu::test_images::TestImages;
-use t3dd_topology::test_support::one_level_machine;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
 use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
+use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
     DeviceOptions, FloorVerdict, GpuDevice, GpuSystem, ImageTape, ImageTapes, MemoryKind,
     PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
     TimelinePoint,
 };
+use t3dd_topology::test_support::one_level_machine;
 
 t3dd_alloc::install_counting_allocator!();
 
