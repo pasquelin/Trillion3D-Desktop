@@ -31,6 +31,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_cha
 use std::thread::{JoinHandle, Thread};
 use std::time::Instant;
 
+use t3dd_base::NanoDuration;
 use t3dd_metal_bridge::LayerExtent;
 
 use crate::token_wait::{Joined, TokenWait, Waited};
@@ -211,11 +212,6 @@ impl BusyCounts {
     pub(crate) fn any(self) -> bool {
         self.retries > 0 || self.put_off > 0
     }
-}
-
-/// The nanoseconds of `duration`, saturated.
-fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// The ends of the ways the thread of presentation holds.
@@ -666,16 +662,17 @@ impl<I: Send + 'static> Turns<I> {
                 let from = self
                     .last
                     .map_or(frame.handed, |last| last.max(frame.handed));
-                let wait = nanos(now.saturating_duration_since(from));
+                let wait = NanoDuration::from_duration(now.saturating_duration_since(from)).0;
                 shared.longest_wait_ns.fetch_max(wait, Ordering::Relaxed);
                 shared.waits_ns.fetch_add(wait, Ordering::Relaxed);
                 if let Some(last) = self.last.replace(now) {
-                    let gap = nanos(now.saturating_duration_since(last));
+                    let gap = NanoDuration::from_duration(now.saturating_duration_since(last)).0;
                     shared.longest_gap_ns.fetch_max(gap, Ordering::Relaxed);
                 }
-                shared
-                    .longest_acquire_ns
-                    .fetch_max(nanos(acquired_in), Ordering::Relaxed);
+                shared.longest_acquire_ns.fetch_max(
+                    NanoDuration::from_duration(acquired_in).0,
+                    Ordering::Relaxed,
+                );
                 shared.presented.fetch_add(1, Ordering::Relaxed);
                 shared.no_image_run.store(0, Ordering::Relaxed);
                 // Before the image is said taken: no rest is read between the two.
@@ -687,9 +684,10 @@ impl<I: Send + 'static> Turns<I> {
             Shown::Later => {}
             Shown::NoImage { acquired_in } => {
                 self.image = None;
-                shared
-                    .longest_acquire_ns
-                    .fetch_max(nanos(acquired_in), Ordering::Relaxed);
+                shared.longest_acquire_ns.fetch_max(
+                    NanoDuration::from_duration(acquired_in).0,
+                    Ordering::Relaxed,
+                );
                 shared.no_image.fetch_add(1, Ordering::Relaxed);
                 let run = shared.no_image_run.fetch_add(1, Ordering::Relaxed) + 1;
                 shared

@@ -38,8 +38,7 @@ use t3dd_alloc::{
     CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, declare_account, read_machine_memory_facts,
 };
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NS_PER_MS, NanoDuration, SessionSeed,
-    TickIndex,
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed, TickIndex,
 };
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
@@ -558,7 +557,7 @@ impl Session {
         let values = ModuleHostValues {
             history_records: HISTORY_RECORDS,
             install_budget_fraction: INSTALL_BUDGET_FRACTION,
-            prepare_warn: NanoDuration(options.prepare_warn_ms.saturating_mul(NS_PER_MS)),
+            prepare_warn: NanoDuration::from_millis(options.prepare_warn_ms),
             // The default of `task.max_dedicated_threads`, which the scheduler of the example
             // runs with.
             max_dedicated_threads: usize::try_from(TaskSettings::MAX_DEDICATED_THREADS_DEFAULT)
@@ -956,7 +955,7 @@ fn draw_step(
         // No other thread submits here: no token is ever held.
         BackgroundSubmit::Queued(_) => return Err("a background submission queued".into()),
     };
-    let wait = NanoDuration(u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX));
+    let wait = NanoDuration::from_duration(wait);
     device.wait_until(point, wait)?;
     device.destroy(DeviceObject::Texture(cleared))?;
     Ok(Some(image))
