@@ -13,8 +13,8 @@ use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
-    Gauge, Outcome, Position, Two, Velocity, at, key, position_of, rules_with_chunk, test_types,
-    test_world,
+    Gauge, Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types,
+    test_world, type_key,
 };
 
 /// A world of `count` entities with a position and a velocity, in chunks of 128 rows.
@@ -230,7 +230,7 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
         let changed = if round.is_multiple_of(2) {
             world.insert_now(entity, Gauge(1))
         } else {
-            world.remove_now(entity, key::<Gauge>(&world)?)
+            world.remove_now(entity, type_key::<Gauge>(&world)?)
         };
         round += 1;
         match changed {

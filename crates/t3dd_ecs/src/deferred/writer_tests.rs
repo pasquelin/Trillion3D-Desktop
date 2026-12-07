@@ -16,6 +16,7 @@ use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::registry::decl::BundleValue;
 use crate::registry::rules::test_facts;
 use crate::settings::CACHED_TYPES_MOST;
+use crate::test_support::type_key;
 use crate::{
     Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsRules, ReflectedValues,
     TypeRegistry, World,
@@ -226,7 +227,7 @@ fn a_task_stops_at_the_first_block_that_fails() -> Result<(), EcsError> {
 
 /// Whether the queue of the values of `T` in the lane 0 of `writer` is borrowed elsewhere.
 fn queue_held<T: Component>(world: &World, writer: WriterId) -> Result<bool, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let key = type_key::<T>(world)?;
     with_writer(world, writer, |writer| {
         let lane = writer.lanes.first().ok_or(EcsError::Full)?;
         let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
@@ -349,18 +350,13 @@ struct CountOps {
 const fn count_ops<T: Count>() -> CountOps {
     CountOps {
         kind: TypeId::of::<T>,
-        key: key_of::<T>,
+        key: type_key::<T>,
         record: record_count::<T>,
         record_matching: record_count_matching::<T>,
         visit: visit_count::<T>,
         held: queue_held::<T>,
         read: read_count::<T>,
     }
-}
-
-/// The key of `T` in `world`.
-fn key_of<T: Component>(world: &World) -> Result<ComponentKey, EcsError> {
-    world.types().key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
 /// Records `T::of(count)` given to `entity`; whether its key was searched and its queue

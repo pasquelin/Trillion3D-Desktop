@@ -6,10 +6,9 @@
 //! `tests/common/machine.rs`.
 
 use t3dd_base::MonotonicClock;
-use t3dd_tasks::NodeRank;
 
 use crate::change::step::{next_test_time, one_version};
-use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
 use crate::entity::world::{StorageShare, World};
@@ -26,6 +25,7 @@ use crate::spatial::rows::write_row;
 use crate::spatial::table::{HierarchyTable, PropagationCosts};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::stage::{NeedPlan, SystemNeed};
+use crate::test_support::close_step;
 
 #[path = "../../tests/common/machine.rs"]
 mod machine;
@@ -319,13 +319,6 @@ fn plan_and_run(
         }
     }
     Ok(blocks)
-}
-
-/// Closes `step`, its one node run.
-fn close_step(world: &mut World, step: VersionRange) {
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
 }
 
 /// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,

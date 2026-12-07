@@ -10,7 +10,7 @@ use t3dd_ecs::{
 };
 
 use crate::support::{
-    Aims, Bundle, Cell, Heavy, Holds, Mood, PartOf, Recorder, Remembers, Velocity, key, mix,
+    Aims, Bundle, Cell, Heavy, Holds, Mood, PartOf, Recorder, Remembers, Velocity, mix, type_key,
 };
 
 /// The keys and the path a script needs.
@@ -33,13 +33,13 @@ impl Keys {
         let mut target = FieldPath::EMPTY;
         target.push(0)?;
         Ok(Self {
-            velocity: key::<Velocity>(world)?,
-            mood: key::<Mood>(world)?,
-            aims: key::<Aims>(world)?,
-            holds: key::<Holds>(world)?,
-            part_of: key::<PartOf>(world)?,
-            remembers: key::<Remembers>(world)?,
-            cell: key::<Cell>(world)?,
+            velocity: type_key::<Velocity>(world)?,
+            mood: type_key::<Mood>(world)?,
+            aims: type_key::<Aims>(world)?,
+            holds: type_key::<Holds>(world)?,
+            part_of: type_key::<PartOf>(world)?,
+            remembers: type_key::<Remembers>(world)?,
+            cell: type_key::<Cell>(world)?,
             target,
         })
     }

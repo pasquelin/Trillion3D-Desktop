@@ -13,8 +13,8 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Recorder, Velocity, key, layout,
-    read, types,
+    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Recorder, Velocity, layout, read,
+    type_key, types,
 };
 
 /// What the observers of a world received: the origin of each application and its creations.
@@ -63,9 +63,9 @@ fn batch_rules(chunk: u32, rows: u32, bytes: u64, step_nanos: u64) -> EcsRules {
 fn light_batch(world: &World, rows: u32, group: u32) -> Result<CreationBatch, EcsError> {
     let mut batch = CreationBatch::new(world.types());
     let keys = [
-        key::<Position>(world)?,
-        key::<Velocity>(world)?,
-        key::<Health>(world)?,
+        type_key::<Position>(world)?,
+        type_key::<Velocity>(world)?,
+        type_key::<Health>(world)?,
     ];
     let section = batch.section(&keys)?;
     for row in 0..rows {
@@ -105,7 +105,7 @@ fn group_rows(
 /// A batch of `rows` rows of 512 bytes, in groups of `group` rows.
 fn heavy_batch(world: &World, rows: u32, group: u32) -> Result<CreationBatch, EcsError> {
     let mut batch = CreationBatch::new(world.types());
-    let heavy = key::<Heavy>(world)?;
+    let heavy = type_key::<Heavy>(world)?;
     let section = batch.section(&[heavy])?;
     for row in 0..rows {
         let mut value = Heavy::default();
@@ -193,7 +193,7 @@ fn creation_batch_never_cuts_groups() -> Outcome {
     let (seen, observer) = Seen::new();
     world.add_structure_observer(observer);
     let mut batch = CreationBatch::new(world.types());
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     let section = batch.section(&[position])?;
     let rows = 5_000;
     for row in 0..rows {
@@ -390,9 +390,9 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
     world.add_structure_observer(observer);
     let mut batch = CreationBatch::new(world.types());
     let (position, aims, part_of) = (
-        key::<Position>(&world)?,
-        key::<Aims>(&world)?,
-        key::<PartOf>(&world)?,
+        type_key::<Position>(&world)?,
+        type_key::<Aims>(&world)?,
+        type_key::<PartOf>(&world)?,
     );
     let whole = batch.section(&[position])?;
     let parts = batch.section(&[position, aims])?;
@@ -439,7 +439,7 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
 #[test]
 fn batch_refuses_an_identity_already_held() -> Outcome {
     let mut world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, machine_step()))?;
-    let stable = key::<StableIdentity>(&world)?;
+    let stable = type_key::<StableIdentity>(&world)?;
     let held = StableIdentity(StableId::from_parts(1, 1));
     world.create_now(&mut crate::support::Bundle {
         identity: Some(held),
@@ -465,7 +465,7 @@ fn batch_refuses_an_identity_already_held() -> Outcome {
 fn batch_section_refuses_a_link() -> Outcome {
     let world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, machine_step()))?;
     let mut batch = CreationBatch::new(world.types());
-    let part_of: ComponentKey = key::<PartOf>(&world)?;
+    let part_of: ComponentKey = type_key::<PartOf>(&world)?;
     assert_eq!(batch.section(&[part_of]).err(), Some(EcsError::WrongType));
     Ok(())
 }

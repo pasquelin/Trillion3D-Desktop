@@ -9,7 +9,7 @@ use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
     Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Outcome, Position, Velocity,
-    WARM_ROUNDS, key, layout, read, steady_allocations,
+    WARM_ROUNDS, layout, read, steady_allocations, type_key,
 };
 
 /// Moving, not frozen.
@@ -142,8 +142,8 @@ fn bulk_matches_per_entity() -> Outcome {
         let (mut bulk_world, _, bulk_writer) = populated(chunk)?;
         let (mut each_world, census, each_writer) = populated(chunk)?;
         assert_eq!(layout(&bulk_world)?, layout(&each_world)?);
-        let velocity = key::<Velocity>(&bulk_world)?;
-        let mood = key::<Mood>(&bulk_world)?;
+        let velocity = type_key::<Velocity>(&bulk_world)?;
+        let mood = type_key::<Mood>(&bulk_world)?;
         let operations = [
             Bulk::Health(&STILL, 3),
             Bulk::Freeze(&MOVING),
@@ -152,7 +152,7 @@ fn bulk_matches_per_entity() -> Outcome {
             Bulk::Remove(&HEALTHY, mood),
             Bulk::Destroy(&HOLDERS),
             Bulk::Destroy(&MOVING),
-            Bulk::Remove(&FROZEN, key::<Frozen>(&bulk_world)?),
+            Bulk::Remove(&FROZEN, type_key::<Frozen>(&bulk_world)?),
             Bulk::Destroy(&HEAVY),
         ];
         for (rank, bulk) in operations.into_iter().enumerate() {
@@ -292,7 +292,7 @@ fn bulk_marker_relabels_columns() -> Outcome {
         })?;
     }
     let first = census.live()[7];
-    let frozen = key::<Frozen>(&world)?;
+    let frozen = type_key::<Frozen>(&world)?;
     record_bulk(&mut world, writer, Bulk::Freeze(&MOVING))?;
     let report = world.write_queued_now()?;
     assert_eq!(report.relabeled_archetypes, 1);
@@ -326,8 +326,8 @@ fn bulk_marker_relabels_columns() -> Outcome {
 #[test]
 fn bulk_allocates_nothing() -> Outcome {
     let (mut world, census, writer) = heavy_and_light(0, 300)?;
-    let heavy = key::<Heavy>(&world)?;
-    let frozen = key::<Frozen>(&world)?;
+    let heavy = type_key::<Heavy>(&world)?;
+    let frozen = type_key::<Frozen>(&world)?;
     // A round: heavy entities created in one record, frozen, thawed, destroyed in bulk.
     let mut round = |world: &mut World| -> Result<(), EcsError> {
         world.begin_writes(writer, 1)?;
@@ -345,7 +345,7 @@ fn bulk_allocates_nothing() -> Outcome {
             Bulk::Freeze(&HEAVY),
             Bulk::Health(&STILL, 1),
             Bulk::Remove(&FROZEN, frozen),
-            Bulk::Remove(&HEALTHY, key::<Health>(world)?),
+            Bulk::Remove(&HEALTHY, type_key::<Health>(world)?),
             Bulk::Destroy(&HEAVY),
         ] {
             record_bulk(world, writer, bulk)?;

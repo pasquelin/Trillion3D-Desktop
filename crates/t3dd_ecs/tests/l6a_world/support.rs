@@ -3,7 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventKey, EventOutbox,
@@ -11,7 +11,6 @@ use t3dd_ecs::{
     SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
-use t3dd_tasks::NodeRank;
 
 pub use crate::page_rules::page_rules;
 
@@ -516,13 +515,7 @@ pub fn open_step(world: &mut World) -> Result<VersionRange, EcsError> {
     Ok(step)
 }
 
-/// Closes the step `step`, its node the rank 0 of the graph 0; whether the step's write
-/// summary says it wrote.
-pub fn close_step(world: &mut World, step: VersionRange) -> bool {
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran)
-}
+pub use t3dd_ecs::test_support::close_step;
 
 /// The entities that have a health.
 pub fn healths(world: &mut World) -> Result<u32, EcsError> {
