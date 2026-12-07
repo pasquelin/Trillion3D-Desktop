@@ -564,9 +564,10 @@ pub(crate) struct GroupRoots<'a> {
 
 /// Visits the folder of the process's group `group` in `hierarchy`, then every folder above it
 /// up to the mount it lies under: the first folder of `group_folders` whose mount exists,
-/// found through `mounts` as the memory of `t3dd_alloc` finds its own, so that the quota, the
-/// cpuset and the memory read the same group. The folders are visited even when the group's
-/// own is missing: a limit put on a group above it still holds. Nothing when no mount exists.
+/// found through `mounts`, the same mounts the memory of `t3dd_alloc` searches. The memory
+/// takes the first candidate whose file reads; here the first whose mount exists, and the
+/// folders are visited even when the group's own is missing: a limit put on a group above it
+/// still holds. Nothing when no mount exists.
 fn each_upwards(
     mounts: &[GroupMount],
     hierarchy: GroupHierarchy,
