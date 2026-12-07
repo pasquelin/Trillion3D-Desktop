@@ -23,7 +23,7 @@ pub fn cache_line_by_sysctl() -> Result<u64, String> {
 
 /// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none: a reading that
 /// failed, a text that is no whole number, or zero.
-pub fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
+fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
     let text = text.map_err(|e| format!("sysctl hw.cachelinesize: {e}"))?;
     match text.trim().parse::<u64>() {
         Ok(line) if line > 0 => Ok(line),

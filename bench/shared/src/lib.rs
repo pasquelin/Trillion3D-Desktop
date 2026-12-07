@@ -75,9 +75,7 @@ mod variables;
 mod variant;
 
 pub use busy_round::busy_round;
-pub use cache_line::{
-    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, cache_line_by_sysctl, line_from_sysctl,
-};
+pub use cache_line::{CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, cache_line_by_sysctl};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
