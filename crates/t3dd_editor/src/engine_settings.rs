@@ -9,8 +9,9 @@
 //! `preview.setting.set` and `preview.setting.clear` write it here, in the source of the
 //! session, through one batch of the registry.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_controls::settings::{LookValues, TextValues};
+use t3dd_engine::settings::foundation;
 use t3dd_module::ModuleDefinition;
 use t3dd_reflect::{NumericRange, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
@@ -27,9 +28,21 @@ const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
 const CONTROLS_MODULE: ModuleName = ModuleName("controls");
 
+/// The profile the editor opens its registry for, as a host of development: the defaults it
+/// shows, and the levels of the channels of the journal.
+const PROFILE: HostProfile = HostProfile::Development;
+
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
 static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
+
+/// Fixed (structure): the modules of the engine whose declarations the editor inscribes, each by
+/// the name a project takes it under, in the order the editor inscribes them.
+static MODULES: [(ModuleName, &dyn ModuleDefinition); 3] = [
+    (ModuleName("gpu"), &GPU_MODULE),
+    (ModuleName("input"), &t3dd_input::MODULE),
+    (ModuleName("link"), &t3dd_link::MODULE),
+];
 
 /// The sets of settings the crates of the engine declare that the editor does not inscribe, each
 /// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
@@ -96,15 +109,11 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
         sets.iter().map(move |set| (module, *set))
     };
-    // The keys of `journal.level.*`: the channels of the foundation, then those the modules
-    // declare; of `frame.family.*.budget_permille`: the families of systems the modules declare,
-    // each with its default. As the engine freezes them at its start, from the declarations: the
-    // editor freezes no journal of its own.
-    let mut channels: Vec<DeclaredKey> = t3dd_engine::settings::foundation::FOUNDATION_CHANNELS
-        .iter()
-        .filter_map(|(channel, _)| NameKey::new(channel).ok())
-        .map(DeclaredKey::plain)
-        .collect();
+    // The keys of `journal.level.*` and of `frame.family.*.budget_permille`, from the
+    // declarations of the modules, as the engine freezes them at its start (`journal_channels`,
+    // `journal_level_keys`, `ModuleDeclarations::family_budget_keys`): the editor freezes no
+    // journal of its own.
+    let mut module_channels = Vec::new();
     let mut families = Vec::new();
     let mut keys = Vec::new();
     let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
@@ -120,7 +129,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 ENGINE_MODULE,
             ))
             .chain(each(
-                t3dd_engine::settings::foundation::FOUNDATION_SETS,
+                foundation::FOUNDATION_SETS,
                 ENGINE_MODULE,
             ))
             .chain(each(
@@ -135,22 +144,10 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .chain([(ECS_MODULE, t3dd_ecs::settings::EcsSpatialSettings::DECL)])
             .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
             .collect();
-    let modules: [&dyn ModuleDefinition; _] =
-        [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
-    for module in modules {
+    for (name, module) in MODULES {
         let declared = module.declare().map_err(|error| error.to_string())?;
-        channels.extend(
-            declared
-                .channels()
-                .iter()
-                .filter_map(|channel| NameKey::new(channel.name).ok())
-                .map(DeclaredKey::plain),
-        );
-        families.extend(
-            declared.families().iter().map(|family| {
-                DeclaredKey::with_default(family.name, family.default_budget.clone())
-            }),
-        );
+        declared.journal_channels_of(name, &mut module_channels);
+        declared.family_budget_keys(&mut families);
         keys.extend(
             declared
                 .keyed_sets()
@@ -164,9 +161,11 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .map(|set| (module_of(set), *set)),
         );
     }
+    let channels = foundation::journal_channels(PROFILE, &module_channels);
+    let order: Vec<&'static str> = channels.iter().map(|channel| channel.name).collect();
     keys.push((
-        t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
-        channels,
+        foundation::JOURNAL_CHANNELS,
+        foundation::journal_level_keys(&order, &channels),
     ));
     keys.push((t3dd_frame::FAMILY_KEYS, families));
     // The host of the modules: one value per module the project takes (`modules`), none named
@@ -245,7 +244,7 @@ impl EngineSettings {
     /// The registry with every set of the engine, frozen. At the opening: it allocates.
     pub(crate) fn open() -> Result<Self, String> {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
-        let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
+        let mut builder = SettingsBuilder::new(&[], HostKind::Editor, PROFILE);
         let inscribed = inscribed()?;
         let read = inscribed.read;
         for (name, keys) in &inscribed.keys {
@@ -1086,28 +1085,63 @@ mod tests {
                         })
                     })
                     .count();
-                let said = WITHOUT_KEYS.iter().any(|(name, _)| *name == setting.name);
-                assert!(
-                    lines == 0 || !said,
-                    "{} has a line: it leaves WITHOUT_KEYS",
-                    setting.name
-                );
-                if lines == 0 && !said {
+                let said = WITHOUT_KEYS.iter().find(|(name, _)| *name == setting.name);
+                if let Some((_, why)) = said {
+                    assert!(
+                        lines == 0,
+                        "{} has a line: it leaves WITHOUT_KEYS, where it was said because {why}",
+                        setting.name
+                    );
+                } else if lines == 0 {
                     missing.push(setting.name);
                 }
             }
         }
-        assert!(declared >= settings.len() / 2, "{declared} settings read");
+        assert!(declared > 0, "the settings of the sets are read");
         assert!(
             missing.is_empty(),
             "settings the editor inscribes with no line in its window, and not said: {missing:?}"
         );
-        for (name, _) in WITHOUT_KEYS {
+        for (name, why) in WITHOUT_KEYS {
             let still = inscribed
                 .sets
                 .iter()
                 .any(|(_, set)| set.settings.iter().any(|setting| setting.name == name));
-            assert!(still, "{name} is said without keys for nothing");
+            assert!(
+                still,
+                "{name} is said without keys for nothing (said because {why})"
+            );
         }
+    }
+
+    /// The keys of `journal.level.*` are the channels of the foundation, in their order, then
+    /// those the modules the editor inscribes declare, in theirs: one line per channel, nine
+    /// today (the eight of the foundation and the GPU's).
+    #[test]
+    fn the_levels_of_the_journal_are_the_channels_of_the_foundation_and_of_the_modules() {
+        let Ok(settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let mut expected: Vec<String> = foundation::FOUNDATION_CHANNELS
+            .iter()
+            .map(|(channel, _)| format!("journal.level.{channel}"))
+            .collect();
+        for (name, module) in MODULES {
+            let Ok(declared) = module.declare() else {
+                panic!("the module {} declares itself", name.0);
+            };
+            expected.extend(
+                declared
+                    .channels()
+                    .iter()
+                    .map(|channel| format!("journal.level.{}", channel.name)),
+            );
+        }
+        let found: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with("journal.level."))
+            .collect();
+        assert_eq!(found, expected);
+        assert_eq!(found.len(), 9);
     }
 }

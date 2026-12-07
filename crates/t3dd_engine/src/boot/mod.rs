@@ -599,7 +599,7 @@ fn freeze(
     }
     let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
-    inscribe_every_set(&mut builder, launch.sets, &families)?;
+    inscribe_every_set(&mut builder, launch.sets, &channels, &families)?;
     steps.push(BootStep::SetsInscribed);
     // Its second half, before the command line is read, so that a `--set` of a key of a module
     // is known.

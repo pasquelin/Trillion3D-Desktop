@@ -17,8 +17,8 @@ use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL;
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingSetDecl,
-    SettingSetValue, SettingValue, Settings,
+    CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, SettingChoice,
+    SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
 };
 
 use crate::settings::memory::{allowed_of, real, whole};
@@ -520,12 +520,42 @@ pub fn journal_channels(
         .collect()
 }
 
-/// The keys of `journal.level.*`: the channels the journal holds at the freeze.
-pub fn journal_channel_keys() -> Vec<DeclaredKey> {
-    t3dd_journal::channels()
+/// Fixed (format): where the default of a key of `journal.level.*` a module gives comes from:
+/// the level its module declares with the channel, which no constant of the facade names.
+pub const MODULE_CHANNEL_LEVEL_ORIGIN: &str =
+    "the level its module declares with the channel (ModuleDeclarations::journal_channel)";
+
+/// The keys of `journal.level.*`, one per channel of `order`, in that order (the levels are put
+/// in force by it, `apply_channel_levels`): a channel a module declared takes, from `declared`
+/// (what `journal_channels` gives), the level its module declares as its default; a channel of
+/// the foundation, or one `declared` does not hold, the default of the setting for the host.
+/// The one writing of those keys, for the facade and for the editor.
+pub fn journal_level_keys(
+    order: &[&'static str],
+    declared: &[t3dd_journal::ChannelDeclaration],
+) -> Vec<DeclaredKey> {
+    order
         .iter()
-        .filter_map(|channel| NameKey::new(channel.name()).ok())
-        .map(DeclaredKey::plain)
+        .filter_map(|&name| {
+            let key = NameKey::new(name).ok()?;
+            let foundation = FOUNDATION_CHANNELS
+                .iter()
+                .any(|(channel, _)| *channel == name);
+            let given = declared
+                .iter()
+                .find(|channel| channel.name == name)
+                .filter(|_| !foundation);
+            Some(given.map_or(DeclaredKey::plain(key), |channel| {
+                DeclaredKey::with_default(
+                    key,
+                    KeyDefault {
+                        value: SettingType::to_value(&LevelChoice::of(channel.level)),
+                        module: channel.module,
+                        text: MODULE_CHANNEL_LEVEL_ORIGIN,
+                    },
+                )
+            }))
+        })
         .collect()
 }
 
@@ -543,6 +573,49 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A channel a module declares at its own level keeps that level as the default of its key
+    /// of `journal.level.*`; a channel of the foundation takes the default of the setting for the
+    /// host; the keys follow the order given, whatever the order of the declarations.
+    #[test]
+    fn the_level_a_module_declares_for_its_channel_is_the_default_of_its_key() {
+        use t3dd_settings::{Address, Lookup, SettingsBuilder};
+        let module = t3dd_base::ModuleName("probe");
+        let declared = journal_channels(
+            HostProfile::Development,
+            &[t3dd_journal::ChannelDeclaration {
+                name: "probe",
+                module,
+                level: JournalLevel::Error,
+            }],
+        );
+        let mut order: Vec<&'static str> = declared.iter().map(|channel| channel.name).collect();
+        order.reverse();
+        let keys = journal_level_keys(&order, &declared);
+        assert_eq!(keys.len(), order.len());
+        assert_eq!(keys.first().map(|key| key.key.as_str()), Some("probe"));
+        let mut builder =
+            SettingsBuilder::new(&[], t3dd_base::HostKind::Game, HostProfile::Development);
+        builder.declare_keys(JOURNAL_CHANNELS, &keys);
+        let added = builder.add_set(module, JournalSettings::DECL);
+        assert!(added.is_ok(), "{added:?}");
+        let (registry, _) = match builder.freeze() {
+            Ok(frozen) => frozen,
+            Err(error) => panic!("the registry freezes: {error}"),
+        };
+        let level = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => registry.effective(key, Address::Common).cloned(),
+            Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
+        };
+        let of = |choice: LevelChoice| Some(SettingType::to_value(&choice));
+        assert_eq!(level("journal.level.probe"), of(LevelChoice::Error));
+        assert_eq!(
+            level("journal.level.engine"),
+            of(LevelChoice::of(journal::level_for_host(
+                HostProfile::Development
+            )))
+        );
+    }
 
     #[test]
     fn journal_values_are_the_crate_defaults() {

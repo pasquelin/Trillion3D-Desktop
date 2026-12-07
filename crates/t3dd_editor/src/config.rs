@@ -4033,11 +4033,16 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
     }
 
-    /// Every setting of the registry the editor opens (every set of the engine, the guard of the
-    /// sources holding to it) has one line in the window, and one only: its own, on the page that
-    /// names its domain (a setting of the editor's own on the page its category names), or the
-    /// line of example that writes or shows it. A domain no page names would fall to the page of
-    /// the debug unchosen: it fails, named, as a setting with no line or with two.
+    /// What it holds: (1) each setting of the registry the editor opens has one line in the
+    /// window, and one only, by its name: its own, or the line of example that writes or shows it
+    /// (a line in double that hides one missing fails, named); (2) each line of example that
+    /// names a setting (the size of the text, `sample_data::MIRRORED`) names one of the registry,
+    /// and each entry of `MIRRORED` a line of example: a setting renamed in the engine fails it;
+    /// (3) a line of its own is on the page `named_page` gives its domain (a setting of the
+    /// editor's own: the page its category names), never on the page of the debug unchosen; (4)
+    /// some domains are on the page written here, so that a domain put on a wrong page of
+    /// `PAGES` fails too. The sets inscribed are held by the guard of the sources, the settings
+    /// with keys by the test of `engine_settings`.
     #[test]
     fn every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain() {
         let (_host, session) = opened();
@@ -4059,12 +4064,7 @@ mod tests {
                 .rows
                 .iter()
                 .filter(|row| match row.source {
-                    Source::Sample(rank) => {
-                        Samples::engine_setting(rank) == Some(name)
-                            || sample_data::MIRRORED.iter().any(|(line, setting, _)| {
-                                *setting == name && Samples::rank(line) == Some(rank)
-                            })
-                    }
+                    Source::Sample(rank) => Samples::setting_of(rank) == Some(name),
                     Source::Engine(_) | Source::Shown => false,
                 })
                 .count();
@@ -4080,7 +4080,7 @@ mod tests {
                 unplaced.push(name);
             }
         }
-        assert!(count >= 300, "{count} settings read");
+        assert_eq!(count, settings.len(), "every setting read");
         assert!(
             wrong.is_empty(),
             "settings with no line or more than one (own, by a line of example): {wrong:?}"
@@ -4090,6 +4090,45 @@ mod tests {
             "settings on a page that does not name their domain (PAGES, or the category of a \
              setting of the editor): {unplaced:?}"
         );
+        // A line of example names a setting of the registry; an entry of MIRRORED, a line.
+        let unknown: Vec<&str> = (0..sample_data::ROWS.len())
+            .filter_map(Samples::setting_of)
+            .filter(|setting| settings.key(setting).is_none())
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "lines of example that name a setting the registry does not hold: {unknown:?}"
+        );
+        for (line, setting, _) in sample_data::MIRRORED {
+            assert!(
+                Samples::rank(line).is_some() && settings.key(setting).is_some(),
+                "{line} shows {setting}: a line of example and a setting of the registry"
+            );
+        }
+        // Some domains on the page written here: a domain put on a wrong page fails.
+        let pages = [
+            ("journal.level.", PageId::Debug),
+            ("profiling.", PageId::Debug),
+            ("gpu.", PageId::Rendering),
+            ("task.timekeeper_class", PageId::Quality),
+            ("memory.", PageId::Quality),
+            ("frame.wait.play_slice_us", PageId::World),
+            ("ecs.", PageId::World),
+            ("engine.post_retry_us", PageId::Project),
+            ("scene.", PageId::Project),
+            ("setting.", PageId::Project),
+            ("history.", PageId::General),
+            ("command.", PageId::Mcp),
+            ("input.", PageId::Input),
+            ("controls.", PageId::Appearance),
+        ];
+        for (prefix, page) in pages {
+            let mut rows = engine_rows(&config, prefix).peekable();
+            assert!(rows.peek().is_some(), "a line of {prefix}");
+            for row in rows {
+                assert_eq!(row.page, page, "{}", row.name);
+            }
+        }
     }
 
     /// The lines of the settings of the engine of `config` whose names begin with `prefix`.

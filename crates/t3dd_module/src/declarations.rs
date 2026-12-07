@@ -219,6 +219,37 @@ impl ModuleDeclarations {
         &self.channels
     }
 
+    /// Adds to `into` its journal channels as the journal takes them, each of `module` at the
+    /// level it declares by default: what a host freezes, and the default it gives the key of
+    /// the channel in `journal.level.*`. The one writing of that turn, for the facade and for
+    /// the editor.
+    pub fn journal_channels_of(
+        &self,
+        module: ModuleName,
+        into: &mut Vec<t3dd_journal::ChannelDeclaration>,
+    ) {
+        into.extend(
+            self.channels
+                .iter()
+                .map(|channel| t3dd_journal::ChannelDeclaration {
+                    name: channel.name,
+                    module,
+                    level: channel.default_level,
+                }),
+        );
+    }
+
+    /// Adds to `into` the keys of `frame.family.*.budget_permille` its families give, each with
+    /// the budget it declares by default: the one writing of those keys, for the host of the
+    /// modules and for the editor.
+    pub fn family_budget_keys(&self, into: &mut Vec<DeclaredKey>) {
+        into.extend(
+            self.families.iter().map(|family| {
+                DeclaredKey::with_default(family.name, family.default_budget.clone())
+            }),
+        );
+    }
+
     /// The systems, in the order declared.
     pub fn systems(&self) -> &[&'static SystemDecl] {
         &self.systems
