@@ -299,6 +299,13 @@ impl Ground {
         Self::flat(canvas, rect, look.chassis);
     }
 
+    /// The ground of a window over all of `canvas`, set to `width` by `height` first: each pixel
+    /// written once, a larger size not cleared before it is grounded. The frame of the editor
+    /// painted again whole, after a change of the size of its window.
+    pub fn window_sized(canvas: &mut Canvas, look: &Look, (width, height): (u32, u32)) {
+        canvas.resize_filled(width, height, look.chassis);
+    }
+
     /// A plain ground of `color` at `rect`, square: the room of the view before it is drawn.
     pub fn flat(canvas: &mut Canvas, rect: Rect, color: Pixel) {
         canvas.fill(rect.x, rect.y, rect.w, rect.h, color);

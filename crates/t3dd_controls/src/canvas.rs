@@ -40,6 +40,9 @@ pub const fn with_alpha(color: Pixel, alpha: u8) -> Pixel {
 pub struct Canvas {
     width: u32,
     height: u32,
+    /// The pixels, the image's first, rows packed: never fewer than `width × height`. The storage
+    /// once written stays written when the image shrinks, so that a larger size again need not
+    /// write it before a drawing that covers it whole ([`Self::resize_filled`]).
     pixels: Vec<Pixel>,
     /// Where drawing lands: left, top, right, bottom (past the end), in pixels.
     clip: Clip,
@@ -78,17 +81,43 @@ impl Canvas {
 
     /// Its bytes, rows packed top to bottom.
     pub fn bytes(&self) -> &[u8] {
-        self.pixels.as_flattened()
+        self.shown().as_flattened()
     }
 
-    /// Sets its size; the pixels are left as they were, to be drawn over. Off the image: it
-    /// allocates only past the storage reserved.
+    /// The pixels of the image, rows packed top to bottom.
+    fn shown(&self) -> &[Pixel] {
+        &self.pixels[..pixel_count(self.width, self.height)]
+    }
+
+    /// Sets its size; the pixels it had are left as they were, to be drawn over, those it gains
+    /// cleared. Off the image: it allocates only past the storage reserved.
     /// The clip is the whole image again.
     pub fn resize(&mut self, width: u32, height: u32) {
+        let had = pixel_count(self.width, self.height);
+        self.resize_kept(width, height);
+        let has = pixel_count(width, height);
+        if has > had {
+            self.pixels[had..has].as_flattened_mut().fill(0);
+        }
+    }
+
+    /// Sets its size and makes every pixel `color`, each written once: a larger size does not
+    /// clear first the pixels it gains. For a drawing that grounds the image whole, as the frame of
+    /// a window does after a change of its size. The clip is the whole image again.
+    pub fn resize_filled(&mut self, width: u32, height: u32, color: Pixel) {
+        self.resize_kept(width, height);
+        self.pixels[..pixel_count(width, height)].fill(color);
+    }
+
+    /// Sets its size, the pixels of the storage left as they are, whatever they hold: the storage
+    /// is written only where it never was. The clip is the whole image again.
+    fn resize_kept(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
-        self.pixels
-            .resize(pixel_count(width, height), Pixel::default());
+        let has = pixel_count(width, height);
+        if has > self.pixels.len() {
+            self.pixels.resize(has, Pixel::default());
+        }
         self.clip = self.whole();
     }
 
@@ -164,7 +193,7 @@ impl Canvas {
         if width == 0 {
             return;
         }
-        for (row, pixels) in (0..).zip(other.pixels.chunks_exact(width)) {
+        for (row, pixels) in (0..).zip(other.shown().chunks_exact(width)) {
             if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
                 let first = usize::try_from(left - x).unwrap_or(0);
                 if let Some(source) = pixels.get(first..first + line.len()) {
@@ -182,7 +211,7 @@ impl Canvas {
         if width == 0 {
             return;
         }
-        for (row, pixels) in (0..).zip(other.pixels.chunks_exact(width)) {
+        for (row, pixels) in (0..).zip(other.shown().chunks_exact(width)) {
             if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
                 let first = usize::try_from(left - x).unwrap_or(0);
                 let Some(source) = pixels.get(first..first + line.len()) else {
@@ -250,7 +279,8 @@ impl Canvas {
     /// within [`Self::clip_of`] itself, one pixel after another with no bound to check again.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn pixels_mut(&mut self) -> (&mut [Pixel], usize) {
-        (&mut self.pixels, self.width as usize)
+        let count = pixel_count(self.width, self.height);
+        (&mut self.pixels[..count], self.width as usize)
     }
 
     /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside
@@ -413,7 +443,7 @@ mod tests {
     /// The places of the red pixels of `canvas`.
     fn red_places(canvas: &Canvas) -> Vec<usize> {
         canvas
-            .pixels
+            .shown()
             .iter()
             .enumerate()
             .filter(|(_, pixel)| **pixel == RED)
@@ -471,5 +501,42 @@ mod tests {
         canvas.resize(8, 8);
         assert_eq!(canvas.pixels.as_ptr(), before);
         assert_eq!(canvas.bytes().len(), 8 * 8 * 4);
+    }
+
+    /// Fixed (structure): a colour no drawing of the tests gives, to see what the storage held.
+    const BLUE: Pixel = rgb(0, 0, 255);
+
+    /// An image of 8 by 8 pixels, all red, shrunk to 2 by 2: its storage still holds the red.
+    fn shrunk_red() -> Canvas {
+        let mut canvas = Canvas::with_capacity(64);
+        canvas.resize(8, 8);
+        canvas.fill(0, 0, 8, 8, RED);
+        canvas.resize(2, 2);
+        canvas
+    }
+
+    /// A larger size gains cleared pixels, whatever the storage held: the pixels kept are those
+    /// it had.
+    #[test]
+    fn a_larger_size_gains_cleared_pixels() {
+        let mut canvas = shrunk_red();
+        canvas.resize(8, 8);
+        assert_eq!(red_places(&canvas), vec![0, 1, 2, 3]);
+        assert_eq!(canvas.bytes().len(), 8 * 8 * 4);
+    }
+
+    /// A larger size filled shows its colour alone: no pixel the storage held is ever shown, and
+    /// the storage is not taken again.
+    #[test]
+    fn a_larger_size_filled_shows_no_pixel_of_before() {
+        let mut canvas = shrunk_red();
+        let before = canvas.pixels.as_ptr();
+        canvas.resize_filled(8, 8, BLUE);
+        assert!(canvas.shown().iter().all(|pixel| *pixel == BLUE));
+        assert_eq!(canvas.shown().len(), 64);
+        assert_eq!(canvas.pixels.as_ptr(), before);
+        // Past the storage written, the same.
+        canvas.resize_filled(8, 9, BLUE);
+        assert!(canvas.shown().iter().all(|pixel| *pixel == BLUE));
     }
 }

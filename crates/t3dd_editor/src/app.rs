@@ -5922,7 +5922,6 @@ impl Running {
             self.presenter.extent().width,
             self.presenter.extent().height,
         );
-        self.layer.resize(width, height);
         self.ui.begin_under();
         let scale = self.scale();
         self.inputs.look = self.chart();
@@ -5938,11 +5937,8 @@ impl Running {
                 scene_tip: String::new(),
             },
         );
-        widgets::Ground::window(
-            &mut self.layer,
-            &self.inputs.look,
-            widgets::Rect::new(0, 0, i64::from(width), i64::from(height)),
-        );
+        // Sized and grounded whole at once: a larger size is written once, never cleared first.
+        widgets::Ground::window_sized(&mut self.layer, &self.inputs.look, (width, height));
         let state = FrameState {
             editor: &self.session.editor,
             project: &self.project.name,
