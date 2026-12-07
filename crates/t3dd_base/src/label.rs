@@ -117,9 +117,10 @@ pub fn name_distance(typed: &[u8], known: &[u8], limit: usize) -> Option<usize> 
     if known.len() >= ROW || typed.len().abs_diff(known.len()) > limit {
         return None;
     }
-    let mut before = [0_usize; ROW];
-    let mut previous = [0_usize; ROW];
-    let mut current = [0_usize; ROW];
+    let mut rows = [[0_usize; ROW]; 3];
+    let [first, second, third] = &mut rows;
+    // The rows are reached through references, which turn without moving a cell.
+    let (mut before, mut previous, mut current) = (first, second, third);
     for (at, cell) in previous.iter_mut().enumerate().take(known.len() + 1) {
         *cell = at;
     }
@@ -144,8 +145,8 @@ pub fn name_distance(typed: &[u8], known: &[u8], limit: usize) -> Option<usize> 
         if row_best > limit {
             return None;
         }
-        // The rows turn: no copy. The row that was two back becomes the next one, every
-        // cell of which the next byte writes before reading it.
+        // The rows turn, their references only. The row that was two back becomes the next
+        // one, every cell of which the next byte writes before reading it.
         core::mem::swap(&mut before, &mut previous);
         core::mem::swap(&mut previous, &mut current);
     }
