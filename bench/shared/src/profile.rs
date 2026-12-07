@@ -158,6 +158,33 @@ pub fn replay_in(folder: &str, args: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cpu_level;
+
+    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's; the
+    /// level a bench names, to the host of the measuring machine.
+    #[test]
+    fn the_build_line_carries_the_level_for_the_host_read() {
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let line = replay_in(
+            "bench/b/timed",
+            release_build_args(&m2, "../../../target/b"),
+        );
+        assert!(line.starts_with("(cd bench/b/timed && cargo build --release --locked"));
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
+        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let line = replay_in("bench/b/timed", release_build_args(&linux, "t"));
+        assert!(line.contains(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
+        ));
+        assert!(!line.contains("aarch64"));
+        let named = release_build_args_with("t", named_level_config("apple-m1"), &[], "f");
+        assert!(named.contains(
+            &"target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\"]".to_owned()
+        ));
+        assert!(named.ends_with(&["--features".to_owned(), "f".to_owned()]));
+    }
 
     /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
     /// as the pins are.

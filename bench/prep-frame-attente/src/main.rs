@@ -476,22 +476,12 @@ mod tests {
         );
     }
 
-    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's, so
-    /// the line that says a level is the line that builds at it.
+    /// The build of the timed program is made in its folder, its target folder at the root
+    /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
-    fn the_build_line_carries_the_level_for_the_host_read() {
+    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
         let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
-        let line = replay_build(&m2);
-        assert!(line.starts_with("(cd bench/prep-frame-attente/timed && cargo build"));
-        assert!(line.contains(
-            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
-        ));
-        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
-        let line = replay_build(&linux);
-        assert!(line.contains(
-            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
-        ));
-        assert!(!line.contains("aarch64"));
+        assert!(replay_build(&m2).starts_with("(cd bench/prep-frame-attente/timed && cargo build"));
         assert_eq!(
             TIMED_TO_ROOT.split('/').count(),
             Path::new(TIMED).components().count()
