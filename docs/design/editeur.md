@@ -1436,7 +1436,7 @@ et le bloc « Validation » ne changent pas.
 | **Écrit par** | l'architecte, le 2026-12-05, d'après la conformité finale du lot E1 (`.claude/worktrees/comptes-rendus/conformite/e1-editeur-composants-conformite-finale-2026-12-05.md`, m4, m6 et M1) et l'entrée de `docs/plan/ETAT.md` du 2026-12-05 « ce que E1b doit faire dans l'éditeur » |
 | **Code lu** | la branche `lot/P3b-editeur-composants`, fusionnée dans `develop` (`3024454fd`) : `crates/t3dd_controls/src/{widgets.rs,widgets/clipboard.rs,text.rs,settings.rs}` |
 | **Nature** | amendement de précision : il écrit ce que le code a fixé et que l'esquisse du §4 et la table du §9 ne disaient pas ; **aucune promesse n'est retirée** (DEC-264) ; ce qui reste à faire est confié au lot E1b |
-| **Validé par** | à valider par DEC-233 |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après la conformité finale du lot E2 et sa seconde lecture (`.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md` : « validables tels quels »), en l'absence du mainteneur (DEC-090) |
 
 **Point 1 — le §4, ce que l'API publique est devenue.** L'esquisse du §4 reste juste dans sa forme ; trois points d'entrée ont gagné ce que l'éditeur et le jeu doivent lire du système, car les composants ne nomment aucun système (§3.2, « Sur toutes les plateformes »).
 
@@ -1472,7 +1472,7 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 |---|---|
 | **Écrit par** | l'agent qui conduit, le 2026-12-06, d'après la relecture complète du lot E1b (branche `apercu/relecture`, `82da0188b`…`e45cb6844`) et la demande du mainteneur du 2026-12-06 : « mettre l'éditeur à jour si des réglages sont ajoutés au moteur » |
 | **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
-| **Validé par** | à valider par DEC-233, à la fusion de l'éditeur |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après la conformité finale du lot E2 et sa seconde lecture (`.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md` : « validables tels quels »), en l'absence du mainteneur (DEC-090) |
 
 **Point 1 — l'option `test-support` de `t3dd_controls`.** Les aides d'essai des composants (les comptes de mise en page et de mise en forme du texte, `Shelves::part_rect`, `WALKS`, `TreeRow::name_rect`, `Canvas::clip_of` et `pixels_mut`, `Toolbar::due`, `widgets::test_kit`) sont ouvertes aux essais des autres crates par une option de crate, `test-support`, sans dépendance, sous `cfg(any(test, all(feature = "test-support", debug_assertions)))`. Seuls les `[dev-dependencies]` d'une crate qui les emploie la demandent : un build livré n'en bâtit rien. Ainsi les essais de l'éditeur prouvent « rien n'est remis en page » par le compte de mises en page, et non par la seule absence d'allocation, que des caches chauds ne distinguent pas ; et l'éditeur ne recopie aucune aide d'essai des composants (DEC-265). Même règle que l'option `hold-on-gpu` de la frontière Metal (`gpu.md` amendement 30 ligne 6) : deux barrières, chacune suffisante — tout ce qu'elle ouvre est sous `cfg(all(feature = "test-support", debug_assertions))`, et seule une dépendance d'essai la demande.
 
@@ -1482,13 +1482,13 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 
 **Point 4 — ce que le code a fixé en plus.** (a) **Dépendances neuves de l'éditeur** : pour inscrire leurs réglages (point 2), `t3dd_module`, `t3dd_gpu`, `t3dd_input`, `t3dd_link` et `t3dd_mcp` (celle-ci sans ses options par défaut, donc sans serveur) : l'éditeur n'en appelle que les déclarations (`ModuleDefinition::declare`), jamais `prepare` : aucun appareil, aucun fil ; et l'option `NSRange` d'`objc2-foundation`, pour la lecture bornée du presse-papiers. Elles remplacent la phrase « aucune dépendance neuve » pour ce lot. (b) **Les modules d'inscription** suivent ce que fait le moteur (le module qui déclare le jeu), non le seul préfixe du domaine. (c) **La ligne « Taille du texte »** écrit `controls.text.scale` dans le registre ; ses bornes et son pas viennent du réglage. (d) **`--icons` et `--icon-bytes`** sont bornés à la lecture de la ligne de commande par la plage déclarée de `controls.text.cache_icons` et `cache_icon_bytes` : une valeur hors plage est refusée avec un message qui la nomme (`--icon-bytes 4096` l'est). (e) **La barre de titre** : quand la sonde du système échoue, sa hauteur retombe sur celle de macOS (28 points, barre standard d'une fenêtre à titre sans barre d'outils), et les boutons restent où la plateforme les met. (f) **La fenêtre des réglages** range chaque domaine sur sa page, les bornes des caches du texte dans la section « Mémoire du texte », et grise avec sa raison une ligne qui n'a pas d'effet dans l'éditeur.
 
-### Amendement 4 — ce que le lot E2 a fixé : les réglages de l'éditeur, leurs prises d'effet, ses dépendances (2026-12-06, brouillon)
+### Amendement 4 — ce que le lot E2 a fixé : les réglages de l'éditeur, leurs prises d'effet, ses dépendances (2026-12-06)
 
 | | |
 |---|---|
 | **Écrit par** | l'implémenteur du lot E2, à la demande de l'agent qui conduit (ses décisions du 2026-12-06 sur la relecture complète et la conformité finale du lot ; DEC-090, DEC-277) |
 | **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
-| **Validé par** | à valider par l'agent qui conduit, puis par DEC-233 |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après deux lectures de conformité du lot E2 (la seconde : `.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md`, N1, N2 et m-a à m-f versés dans `4cd240e6b`) et trois tours de relecture complète de ses corrections, en l'absence du mainteneur (DEC-090) |
 
 **Point 1 — un nom, jamais deux.** À la table « Réglages » du §9 : la ligne `editor.tooltip.delay_ms` se lit
 `controls.look.tooltip_delay_ms` (déclaré au lot E1, le même délai) ; `editor.look.accent` se lit
