@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 use std::sync::Barrier;
-use std::time::Duration;
 
 use t3dd_base::{ArgValue, HostProfile};
+use t3dd_journal::test_support::settle;
 use t3dd_journal::{
     JOURNAL_CHANNEL, JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSettingsValues,
-    JournalSink, NO_THREAD, RECORD_BYTES, apply_journal_settings, drain, journal, read_after,
+    JournalSink, NO_THREAD, RECORD_BYTES, apply_journal_settings, journal, read_after,
     register_current_thread,
 };
 
@@ -69,15 +69,6 @@ impl JournalSink for Collected {
 
     fn gap(&mut self, gap: &JournalGap) {
         self.gaps.push(*gap);
-    }
-}
-
-fn settle() {
-    for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

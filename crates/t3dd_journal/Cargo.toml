@@ -19,6 +19,13 @@ web-target = true
 # a `Nanos` of the `MonotonicClock` the facade gives, its subject a handle and a step.
 public-deps = ["t3dd_base"]
 
+[features]
+# The aids the tests of other crates share (`test_support`: two sinks of a read, the settling
+# of the history). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
 # The engine's log (docs/design/core.md §3.5): the ring of each writing thread and the
 # numbered history come from the engine's containers (`SpscRing`, `SequencedRing`), the
 # text of a name from its table of names; the alignment on the cache line (`CacheAligned`)
@@ -36,6 +43,9 @@ boxcar = { workspace = true }
 [dev-dependencies]
 allocation-counter = { workspace = true }
 loom = { workspace = true }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_journal = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

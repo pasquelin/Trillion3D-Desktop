@@ -19,6 +19,7 @@ use t3dd_command::{
     ShippedOutput, Status, TrackCommands,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_journal::test_support::TextSearch;
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
     ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -652,23 +653,6 @@ static NO_DRIVER: GpuModule = GpuModule::new(
 /// search.
 const DRAINS_BEFORE_SEARCH: u32 = 2;
 
-/// The messages of a channel of the journal that hold a text.
-struct TextSearch<'a> {
-    text: &'a str,
-    found: usize,
-}
-
-impl t3dd_journal::JournalSink for TextSearch<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
 pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
@@ -688,7 +672,7 @@ pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outc
         channel: Some(channel),
         ..t3dd_journal::JournalFilter::ALL
     };
-    let mut search = TextSearch { text, found: 0 };
+    let mut search = TextSearch::new(text);
     t3dd_journal::read_after(after, &filter, &mut search);
     Ok(search.found)
 }

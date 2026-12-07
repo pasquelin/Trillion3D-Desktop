@@ -78,6 +78,8 @@ raw-window-handle = { workspace = true }
 # module switched off costs nothing; the allocator that counts every allocation of the process,
 # for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
+# The test aids of the journal: the sinks of a read (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }

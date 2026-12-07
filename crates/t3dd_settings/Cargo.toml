@@ -63,6 +63,8 @@ serde_json = { workspace = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
+# The test aids of the journal: the sinks of a read (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
 # The test aids of the commands: the worlds of the tests (`test_support::{ResourceList,
 # OneResource}`).

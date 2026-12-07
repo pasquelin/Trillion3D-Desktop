@@ -5,6 +5,7 @@
 use t3dd_base::Nanos;
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
+use t3dd_journal::test_support::Messages;
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
@@ -509,7 +510,7 @@ fn said_after(before: u64, text: &str) -> usize {
     let mut count = 0;
     for _ in 0..JOURNAL_TRIES {
         t3dd_journal::drain();
-        let mut said = Said(Vec::new());
+        let mut said = Messages::default();
         t3dd_journal::read_after(before, &filter, &mut said);
         count = said.0.iter().filter(|message| *message == text).count();
         if count > 0 {
@@ -525,19 +526,6 @@ const JOURNAL_TRIES: u32 = 200;
 
 /// How long it waits between two.
 const JOURNAL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
-
-/// The messages of the records a read of the journal gives.
-struct Said(Vec<String>);
-
-impl t3dd_journal::JournalSink for Said {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() {
-            self.0.push(message);
-        }
-    }
-    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-}
 
 #[test]
 fn a_clear_of_all_with_an_unknown_name_clears_nothing() -> Outcome {
