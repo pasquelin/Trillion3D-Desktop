@@ -440,7 +440,7 @@ pub(crate) fn run_batch(
         ..BatchResult::default()
     };
     for (number, step) in args.steps.iter().enumerate() {
-        let number = u32::try_from(number).unwrap_or(u32::MAX);
+        let number = t3dd_base::noise::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
         match run_step(ctx, &scope, step, &results) {
             Ok((applied, value)) => {

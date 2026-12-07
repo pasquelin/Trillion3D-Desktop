@@ -1,9 +1,15 @@
-//! What the tests of this crate share: a test returns its failure instead of unwrapping.
+//! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
+//! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5):
+//! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
+//! of every crate, a generator of scattered numbers, the same on every machine.
 
+#[cfg(test)]
 use core::fmt::Debug;
+#[cfg(test)]
 use std::error::Error;
 
 /// The outcome of a test: a failure says what went wrong.
+#[cfg(test)]
 pub(crate) type Outcome = Result<(), Box<dyn Error>>;
 
 /// Checks a list of values kept by hand next to the `match` of their texts.
@@ -18,6 +24,7 @@ pub(crate) type Outcome = Result<(), Box<dyn Error>>;
 /// `variants` still passes: the test never meets that variant. Stable Rust cannot list a
 /// type's variants by itself; only a macro declaring the type and its list together
 /// would tie them, at the cost of declaring each public type of the interface through it.
+#[cfg(test)]
 pub(crate) fn check_keyword_list<T: Copy + Debug>(
     all: &[T],
     variants: usize,
@@ -44,9 +51,20 @@ pub(crate) fn check_keyword_list<T: Copy + Debug>(
 }
 
 /// The error of `result`, or a failure when it was accepted.
+#[cfg(test)]
 pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> Result<E, Box<dyn Error>> {
     match result {
         Ok(value) => Err(format!("accepted, should be refused: {value:?}").into()),
         Err(error) => Ok(error),
     }
+}
+
+/// The next number of the generator of the kind xorshift held in `state`: enough to scatter the
+/// cases of a test, the same on every machine (its shifts are its definition). `state` is never
+/// 0: from 0 it stays 0.
+pub fn scattered(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
 }

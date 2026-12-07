@@ -246,7 +246,7 @@ fn making_refusal(
     match error {
         bridge::BridgeError::PoolExhausted => GpuError::PoolExhausted {
             reservoir: "present_reserves",
-            size: u32::try_from(device.bridge().present_reserve_places()).unwrap_or(u32::MAX),
+            size: t3dd_base::noise::saturated_u32(device.bridge().present_reserve_places()),
         },
         bridge::BridgeError::WindowKindUnsupported => {
             GpuError::SurfaceWindowKindUnsupported { kind }
@@ -403,8 +403,10 @@ impl MetalSurface {
         let [older, newer] = surface.presented_times();
         let held = older.len() + newer.len();
         let total = (held as u64).saturating_add(overwritten);
-        let fresh =
-            widen(u32::try_from(total.saturating_sub(*entered)).unwrap_or(u32::MAX)).min(held);
+        let fresh = widen(t3dd_base::noise::saturated_u32_of(
+            total.saturating_sub(*entered),
+        ))
+        .min(held);
         *entered = total;
         for time in older.iter().chain(newer).skip(held - fresh) {
             // A time of no presentation of this surface's (never: each is noted) is not entered.
@@ -525,7 +527,7 @@ impl SurfaceBackend for MetalSurface {
         };
         *free = Some(image);
         Ok(Some(ChainImage {
-            case: u32::try_from(case).unwrap_or(u32::MAX),
+            case: t3dd_base::noise::saturated_u32(case),
             generation: self.generation,
         }))
     }

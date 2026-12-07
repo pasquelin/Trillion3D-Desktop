@@ -73,6 +73,7 @@ t3dd_math = { path = "../t3dd_math", optional = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove a warm reader allocates nothing.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency on
 # itself, never renamed; without the default features, which would turn `engine` back on under
 # `--no-default-features` and leave the code built without it untested.

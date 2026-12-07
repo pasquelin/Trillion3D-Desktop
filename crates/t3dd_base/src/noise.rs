@@ -89,12 +89,28 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
     }
 }
 
+/// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds: no conversion
+/// that truncates in silence; the one writing of it.
+#[must_use]
+#[inline]
+pub fn saturated_u32(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as
+/// [`saturated_u32`], for a value held on 64 bits.
+#[must_use]
+#[inline]
+pub fn saturated_u32_of(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
 /// holds 53 bits of a number); no conversion that truncates in silence.
 #[must_use]
 pub fn real(count: u64) -> f64 {
-    let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
-    let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let high = saturated_u32_of(count >> 32);
+    let low = saturated_u32_of(count & u64::from(u32::MAX));
     f64::from(high) * f64::from(1_u32 << 16) * f64::from(1_u32 << 16) + f64::from(low)
 }
 

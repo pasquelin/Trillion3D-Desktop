@@ -1274,6 +1274,7 @@ fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
     /// The full screen is the system's (the button of the window, its menu): the header never
     /// draws a button for it, nor a place, a glyph or words for one; the settings end the header,
@@ -1315,8 +1316,7 @@ mod tests {
         let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
         let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
         let text = crate::test_kit::text(scale);
-        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
-        canvas.resize(size.0, size.1);
+        let mut canvas = test_canvas(size.0, size.1);
         let mut ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(scale);
@@ -1996,8 +1996,7 @@ mod tests {
             y: 4,
             height: look.control,
         };
-        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(600 * 72);
-        canvas.resize(600, 72);
+        let mut canvas = test_canvas(600, 72);
         let button = draw_readout(
             &mut canvas,
             (text, look),

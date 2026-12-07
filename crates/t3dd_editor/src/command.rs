@@ -703,7 +703,7 @@ pub mod preview {
             })
             .collect();
         Ok(UnbuiltList {
-            count: u32::try_from(fields.len()).unwrap_or(u32::MAX),
+            count: t3dd_base::noise::saturated_u32(fields.len()),
             fields,
         })
     }
@@ -2224,7 +2224,7 @@ impl Action {
                 "preview.panel.move",
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
-                    zone: u32::try_from(DETACHED).unwrap_or(u32::MAX),
+                    zone: t3dd_base::noise::saturated_u32_of(DETACHED),
                     rank: 0,
                     x: frame.x as f32,
                     y: frame.y as f32,
@@ -4567,7 +4567,7 @@ mod tests {
         for place in 0..crate::session::SEARCH_COUNT {
             session.editor.tree_first = 1;
             let args = FilterArgs {
-                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                panel: t3dd_base::noise::saturated_u32(place),
                 words: "a".to_owned(),
             };
             assert!(host.call("preview.filter.set", Box::new(args)).is_none());
@@ -5384,7 +5384,7 @@ mod tests {
         assert!(play(name, args), "the window is asked to clear the log");
         for place in 0..crate::session::SEARCH_COUNT {
             let args = FilterArgs {
-                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                panel: t3dd_base::noise::saturated_u32(place),
                 words: "light".to_owned(),
             };
             play("preview.filter.set", Box::new(args));

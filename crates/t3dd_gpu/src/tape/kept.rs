@@ -138,7 +138,7 @@ impl FormState {
 
 /// The most refusals in a row a state holds.
 fn refusals_capped(refusals: u32) -> u32 {
-    refusals.min(u32::try_from(REFUSALS_MASK).unwrap_or(u32::MAX))
+    refusals.min(t3dd_base::noise::saturated_u32_of(REFUSALS_MASK))
 }
 
 /// A part of the kept table: what a kept tape, the requests of its form and the deposits that
@@ -794,7 +794,7 @@ pub(crate) mod tests {
     use crate::commands::status::{encode_status_of, kept_status_of};
     use crate::conformance::whole;
     use crate::encode::ImageTape;
-    use crate::encode::tests::Images;
+    use crate::encode::tests::images;
     use crate::memory::kinds::DeviceObject;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
@@ -1048,7 +1048,7 @@ pub(crate) mod tests {
         let mut tapes = device.new_image_tapes();
         assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
         assert!(device.lend_image_tapes(tapes).is_ok());
-        Images::new(&device, 1).run();
+        images(&device, 1, true).run();
         let skipped = encode_status_of(&device).skipped;
         assert_eq!(skipped.use_after_destroy, 1, "the command skipped, counted");
         assert_eq!(device.image.kept_reencoded(), 1, "the tape encoded");
@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
         let mut tapes = device.new_image_tapes();
         assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
         assert!(device.lend_image_tapes(tapes).is_ok());
-        Images::new(&device, 1).run();
+        images(&device, 1, true).run();
         assert_eq!(refused_images(&device), 0);
         let kept = device
             .take_back_image_tapes()

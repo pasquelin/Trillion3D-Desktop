@@ -781,7 +781,7 @@ impl GraphRuntime {
     /// Reserves a place in the list of the retired bodies: whether one was free — never more
     /// than its size, `task.graphs.limit` at start, taken at once.
     fn reserve_retirement(&self) -> bool {
-        let places = u32::try_from(self.retired.capacity()).unwrap_or(u32::MAX);
+        let places = t3dd_base::noise::saturated_u32(self.retired.capacity());
         self.retired_taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < places).then_some(taken + 1)

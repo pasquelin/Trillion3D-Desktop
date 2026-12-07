@@ -910,8 +910,7 @@ impl World {
                 (id, generation)
             }
             None => {
-                let id = u32::try_from(table.writers.len()).map_err(|_| EcsError::Full)?;
-                table.writers.push(writer);
+                let id = crate::registry::detached::push_ranked(&mut table.writers, writer)?;
                 (id, 0)
             }
         };

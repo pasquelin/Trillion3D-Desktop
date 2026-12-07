@@ -128,8 +128,8 @@ impl PoolLimits {
         Ok(Self {
             layout: sizing.layout,
             slots_per_block,
-            initial_blocks: u32::try_from(initial).unwrap_or(u32::MAX),
-            max_blocks: u32::try_from(max).unwrap_or(u32::MAX),
+            initial_blocks: t3dd_base::noise::saturated_u32_of(initial),
+            max_blocks: t3dd_base::noise::saturated_u32_of(max),
             overflow: sizing.overflow,
         })
     }
@@ -224,8 +224,9 @@ impl<T> Pool<T> {
             Storage::Blocks(store) => store.block_count(),
             Storage::Flat(_) => self.limits.initial_blocks,
         };
-        let handle_blocks = u32::try_from(HANDLE_SPACE / u64::from(self.limits.slots_per_block))
-            .unwrap_or(u32::MAX);
+        let handle_blocks = t3dd_base::noise::saturated_u32_of(
+            HANDLE_SPACE / u64::from(self.limits.slots_per_block),
+        );
         self.limits.max_blocks = max_blocks.max(held).min(handle_blocks);
         self.limits.overflow = overflow;
         if self.limits.overflow == PoolOverflow::Refuse

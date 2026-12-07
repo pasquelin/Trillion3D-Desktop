@@ -12,7 +12,9 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::{DetachedColumn, DetachedVec, value_from_source};
+use crate::registry::detached::{
+    DetachedColumn, DetachedVec, stage_from_source, value_from_source,
+};
 use crate::registry::error::EcsError;
 
 /// What the world calls on a keyed store, without knowing its type.
@@ -112,10 +114,7 @@ impl<T: Reflected> KeyedStore<T> {
 
 impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
-        // A value left waiting goes first: a refused conversion leaves nothing staged.
-        self.staged = None;
-        self.staged = Some(value_from_source::<T>(source)?);
-        Ok(())
+        stage_from_source(&mut self.staged, source)
     }
 
     fn unstage(&mut self) {

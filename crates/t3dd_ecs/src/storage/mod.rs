@@ -1066,7 +1066,7 @@ impl Change<'_> {
             for (offset, &entity) in layout.chunk_entities(slot).iter().enumerate() {
                 let place = RowPlace {
                     slot,
-                    offset: u32::try_from(offset).unwrap_or(u32::MAX),
+                    offset: t3dd_base::noise::saturated_u32(offset),
                 };
                 match Row::from_place(place, shift) {
                     Some(row) => f(entity, row),

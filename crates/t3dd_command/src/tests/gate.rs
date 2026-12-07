@@ -97,9 +97,7 @@ fn call_never_panics() -> Outcome {
     ];
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     for _ in 0..4000 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
+        t3dd_base::test_support::scattered(&mut state);
         let pick =
             |n: usize, s: u64| usize::try_from(s % u64::try_from(n).unwrap_or(1)).unwrap_or(0);
         let name = names[pick(names.len(), state)];

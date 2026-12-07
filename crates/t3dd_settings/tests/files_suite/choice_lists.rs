@@ -293,7 +293,7 @@ fn every_fault_of_a_long_list_keeps_its_place_without_a_text() {
     // Each fault at the line and the column of its item, in the text.
     let expected: Vec<_> = (0..WEIGHTS)
         .map(|item| {
-            let rank = u32::try_from(item).unwrap_or(u32::MAX);
+            let rank = t3dd_base::noise::saturated_u32(item);
             (Some(rank), FIRST_NOTE_LINE + rank, 1)
         })
         .collect();
@@ -324,7 +324,7 @@ fn every_fault_of_a_long_list_keeps_its_place_without_a_text() {
     // of values); no text is written for a further fault.
     let rise = long_cost - base_cost;
     let rise_bound =
-        i128::from(u32::try_from(SORTS + 1).unwrap_or(u32::MAX)) * i128::from(WEIGHTS.ilog2() + 2);
+        i128::from(t3dd_base::noise::saturated_u32(SORTS + 1)) * i128::from(WEIGHTS.ilog2() + 2);
     assert!(
         rise <= rise_bound,
         "{rise} allocations more at {WEIGHTS} items than at {SORTS}, {rise_bound} at most"

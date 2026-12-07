@@ -411,13 +411,7 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     Ok(())
 }
 
-/// A small generator of bits, the same on every machine.
-fn next(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
+use t3dd_base::test_support::scattered as next;
 
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time

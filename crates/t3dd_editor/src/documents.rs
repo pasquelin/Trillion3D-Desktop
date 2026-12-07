@@ -395,12 +395,12 @@ pub(crate) fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
 mod tests {
     use super::*;
     use t3dd_controls::icons::Icon;
+    use t3dd_controls::widgets::test_kit::canvas as sized_canvas;
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
     fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) -> Canvas {
         let scale = 2.0;
-        let mut canvas = Canvas::with_capacity(2400 * 1600);
-        canvas.resize(2400, 1600);
+        let mut canvas = sized_canvas(2400, 1600);
         ui.begin_under();
         let mut painter = Paint {
             canvas: &mut canvas,
@@ -427,8 +427,7 @@ mod tests {
         let setup = (&text, &crate::test_kit::look(2.0));
         let band = widgets::Rect::new(0, 0, 2000, setup.1.control);
         let mut laid = |inputs: &mut crate::ui::Inputs, unsaved: bool| {
-            let mut canvas = Canvas::with_capacity(2400 * 1600);
-            canvas.resize(2400, 1600);
+            let mut canvas = sized_canvas(2400, 1600);
             ui.begin_under();
             let mut painter = Paint {
                 canvas: &mut canvas,

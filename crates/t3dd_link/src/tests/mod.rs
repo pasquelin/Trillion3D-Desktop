@@ -9,13 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed};
-use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, MAIN_TRACK, Registry, RegistryBuilder,
-    ShippedOutput,
-};
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_base::{HostKind, HostProfile};
+use t3dd_command::{CommandSettingsValues, MAIN_TRACK, Registry, RegistryBuilder};
+use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
 use t3dd_settings::FieldBits;
 
@@ -57,16 +56,7 @@ static FOLDERS: AtomicU32 = AtomicU32::new(0);
 
 /// A world of the main track, empty.
 fn world() -> Result<World, Box<dyn Error>> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    Ok(World::new(&TypeRegistry::new().freeze()?, &rules)?)
+    Ok(test_world(TypeRegistry::new())?)
 }
 
 /// The module running over the endpoint of a test, told of its settings as node S3 tells it:
@@ -99,20 +89,6 @@ impl Told {
     }
 }
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x4),
-        steps_per_second: 120,
-        project_fingerprint: 0x0c4,
-    }
-}
-
 /// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
 fn command_settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, 1 << 30)
@@ -127,7 +103,7 @@ fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
 fn registry_built(
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
 ) -> Result<Arc<Registry>, Box<dyn Error>> {
-    let mut builder = RegistryBuilder::new(&[], &command_settings(), host());
+    let mut builder = RegistryBuilder::new(&[], &command_settings(), HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))
@@ -501,7 +477,8 @@ fn two_tracks(
     let mut settings = command_settings();
     settings.inbound_capacity = TRACK_PLACES;
     let (registry, _jobs) = probe::registry_with(&settings)?;
-    let rate = core::num::NonZeroU32::new(host().steps_per_second).ok_or("a rate")?;
+    let rate =
+        core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
     let main = registry.open_track(MAIN_TRACK, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;

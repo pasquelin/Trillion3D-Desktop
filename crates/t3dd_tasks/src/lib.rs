@@ -96,6 +96,9 @@ pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use sleep::WAKE_CALIBRATION_THREADS;
+// The aids the tests of the crates that run work on a scheduler share.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 pub use sleep::{SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, TIMEKEEPER_THREAD};
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,

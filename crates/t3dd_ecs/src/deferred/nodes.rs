@@ -214,13 +214,7 @@ fn bind_share(
     stamp: u64,
     take: fn(&mut StorageBinding) -> StorageShare,
 ) -> Result<StorageShare, BindError> {
-    let wrong = BindError {
-        code: codes::BIND_WRONG_VALUE,
-    };
-    let binding = binding.downcast_mut::<StorageBinding>().ok_or(wrong)?;
-    if binding.world() != world {
-        return Err(wrong);
-    }
+    let binding = StorageBinding::of_world(binding, world)?;
     binding
         .refuse_other_types(stamp)
         .map_err(|error| BindError { code: error.code() })?;

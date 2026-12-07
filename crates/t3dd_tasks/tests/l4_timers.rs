@@ -5,6 +5,7 @@
 //! service (amendment 22 point 1); a disarmed timer no longer leaves; `wake_service_at` goes
 //! through the table; a full table refuses.
 
+mod bound;
 mod l4_common;
 mod poll;
 mod workers;

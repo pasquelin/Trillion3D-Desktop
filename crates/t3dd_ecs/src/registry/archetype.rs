@@ -144,7 +144,7 @@ impl ArchetypeGraph {
             .get(start..)
             .unwrap_or_default()
             .iter()
-            .zip(u32::try_from(start).unwrap_or(u32::MAX)..)
+            .zip(t3dd_base::noise::saturated_u32(start)..)
             .map(|(archetype, raw)| (ArchetypeId(raw), archetype))
     }
 

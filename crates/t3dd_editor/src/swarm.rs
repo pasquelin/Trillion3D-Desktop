@@ -537,7 +537,7 @@ impl Swarm {
                 },
                 naming: Naming {
                     name: 1,
-                    number: u32::try_from(rank + FIRST_NUMBER).unwrap_or(u32::MAX),
+                    number: t3dd_base::noise::saturated_u32_of(rank + FIRST_NUMBER),
                 },
                 visibility: Visibility { shown: true },
             };

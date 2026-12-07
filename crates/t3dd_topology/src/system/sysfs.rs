@@ -384,7 +384,7 @@ pub(crate) fn describe(
     for &unit in &online {
         let key = core_key(cpu(unit), unit);
         threads_told &= !matches!(key, CoreKey::Alone(_));
-        let next = u32::try_from(core_numbers.len()).unwrap_or(u32::MAX);
+        let next = t3dd_base::noise::saturated_u32(core_numbers.len());
         cores.push(*core_numbers.entry(key).or_insert(next));
     }
     if !threads_told {
@@ -935,7 +935,7 @@ fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDes
     match &inputs.mask {
         Some(mask) => description.allowed = Some(mask.clone()),
         None => {
-            description.units_bound = super::standard_count();
+            description.units_bound = t3dd_base::processing_units_seen();
             description.absent.push(AbsentFact {
                 fact: TopologyFact::AllowedMask,
                 reason: MASK_UNREAD,
@@ -945,7 +945,9 @@ fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDes
     match inputs.quota {
         Ok(quota) => description.quota = quota,
         Err(()) => {
-            description.units_bound = description.units_bound.or_else(super::standard_count);
+            description.units_bound = description
+                .units_bound
+                .or_else(t3dd_base::processing_units_seen);
             description.absent.push(AbsentFact {
                 fact: TopologyFact::Quota,
                 reason: QUOTA_UNREAD,

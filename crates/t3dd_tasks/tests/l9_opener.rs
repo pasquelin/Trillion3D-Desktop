@@ -5,6 +5,7 @@
 //! the scheduler. That a stop asked for a thread that ended never reaches the one that takes its
 //! place is proven beside the list of the threads, where the place of each thread is read.
 
+mod bound;
 mod l4_common;
 mod poll;
 mod thread_bodies;

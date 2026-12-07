@@ -163,7 +163,7 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
             return Err(refused(format!("`{fact}`: written twice in its block")));
         }
         written_here.push(fact);
-        let argument = u32::try_from(line).unwrap_or(u32::MAX);
+        let argument = t3dd_base::noise::saturated_u32(line);
         let (name, value) =
             read_fact(written, argument).map_err(|error| refused(String::from(error.message)))?;
         let facts = match current.as_mut() {

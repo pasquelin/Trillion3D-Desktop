@@ -1,48 +1,46 @@
 //! What the tests of the host of the modules share: a scheduler, a world, the frozen registry
 //! of the commands, and witness modules that write what they do in a log.
 
-use core::any::{Any, TypeId};
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos, SessionSeed, TickIndex, TrackId,
+    NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
+use t3dd_command::test_support::{CommandGate, ResourceList};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, Envelope, EventSorter,
-    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobPriority, JobStep,
-    MAIN_TRACK, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SourceId,
-    Status, TopicId, TrackCommands, WorldAccess, WorldRead,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, EVENT_PAYLOAD_WORDS,
+    Envelope, EventSorter, Grants, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
+    SourceId, Status, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
-use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
+use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
+use t3dd_module::test_support::{host_values, present_module};
 use t3dd_module::{
-    ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleBoard,
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues, ModuleOpener, ModuleState,
-    ModuleStateSettings, PrepareContext, PrepareInputs, PreparedModule, PresentModule,
-    RunningModule, ServeLent, ServeReport, ServiceContext, StartOutput, StopContext, Switch,
-    SwitchSense,
+    ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
+    ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
+    PrepareInputs, PreparedModule, PresentModule, RunningModule, ServeLent, ServeReport,
+    ServiceContext, StartOutput, StopContext, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
     SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
+use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
     CoreOccupancy, Count, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
     JobTraits, NativeThreads, Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -592,25 +590,7 @@ pub const fn present(
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    PresentModule {
-        name: ModuleName(name),
-        extra_domains: &[],
-        requires,
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    present_module(name, requires, HostSet::of(&[HostKind::Game]), module)
 }
 
 /// The directory of the tests: no module beyond those present.
@@ -618,16 +598,11 @@ pub static DIRECTORY: &[KnownModule] = &[];
 
 /// The values of the host of the tests.
 pub fn values() -> ModuleHostValues {
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: 8,
-        switch_requests_per_module: 4,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
-        blocked_reasons_kept: 1024,
-    }
+    host_values(MAX_DEDICATED_THREADS)
 }
+
+/// Fixed (structure): the threads of their own the modules of the host of the tests may take.
+const MAX_DEDICATED_THREADS: usize = 8;
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
@@ -659,39 +634,22 @@ fn scheduler_of(
     service_workers: Count,
     max_blocking: Option<Count>,
 ) -> Outcome<Scheduler> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
-    let defaults = SchedulerConfig::default();
+    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
+    let base = test_config();
     let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
         service_workers,
-        max_blocking: max_blocking.unwrap_or(defaults.max_blocking),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..defaults
+        max_blocking: max_blocking.unwrap_or(base.max_blocking),
+        ..base
     };
     Ok(Scheduler::start_with(&config, &topology, provider)?)
 }
 
+/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
+const SCHEDULER_CORES: u16 = 4;
+
 /// An empty world.
 pub fn world() -> Outcome<World> {
-    let types = TypeRegistry::new().freeze()?;
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    Ok(World::new(&types, &rules)?)
+    Ok(test_world(TypeRegistry::new())?)
 }
 
 /// The settings of the registries of the commands of the tests.
@@ -699,22 +657,9 @@ pub fn command_settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, 1 << 30)
 }
 
-/// Fixed (structure): the steps per second of the host of the tests and of the main track of
-/// `Gate`.
-const STEPS_PER_SECOND: u32 = 120;
-
 /// The host the registries of the commands of the tests serve.
 pub fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0x5e7,
-    }
+    HostFacts::for_tests()
 }
 
 /// The frozen registry of the commands of the tests: no command.
@@ -1139,140 +1084,27 @@ pub fn result<T: t3dd_reflect::Reflect + Clone>(
         .ok_or_else(|| format!("{name} answers its result").into())
 }
 
-/// Fixed (structure): the service lots `Gate::answer` plays at most for one call, far more than
-/// a call accepted at the boundary and applied by node S2 waits for.
-const GATE_LOTS_AT_MOST: usize = 8;
-
-/// What a world of `Gate` holds: the resources its boundary reads, none for what a lot lends.
-struct GateWorld {
-    resources: Vec<Box<dyn Any + Send + Sync>>,
-}
-
-impl WorldRead for GateWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        for resource in &self.resources {
-            let any: &dyn Any = resource.as_ref();
-            if any.type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for GateWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        for resource in &mut self.resources {
-            let any: &mut dyn Any = resource.as_mut();
-            if (*any).type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-/// The gate of a registry with its main track open, and service lots that run its boundary
-/// then node S2, as the conductor does: what a command accepted at the boundary needs to be
-/// answered.
+/// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md amendment 50
+/// point 2 (d)), which lends node S2 an empty world: what a command accepted at the boundary
+/// needs to be answered.
 pub struct Gate {
-    registry: Registry,
-    main: TrackCommands,
-    global: GlobalCommands,
-    world: GateWorld,
-    lent: GateWorld,
-    history: HistoryStore,
-    limits: PlayLimits,
-    tick: u64,
+    gate: CommandGate,
+    lent: ResourceList,
 }
 
 impl Gate {
     /// The gate of `registry`, its main track opened.
     pub fn open(registry: Registry) -> Outcome<Self> {
-        let limits =
-            PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?);
-        let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let global = registry.open_global().ok_or("a range of identities")?;
-        let mut players = PlayerTable::new(&limits)?;
-        players.add(true);
-        let world = GateWorld {
-            resources: vec![Box::new(BoundaryReads::new(&main)), Box::new(players)],
-        };
         Ok(Self {
-            registry,
-            main,
-            global,
-            world,
-            lent: GateWorld {
-                resources: Vec::new(),
-            },
-            // The least history its settings admit: the calls of the tests make none.
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
-                max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-            }),
-            limits,
-            tick: 0,
+            gate: CommandGate::open(&Arc::new(registry))?,
+            lent: ResourceList::default(),
         })
     }
 
     /// Makes `request` as a person granted every class, then plays service lots until it is
     /// answered: its envelope.
     pub fn answer(&mut self, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-        let mut source = person_source();
-        let invocation = match self.registry.call(&mut source, request) {
-            CallTicket::Ready(envelope) => return Ok(envelope),
-            CallTicket::Queued(invocation) => invocation,
-        };
-        for _ in 0..GATE_LOTS_AT_MOST {
-            self.lot();
-            while let Some(envelope) = self.registry.take_outbound() {
-                if envelope.invocation == invocation {
-                    return Ok(envelope);
-                }
-            }
-        }
-        Err("the call was never answered".into())
-    }
-
-    /// One service lot of the main track: its boundary, then node S2.
-    fn lot(&mut self) {
-        let step_ns = 1_000_000_000 / u64::from(STEPS_PER_SECOND);
-        t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: &mut self.world,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(step_ns),
-                play_limits: self.limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        t3dd_command::apply_global_writes(
-            &self.registry,
-            self.global.input(
-                &mut self.lent,
-                &mut self.history,
-                TickIndex(self.tick),
-                None,
-                None,
-            ),
-        );
-        self.tick += 1;
+        Ok(self.gate.answer(&mut self.lent, request)?)
     }
 }
 

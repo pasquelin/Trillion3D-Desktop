@@ -2247,7 +2247,7 @@ impl FrameConductor {
         if self.returns_recount {
             self.returns_recount = false;
             self.returns_over_half =
-                u32::try_from(self.returns_over_half_counted()).unwrap_or(u32::MAX);
+                t3dd_base::noise::saturated_u32(self.returns_over_half_counted());
         }
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
@@ -2421,7 +2421,7 @@ impl FrameConductor {
         self.measure_new = false;
         costs.workers = workers;
         // A wake of a few microseconds: a count of nanoseconds of 32 bits holds it.
-        costs.wake_ns = f64::from(u32::try_from(wake.0).unwrap_or(u32::MAX));
+        costs.wake_ns = f64::from(t3dd_base::noise::saturated_u32_of(wake.0));
         self.costs = Some(costs);
         self.new_costs_measure();
     }
@@ -2430,7 +2430,7 @@ impl FrameConductor {
     /// its next lot of service, off the frame, once per measure.
     fn new_costs_measure(&mut self) {
         self.costs_measure = self.costs_measure.saturating_add(1);
-        self.costs_owed = u32::try_from(self.entries.iter().flatten().count()).unwrap_or(u32::MAX);
+        self.costs_owed = t3dd_base::noise::saturated_u32(self.entries.iter().flatten().count());
     }
 
     /// Whether `track` is at home: no lot in flight, its input here.

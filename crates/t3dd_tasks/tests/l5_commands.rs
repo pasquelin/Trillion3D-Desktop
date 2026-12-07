@@ -28,16 +28,24 @@ use t3dd_tasks::{
     task_codes,
 };
 use t3dd_topology::{
-    AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
-    TopologyDescription, TopologyFact,
+    AbsentFact, CpuTopology, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel,
+    ThreadClass, TopologyDescription, TopologyFact,
 };
 
 use l5_calls::{call, call_from, result, source};
 use l5_common::bound::{LIMIT, within};
-use l5_common::{given, one_level, quiet, registry, start};
+use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
+
+/// The topology of `description`.
+fn given(description: TopologyDescription) -> CpuTopology {
+    match CpuTopology::from_description(&description) {
+        Ok(topology) => topology,
+        Err(error) => panic!("a test topology: {error}"),
+    }
+}
 
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.

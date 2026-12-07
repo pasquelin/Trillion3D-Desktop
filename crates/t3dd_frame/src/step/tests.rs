@@ -10,7 +10,6 @@ use t3dd_base::{
     HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
     TrackId,
 };
-use t3dd_collections::BoundedQueue;
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
@@ -24,7 +23,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, VersionBase,
+    RunInput, RunOutcome, Scheduler, SchedulerConfig, VersionBase,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -74,25 +73,7 @@ fn look(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 /// The bound of time of the test: a lot that never comes back fails it, never a success.
 const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
 
-/// What a lot gave back.
-pub(crate) struct Back {
-    pub(crate) input: Box<dyn RunInput>,
-    pub(crate) report: RunReport,
-    pub(crate) outcome: RunOutcome,
-}
-
-/// A port of end that keeps what comes back.
-pub(crate) struct Keep(BoundedQueue<Back>);
-
-impl CompletionPort for Keep {
-    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
-        let _ = self.0.push(Back {
-            input,
-            report: *report,
-            outcome,
-        });
-    }
-}
+pub(crate) use t3dd_tasks::test_support::{Back, KeptRuns as Keep};
 
 /// What a test gives back.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -121,7 +102,7 @@ pub(crate) fn scheduler() -> Outcome<TestScheduler> {
     let scheduler = Scheduler::start(&config, &topology)?;
     let me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-    let keep = Arc::new(Keep(BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3))));
+    let keep = Arc::new(Keep::new(NonZeroUsize::MIN.saturating_add(3)));
     let port = scheduler.register_port(Arc::clone(&keep) as Arc<dyn CompletionPort>)?;
     Ok((scheduler, me, port, keep))
 }
@@ -157,7 +138,7 @@ pub(crate) fn play(
         return Err("the lot was refused".into());
     }
     loop {
-        if let Some(back) = keep.0.pop() {
+        if let Some(back) = keep.take() {
             return Ok(back);
         }
         let _ = me.pump(NanoDuration(1_000_000));

@@ -225,10 +225,10 @@ impl DocumentIndex {
 
     /// Records that the file `path` carries the identity `key`.
     pub fn add(&mut self, path: &str, key: DocumentKey) {
-        let start = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        let start = t3dd_base::noise::saturated_u32(self.paths.len());
         self.paths.push_str(path);
-        let end = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
-        let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        let end = t3dd_base::noise::saturated_u32(self.paths.len());
+        let at = t3dd_base::noise::saturated_u32(self.entries.len());
         self.entries.push((key, (start, end)));
         match self.by_key.get(&key.0).copied() {
             Some(first) => self.duplicates.push((first, at)),

@@ -5,30 +5,13 @@
 pub mod bound;
 
 use std::sync::Arc;
+use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed};
-use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
-};
+use t3dd_command::{CommandSettingsValues, Registry, RegistryBuilder};
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
-/// A machine given rather than read: one level of `cores` cores.
-pub fn one_level(cores: u16) -> CpuTopology {
-    given(TopologyDescription::of_levels(
-        vec![LevelDescription::cores("performance", cores)],
-        128,
-        16_384,
-    ))
-}
-
-/// The topology of `description`.
-pub fn given(description: TopologyDescription) -> CpuTopology {
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
 
 /// The settings of a test: two frame workers, one service worker, the probe off.
 pub fn quiet() -> SchedulerConfig {
@@ -52,24 +35,10 @@ pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Arc<Scheduler>
     }
 }
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x51),
-        steps_per_second: 120,
-        project_fingerprint: 0x7a5c,
-    }
-}
-
 /// A registry with the commands `task.*`, and the scheduler published when given.
 pub fn registry(scheduler: Option<&Arc<Scheduler>>) -> Registry {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
     if let Err(error) = builder.add_set(&TASK_SET) {
         panic!("the set of the domain `task` is taken: {error}");
     }

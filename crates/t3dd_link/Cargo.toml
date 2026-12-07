@@ -66,11 +66,14 @@ socket2 = { workspace = true }
 # on a scheduler started on a machine given rather than read; the count of the allocations of
 # one thread, for the test that proves a change of the settings allocates nothing.
 [dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The test aids of the journal: the sinks of a read (`test_support`).
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
-t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 allocation-counter = { workspace = true }
 

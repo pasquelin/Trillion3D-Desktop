@@ -80,7 +80,7 @@ impl Lanes {
     /// The lanes in use, every step of the slot together: where the segment of the step under
     /// way ends.
     pub fn used(&self) -> u32 {
-        u32::try_from(self.used).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.used)
     }
 
     /// The lanes of `range`, a segment of the slot's index: none past those in use.

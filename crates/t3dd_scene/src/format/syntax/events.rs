@@ -441,7 +441,7 @@ impl Receiver<'_, '_> {
                 });
             }
             if let Some(Frame::Inline { implicit }) = self.frames.last_mut() {
-                *implicit = u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX);
+                *implicit = t3dd_base::noise::saturated_u32(count.saturating_sub(1));
             }
         }
         self.keys.clear();

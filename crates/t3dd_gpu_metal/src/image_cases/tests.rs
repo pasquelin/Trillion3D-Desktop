@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_gpu::test_images::TestImages;
 
 use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
@@ -19,7 +20,7 @@ use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
 use crate::tests::{
-    AFTER_COPY, Images, PATIENCE, buffer_desc, header, metal, open, reach, read_ticket, serve_until,
+    AFTER_COPY, PATIENCE, buffer_desc, header, images, metal, open, reach, read_ticket, serve_until,
 };
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
@@ -64,7 +65,7 @@ fn small_buffer(device: &GpuDevice, usage: BufferUsage) -> BufferId {
 
 /// The regions of image of `device`.
 fn regions(device: &GpuDevice) -> u32 {
-    u32::try_from(metal(device).image_cases.regions).unwrap_or(u32::MAX)
+    t3dd_base::noise::saturated_u32(metal(device).image_cases.regions)
 }
 
 /// A device of Metal shared with the nodes of its images, its buffers and its ring of reading
@@ -74,7 +75,7 @@ struct Card {
     ring: ReadbackRing,
     long: BufferId,
     mark: BufferId,
-    images: Images,
+    images: TestImages,
 }
 
 impl Card {
@@ -104,7 +105,7 @@ impl Card {
                 .iter()
                 .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
         });
-        let images = Images::new(&device);
+        let images = images(&device);
         Some(Self {
             device,
             ring,
@@ -216,7 +217,7 @@ fn image_pools_are_taken_before_the_recording() {
     // Warmed: each region's reserve has opened a batch once.
     for region in 0..metal(&card.device).image_cases.regions {
         let value = u8::try_from(region + 1).unwrap_or(u8::MAX);
-        let region = u32::try_from(region).unwrap_or(u32::MAX);
+        let region = t3dd_base::noise::saturated_u32(region);
         if let Some(ticket) = card.image(region, value, true) {
             assert_eq!(card.read(ticket), word_of(value));
         }

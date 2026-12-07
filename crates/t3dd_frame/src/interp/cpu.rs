@@ -447,7 +447,7 @@ impl CpuInterpolation {
                 rank
             }
             None => {
-                let rank = u32::try_from(self.instances.len()).unwrap_or(u32::MAX);
+                let rank = t3dd_base::noise::saturated_u32(self.instances.len());
                 self.instances.push(record.instance);
                 self.alive.push(true);
                 self.previous.push(pose);

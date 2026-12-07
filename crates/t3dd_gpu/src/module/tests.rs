@@ -2,33 +2,30 @@
 //! prepared in the background on a scheduler, installed in a world, served, stopped. The
 //! realizations are the reference backend over adapters each test gives.
 
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
-use t3dd_command::test_support::OneResource;
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
-    ShippedOutput, Status, TrackCommands,
+    CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope, HostFacts, Plan,
+    Registry, RegistryBuilder, Status,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_journal::test_support::TextSearch;
+use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
-    ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
+    ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
-use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::CpuTopology;
+use t3dd_tasks::Scheduler;
+use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
@@ -107,20 +104,15 @@ const fn realization(
     }
 }
 
-/// The values of the host of the tests; its switches, outcomes and reasons kept at the
-/// defaults the host declares (a count past what `usize` holds saturates).
-fn values() -> ModuleHostValues {
-    let declared = ModuleStateSettings::default();
-    let outcomes = usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX);
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: 8,
-        switch_requests_per_module: declared.switch_requests_per_module,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(outcomes.saturating_sub(1)),
-        blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
-    }
+/// Fixed (structure): the threads of their own the host of the tests gives its modules.
+const MAX_DEDICATED_THREADS: usize = 8;
+
+/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
+const CORES: u16 = 4;
+
+/// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
+fn scheduler() -> Outcome<Scheduler> {
+    Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
 }
 
 /// The directory of the tests: no module beyond those present.
@@ -128,71 +120,13 @@ static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
 const fn present(module: &'static GpuModule) -> PresentModule {
-    PresentModule {
-        name: ModuleName("gpu"),
-        extra_domains: &[],
-        requires: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
-}
-
-/// A scheduler of two workers of frame and one of service, on a machine given rather than
-/// read.
-fn scheduler() -> Outcome<Scheduler> {
-    let topology = CpuTopology::given_one_level(4)?;
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
-    };
-    Ok(Scheduler::start_with(
-        &config,
-        &topology,
-        Box::new(NativeThreads),
-    )?)
+    present_module("gpu", &[], HostSet::of(&[HostKind::Game]), module)
 }
 
 /// A world whose types hold the resources the modules of `host` declare, as the facade
 /// declares them before it freezes the types.
 fn new_world(host: &ModuleHost) -> Outcome<World> {
-    let mut types = TypeRegistry::new();
-    for (_, declared) in host.declarations() {
-        for set in declared.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
-    world_of(types)
-}
-
-/// A world of the types `types`.
-fn world_of(types: TypeRegistry) -> Outcome<World> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: STEP_NS,
-    });
-    Ok(World::new(&types.freeze()?, &rules)?)
+    Ok(test_world(types_of(host))?)
 }
 
 /// The module of `host` installed in `world` by the first service point: the context of its
@@ -232,28 +166,19 @@ fn command_settings() -> CommandSettingsValues {
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
-/// The duration of one of its steps, in nanoseconds.
-const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-
-/// The host the registries of the commands of the tests serve: it has a GPU.
-fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::GPU,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0x5e7,
-    }
-}
 
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
 fn commands() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &settings,
+        HostFacts {
+            capabilities: Capabilities::GPU,
+            ..HostFacts::for_tests()
+        },
+    );
     builder.add_set(&commands::memory::SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
@@ -300,7 +225,12 @@ fn host_of(
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[present],
+        DIRECTORY,
+        host_values(MAX_DEDICATED_THREADS),
+        clock,
+    )?;
     prepare(&mut host, start, scheduler, commands, clock)?;
     Ok(host)
 }
@@ -313,20 +243,12 @@ fn prepare(
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Result<(), EngineError> {
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| start.on,
-        &mut |_| {
-            start.settings.iter().fold(
-                PrepareInputs::new(Arc::clone(commands), start.facts.clone(), clock),
-                |inputs, copy| inputs.with_settings(copy.clone_set()),
-            )
-        },
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(commands));
-    Ok(())
+    let given = PrepareGiven {
+        facts: &start.facts,
+        settings: &start.settings,
+        clock,
+    };
+    test_support::prepare(host, scheduler, commands, &given, &|_| start.on)
 }
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
@@ -986,7 +908,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // by a facade that did not pass the declared resources, refuses the installation: the
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = world_of(TypeRegistry::new())?;
+    let mut world = test_world(TypeRegistry::new())?;
     let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
@@ -1363,148 +1285,6 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
     Ok(())
 }
 
-/// What the boundary of the main track of the tests reads: its table of reads.
-type BoundaryWorld = OneResource<BoundaryReads>;
-
-/// The gate of the commands of the tests: a person who may call every class, the boundary of
-/// the main track, then node S2 on the world of the module, as a service lot runs them.
-struct Gate {
-    registry: Arc<Registry>,
-    main: TrackCommands,
-    boundary: BoundaryWorld,
-    history: HistoryStore,
-    global: GlobalCommands,
-    source: CallSource,
-    tick: u64,
-}
-
-impl Gate {
-    /// The gate of `registry`.
-    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
-        let limits = play_limits()?;
-        let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = OneResource(BoundaryReads::new(&main));
-        let mut source = CallSource::interface(1);
-        source.set_grants(Grants::interface().grant_all());
-        Ok(Self {
-            registry: Arc::clone(registry),
-            main,
-            boundary,
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: 100,
-                max_bytes: 1 << 20,
-            }),
-            global: registry.open_global().ok_or("the state of node S2 opens")?,
-            source,
-            tick: 0,
-        })
-    }
-
-    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
-    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
-        self.call(world, CallRequest::json(name, args))
-    }
-
-    /// Calls `request`; its answer, once the service lot that runs it is over.
-    fn call(&mut self, world: &mut World, request: CallRequest<'_>) -> Outcome<Envelope> {
-        let name = request.name;
-        let ticket = self.registry.call(&mut self.source, request);
-        let invocation = match ticket {
-            CallTicket::Ready(envelope) => return Ok(*envelope),
-            CallTicket::Queued(invocation) => invocation,
-        };
-        self.pass(world)?;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
-            }
-        }
-        Err(format!("{name} answers after its service lot").into())
-    }
-
-    /// One pass of a service lot: the boundary of the main track, then node S2 on `world`.
-    fn pass(&mut self, world: &mut World) -> Outcome {
-        let limits = play_limits()?;
-        t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: &mut self.boundary,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(STEP_NS),
-                play_limits: limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        t3dd_command::apply_global_writes(
-            &self.registry,
-            self.global
-                .input(world, &mut self.history, TickIndex(self.tick), None, None),
-        );
-        self.tick += 1;
-        Ok(())
-    }
-
-    /// The result of `name` called with `args`, read as `T`: a command whose job runs on the
-    /// scheduler, answered `pending` first, then by its end, which node S2 puts out at a later
-    /// pass; at most `WAIT_LIMIT`.
-    fn job_result<T: Reflect + Clone>(
-        &mut self,
-        world: &mut World,
-        name: &str,
-        args: &str,
-    ) -> Outcome<T> {
-        let mut envelope = self.run(world, name, args)?;
-        let start = Instant::now();
-        while envelope.status == Status::Pending {
-            if start.elapsed() > WAIT_LIMIT {
-                return Err(format!("{name}: its job never ended").into());
-            }
-            std::thread::yield_now();
-            self.pass(world)?;
-            while let Some(out) = self.registry.take_outbound() {
-                if out.invocation == envelope.invocation {
-                    envelope = *out;
-                }
-            }
-        }
-        if envelope.status != Status::Done {
-            return Err(format!("{name}: {:?}", envelope.error).into());
-        }
-        envelope
-            .result_as::<T>()
-            .cloned()
-            .ok_or_else(|| format!("{name} answers its result").into())
-    }
-
-    /// The result of `name` called with `args`, read as `T`.
-    fn result<T: Reflect + Clone>(
-        &mut self,
-        world: &mut World,
-        name: &str,
-        args: &str,
-    ) -> Outcome<T> {
-        let envelope = self.run(world, name, args)?;
-        if envelope.status != Status::Done {
-            return Err(format!("{name}: {:?}", envelope.error).into());
-        }
-        envelope
-            .result_as::<T>()
-            .cloned()
-            .ok_or_else(|| format!("{name} answers its result").into())
-    }
-}
-
-/// The limits of the game actions of the tests.
-fn play_limits() -> Outcome<PlayLimits> {
-    Ok(PlayLimits::with_rules(
-        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
-    ))
-}
-
 /// The host of `present` and the registry of its commands, the board of the host published
 /// with it, as the facade builds them; the host has the capabilities `capabilities`.
 fn host_with_commands(
@@ -1514,14 +1294,19 @@ fn host_with_commands(
     capabilities: Capabilities,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[present],
+        DIRECTORY,
+        host_values(MAX_DEDICATED_THREADS),
+        clock,
+    )?;
     let settings = command_settings();
     let mut builder = RegistryBuilder::new(
         DIRECTORY,
         &settings,
         HostFacts {
             capabilities,
-            ..host_facts()
+            ..HostFacts::for_tests()
         },
     );
     builder.add_set(&commands::SET)?;
@@ -1613,7 +1398,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
         (
@@ -1660,7 +1445,10 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     );
     assert!(blocked.capabilities.len() < every.capabilities.len());
     // A state the table does not have is refused before it is read.
-    let unknown = gate.run(ctx.world, "gpu.capability.list", r#"{"filter":"nothing"}"#)?;
+    let unknown = gate.answer(
+        ctx.world,
+        CallRequest::json("gpu.capability.list", r#"{"filter":"nothing"}"#),
+    )?;
     assert_eq!(
         unknown.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS)
@@ -1671,7 +1459,10 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     assert_eq!(binding.state, "taken");
     assert_eq!(binding.path, "descriptor_heap");
     assert_eq!(binding.forced_by, Technique::Binding.row().forced_by);
-    let unknown = gate.run(ctx.world, "gpu.capability.get", r#"{"name":"nothing"}"#)?;
+    let unknown = gate.answer(
+        ctx.world,
+        CallRequest::json("gpu.capability.get", r#"{"name":"nothing"}"#),
+    )?;
     assert_eq!(unknown.error_code(), Some(t3dd_command::codes::NOT_FOUND));
     // The longest name of the table is taken; one byte more is refused before it is looked
     // for.
@@ -1683,10 +1474,9 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     let named = |name: &str| format!(r#"{{"name":"{name}"}}"#);
     let entry: CapabilityEntry = gate.result(ctx.world, "gpu.capability.get", &named(longest))?;
     assert_eq!(entry.name, longest);
-    let longer = gate.run(
+    let longer = gate.answer(
         ctx.world,
-        "gpu.capability.get",
-        &named(&format!("{longest}x")),
+        CallRequest::json("gpu.capability.get", &named(&format!("{longest}x"))),
     )?;
     assert_eq!(
         longer.error_code(),
@@ -1710,7 +1500,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
     // the service of the module.
     for number in [1, 2] {
@@ -1779,7 +1569,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
         (said.state.as_str(), said.detail.as_str()),
@@ -1798,7 +1588,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         ("gpu.capability.get", r#"{"name":"binding"}"#),
     ];
     for (name, args) in readers {
-        let refused = gate.run(ctx.world, name, args)?;
+        let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
         assert_eq!(
             refusal_of(&refused),
             Some((
@@ -1823,14 +1613,14 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     );
     let every = [("gpu.status", "{}")].into_iter().chain(readers);
     for (name, args) in every.clone() {
-        let refused = gate.run(ctx.world, name, args)?;
+        let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
         assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
     }
     // Switched off at the gate too: the gate lets the five through, and each gives the same
     // text, never the answer of the gate, which knows nothing of a switch-on that failed.
     registry.set_module_on("gpu", false);
     for (name, args) in every {
-        let refused = gate.run(ctx.world, name, args)?;
+        let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
         assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
     }
     // A host without the capability gpu: what needs a device is refused by its mode; the status
@@ -1840,13 +1630,13 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     for name in [
         "gpu.adapter.list",
         "gpu.adapter.reread",
         "gpu.capability.list",
     ] {
-        let refused = gate.run(ctx.world, name, "{}")?;
+        let refused = gate.answer(ctx.world, CallRequest::json(name, "{}"))?;
         assert_eq!(
             refused.error_code(),
             Some(t3dd_command::codes::UNSUPPORTED_IN_MODE),
@@ -1869,10 +1659,10 @@ fn reread_request() -> CallRequest<'static> {
 }
 
 /// The answers of a call of `gpu.adapter.reread` through `gate` and of its dry run, on `world`.
-fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
-    let called = gate.call(world, reread_request())?;
-    let dry = gate.call(world, reread_request().dry_run())?;
-    Ok((called, dry))
+fn reread_and_dry_run(gate: &mut CommandGate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
+    let called = gate.answer(world, reread_request())?;
+    let dry = gate.answer(world, reread_request().dry_run())?;
+    Ok((*called, *dry))
 }
 
 #[test]
@@ -1888,8 +1678,8 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = Gate::new(&registry)?;
-    let planned = gate.call(ctx.world, reread_request().dry_run())?;
+    let mut gate = CommandGate::open(&registry)?;
+    let planned = gate.answer(ctx.world, reread_request().dry_run())?;
     let served = serve_point(&mut host, &mut ctx).served;
     let called: RereadResult = gate.result(ctx.world, REREAD, "{}")?;
     assert_eq!(called.reread, 1);
@@ -1906,7 +1696,7 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::open(&registry)?;
     let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
     assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
@@ -2080,8 +1870,8 @@ mod objects_served {
         }
 
         /// The gate of the commands of its registry.
-        fn gate(&self) -> Outcome<Gate> {
-            Gate::new(&self.registry)
+        fn gate(&self) -> Outcome<CommandGate> {
+            Ok(CommandGate::open(&self.registry)?)
         }
 
         /// Writes `value` to the setting `name` from the session, through the registry of the
@@ -3148,8 +2938,8 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = Gate::new(&registry)?;
-        let waiting = |gate: &mut Gate, world: &mut World| -> Outcome<u32> {
+        let mut gate = CommandGate::open(&registry)?;
+        let waiting = |gate: &mut CommandGate, world: &mut World| -> Outcome<u32> {
             let said: GpuStatus = gate.result(world, "gpu.status", "{}")?;
             Ok(said.retire.waiting_on_views)
         };
@@ -3193,7 +2983,7 @@ mod objects_served {
     const STATUS: &str = "gpu.memory.status";
 
     /// The blocks open and the heaps held, as `gpu.memory.status` says them through `gate`.
-    fn blocks_said(gate: &mut Gate, world: &mut World) -> Outcome<(u32, u32)> {
+    fn blocks_said(gate: &mut CommandGate, world: &mut World) -> Outcome<(u32, u32)> {
         let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
         Ok((said.blocks, said.heaps))
     }
@@ -3206,7 +2996,7 @@ mod objects_served {
         let counted = (before.blocks, before.heaps);
         assert_eq!(blocks_said(&mut gate, &mut running.world)?, counted);
         // The dry run says its bytes and its block, and changes nothing.
-        let planned = gate.call(&mut running.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        let planned = gate.answer(&mut running.world, CallRequest::json(TRIM, "{}").dry_run())?;
         let plan = planned
             .result_as::<Plan>()
             .ok_or("the dry run answers its plan")?;
@@ -3463,10 +3253,10 @@ mod objects_served {
             let mut host = host;
             let mut world = new_world(&host)?;
             let mut ctx = installed(&mut host, &mut world)?;
-            let mut gate = Gate::new(registry)?;
+            let mut gate = CommandGate::open(registry)?;
             let mut said = Vec::new();
             for (name, args) in DEVICE_COMMANDS {
-                let refusal = refusal_of(&gate.run(ctx.world, name, args)?);
+                let refusal = refusal_of(&*gate.answer(ctx.world, CallRequest::json(name, args))?);
                 said.push(refusal.map(|(code, _, hint)| (code, hint)));
             }
             host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -3502,7 +3292,7 @@ mod objects_served {
             host_with_commands(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = Gate::new(&registry)?;
+        let mut gate = CommandGate::open(&registry)?;
         let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
         // Its detail stays the reason of this host, never the device closed.
         assert_eq!(
@@ -3518,10 +3308,10 @@ mod objects_served {
             Some("gpu.status"),
         ));
         for (name, args) in DEVICE_COMMANDS {
-            let without = gate.run(ctx.world, name, args)?;
+            let without = gate.answer(ctx.world, CallRequest::json(name, args))?;
             assert_eq!(refusal_of(&without), unsupported, "{name}");
         }
-        let planned = gate.call(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        let planned = gate.answer(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
         assert_eq!(refusal_of(&planned), unsupported);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         // The host dropped without a stop: the state left in the world reaches a device closed.
@@ -3530,10 +3320,10 @@ mod objects_served {
         let mut world = new_world(&host)?;
         installed(&mut host, &mut world)?;
         drop(host);
-        let mut gate = Gate::new(&registry)?;
+        let mut gate = CommandGate::open(&registry)?;
         let closed_text = String::from("the device of the module gpu is closed");
         for (name, args) in DEVICE_COMMANDS {
-            let closed = gate.run(&mut world, name, args)?;
+            let closed = gate.answer(&mut world, CallRequest::json(name, args))?;
             assert_eq!(
                 refusal_of(&closed),
                 Some((
@@ -3566,7 +3356,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = Gate::new(&registry)?;
+        let mut gate = CommandGate::open(&registry)?;
         // The queues first, before the test reaches the device.
         let queues: QueueListResult = gate.result(ctx.world, "gpu.queue.list", "{}")?;
         let roles: Vec<&str> = queues
@@ -3655,7 +3445,7 @@ mod objects_served {
     fn a_memory_setting_changed_while_running_is_seen_through_the_module() -> Outcome {
         let mut running = ServingHost::start(&P_SEES)?;
         let mut gate = running.gate()?;
-        let pressure = |gate: &mut Gate, world: &mut World| -> Outcome<String> {
+        let pressure = |gate: &mut CommandGate, world: &mut World| -> Outcome<String> {
             let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
             Ok(said.pressure)
         };
@@ -3929,7 +3719,14 @@ mod objects_served {
         let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
         let settings = command_settings();
-        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                capabilities: Capabilities::GPU,
+                ..HostFacts::for_tests()
+            },
+        );
         builder.add_set(&commands::SET)?;
         let registry = Arc::new(builder.freeze()?);
         let Err(error) = host_of(&P_UNPREPARED, &Start::on(Vec::new()), &scheduler, &registry)
@@ -3950,9 +3747,21 @@ mod objects_served {
 
     #[test]
     fn the_topics_of_the_module_enter_the_registry() -> Outcome {
-        let host = ModuleHost::declare(&[&P_OPENS], DIRECTORY, values(), MonotonicClock::start())?;
+        let host = ModuleHost::declare(
+            &[&P_OPENS],
+            DIRECTORY,
+            host_values(MAX_DEDICATED_THREADS),
+            MonotonicClock::start(),
+        )?;
         let settings = command_settings();
-        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                capabilities: Capabilities::GPU,
+                ..HostFacts::for_tests()
+            },
+        );
         for (_, declared) in host.declarations() {
             for set in declared.command_sets() {
                 builder.add_set(set)?;
@@ -4083,7 +3892,10 @@ mod objects_served {
             "sampler:0v1",
             view_handle.as_str(),
         ] {
-            let refused = gate.run(&mut running.world, GET, &get_args(handle))?;
+            let refused = gate.answer(
+                &mut running.world,
+                CallRequest::json(GET, &get_args(handle)),
+            )?;
             assert_eq!(
                 refused.error_code(),
                 Some(t3dd_command::codes::INVALID_ARGUMENTS),
@@ -4106,20 +3918,18 @@ mod objects_served {
             taken_again,
             "the slot of the buffer given back is taken again"
         );
-        let refused = gate.run(
+        let refused = gate.answer(
             &mut running.world,
-            GET,
-            &get_args(&handle_of("buffer", gone.raw())),
+            CallRequest::json(GET, &get_args(&handle_of("buffer", gone.raw()))),
         )?;
         assert_eq!(
             refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
             Some((t3dd_command::codes::NOT_FOUND, Some(LIST)))
         );
         // An account no module declared.
-        let refused = gate.run(
+        let refused = gate.answer(
             &mut running.world,
-            LIST,
-            r#"{"account":"no.module.declares.this"}"#,
+            CallRequest::json(LIST, r#"{"account":"no.module.declares.this"}"#),
         )?;
         assert_eq!(
             refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
@@ -4127,7 +3937,10 @@ mod objects_served {
         );
         // A page above the highest bound of its setting: refused by the gate.
         let above = GpuMemorySettings::LIST_LIMIT_RANGE.end() + 1;
-        let refused = gate.run(&mut running.world, LIST, &format!(r#"{{"limit":{above}}}"#))?;
+        let refused = gate.answer(
+            &mut running.world,
+            CallRequest::json(LIST, &format!(r#"{{"limit":{above}}}"#)),
+        )?;
         assert_eq!(
             refused.error_code(),
             Some(t3dd_command::codes::INVALID_ARGUMENTS)
@@ -4212,13 +4025,13 @@ mod objects_served {
 
     #[test]
     fn a_refused_image_deposit_asks_the_service() -> Outcome {
-        use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
+        use crate::encode::tests::{buffer, images, lend_ranked, refused_images, words};
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
         let realization = reference(&device);
         let main = device.queues().native(QueueRole::Main);
         let (last, each) = (buffer(&device, 1), buffer(&device, 2));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         // The token held: the image deposits its batches, and its drainer asks the service.
         realization.hold_token(main, true);
         device.claim_image_cases(0)?;
@@ -4320,6 +4133,7 @@ mod objects_served {
             &mut running.world,
             "gpu.queue.wait",
             r#"{"queue":"main","timeout_ms":1}"#,
+            WAIT_LIMIT,
         )?;
         assert!(!not_yet.reached, "the delay passed is an answer");
         assert_eq!(not_yet.value, sent);
@@ -4330,6 +4144,7 @@ mod objects_served {
             &mut running.world,
             "gpu.queue.wait",
             r#"{"queue":"main","timeout_ms":1000}"#,
+            WAIT_LIMIT,
         )?;
         assert!(reached.reached);
         assert_eq!((reached.value, reached.completed), (sent, sent));
@@ -4339,6 +4154,7 @@ mod objects_served {
             &mut running.world,
             "gpu.resource.read",
             &format!(r#"{{"handle":"{handle}"}}"#),
+            WAIT_LIMIT,
         )?;
         assert_eq!(
             (read.bytes.as_slice(), read.row_bytes),
@@ -4349,6 +4165,7 @@ mod objects_served {
             &mut running.world,
             "gpu.texture.export",
             &format!(r#"{{"handle":"{handle}","path":"project:captures/read.png"}}"#),
+            WAIT_LIMIT,
         )?;
         assert_eq!(
             (exported.path.as_str(), exported.width, exported.height),
@@ -4494,10 +4311,12 @@ mod objects_served {
         let submitted = reference(&running.device).simulate_submission(main);
         running.device.arm_submitted(main, submitted);
         let mut gate = running.gate()?;
-        let waiting = gate.run(
+        let waiting = gate.answer(
             &mut running.world,
-            "gpu.queue.wait",
-            &format!(r#"{{"queue":"main","timeout_ms":{HELD_WAIT_MS}}}"#),
+            CallRequest::json(
+                "gpu.queue.wait",
+                &format!(r#"{{"queue":"main","timeout_ms":{HELD_WAIT_MS}}}"#),
+            ),
         )?;
         assert_eq!(waiting.status, Status::Pending);
         let weak = Arc::downgrade(&running.device);

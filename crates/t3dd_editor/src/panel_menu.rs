@@ -118,7 +118,7 @@ pub(crate) fn ask(
         }
         (DETACH_LINE, None) if editor.layout.window(panel).is_some() => {
             let (zone, rank) = crate::shell::rail_origin(&editor.layout, panel);
-            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            let rank = t3dd_base::noise::saturated_u32(rank);
             Some(Action::PanelMove(panel, zone, rank))
         }
         (DETACH_LINE, None) => Some(Action::PanelDetach(panel, frame)),

@@ -278,7 +278,7 @@ impl TaskSignals {
         self.raise(
             Signal::WorkerPanicked,
             pair_word(
-                u32::try_from(place).unwrap_or(u32::MAX),
+                t3dd_base::noise::saturated_u32(place),
                 panic_kind(family, source),
             ),
         );
@@ -330,8 +330,8 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
-    let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
+    let family = t3dd_base::noise::saturated_u32(family.index());
+    let origin = t3dd_base::noise::saturated_u32(source.index());
     (family << u16::BITS) | origin
 }
 
@@ -352,8 +352,8 @@ pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
 
 /// The two numbers of `word`, `(high, low)`.
 pub(crate) fn word_pair(word: u64) -> (u32, u32) {
-    let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
+    let low = t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX));
+    let high = t3dd_base::noise::saturated_u32_of(word >> u32::BITS);
     (high, low)
 }
 
@@ -382,9 +382,9 @@ pub(crate) fn node_word(slot: u32, version: u64, node: u32) -> u64 {
 
 /// The slot, the low bits of the version and the node of `word`.
 pub(crate) fn word_node(word: u64) -> (u32, u64, u32) {
-    let slot = u32::try_from(word >> (RANK_BITS + VERSION_BITS)).unwrap_or(u32::MAX);
+    let slot = t3dd_base::noise::saturated_u32_of(word >> (RANK_BITS + VERSION_BITS));
     let node =
-        u32::try_from((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1)).unwrap_or(u32::MAX);
+        t3dd_base::noise::saturated_u32_of((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1));
     (slot, version_bits(word), node)
 }
 
@@ -1773,7 +1773,7 @@ pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
             slot: slot_text(slot),
             name: body.name.to_owned(),
             version: state.version.load(Ordering::Acquire),
-            nodes: u32::try_from(body.nodes.len()).unwrap_or(u32::MAX),
+            nodes: t3dd_base::noise::saturated_u32(body.nodes.len()),
             run_in_flight: state.run.busy.load(Ordering::Acquire),
         });
     });

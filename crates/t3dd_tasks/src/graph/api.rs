@@ -283,7 +283,7 @@ impl Scheduler {
             .zip(body.state.iter())
             .enumerate()
             .map(|(rank, (node, state))| {
-                let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                let rank = t3dd_base::noise::saturated_u32(rank);
                 // The plan of a parallel node and its batch, read at once, as its last
                 // planning posed them; none otherwise, nor when it planned nothing.
                 let (plan, batch) = match node.task {
@@ -338,7 +338,7 @@ impl Scheduler {
                 if node_state.suspended.load(Ordering::Acquire) {
                     found.push(SuspendedSystem {
                         slot,
-                        node: NodeRank(u32::try_from(rank).unwrap_or(u32::MAX)),
+                        node: NodeRank(t3dd_base::noise::saturated_u32(rank)),
                         name: node.name,
                         module: node.module,
                         step: node_state.suspended_step.load(Ordering::Relaxed),

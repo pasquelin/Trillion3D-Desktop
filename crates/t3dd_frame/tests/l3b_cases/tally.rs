@@ -244,7 +244,7 @@ pub fn send_by_blocks(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     rows.for_each_chunk(|view| {
-        let len = u32::try_from(view.len()).unwrap_or(u32::MAX).max(1);
+        let len = t3dd_base::noise::saturated_u32(view.len()).max(1);
         let first = view.split().first().map_or(0, |row| row.value);
         deferred.send::<calls::AddBlockCommand>(BlockArgs { block: first / len });
     })

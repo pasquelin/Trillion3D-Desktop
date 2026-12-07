@@ -16,8 +16,8 @@ design = "docs/design/editeur.md"
 # takes it; what is made with the engine may take it without the editor.
 kind = "module"
 # Shown by the interface: the declarations of the settings and their lists (t3dd_settings), the
-# reflection the sets derive (t3dd_reflect).
-public-deps = ["t3dd_settings", "t3dd_reflect"]
+# reflection the sets derive (t3dd_reflect), the text on the stack `Small` is (t3dd_base).
+public-deps = ["t3dd_settings", "t3dd_reflect", "t3dd_base"]
 
 # The module "controls" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the
 # hosts « game » and « editor »; a new project does not take it while `t3dd_ui` does not serve it

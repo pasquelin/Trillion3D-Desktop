@@ -5,6 +5,7 @@
 //! nothing. One test in this program, so that no other test allocates
 //! while its windows are open.
 
+mod bound;
 mod l4_common;
 mod poll;
 mod workers;

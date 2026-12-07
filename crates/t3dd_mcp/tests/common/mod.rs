@@ -2,13 +2,13 @@
 //! declares its own, a host over a real registry in the process, and a client of each server.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_command::HostFacts;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities, CommandSet,
-    CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput, command_args,
-    command_result, command_set,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSet, CommandSettingsValues,
+    Registry, RegistryBuilder, command_args, command_result, command_set,
 };
 use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, TraceContext};
 #[cfg(feature = "rmcp")]
@@ -187,20 +187,6 @@ static DIRECTORY: &[KnownModule] = &[
     },
 ];
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x4),
-        steps_per_second: 120,
-        project_fingerprint: 0x0c4,
-    }
-}
-
 /// A registry of the foundation and of the modules `present`, frozen after `previous` when
 /// one is given (a hot reload: a new generation).
 pub fn registry(
@@ -208,7 +194,7 @@ pub fn registry(
     previous: Option<&Registry>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     for (module, set) in MODULES {
         if present.contains(&module) {
