@@ -18,19 +18,16 @@ mod workers;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_command::test_support::test_host;
 
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
 use released::Released;
-use t3dd_base::{
-    HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
-    SessionSeed,
-};
+use t3dd_base::{HasErrorCode, HostKind, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Grants,
-    HostFacts, JobPriority, JobReport, JobStep, Registry, RegistryBuilder, ShippedOutput, Status,
-    command_set,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Grants, JobPriority,
+    JobReport, JobStep, Registry, RegistryBuilder, Status, command_set,
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobHandle, JobSpawner,
@@ -160,16 +157,7 @@ fn registry_of(
     scheduler: &Scheduler,
     settings: &CommandSettingsValues,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    let host = HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0xa1),
-        steps_per_second: 120,
-        project_fingerprint: 0x7e57,
-    };
+    let host = test_host();
     let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&demo::SET)?;

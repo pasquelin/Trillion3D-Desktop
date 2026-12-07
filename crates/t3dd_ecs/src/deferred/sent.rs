@@ -88,9 +88,7 @@ impl SentQueue {
         let queue = (&mut *self.args as &mut dyn Any)
             .downcast_mut::<Args<C>>()
             .ok_or(EcsError::WrongType)?;
-        let rank = u32::try_from(queue.args.len()).map_err(|_| EcsError::Full)?;
-        queue.args.push(args);
-        Ok(rank)
+        crate::registry::detached::push_ranked(&mut queue.args, args)
     }
 
     /// The bytes the queue holds.

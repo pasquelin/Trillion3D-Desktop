@@ -3,14 +3,14 @@
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use t3dd_command::test_support::test_host;
 
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex,
-    TrackId,
+    HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_command::{
-    Capabilities, CommandId, CommandSettingsValues, HostFacts, NoDocuments, Registry,
-    RegistryBuilder, SentCommandSink, ShippedOutput, Status, StepSink, command_args,
+    CommandId, CommandSettingsValues, NoDocuments, Registry, RegistryBuilder, SentCommandSink,
+    Status, StepSink, command_args,
 };
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
@@ -101,20 +101,7 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 /// A registry of the foundation and of the module `game`.
 fn registry() -> Result<Registry, Box<dyn std::error::Error>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(
-        DIRECTORY,
-        &settings,
-        HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0xa1),
-            steps_per_second: 120,
-            project_fingerprint: 0x7e57,
-        },
-    );
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&game::SET)?;
     Ok(builder.freeze()?)

@@ -83,6 +83,8 @@ atomic_refcell = { workspace = true }
 # machine given rather than read, for the tests that run the nodes of the world on a
 # scheduler of 0, 1, 2, 3, 8 and 64 workers (lot L5).
 [dev-dependencies]
+# The host of the tests (`test_support::test_host`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed.
 t3dd_ecs = { path = ".", features = ["test-support"] }

@@ -8,12 +8,7 @@ use t3dd_ecs::{EcsFacts, EcsRules};
 pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
     EcsFacts {
         l1d_bytes,
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
+        ..t3dd_ecs::test_support::test_facts()
     }
 }
 
