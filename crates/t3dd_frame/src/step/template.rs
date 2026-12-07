@@ -324,6 +324,7 @@ impl StepTemplate {
                 Box::new(BoundaryReadsNode {
                     registry: Arc::clone(&on.registry),
                     world: id,
+                    stamp: target.types.stamp(),
                     keys,
                     share: None,
                 }),

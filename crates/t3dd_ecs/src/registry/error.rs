@@ -374,6 +374,9 @@ pub enum EcsError {
     NotRelation,
     /// `ecs.no_such_row`.
     NoSuchRow,
+    /// `ecs.no_such_row`: `DeferredWriter::at_row` called on the writer lent to a system, whose
+    /// rows its query says (docs/design/ecs.md amendment 35 point 1 (e)).
+    RowSaidBySystem,
     /// `ecs.parent_refused`: the parent refused, and why.
     ParentRefused(ParentRefusal),
     /// `ecs.duplicate_component`.
@@ -601,7 +604,7 @@ impl HasErrorCode for EcsError {
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
             Self::NotRelation => codes::NOT_RELATION,
-            Self::NoSuchRow => codes::NO_SUCH_ROW,
+            Self::NoSuchRow | Self::RowSaidBySystem => codes::NO_SUCH_ROW,
             Self::ParentRefused(_) => codes::PARENT_REFUSED,
             Self::DuplicateComponent => codes::DUPLICATE_COMPONENT,
             Self::UnknownArchetype => codes::UNKNOWN_ARCHETYPE,
@@ -717,6 +720,10 @@ impl fmt::Display for EcsError {
             Self::NotToggle => f.write_str("the type is not declared `toggle`"),
             Self::NotRelation => f.write_str("the type is not a link between entities"),
             Self::NoSuchRow => f.write_str("the column or the archetype has no such row"),
+            Self::RowSaidBySystem => f.write_str(
+                "`at_row` is forbidden in a system: its query says the row of its records \
+                 (`for_each`, `ChunkView::rows`, `RunRows::say`)",
+            ),
             Self::ParentRefused(refusal) => {
                 write!(f, "the parent is refused, nothing changed: {}", refusal.as_str())
             }
@@ -889,6 +896,15 @@ mod tests {
         for named in ["entity", "reader of events", "writer of deferred changes"] {
             assert!(message.contains(named), "{named}: {message}");
         }
+    }
+
+    /// `at_row` refused in a system keeps the code of a row out of reach, and says that it is
+    /// forbidden there (docs/design/ecs.md amendment 39 point 8).
+    #[test]
+    fn a_row_said_by_a_system_keeps_the_code_of_no_such_row() {
+        assert_eq!(EcsError::RowSaidBySystem.code(), codes::NO_SUCH_ROW);
+        let message = EcsError::RowSaidBySystem.to_string();
+        assert!(message.contains("forbidden in a system"), "{message}");
     }
 
     #[test]

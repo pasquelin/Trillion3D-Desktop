@@ -217,6 +217,11 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// Whether a parameter is taken whole by one task: the node is one task over the blocks
     /// of its first query.
     single: bool,
+    /// Whether the node is cut into the blocks of its first query (a query gives them, and it
+    /// is not `single`): the row of each record of a node that changes the structure comes
+    /// from the views of that query, and a record at a row not said is refused (amendment 35
+    /// point 1). A node never cut keeps the order of its writing, the same on every machine.
+    cut: bool,
     /// The writer the preparation registered, for a node that records changes.
     writer_cell: Option<WriterCell>,
     writer: Option<WriterId>,
@@ -424,6 +429,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 participant,
                 blocks,
                 &mut |block, deferred| {
+                    // At each call of the body, so at each block: no row said in a cut node.
+                    let rows = deferred.lend_to_system(self.cut);
                     let ctx = RunCtx {
                         share,
                         version: state.seen.version,
@@ -434,6 +441,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                             block..block.saturating_add(1)
                         },
                         writer: Cell::new(Some(deferred)),
+                        rows: self.cut.then_some(rows),
                     };
                     B::run(&state.states, &ctx)
                 },
@@ -445,6 +453,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 since: state.seen.since,
                 blocks: walked,
                 writer: Cell::new(None),
+                rows: None,
             };
             B::run(&state.states, &ctx)
         };
@@ -521,6 +530,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         readers,
         deadline,
         single_task,
+        driven,
         ..
     } = need;
     accesses.check(decl.name, setup.types)?;
@@ -580,6 +590,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         watches_events,
         structural,
         single: single_task,
+        cut: driven && !single_task,
         writer_cell: writer.clone(),
         writer: None,
         deadline,

@@ -188,9 +188,9 @@ fn send_digits(world: &mut World, writers: [WriterId; 2]) -> Result<(), EcsError
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 4 });
     })?;
     world.write_deferred(writers[0], 1, 0, &mut |deferred| {
-        deferred.at_row(9);
+        assert_eq!(deferred.at_row(9), Ok(()));
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
-        deferred.at_row(3);
+        assert_eq!(deferred.at_row(3), Ok(()));
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
     })
 }

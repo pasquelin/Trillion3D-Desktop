@@ -237,14 +237,19 @@ pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
 
 /// Sends one value for each block of rows it walks, the place of the block (its first row over
 /// its length), its own: its tasks run on several participants, and an order of blocks other
-/// than theirs changes the fold of the tally.
+/// than theirs changes the fold of the tally. The value is sent at the first row of the run,
+/// said by its view, as a system cut into blocks must (docs/design/ecs.md amendment 35 point 1).
 #[system(module = "tally", always)]
 pub fn send_by_blocks(
     mut rows: Query<'_, &Row>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     rows.for_each_chunk(|view| {
-        let len = t3dd_base::noise::saturated_u32(view.len()).max(1);
+        // A run said at its first row holds one row at least.
+        if view.rows().say(0).is_err() {
+            return;
+        }
+        let len = t3dd_base::noise::saturated_u32(view.len());
         let first = view.split().first().map_or(0, |row| row.value);
         deferred.send::<calls::AddBlockCommand>(BlockArgs { block: first / len });
     })

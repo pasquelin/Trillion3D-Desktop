@@ -355,7 +355,7 @@ impl World {
         }
         for entry in &systems.entries {
             if let Some(cell) = &entry.writer {
-                let writer = self.add_graph_writer(graph, SystemId(entry.rank))?;
+                let writer = self.add_graph_writer(graph, SystemId(entry.rank), entry.name)?;
                 // Checked above: unset, or set to this very writer.
                 let _ = cell.get_or_init(|| (graph, writer));
             }

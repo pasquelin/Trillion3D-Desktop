@@ -49,7 +49,8 @@ static SIMULATE: [&t3dd_ecs::SystemDecl; 1] = [&REARRANGE];
 static KEYS: OnceLock<(ComponentKey, ComponentKey)> = OnceLock::new();
 
 /// Carries out the orders by deferred changes: a link given or taken off, an entity destroyed;
-/// the order taken off.
+/// the order taken off. Each row the view gives says itself: the records of a row are keyed by
+/// it (docs/design/ecs.md amendment 35 point 1).
 #[system(module = "rearrange", always)]
 pub fn rearrange(
     mut orders: Query<'_, &Order>,
@@ -57,7 +58,8 @@ pub fn rearrange(
 ) -> Result<(), EcsError> {
     let &(parent_key, order_key) = KEYS.get().ok_or(EcsError::UnknownType)?;
     orders.for_each_chunk(|view| {
-        for (&entity, order) in view.entities().iter().zip(view.split()) {
+        let rows = view.rows();
+        for ((_, entity), order) in rows.zip(view.split()) {
             match order.kind {
                 0 => {
                     deferred.insert(

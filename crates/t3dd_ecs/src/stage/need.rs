@@ -211,6 +211,9 @@ pub struct RunCtx<'c, 'b> {
     pub(crate) since: WorldVersion,
     pub(crate) blocks: Range<u32>,
     pub(crate) writer: Cell<Option<&'c mut DeferredWriter<'b>>>,
+    /// The cursor of the row of the block the task is at, in a node cut into blocks that
+    /// changes the structure: given to the query that gives the blocks, at its opening.
+    pub(crate) rows: Option<&'c Cell<u32>>,
 }
 
 impl<'c, 'b> RunCtx<'c, 'b> {
@@ -316,14 +319,21 @@ where
         } else {
             0..state.blocks
         };
-        ctx.share.query(
+        let mut query = ctx.share.query(
             &state.state,
             QueryRun {
                 version: ctx.version,
                 since: ctx.since,
                 blocks,
             },
-        )
+        )?;
+        // Only the query that gives the blocks says the rows of its block.
+        if state.drives
+            && let Some(rows) = ctx.rows
+        {
+            query.say_rows_in(rows);
+        }
+        Ok(query)
     }
 }
 
