@@ -190,7 +190,9 @@ impl TopologyReader {
             crate::system::SystemReading::Read { description, kept } => {
                 match CpuTopology::build(&description, TopologySource::Read) {
                     Ok(topology) => {
-                        let changed = !kept.as_ref().is_some_and(|kept| kept.same_machine(&topology));
+                        let changed = !kept
+                            .as_ref()
+                            .is_some_and(|kept| kept.same_machine(&topology));
                         (topology, changed)
                     }
                     Err(error) => {
