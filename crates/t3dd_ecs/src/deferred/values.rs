@@ -7,7 +7,7 @@
 
 use core::any::Any;
 
-use t3dd_base::FieldPath;
+use t3dd_base::{FieldPath, RawHandle};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{
     FieldDesc, FieldFlags, Reflect, Reflected, TypeDesc, TypeKind, ValueKind, value_as_mut,
@@ -165,12 +165,15 @@ impl<T: Reflected> ValueQueue for Values<T> {
 
 /// Whether a value of each type of `types` may hold a reference to an entity (a field of the
 /// kind `entity_ref`, at any depth), by key: only such values are walked to replace pending
-/// entities. One walk for every type of the world, so that a description several types share
-/// is walked once (docs/design/ecs.md amendment 25 point 29 (a)). A type may then be answered
-/// « no », exactly, where a walk of its own would have said « may hold one » from the depth
-/// alone (a part walked to its end for an earlier type); never the reverse, never a « no » that
-/// is wrong (point 27).
+/// entities. One walk for every type of a freeze, at its end, so that a description several
+/// types share is walked once (docs/design/ecs.md amendment 25 point 29 (a)); what the freeze
+/// keeps and every world of it reads (`FrozenTypes::may_hold_references`, amendment 35 point
+/// 3). A type may then be answered « no », exactly, where a walk of its own would have said
+/// « may hold one » from the depth alone (a part walked to its end for an earlier type); never
+/// the reverse, never a « no » that is wrong (point 27).
 pub(crate) fn references_by_key(types: &FrozenTypes) -> Box<[bool]> {
+    #[cfg(test)]
+    REFERENCE_WALKS.set(REFERENCE_WALKS.get().saturating_add(1));
     ReferenceWalk::down_to(REFERENCE_DEPTH).by_key(types)
 }
 
@@ -220,7 +223,8 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
         };
         current = next.type_desc();
     }
-    current.stable_name == EntityHandle::TYPE_DESC.stable_name
+    // By the kind, as the judgment and the walk: an `EntityHandle` or a `RawHandle`.
+    matches!(current.value_kind, ValueKind::EntityHandle)
 }
 
 /// Whether a field may be written on the way of a path: a field `read_only` is refused, as
@@ -394,19 +398,25 @@ fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
-/// entities of a value recorded take their handles. The caller has read that a value of its
-/// type may hold one (`may_hold_references`, judged for each type at the creation of the
-/// world): the type is not judged again. But that walk may say « may hold one » from its depth
-/// alone where a judgment says « no » exactly (a list of numbers, in a build of depth 1): the
-/// items of a list or of an optional value are judged once, at its head, before any is walked.
-/// Inside it, a part whose description holds no reference is not walked: a list of numbers, or
-/// of composites of numbers, costs one look at its description, not one call per item; and
-/// each description is judged once for the value.
-pub(crate) fn replace_references(
+/// entities of a value recorded take their handles at the plan, the local references of a
+/// creation batch theirs, the references of a value extracted the rows of the batch; a field of
+/// the kind « reference to an entity », an `EntityHandle` or a `RawHandle` (the same word,
+/// written back as its own type). Judged, never walked blindly: the caller reads first whether
+/// a value of its type may hold one (`FrozenTypes::may_hold_references`, judged for each type
+/// at the end of the freeze), and a value whose type holds none need not be given. Given all
+/// the same, the walk judges the parts of the value before it enters any, and enters none that
+/// holds no reference. The answer of the freeze may say « may hold one » from its depth alone
+/// where a judgment says « no » exactly (a list of numbers, in a build of depth 1): the items of
+/// a list or of an optional value are judged once, at its head, before any is walked. Inside
+/// it, a part whose description holds no reference is not walked: a list of numbers, or of
+/// composites of numbers, costs one look at its description, not one call per item; and each
+/// description is judged once for the value. Bounded, without an allocation: the verdicts kept
+/// in a fixed room (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
+pub fn map_entity_references(
     value: &mut dyn Reflect,
-    map: &dyn Fn(EntityHandle) -> EntityHandle,
+    map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
 ) {
-    if replaced_handle(value, map) {
+    if swap_entity(value, &mut *map).is_some() {
         return;
     }
     walk_references(value, map, &mut Judged::new(), false);
@@ -424,7 +434,7 @@ pub(crate) fn replace_references(
 /// address, so not the one the field's value gives).
 fn walk_references(
     value: &mut dyn Reflect,
-    map: &dyn Fn(EntityHandle) -> EntityHandle,
+    map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
     judged: &mut Judged,
     followed: bool,
 ) {
@@ -457,7 +467,7 @@ fn walk_references(
     };
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
-        if !replaced_handle(field, map) {
+        if swap_entity(field, &mut *map).is_none() {
             let walk = if items {
                 Some(items_followed)
             } else {
@@ -477,17 +487,34 @@ fn walk_references(
     }
 }
 
-/// Replaces `value` by `map` of it when it is a reference to an entity; whether it was one.
-fn replaced_handle(value: &mut dyn Reflect, map: &dyn Fn(EntityHandle) -> EntityHandle) -> bool {
-    let Some(handle) = value_as_mut::<EntityHandle>(value) else {
-        return false;
-    };
-    *handle = map(*handle);
-    true
+/// Writes `map` of the entity `value` holds in its place, when `value` is a reference to an
+/// entity (its kind says so: an `EntityHandle`, or a `RawHandle`, the same word written back as
+/// its own type), and returns the entity it held, as an `EntityHandle` in both cases; `None`
+/// for any other value, which costs the read of its kind alone. The one place of the crate
+/// that finds a reference in a value and writes it: the walk of the references, and the write
+/// of a reference by its path (`storage::set_entity`).
+pub(crate) fn swap_entity(
+    value: &mut dyn Reflect,
+    map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
+) -> Option<EntityHandle> {
+    if !matches!(value.type_desc().value_kind, ValueKind::EntityHandle) {
+        return None;
+    }
+    if let Some(slot) = value_as_mut::<EntityHandle>(value) {
+        let held = *slot;
+        *slot = map(held);
+        return Some(held);
+    }
+    let slot = value_as_mut::<RawHandle>(value)?;
+    let held = EntityHandle::from_raw(*slot);
+    *slot = map(held).raw();
+    Some(held)
 }
 
 #[cfg(test)]
 std::thread_local! {
+    /// The walks of every type of a freeze (`references_by_key`) made on this thread.
+    static REFERENCE_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The values `walk_references` entered on this thread: the walk a test reads.
     static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The judgments `Judged::verdict` made on this thread, the verdicts read back not counted.
@@ -762,7 +789,7 @@ fn judge(
 mod tests {
     use super::*;
     use crate::test_support::types_of;
-    use crate::{Component, ComponentDecl, ComponentSet};
+    use crate::{Component, ComponentDecl, ComponentKey, ComponentSet, World};
 
     /// Whether a value of `desc` may hold a reference, by a walk of its own.
     fn holds_references(desc: &'static TypeDesc) -> bool {
@@ -1128,8 +1155,8 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// One walk serves every type of a world (amendment 25 point 29 (a)), through the method
-    /// the creation of a world calls: each distinct description is walked once, the part the
+    /// One walk serves every type of a freeze (amendment 25 point 29 (a)), through the method
+    /// the end of the freeze calls (amendment 35 point 3): each distinct description is walked once, the part the
     /// three components share among them, where a walk per type walked it three times. What
     /// is shared shows only where no type is cut by the depth: the walk goes down to the
     /// deepest depth the build setting admits, whatever the build, which cuts none of these
@@ -1176,7 +1203,7 @@ mod tests {
         Ok(())
     }
 
-    /// The answers by key that the creation of a world takes, at the depth of the build, are
+    /// The answers by key that the end of a freeze keeps, at the depth of the build, are
     /// those of a walk per type for each type the depth does not cut. A type it cuts may be
     /// answered « no », exactly, where a walk of its own says « may hold one » (a part walked
     /// to its end for an earlier type), never the reverse, never a « no » that is wrong: the
@@ -1226,6 +1253,87 @@ mod tests {
         if levels(<First as Reflected>::TYPE_DESC, &mut known) <= REFERENCE_DEPTH {
             assert_eq!(by_key.get(first.index()), Some(&false));
         }
+        Ok(())
+    }
+
+    /// A reference three levels down: a holder of a holder of a holder of a handle.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_deep")]
+    struct DeepHeld {
+        middle: MiddleHeld,
+    }
+
+    /// The second level of `DeepHeld`.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_middle")]
+    struct MiddleHeld {
+        last: LastHeld,
+    }
+
+    /// The third level of `DeepHeld`: the handle.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_last")]
+    struct LastHeld {
+        target: EntityHandle,
+    }
+
+    /// A list of numbers, and nothing else.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.held_numbers")]
+    struct Numbers {
+        values: Vec<f32>,
+    }
+
+    impl Component for DeepHeld {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<DeepHeld>();
+    }
+
+    impl Component for Numbers {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Numbers>();
+    }
+
+    impl Component for Holder {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Holder>();
+    }
+
+    static HELD_TYPES: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[DeepHeld::DECL, Numbers::DECL, Holder::DECL],
+    };
+
+    /// Whether a value of a type may hold a reference is read of its freeze (docs/design/ecs.md
+    /// amendment 35 point 3): a handle three levels down, yes; a list of numbers, no where the
+    /// depth of the build does not cut it; a type that reaches itself and a handle, yes; a key
+    /// out of the table, no.
+    #[test]
+    fn may_hold_references_is_read_from_the_freeze() -> Result<(), EcsError> {
+        let types = types_of(&[&HELD_TYPES])?;
+        let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
+        assert!(types.may_hold_references(key(types.key_of::<DeepHeld>())?));
+        if REFERENCE_DEPTH > 1 {
+            assert!(!types.may_hold_references(key(types.key_of::<Numbers>())?));
+        }
+        assert!(types.may_hold_references(key(types.key_of::<Holder>())?));
+        assert!(!types.may_hold_references(ComponentKey(u16::MAX)));
+        Ok(())
+    }
+
+    /// The walk of every type is made once per freeze, never again for a world made of it nor
+    /// for a world given new keys (docs/design/ecs.md amendment 35 point 3).
+    #[test]
+    fn a_world_walks_no_type_at_its_creation_nor_at_a_rekey() -> Result<(), EcsError> {
+        REFERENCE_WALKS.take();
+        let types = types_of(&[&HELD_TYPES])?;
+        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the freeze");
+        let mut world = World::new(
+            &types,
+            &crate::EcsRules::with_rules(crate::test_support::test_facts()),
+        )?;
+        assert_eq!(REFERENCE_WALKS.take(), 0, "none at the creation of a world");
+        let other = types_of(&[&HELD_TYPES, &SHARE_TYPES])?;
+        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the other freeze");
+        world.rekey(&other)?;
+        assert_eq!(REFERENCE_WALKS.take(), 0, "none at a rekey");
         Ok(())
     }
 
@@ -1279,7 +1387,7 @@ mod tests {
         const SHIFT: u32 = 1_000;
         let mut value = mixed(1, LONG);
         let before = VISITED.get();
-        replace_references(&mut value, &|held| handle(held.raw().index() + SHIFT));
+        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + SHIFT));
         let visited = VISITED.get() - before;
         let expected = mixed(1 + SHIFT, LONG);
         assert_eq!(
@@ -1296,6 +1404,140 @@ mod tests {
             "a part other than the references changed"
         );
         assert!(visited < 32, "{visited} values met");
+    }
+
+    /// A reference beside a long list of numbers.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.aimed_numbers")]
+    struct AimedNumbers {
+        target: EntityHandle,
+        numbers: Vec<f32>,
+    }
+
+    /// The public walk of the references replaces the reference and enters no item of a list
+    /// of numbers (docs/design/ecs.md amendment 35 point 4 (a)): the values met stay under the
+    /// count of the fields, whatever the length of the list.
+    #[test]
+    fn map_entity_references_walks_no_item_of_a_list_of_numbers() {
+        const FIELDS: u64 = 2;
+        let mut value = AimedNumbers {
+            target: handle(1),
+            numbers: vec![0.5; 1_000],
+        };
+        let before = VISITED.get();
+        crate::map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
+        let visited = VISITED.get() - before;
+        assert_eq!(value.target, handle(2));
+        assert!(value.numbers.iter().all(|&number| number == 0.5));
+        assert!(visited < FIELDS, "{visited} values met");
+    }
+
+    /// An entity held as a raw handle: the other type of the kind « reference to an entity ».
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.raw_aim")]
+    struct RawAim {
+        target: RawHandle,
+    }
+
+    /// Its starting value: a raw handle has none of its own.
+    impl Default for RawAim {
+        fn default() -> Self {
+            Self {
+                target: EntityHandle::DANGLING.raw(),
+            }
+        }
+    }
+
+    impl Component for RawAim {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<RawAim>();
+    }
+
+    static RAW_TYPES: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[RawAim::DECL, Numbers::DECL],
+    };
+
+    /// A world of the raw references and of the lists of numbers, with one writer, its round
+    /// begun for one block.
+    fn raw_world() -> Result<(World, crate::WriterId), EcsError> {
+        let mut registry = crate::TypeRegistry::new();
+        registry.declare(&RAW_TYPES);
+        let mut world = crate::test_support::test_world(registry)?;
+        let writer = world.add_writer(crate::SystemId(t3dd_tasks::NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        Ok((world, writer))
+    }
+
+    /// The entity of the one row of `Numbers` in `world`.
+    fn numbers_entity(world: &mut World) -> Result<EntityHandle, EcsError> {
+        let mut state = crate::query::QueryState::<&Numbers>::new(world.types())?;
+        let since = world.version();
+        let mut found = Vec::new();
+        world
+            .query(&mut state, since)?
+            .for_each_chunk(|view| found.extend_from_slice(view.entities()))?;
+        match found.as_slice() {
+            [entity] => Ok(*entity),
+            _ => Err(EcsError::NoSuchRow),
+        }
+    }
+
+    /// A raw handle that names a pending entity in a value created with it takes the handle of
+    /// that entity at the application, as an `EntityHandle` does (docs/design/ecs.md amendment
+    /// 35 point 4 (b)).
+    #[test]
+    fn a_raw_handle_field_takes_its_entity() -> Result<(), EcsError> {
+        let (mut world, writer) = raw_world()?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            let made = deferred.create(&mut crate::ReflectedValues(&[(
+                Numbers::DECL,
+                &Numbers::default(),
+            )]));
+            let aim = RawAim {
+                target: crate::deferred::lanes::pending_handle_of(made.rank()).raw(),
+            };
+            deferred.create(&mut crate::ReflectedValues(&[(RawAim::DECL, &aim)]));
+        })?;
+        assert_eq!(world.write_queued_now()?.refused, 0);
+        let made = numbers_entity(&mut world)?;
+        let mut state = crate::query::QueryState::<&RawAim>::new(world.types())?;
+        let since = world.version();
+        let mut targets = Vec::new();
+        world
+            .query(&mut state, since)?
+            .for_each(|aim| targets.push(aim.target))?;
+        assert_eq!(targets, [made.raw()]);
+        Ok(())
+    }
+
+    /// A reference set by its path on a field held as a raw handle is written, nothing refused
+    /// (docs/design/ecs.md amendment 35 point 4 (b)): the path is judged by the kind of its end.
+    #[test]
+    fn a_reference_set_by_path_on_a_raw_handle_field_is_written() -> Result<(), EcsError> {
+        let (mut world, writer) = raw_world()?;
+        let holder = world.create_now(&mut crate::ReflectedValues(&[(
+            RawAim::DECL,
+            &RawAim {
+                target: EntityHandle::DANGLING.raw(),
+            },
+        )]))?;
+        let key = world
+            .types()
+            .key_of::<RawAim>()
+            .ok_or(EcsError::UnknownType)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            let made = deferred.create(&mut crate::ReflectedValues(&[(
+                Numbers::DECL,
+                &Numbers::default(),
+            )]));
+            deferred.set_ref(holder, key, path(&[0]), made);
+        })?;
+        assert_eq!(world.write_queued_now()?.refused, 0);
+        let made = numbers_entity(&mut world)?;
+        let read = world.read_reflected(holder, key)?;
+        let aim = t3dd_reflect::value_as::<RawAim>(&*read).ok_or(EcsError::WrongType)?;
+        assert_eq!(aim.target, made.raw());
+        Ok(())
     }
 
     /// The descriptions that hold no reference, judged without a walk of the value; a
@@ -1423,7 +1665,7 @@ mod tests {
             target: handle(1),
         };
         let before = VISITED.get();
-        replace_references(&mut mesh, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut mesh, &mut |held| handle(held.raw().index() + 1));
         let visited = VISITED.get() - before;
         assert_eq!(mesh.target, handle(2));
         if REFERENCE_DEPTH >= 2 {
@@ -1444,7 +1686,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Outer> = (0..count).map(outer).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1539,7 +1781,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Wide> = (0..count).map(wide).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1599,7 +1841,7 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Headed> = (0..count).map(headed).collect();
             let before = JUDGED.get();
-            replace_references(&mut items, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 items
                     .iter()
@@ -1628,7 +1870,7 @@ mod tests {
                 })
                 .collect();
             let before = FOLLOWED.get();
-            replace_references(&mut lists, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut lists, &mut |held| handle(held.raw().index() + 1));
             assert!(
                 lists
                     .iter()
@@ -1672,7 +1914,7 @@ mod tests {
             },
         };
         let mut items: Vec<Outer> = (0..4).map(outer).collect();
-        replace_references(&mut items, &|held| handle(held.raw().index() + 10));
+        map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 10));
         let expected: Vec<Outer> = (10..14).map(outer).collect();
         assert_eq!(items, expected);
     }
@@ -1736,7 +1978,7 @@ mod tests {
         const LEVELS: u64 = 8;
         let mut value = N0::holding(handle(1));
         let before = ENTERED.get();
-        replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
         let entered = ENTERED.get() - before;
         assert_eq!(value.target(), handle(2));
         let depth = u64::from(REFERENCE_DEPTH);
@@ -1773,7 +2015,7 @@ mod tests {
         // under 32 lists.
         let mut numbers = lists!(vec![0_u32; LONG]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         let before = VISITED.get();
-        replace_references(&mut numbers, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut numbers, &mut |held| handle(held.raw().index() + 1));
         let visited = VISITED.get() - before;
         // Entered: each list whose items' chain is cut, from 33 containers down to
         // `REFERENCE_DEPTH` + 2; the items of the next, `REFERENCE_DEPTH` containers, are
@@ -1782,7 +2024,7 @@ mod tests {
         let most = containers - u64::from(REFERENCE_DEPTH) - 1;
         assert!(visited <= most, "{visited} values entered");
         let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
-        replace_references(&mut references, &|held| handle(held.raw().index() + 1));
+        map_entity_references(&mut references, &mut |held| handle(held.raw().index() + 1));
         let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
     }
@@ -1835,27 +2077,27 @@ mod tests {
         const LONG: usize = 100;
         let mut value = tangled(1, LONG);
         let allocations = allocation_counter::measure(|| {
-            replace_references(&mut value, &|held| handle(held.raw().index() + 1));
+            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
         })
         .count_total;
         assert_eq!(value, tangled(2, LONG));
         assert_eq!(allocations, 0);
     }
 
-    /// A list of numbers, said « may hold one » by the walk of the creation of a world from its
+    /// A list of numbers, said « may hold one » by the walk at the end of a freeze from its
     /// depth alone in a build of depth 1, is not walked: its items are judged once, at its head,
     /// whatever their count.
     #[test]
     fn a_list_said_to_hold_one_by_the_depth_alone_is_not_walked() {
         const LONG: usize = 1_000;
-        // The walk of the creation of a world: the items of the list at depth 1, cut there.
+        // The walk at the end of a freeze: the items of the list at depth 1, cut there.
         assert_eq!(
             holds_references(<Vec<u32> as Reflected>::TYPE_DESC),
             REFERENCE_DEPTH < 2
         );
         let mut numbers = vec![7_u32; LONG];
         let before = VISITED.get();
-        replace_references(&mut numbers, &|held| held);
+        map_entity_references(&mut numbers, &mut |held| held);
         let visited = VISITED.get() - before;
         assert_eq!(visited, 0, "{visited} values entered");
         assert_eq!(numbers, vec![7_u32; LONG]);

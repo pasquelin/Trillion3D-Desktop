@@ -10,6 +10,7 @@ use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{Reflect, TypeDesc, TypeKind, check_bounds_keeping_infinities};
 
+use crate::deferred::values::references_by_key;
 use crate::event::FrozenEvents;
 use crate::identity::IDENTITY_TYPES;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
@@ -251,7 +252,7 @@ impl TypeRegistry {
             }
         }
         let (resources, events) = self.freeze_resources()?;
-        Ok(FrozenTypes {
+        let mut frozen = FrozenTypes {
             entries,
             by_name,
             names,
@@ -259,8 +260,12 @@ impl TypeRegistry {
             modules,
             resources,
             events,
+            references: Box::default(),
             stamp: NEXT_FREEZE.fetch_add(1, Ordering::Relaxed),
-        })
+        };
+        // Once per freeze, for every type: never again for a world made of it, nor at a rekey.
+        frozen.references = references_by_key(&frozen);
+        Ok(frozen)
     }
 }
 
@@ -408,6 +413,9 @@ pub struct FrozenTypes {
     resources: FrozenResources,
     /// The events, by key.
     events: FrozenEvents,
+    /// Whether a value of each type may hold a reference to an entity, by key: one walk of
+    /// every type at the end of the freeze (`may_hold_references`).
+    references: Box<[bool]>,
     /// The number of this freeze.
     stamp: u64,
 }
@@ -465,6 +473,18 @@ impl FrozenTypes {
     /// The declaration of the type of `key`.
     pub fn decl(&self, key: ComponentKey) -> Result<&'static ComponentDecl, EcsError> {
         self.entry(key).map(|entry| entry.decl)
+    }
+
+    /// Whether a value of the type of `key` may hold a reference to an entity (a field of the
+    /// kind `entity_ref`, at any depth): judged once for every type at the end of the freeze,
+    /// down to `ecs.deferred.reference_depth` levels, each description answered once. « May
+    /// hold one » may be too much, from the depth alone; a « no » is never wrong. A key out of
+    /// the table is `false`: no type of this freeze has that rank. A key of another freeze is a
+    /// fault of the caller, not seen: a key carries no mark of its freeze, and one that falls in
+    /// the table gives the answer of the type of this freeze at that rank, as `decl` gives its
+    /// declaration.
+    pub fn may_hold_references(&self, key: ComponentKey) -> bool {
+        self.references.get(key.index()).copied().unwrap_or(false)
     }
 
     /// The module that declared the type of `key`.

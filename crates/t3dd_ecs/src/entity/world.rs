@@ -33,7 +33,6 @@ use crate::deferred::batch::{BatchCounters, batch_budget_of};
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
-use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -418,6 +417,15 @@ pub struct WorldStatus {
     /// The changes of an entity of another machine refused in a world in `remote`
     /// (`authority_refused`).
     pub authority_refused: u64,
+    /// The records a system cut into blocks made while no row was said (`rows_unsaid`): refused
+    /// when they were written, counted in `deferred_refused` too (docs/design/ecs.md amendment
+    /// 35 point 1 (d)).
+    pub rows_unsaid: u64,
+    /// The stable name of the first system whose records were refused so (`rows_unsaid_first`),
+    /// kept whatever the graphs built since; empty for a writer only ever added by hand
+    /// (`World::add_writer`), which keeps the name a preparation gave it before; `None` while
+    /// none was.
+    pub rows_unsaid_first: Option<&'static str>,
     /// The groups of creation batches bigger than their bound, applied alone
     /// (`oversized_groups`).
     pub oversized_groups: u64,
@@ -527,7 +535,6 @@ impl World {
             keyed.push(keyed_cell(decl, page_bytes, storage_account));
             pairs.push(pair_cell(decl, page_bytes, storage_account));
         }
-        let references = references_by_key(types);
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
@@ -576,7 +583,7 @@ impl World {
             shares: AtomicU32::new(0),
             upkeep_shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
-            deferred: DeferredCells::new(references),
+            deferred: DeferredCells::new(types),
             resources: ResourceCells::new(types.resources()),
             events: EventCells::new(types.events(), rules.events_retention_steps),
             draw_key: AtomicU64::new(first_draw_key()),
@@ -1842,6 +1849,8 @@ impl World {
             log_oversized_steps: cells.log.shared()?.oversized(),
             deferred_refused: self.apply.counters.refused,
             authority_refused: self.apply.counters.authority_refused,
+            rows_unsaid: self.apply.counters.rows_unsaid,
+            rows_unsaid_first: self.apply.counters.rows_unsaid_first,
             oversized_groups: self.batch_counters.oversized_groups,
             world_batch_over_budget: self.batch_counters.over_budget,
             events_lost: cells.events.lost(),
@@ -3536,10 +3545,17 @@ impl StorageBinding {
     }
 
     /// The binding of the storage of `world` that `binding` holds, for a node built for that
-    /// world: refused (`ecs.bind_wrong_value`) for a value that is not a binding of the storage,
-    /// or for another world. The one reading of a binding by every node that takes a share of
-    /// it, in this crate and in the crates that make nodes of a step.
-    pub fn of_world(binding: &mut dyn Any, world: WorldId) -> Result<&mut Self, BindError> {
+    /// world on the types of the freeze `stamp` (`FrozenTypes::stamp`): refused, before any
+    /// share is taken, for a value that is not a binding of the storage or for another world
+    /// (`ecs.bind_wrong_value`), then for the types of another freeze (`ecs.types_changed`),
+    /// whose keys the node would read in the stores of other types. The one reading of a
+    /// binding by every node that takes a share of it, in this crate and in the crates that
+    /// make nodes of a step; the caller takes its share after it (`share`, `upkeep_share`).
+    pub fn for_node(
+        binding: &mut dyn Any,
+        world: WorldId,
+        stamp: u64,
+    ) -> Result<&mut Self, BindError> {
         let wrong = BindError {
             code: codes::BIND_WRONG_VALUE,
         };
@@ -3547,6 +3563,9 @@ impl StorageBinding {
         if binding.world() != world {
             return Err(wrong);
         }
+        binding
+            .refuse_other_types(stamp)
+            .map_err(|error| BindError { code: error.code() })?;
         Ok(binding)
     }
 
@@ -4315,6 +4334,33 @@ mod tests {
         outcome?;
         assert_eq!(counted.count_total, 0);
         assert!(world.cells.entities()?.locate(root).is_err());
+        Ok(())
+    }
+
+    /// The one aid of the binding of a node that takes a share refuses the types of another
+    /// freeze before any share is taken (docs/design/ecs.md amendment 35 point 2): a node
+    /// bound by it alone, without the guard of a preparation of systems, never reads the
+    /// stores of other keys.
+    #[test]
+    fn a_node_bound_by_for_node_refuses_other_types() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let old = world.types().stamp();
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        world.rekey(&registry.freeze()?)?;
+        let mut binding = world.storage_binding()?;
+        let refused = super::StorageBinding::for_node(&mut binding, world.id(), old)
+            .map(|_| ())
+            .err()
+            .map(|error| error.code);
+        assert_eq!(refused, Some(crate::codes::TYPES_CHANGED));
+        assert_eq!(world.status()?.storage_shares, 0);
+        let stamp = world.types().stamp();
+        let share = super::StorageBinding::for_node(&mut binding, world.id(), stamp)
+            .map(super::StorageBinding::share)
+            .map_err(|_| EcsError::TypesChanged)?;
+        assert_eq!(world.status()?.storage_shares, 1);
+        drop(share);
         Ok(())
     }
 }

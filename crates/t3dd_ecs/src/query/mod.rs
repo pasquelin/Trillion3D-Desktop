@@ -70,5 +70,6 @@ pub use same_bits::SameBits;
 pub(crate) use same_bits::same_bits_by_parts;
 pub use state::QueryState;
 pub use switch::{Switch, SwitchMut, SwitchRow, SwitchRowMut, SwitchRun, SwitchRunMut};
-pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun};
+pub(crate) use walk::ROW_UNSAID;
+pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun, RunRows};
 pub use write::{ChunkWrite, RowRef, TrackedMut};

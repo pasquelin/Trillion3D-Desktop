@@ -50,7 +50,7 @@ pub fn write_step(
             let backwards = shape.backwards && block % 2 == 1;
             world.write_deferred(writer, block % shape.lanes, block, &mut |deferred| {
                 let mut write = |at: u32| {
-                    deferred.at_row(at - start);
+                    assert_eq!(deferred.at_row(at - start), Ok(()));
                     let item = item_of(system, at);
                     record(
                         deferred,
@@ -280,13 +280,13 @@ fn a_block_extended_below_its_highest_row_is_sorted_whole() -> Outcome {
     // The first call goes down (5 then 1), the second stays above its last row but below
     // its highest (3).
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.at_row(5);
+        assert_eq!(deferred.at_row(5), Ok(()));
         deferred.create(&mut Bundle::at(5.0));
-        deferred.at_row(1);
+        assert_eq!(deferred.at_row(1), Ok(()));
         deferred.create(&mut Bundle::at(1.0));
     })?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.at_row(3);
+        assert_eq!(deferred.at_row(3), Ok(()));
         deferred.create(&mut Bundle::at(3.0));
     })?;
     world.write_queued_now()?;
@@ -306,18 +306,18 @@ fn a_block_written_in_two_calls_keeps_the_order_of_its_rows() -> Outcome {
     world.begin_writes(writer, 1)?;
     let mut first = None;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.at_row(3);
+        assert_eq!(deferred.at_row(3), Ok(()));
         first = Some(deferred.create(&mut Bundle::at(3.0)));
     })?;
     let first = first.ok_or("first")?;
     // The same block again, its rows before the first call's: sorted with it, whatever the
     // cut of the calls; and the entity the first call created is of this block.
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.at_row(1);
+        assert_eq!(deferred.at_row(1), Ok(()));
         deferred.create(&mut Bundle::at(1.0));
-        deferred.at_row(2);
+        assert_eq!(deferred.at_row(2), Ok(()));
         deferred.create(&mut Bundle::at(2.0));
-        deferred.at_row(4);
+        assert_eq!(deferred.at_row(4), Ok(()));
         deferred.insert(first, Velocity { x: 9.0 });
     })?;
     let report = world.write_queued_now()?;
@@ -501,7 +501,7 @@ fn cycle(
         let known: &[EntityHandle] = known;
         world.write_deferred(writer, block % 2, block, &mut |deferred| {
             for at in 0..16_u32 {
-                deferred.at_row(at);
+                assert_eq!(deferred.at_row(at), Ok(()));
                 let entity = known[((block * 16 + at) as usize + round as usize) % known.len()];
                 match at % 8 {
                     0 => {
@@ -648,7 +648,7 @@ fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
     // Sixteen records, items and values of each kind written: more than the block measured.
     one_round(&mut world, writer, &mut |deferred| {
         for (row, &entity) in (0_u32..).zip(&entities) {
-            deferred.at_row(row);
+            assert_eq!(deferred.at_row(row), Ok(()));
             deferred.insert(entity, Velocity { x: 1.0 });
             deferred.emit(crate::support::Ping { value: 1 });
             deferred.create(&mut Bundle::at(1.0));
