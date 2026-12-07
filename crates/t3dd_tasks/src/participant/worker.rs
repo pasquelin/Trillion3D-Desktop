@@ -1592,7 +1592,12 @@ pub(super) mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(2);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        // The keepers of time are workers of service: no thread of the timekeeper.
+        let scheduler = Scheduler::start_with(
+            &config,
+            &topology,
+            Box::new(crate::threads::WithoutTimekeeper),
+        )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
         assert!(until(|| service.count() == 2));
@@ -1648,7 +1653,12 @@ pub(super) mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(3);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        // The keepers of time are workers of service: no thread of the timekeeper.
+        let scheduler = Scheduler::start_with(
+            &config,
+            &topology,
+            Box::new(crate::threads::WithoutTimekeeper),
+        )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
         assert!(until(|| service.count() == 3));
@@ -2183,6 +2193,290 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// A scheduler of one worker of service, no worker of frame, its threads by `provider`,
+    /// `config` changed by `change`; its timekeeper running when `provider` gives it.
+    fn timekeeper_scheduler(
+        change: impl FnOnce(&mut SchedulerConfig),
+        provider: Box<dyn crate::threads::ThreadProvider>,
+    ) -> Result<Scheduler, TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        change(&mut config);
+        Scheduler::start_with(&config, &topology, provider)
+    }
+
+    /// The listing of the thread of the timekeeper in `task.thread.list`, if it is listed.
+    fn timekeeper_listed(scheduler: &Scheduler) -> Option<crate::threads::ThreadRecord> {
+        scheduler
+            .shared
+            .threads
+            .list()
+            .into_iter()
+            .find(|record| record.kind == crate::threads::ThreadKind::Timekeeper)
+    }
+
+    /// Nothing: the timer of the test whose deadline is in place, far away.
+    fn nothing_due(_: &TaskContext<'_>, _: TaskPayload) {}
+
+    static NOTHING_DUE: TaskKind = TaskKind {
+        name: "test.nothing_due",
+        run: nothing_due,
+    };
+
+    /// The instant `near_noted` ran, on the clock of the scheduler, plus one.
+    static NEAR_FIRED_AT: AtomicU64 = AtomicU64::new(0);
+
+    fn near_noted(ctx: &TaskContext<'_>, _: TaskPayload) {
+        NEAR_FIRED_AT.store(ctx.shared.clock.now().0 + 1, Ordering::Release);
+    }
+
+    static NEAR_NOTED: TaskKind = TaskKind {
+        name: "test.near_noted",
+        run: near_noted,
+    };
+
+    /// Fixed (test): the deadline in place, far past every wait of the test.
+    const FAR_DUE: Duration = Duration::from_secs(600);
+    /// Fixed (test): how far ahead the nearer timer is posed.
+    const NEAR_DUE: Duration = Duration::from_millis(20);
+    /// Fixed (test): the most a timer told to the timekeeper may fire past its due on a loaded
+    /// machine.
+    const ON_TIME: Duration = Duration::from_secs(5);
+
+    /// The nanoseconds of `duration`.
+    fn nanos(duration: Duration) -> u64 {
+        u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// A deadline nearer than the one in place reaches the timekeeper directly: the only worker
+    /// of service busy with a task of its band, a timer posed before the deadline in place fires
+    /// at its due, not at the deadline the timekeeper slept until (`ordonnanceur.md` amendment
+    /// 38).
+    #[test]
+    fn a_nearer_deadline_reaches_the_timekeeper_past_a_busy_worker() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(|_| {}, Box::new(crate::threads::NativeThreads))?;
+        let shared = &scheduler.shared;
+        assert!(until(|| shared.sleep.timekeeper_place().is_some()));
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.far_due",
+            module: t3dd_base::ModuleName("test"),
+            kind: &NOTHING_DUE,
+            payload: TaskPayload::default(),
+            first_due: t3dd_base::Nanos(shared.clock.now().0 + nanos(FAR_DUE)),
+            period: None,
+            tolerance_ns: Some(0),
+        })?;
+        let began = std::sync::Arc::new(AtomicBool::new(false));
+        let release = std::sync::Arc::new(AtomicBool::new(false));
+        let (running, held) = (
+            std::sync::Arc::clone(&began),
+            std::sync::Arc::clone(&release),
+        );
+        scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(move |_| {
+                running.store(true, Ordering::Release);
+                let _ = until(|| held.load(Ordering::Acquire));
+            }),
+        )?;
+        assert!(
+            until(|| began.load(Ordering::Acquire)),
+            "the worker is busy"
+        );
+        let due = shared.clock.now().0 + nanos(NEAR_DUE);
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.near_due",
+            module: t3dd_base::ModuleName("test"),
+            kind: &NEAR_NOTED,
+            payload: TaskPayload::default(),
+            first_due: t3dd_base::Nanos(due),
+            period: None,
+            tolerance_ns: Some(0),
+        })?;
+        let fired = until(|| NEAR_FIRED_AT.load(Ordering::Acquire) != 0);
+        release.store(true, Ordering::Release);
+        assert!(fired, "the nearer timer never fired");
+        let late = (NEAR_FIRED_AT.load(Ordering::Acquire) - 1).saturating_sub(due);
+        assert!(
+            late < nanos(ON_TIME),
+            "the nearer timer fired {late} ns late"
+        );
+        Ok(())
+    }
+
+    fn panicking_on_the_timekeeper(_: &TaskContext<'_>, _: TaskPayload) {
+        panic!("a timer of the test panics on the timekeeper");
+    }
+
+    static PANICKING_ON_THE_TIMEKEEPER: TaskKind = TaskKind {
+        name: "test.panicking_on_the_timekeeper",
+        run: panicking_on_the_timekeeper,
+    };
+
+    /// A timer that panics on the timekeeper under `task.panic.on_system = stop` ends its thread:
+    /// its listing is given back as the panic unwinds, `task.thread.list` no longer shows it,
+    /// and the stop no longer waits for it.
+    #[test]
+    fn the_timekeeper_gives_its_listing_back_after_a_panic_not_taken_up() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(
+            |config| config.graph.panic_on_system = crate::graph::PanicPolicy::Stop,
+            Box::new(crate::threads::NativeThreads),
+        )?;
+        let shared = &scheduler.shared;
+        assert!(until(|| shared.sleep.timekeeper_place().is_some()));
+        assert!(
+            timekeeper_listed(&scheduler).is_some(),
+            "the timekeeper listed"
+        );
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.panicking_on_the_timekeeper",
+            module: t3dd_base::ModuleName("test"),
+            kind: &PANICKING_ON_THE_TIMEKEEPER,
+            payload: TaskPayload::default(),
+            first_due: shared.clock.now(),
+            period: None,
+            tolerance_ns: Some(0),
+        })?;
+        assert!(
+            until(|| timekeeper_listed(&scheduler).is_none()),
+            "the listing of the timekeeper stayed after its panic"
+        );
+        assert!(until(|| !shared.sleep.timekeeper_alive()));
+        Ok(())
+    }
+
+    /// The thread of the timekeeper has a place of its own: the attached threads
+    /// `task.attached_participants_max` admits all take part beside it.
+    #[test]
+    fn the_attached_threads_all_take_part_beside_the_timekeeper() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(|_| {}, Box::new(crate::threads::NativeThreads))?;
+        assert!(until(|| scheduler
+            .shared
+            .sleep
+            .timekeeper_place()
+            .is_some()));
+        let attached = SchedulerConfig::default().attached_participants_max as usize;
+        let together = std::sync::Barrier::new(attached + 1);
+        let taken = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..attached)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let me = scheduler.attach_current_thread(
+                            crate::participant::AttachedRole::Participant("test.beside"),
+                            crate::threads::CoreOccupancy::Sleeping,
+                        );
+                        let _ = together.wait();
+                        me.is_ok()
+                    })
+                })
+                .collect();
+            let _ = together.wait();
+            threads
+                .into_iter()
+                .map(std::thread::ScopedJoinHandle::join)
+                .filter(|taken| matches!(taken, Ok(true)))
+                .count()
+        });
+        assert_eq!(taken, attached, "an attached thread was refused its place");
+        Ok(())
+    }
+
+    /// Whether the test lets the body of the timekeeper of `HeldTimekeeper` run.
+    static TIMEKEEPER_LET_GO: AtomicBool = AtomicBool::new(false);
+
+    /// Tests only: the threads of the system, the body of the thread of the timekeeper held
+    /// until the test lets it go.
+    struct HeldTimekeeper;
+
+    impl crate::threads::ThreadProvider for HeldTimekeeper {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            let body: Box<dyn FnOnce() + Send> = if name == crate::sleep::TIMEKEEPER_THREAD {
+                Box::new(move || {
+                    let _ = until(|| TIMEKEEPER_LET_GO.load(Ordering::Acquire));
+                    body();
+                })
+            } else {
+                body
+            };
+            crate::threads::ThreadProvider::spawn(
+                &crate::threads::NativeThreads,
+                name,
+                stack_bytes,
+                body,
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            u32::MAX
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A growth asked from inside a task never waits for the thread of the timekeeper to take
+    /// its place: the task ends while the thread is held, and the timekeeper runs once let go.
+    #[test]
+    fn a_growth_inside_a_task_never_waits_for_the_timekeeper() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(HeldTimekeeper))?;
+        let control = scheduler.control();
+        let mut grown = config;
+        grown.service_workers = Count::Set(1);
+        let applied = std::sync::Arc::new(AtomicBool::new(false));
+        let done = std::sync::Arc::clone(&applied);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            crate::fixed::TaskTraits::default(),
+            Box::new(move |_| {
+                let _ = control.apply(&grown, &topology);
+                done.store(true, Ordering::Release);
+            }),
+        )?;
+        let ended = until(|| applied.load(Ordering::Acquire));
+        TIMEKEEPER_LET_GO.store(true, Ordering::Release);
+        assert!(ended, "the growth inside a task waited for the timekeeper");
+        assert!(until(|| scheduler
+            .shared
+            .sleep
+            .timekeeper_place()
+            .is_some()));
+        Ok(())
+    }
+
+    /// The thread of the timekeeper is made at the class `task.timekeeper_class`.
+    #[test]
+    fn the_timekeeper_takes_its_class_from_its_setting() -> Result<(), TaskError> {
+        let scheduler = timekeeper_scheduler(
+            |config| config.timekeeper_class = t3dd_topology::ThreadClass::Economy,
+            Box::new(crate::threads::NativeThreads),
+        )?;
+        assert!(until(|| scheduler
+            .shared
+            .sleep
+            .timekeeper_place()
+            .is_some()));
+        assert_eq!(
+            timekeeper_listed(&scheduler).map(|record| record.requested),
+            Some(t3dd_topology::ThreadClass::Economy)
+        );
+        Ok(())
+    }
+
     /// The place of the keeper that ran `panicking_due`, plus one.
     static PANICKED_ON: AtomicU64 = AtomicU64::new(0);
     /// Whether `noted_due` ran.
@@ -2213,17 +2507,20 @@ pub(super) mod tests {
     /// A timer that panics on the worker of service that keeps time leaves no mark of the
     /// returning keeper: a deadline that worker poses later, as any poser, wakes a sleeper of
     /// service to keep it — two workers of service asleep, no keeper, and the deadline is kept.
-    /// No place of attached participant: no timekeeper fires what is due, the workers of service
-    /// keep time themselves.
+    /// The provider refuses the thread of the timekeeper: the workers of service keep time
+    /// themselves.
     #[test]
     fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
         let topology = given_machine(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        config.attached_participants_max = 0;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(2);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &topology,
+            Box::new(crate::threads::WithoutTimekeeper),
+        )?;
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
         assert!(until(|| service.count() == 2));

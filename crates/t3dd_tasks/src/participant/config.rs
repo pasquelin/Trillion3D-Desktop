@@ -228,6 +228,8 @@ pub struct SchedulerConfig {
     pub frame_class: ThreadClass,
     /// `task.conductor_class`: the conductor and the attached threads that participate.
     pub conductor_class: ThreadClass,
+    /// `task.timekeeper_class`: the thread of the timekeeper, read when it is made.
+    pub timekeeper_class: ThreadClass,
     /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
     /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
     pub service_class: Option<ThreadClass>,

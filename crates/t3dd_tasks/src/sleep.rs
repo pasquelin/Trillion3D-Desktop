@@ -109,16 +109,19 @@ pub(crate) struct Sleep {
     pub(crate) calibration: AtomicRefCell<Option<SpinCalibration>>,
     /// The ball the two workers of the calibration throw.
     ball: CacheAligned<AtomicU32>,
-    /// The thread of the timekeeper (amendment 38): it sleeps until the deadline at a class
-    /// whose timers the system does not delay, and fires what is due then, on its own place.
-    /// None before it runs, and where the provider gives no thread or no place of attached
-    /// participant is free: the keeper sleeps until its deadline itself.
+    /// The thread of the timekeeper (amendment 38): it sleeps until the deadline at the class
+    /// `task.timekeeper_class`, and fires what is due then, on the place kept for it. None
+    /// before it runs, and where the provider gives no thread: the keeper sleeps until its
+    /// deadline itself.
     timekeeper: std::sync::OnceLock<std::thread::Thread>,
-    /// The place of participant of the timekeeper, plus one; 0 before it runs: its own pose of
-    /// the next deadline wakes nobody, it reads it at its next turn.
+    /// The place of participant of the timekeeper, plus one; 0 while it does not run: the
+    /// deadlines posed tell it, and its own pose of the next deadline wakes nobody.
     timekeeper_place: AtomicU64,
     /// Whether the thread of the timekeeper was asked of the provider: once per scheduler.
     timekeeper_asked: core::sync::atomic::AtomicBool,
+    /// Whether the thread of the timekeeper was given and has not ended: the stop that waits
+    /// waits for it too, until its last act (`TimekeeperEnd`).
+    timekeeper_alive: core::sync::atomic::AtomicBool,
     /// Tests only: the calls to `hand_over_time`, whether they woke anybody or not.
     #[cfg(test)]
     pub(crate) hand_overs: AtomicU64,
@@ -140,6 +143,7 @@ impl Sleep {
             timekeeper: std::sync::OnceLock::new(),
             timekeeper_place: AtomicU64::new(0),
             timekeeper_asked: core::sync::atomic::AtomicBool::new(false),
+            timekeeper_alive: core::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hand_overs: AtomicU64::new(0),
         }
@@ -377,12 +381,15 @@ pub(crate) fn keeper_leaves(shared: &Shared, place: usize) {
 /// nobody keeps, and that no other worker of service searching will see when it sleeps or
 /// pass on by the rule, goes to a worker of service asleep. A worker going to sleep orders its
 /// bit before its look at the deadline the same way: one of the two sees the other. `counted`:
-/// the caller counts among the searchers itself.
+/// the caller counts among the searchers itself. While the timekeeper runs, nobody is woken:
+/// it keeps the deadline; one that leaves meanwhile looks at the keeper after its mark taken off
+/// (`timekeeper_leaves`), and wakes a sleeper of service for a deadline nobody keeps.
 pub(crate) fn hand_over_time(shared: &Shared, place: usize, counted: bool) {
     #[cfg(test)]
     shared.sleep.hand_overs.fetch_add(1, Ordering::Relaxed);
     fence(Ordering::SeqCst);
     if shared.sleep.deadline().is_some()
+        && shared.sleep.timekeeper().is_none()
         && !shared.sleep.has_keeper()
         && shared.sleep.searching(Family::Service) <= u32::from(counted)
     {
@@ -438,12 +445,10 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
         std::thread::park();
         return false;
     };
-    if let Some(timekeeper) = shared.sleep.timekeeper() {
-        // The timekeeper keeps the deadline, at a class whose timers the system does not
-        // delay, and fires what is due itself (amendment 38): told of the keeper, it reads the
-        // deadline again. A worker of service of a low class never sleeps on a timer of its
-        // own, nor waits for a core to fire a timer.
-        timekeeper.unpark();
+    if shared.sleep.timekeeper().is_some() {
+        // The timekeeper keeps the deadline and fires what is due itself (amendment 38): the
+        // deadlines posed tell it directly. A worker of service of a low class never sleeps on
+        // a timer of its own; it keeps the role only to be woken when the timekeeper leaves.
         std::thread::park();
     } else {
         let now = shared.clock.now();
@@ -461,22 +466,31 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
 pub(crate) const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
 
 /// Starts the thread of the timekeeper, where the provider gives threads: listed with its role
-/// and its class, `standard`, asked and read back, then attached as a participant, so that it
-/// fires what is due itself (amendment 38). Refused, nothing is lost: each keeper of time sleeps
-/// until its deadline itself, as where no thread exists.
+/// and its class, `task.timekeeper_class`, asked and read back, then attached on the place of
+/// participant kept for it, so that it fires what is due itself (amendment 38). Refused,
+/// nothing is lost: each keeper of time sleeps until its deadline itself, as where no thread
+/// exists. The growth that asks it waits until it took its place or knew it has none, where
+/// its caller may wait; elsewhere (inside a task, a thread that never blocks), it takes its
+/// place on its own thread, later.
 pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
     use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
-    use t3dd_topology::{ReadBack, ThreadClass};
+    use t3dd_topology::ReadBack;
     if shared.provider.max_threads() == 0
         || shared.sleep.timekeeper_asked.swap(true, Ordering::AcqRel)
     {
         return;
     }
-    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Service.index()];
+    let (stack, class) = {
+        let creation = crate::participant::lock(&shared.creation);
+        (
+            creation.stack_bytes[Family::Service.index()],
+            creation.timekeeper_class,
+        )
+    };
     let Ok(enlisted) = shared.threads.enlist(ThreadRecord {
         name: TIMEKEEPER_THREAD.to_owned(),
         kind: ThreadKind::Timekeeper,
-        requested: ThreadClass::Standard,
+        requested: class,
         read_back: ReadBack::NotReadable,
         state: ThreadState::Ok,
         stack_bytes: Some(stack),
@@ -489,59 +503,104 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
     }) else {
         return;
     };
-    let (owned, at) = (std::sync::Arc::clone(shared), enlisted.at);
-    // The start of the thread is awaited until it took its place or knew it has none: what it
-    // makes there (its arena, its inbox) is made within the growth that asked it, never later
-    // under the feet of an image or of a measure.
+    let at = enlisted.at;
+    // The stop waits for the thread from now on, until its last act (`TimekeeperEnd`).
+    shared.sleep.timekeeper_alive.store(true, Ordering::SeqCst);
+    let waits = shared.provider.caller_may_block() && crate::participant::refuse_wait(None).is_ok();
     let (told, settled) = std::sync::mpsc::sync_channel::<()>(1);
+    let end = TimekeeperEnd {
+        shared: std::sync::Arc::clone(shared),
+        at,
+    };
     let spawned = shared.provider.spawn(
         TIMEKEEPER_THREAD,
         stack,
         Box::new(move || {
-            let read_back = t3dd_topology::apply_class_to_current_thread(ThreadClass::Standard)
-                .map_or_else(
-                    |_| t3dd_topology::current_thread_class(),
-                    |report| report.read_back,
-                );
-            owned
+            // Dropped last, a panic that unwinds included: after the attachment below.
+            let end = end;
+            let shared = &end.shared;
+            let read_back = t3dd_topology::apply_class_to_current_thread(class).map_or_else(
+                |_| t3dd_topology::current_thread_class(),
+                |report| report.read_back,
+            );
+            shared
                 .threads
                 .update(at, |record| record.read_back = read_back);
-            // A place of attached participant, to fire what is due on: none free, the thread
-            // leaves and every keeper of time sleeps until its deadline itself.
-            let attached = crate::participant::attach_timekeeper(&owned, at);
+            // Its place of participant, to fire what is due on: refused (the stop came), the
+            // thread leaves and every keeper of time sleeps until its deadline itself.
+            let attached = crate::participant::attach_timekeeper(shared, at);
             let _ = told.send(());
             if let Ok(mut attached) = attached {
                 attached.keep_the_time();
             }
-            owned.threads.release(at);
         }),
     );
     match spawned {
         // A thread that ended before it told leaves the channel closed: no wait.
-        Ok(_) => {
+        Ok(()) if waits => {
             let _ = settled.recv();
         }
-        Err(_) => shared.threads.release(at),
+        Ok(()) => {}
+        // The body never runs: its end, dropped with it, gave the listing back.
+        Err(_) => {}
     }
 }
 
-/// The thread of the timekeeper leaves, by the stop or a panic it did not take up: from now on
-/// every keeper of time sleeps until its deadline itself, and the keeper that waits for it is
-/// woken to do so.
-pub(crate) fn timekeeper_leaves(shared: &Shared) {
-    shared.sleep.timekeeper_place.store(0, Ordering::Release);
-    // The mark taken off, then the look at the keeper: a worker that becomes keeper reads the
-    // mark after taking its role, so one of the two sees the other.
+/// The end of the thread of the timekeeper, dropped as its body ends, by the stop or by a panic
+/// it did not take up, after its attachment: its mark taken off, its listing given back, then
+/// the stop that waits for it woken — its last act.
+struct TimekeeperEnd {
+    shared: std::sync::Arc<Shared>,
+    /// Its place in the list of threads.
+    at: usize,
+}
+
+impl Drop for TimekeeperEnd {
+    fn drop(&mut self) {
+        let shared = &*self.shared;
+        timekeeper_leaves(shared);
+        shared.threads.release(self.at);
+        crate::participant::timekeeper_ended(shared);
+    }
+}
+
+/// The thread of the timekeeper leaves: from now on every keeper of time sleeps until its
+/// deadline itself; the keeper in place is woken to do so or, with none, a sleeper of service
+/// when a deadline is set. A thread that never took its role (refused, or the stop came first)
+/// changes nothing.
+fn timekeeper_leaves(shared: &Shared) {
+    if shared.sleep.timekeeper_place.swap(0, Ordering::AcqRel) == 0 {
+        return;
+    }
+    // The mark taken off, then the look at the keeper and at the deadline: a poser writes its
+    // deadline, then reads the mark (`Sleep::set_deadline`), so one of the two sees the other.
     fence(Ordering::SeqCst);
-    if let Some(keeper) = shared.sleep.keeper.load(Ordering::Acquire).checked_sub(1) {
-        unpark_participant(shared, usize::try_from(keeper).unwrap_or(0));
+    match shared.sleep.keeper.load(Ordering::Acquire) {
+        0 => {
+            if shared.sleep.deadline().is_some() {
+                wake_one(shared, Family::Service, 0);
+            }
+        }
+        keeper => unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0)),
     }
 }
 
-/// Wakes the thread of the timekeeper, if it runs: the stop, which it then sees.
+/// Wakes the thread of the timekeeper, if it was made: the stop, which it then sees.
 pub(crate) fn wake_timekeeper(shared: &Shared) {
     if let Some(timekeeper) = shared.sleep.timekeeper.get() {
         timekeeper.unpark();
+    }
+}
+
+/// Tells the thread of the timekeeper, when it runs, that the deadline moved: it reads it again.
+/// After the deadline written and a barrier. Whether it runs.
+fn tell_timekeeper(shared: &Shared) -> bool {
+    match shared.sleep.timekeeper() {
+        Some(timekeeper) => {
+            timekeeper.unpark();
+            true
+        }
+        None => false,
     }
 }
 
@@ -600,6 +659,12 @@ impl Sleep {
         // one of the two sees the other, so a deadline armed as the keeper leaves is never
         // left to nobody. The barrier also orders the write before the look at the sleepers.
         fence(Ordering::SeqCst);
+        // The timekeeper, when it runs, keeps every deadline: told directly, whatever the
+        // workers of service do (amendment 38); one that leaves meanwhile reads the deadline
+        // after its mark taken off (`timekeeper_leaves`).
+        if tell_timekeeper(shared) {
+            return;
+        }
         match shared.sleep.keeper.load(Ordering::Acquire) {
             // A deadline cleared has nobody to keep it: the keeper alone is told (amendment
             // 24 point 3).
@@ -638,8 +703,12 @@ impl Sleep {
         if !nearer {
             return;
         }
-        // The deadline written, then the look at the keeper, as `set_deadline` does.
+        // The deadline written, then the look at the timekeeper and at the keeper, as
+        // `set_deadline` does.
         fence(Ordering::SeqCst);
+        if tell_timekeeper(shared) {
+            return;
+        }
         let keeper = shared.sleep.keeper.load(Ordering::Acquire);
         if keeper != 0 && keeper != mark {
             unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0));
@@ -671,11 +740,22 @@ impl Sleep {
     /// The thread of the timekeeper, attached at participant `place`, takes its role: the
     /// keepers of time tell it from now on, and its own poses of the deadline wake nobody.
     pub(crate) fn set_timekeeper(&self, thread: std::thread::Thread, place: usize) {
+        // The thread first: whoever reads the mark finds the thread to tell.
+        let _ = self.timekeeper.set(thread);
         self.timekeeper_place.store(
             u64::try_from(place).map_or(0, |place| place + 1),
             Ordering::Release,
         );
-        let _ = self.timekeeper.set(thread);
+    }
+
+    /// Whether the thread of the timekeeper was given and has not ended: the stop waits for it.
+    pub(crate) fn timekeeper_alive(&self) -> bool {
+        self.timekeeper_alive.load(Ordering::SeqCst)
+    }
+
+    /// The thread of the timekeeper made its last act: the stop no longer waits for it.
+    pub(crate) fn timekeeper_gone(&self) {
+        self.timekeeper_alive.store(false, Ordering::SeqCst);
     }
 
     /// Becomes the keeper of time if a deadline is set and there is none: the deadline to

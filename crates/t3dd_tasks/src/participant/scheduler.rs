@@ -261,6 +261,11 @@ impl SchedulerControl {
             if let Some(seat) = taken.get_mut(rank) {
                 *seat = true;
             }
+            // A stop written since the start of the call starts no worker: a handle kept
+            // elsewhere applies nothing once the scheduler stops.
+            if shared.stopping.load(Ordering::Acquire) {
+                return Err(TaskError::Stopping);
+            }
             let domain = domains.get(rank).copied().unwrap_or(0);
             let placed_on = worker_placement(
                 &lock(&shared.topology),
@@ -286,6 +291,9 @@ impl SchedulerControl {
             // The first worker of service, the keeper of time among its family, comes with the
             // timekeeper that wakes it at its deadline (amendment 38): once.
             if family == Family::Service {
+                if shared.stopping.load(Ordering::Acquire) {
+                    return Err(TaskError::Stopping);
+                }
                 crate::sleep::spawn_timekeeper(shared);
             }
         }
@@ -753,6 +761,7 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
         service_timer_slack_us: config.timers.service_timer_slack_us,
+        timekeeper_class: config.timekeeper_class,
     }
 }
 
@@ -799,6 +808,16 @@ impl Drop for StartWait<'_> {
 /// condition: one of the two always sees the other.
 pub(crate) fn wake_waiter(shared: &Shared) {
     if waiter_to_wake::<Hardware>(&shared.waiter_waits) {
+        unpark_waiter(shared);
+    }
+}
+
+/// The thread of the timekeeper made its last act — its place and its listing given back — then
+/// wakes the stop that waits for it: its mark taken off, a barrier, then the read of the wait,
+/// as a worker that leaves does.
+pub(crate) fn timekeeper_ended(shared: &Shared) {
+    if super::rest::leave_place::<Hardware>(|| shared.sleep.timekeeper_gone(), &shared.waiter_waits)
+    {
         unpark_waiter(shared);
     }
 }
@@ -949,7 +968,10 @@ impl Scheduler {
         let counts = resolved.counts;
         // The participants judged are taken as they are: nothing raises them.
         let workers = participants as usize;
-        let places = workers + config.attached_participants_max as usize;
+        // The workers, the attached threads, then the place kept for the timekeeper.
+        let places = workers
+            + config.attached_participants_max as usize
+            + crate::commands::TIMEKEEPER_PLACES as usize;
         // The participants the reserves count, the count the registry reads too.
         let reserved =
             crate::commands::reserve_participants(participants, config.attached_participants_max);
@@ -1665,7 +1687,9 @@ impl Scheduler {
         if let Some(mut left) = left {
             // Each wake looks again: a worker of service at work is waited for until its task
             // ends — it then poses its mark and wakes this thread — not until it leaves.
-            park_until(|| look_at_workers(shared, &mut left));
+            // The thread of the timekeeper too, woken by the stop: until its last act, its place
+            // given back and its listing with it (amendment 38).
+            park_until(|| look_at_workers(shared, &mut left) && !shared.sleep.timekeeper_alive());
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
             shared.graphs.free_retired_at_stop(shared);
@@ -2479,12 +2503,20 @@ mod tests {
 
     /// A scheduler of `config` with one worker of service, on four fast cores, and the place
     /// of that worker.
-    fn one_worker_of_service(mut config: SchedulerConfig) -> (Scheduler, usize) {
+    fn one_worker_of_service(config: SchedulerConfig) -> (Scheduler, usize) {
+        one_worker_of_service_on(config, Box::new(NativeThreads))
+    }
+
+    /// `one_worker_of_service`, its threads given by `provider`.
+    fn one_worker_of_service_on(
+        mut config: SchedulerConfig,
+        provider: Box<dyn ThreadProvider>,
+    ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
         let Ok(topology) = given_machine(&[("Performance", 4)]) else {
             panic!("no topology");
         };
-        let scheduler = match Scheduler::start(&config, &topology) {
+        let scheduler = match Scheduler::start_with(&config, &topology, provider) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("no scheduler: {error}"),
         };
@@ -2672,18 +2704,16 @@ mod tests {
         run: count_fired,
     };
 
-    /// A timer due at the stop never fires after it. The worker of
+    /// A timer due at the stop never fires after it, where no thread of the timekeeper runs (the
+    /// provider refuses it). The worker of
     /// service, the keeper of time, is held as it wakes from a sleep where it kept time,
     /// before it takes what is due — asleep, at rest — while the stop comes: the stop does
     /// not wait for it; let go, it takes what is due — the timer, armed before the stop, is
     /// due by then — sees the stop as it goes back to work, and leaves without firing it.
     #[test]
-    fn a_timer_due_at_the_stop_never_fires_after_it() {
-        // No place of attached participant: no timekeeper fires what is due, the worker keeps
-        // time itself.
-        let mut config = alone();
-        config.attached_participants_max = 0;
-        let (scheduler, place) = one_worker_of_service(config);
+    fn a_timer_due_at_the_stop_never_fires_after_it_without_timekeeper() {
+        let (scheduler, place) =
+            one_worker_of_service_on(alone(), Box::new(crate::threads::WithoutTimekeeper));
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);
@@ -2718,6 +2748,108 @@ mod tests {
             0,
             "a timer due at the stop fired after it"
         );
+    }
+
+    /// The timers of the test of the stop with the timekeeper that fired: never one.
+    static FIRED_ON_THE_TIMEKEEPER: AtomicU64 = AtomicU64::new(0);
+
+    fn count_fired_on_the_timekeeper(_: &TaskContext<'_>, _: TaskPayload) {
+        FIRED_ON_THE_TIMEKEEPER.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNT_FIRED_ON_THE_TIMEKEEPER: TaskKind = TaskKind {
+        name: "test.count_fired_on_the_timekeeper",
+        run: count_fired_on_the_timekeeper,
+    };
+
+    /// Fixed (test): how long the test reads that the stop still waits for the timekeeper held.
+    const STOP_STILL_WAITS: core::time::Duration = core::time::Duration::from_millis(50);
+
+    /// A timer due at the stop never fires after it, on the thread of the timekeeper
+    /// (`ordonnanceur.md` amendment 38): the timekeeper is held as it finds the deadline passed,
+    /// the stop read before it; the stop comes and waits for it — it has not returned while the
+    /// timekeeper is held —; let go, the timekeeper takes what is due, reads the stop, lets it
+    /// go and leaves; the stop returns, the place of the timekeeper given back, nothing fired.
+    #[test]
+    fn a_timer_due_at_the_stop_never_fires_after_it() {
+        let (scheduler, _) = one_worker_of_service(alone());
+        let shared = Arc::clone(&scheduler.shared);
+        assert!(
+            until(|| shared.sleep.timekeeper_place().is_some()),
+            "the timekeeper runs"
+        );
+        let slot = &shared.slots[shared.timekeeper_slot()];
+        slot.state.hold_after_sleep.store(true, Ordering::Release);
+        let armed = scheduler.arm_timer(TimerSpec {
+            name: "test.due_at_the_stop_kept",
+            module: ModuleName("test"),
+            kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
+            payload: TaskPayload::default(),
+            first_due: shared.clock.now(),
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok());
+        assert!(
+            until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
+            "the timekeeper never found the timer due"
+        );
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| scheduler.stop_here());
+            assert!(until(|| shared.stopping.load(Ordering::Acquire)));
+            std::thread::sleep(STOP_STILL_WAITS);
+            assert!(
+                !stop.is_finished(),
+                "the stop returned while the timekeeper may still fire"
+            );
+            slot.state.hold_after_sleep.store(false, Ordering::Release);
+            assert!(stop.join().is_ok());
+        });
+        assert_eq!(
+            slot.occupant(),
+            Occupant::Free,
+            "the stop returned before the timekeeper gave its place back"
+        );
+        assert_eq!(
+            FIRED_ON_THE_TIMEKEEPER.load(Ordering::Acquire),
+            0,
+            "a timer due at the stop fired after it began"
+        );
+    }
+
+    /// `grow` reads the stop before each thread it starts: a handle of control that passed its
+    /// look at the stop before the stop came starts no worker after it, and says the stop.
+    #[test]
+    fn grow_starts_no_worker_once_the_stop_is_written() {
+        let mut config = alone();
+        config.service_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start_with(&alone(), &topology, Box::new(NativeThreads)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        let resolved = match super::resolve_judged(
+            &config,
+            &shared.worker_rules,
+            &topology,
+            0,
+            shared.provider.max_threads(),
+            None,
+        ) {
+            Ok((resolved, _)) => resolved,
+            Err(error) => panic!("not resolved: {error}"),
+        };
+        let control = scheduler.control();
+        let _report = scheduler.stop_here();
+        assert!(matches!(
+            control.grow(Family::Service, 1, &resolved),
+            Err(TaskError::Stopping)
+        ));
+        assert_eq!(shared.workers_of(Family::Service), 0, "no worker started");
+        assert!(!shared.sleep.timekeeper_alive(), "no timekeeper started");
     }
 
     /// `stop_here` from a thread outside every task waits for a task under way: one worker of

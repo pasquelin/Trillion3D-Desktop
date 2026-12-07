@@ -720,6 +720,12 @@ fn check_choices(config: &SchedulerConfig) -> Result<(), TaskError> {
         FrameClass::class,
         class_name,
     )?;
+    chosen(
+        T::TIMEKEEPER_CLASS,
+        config.timekeeper_class,
+        DedicatedClass::class,
+        class_name,
+    )?;
     if let Some(service) = config.service_class {
         chosen(T::SERVICE_CLASS, service, ServiceClass::class, class_name)?;
     }
@@ -776,6 +782,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         attached_inbox_slots: _,
         frame_class: _,
         conductor_class: _,
+        timekeeper_class: _,
         service_class: _,
         dedicated_class: _,
         peripheral_class: _,
@@ -1095,6 +1102,14 @@ mod tests {
             },
             "task.conductor_class",
             "idle",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                timekeeper_class: ThreadClass::RealtimeAudio,
+                ..base()
+            },
+            "task.timekeeper_class",
+            "realtime_audio",
         );
         not_a_choice(
             &SchedulerConfig {

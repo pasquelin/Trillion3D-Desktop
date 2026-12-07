@@ -48,9 +48,10 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use attached::attach_timekeeper;
+pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
-pub(crate) use scheduler::close_frame_run;
+pub(crate) use scheduler::{close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
@@ -393,6 +394,8 @@ pub(crate) struct CreationRules {
     pub(crate) inbox_slots: u32,
     /// `task.service.timer_slack_us` (lot L4, amendment 21 point 14).
     pub(crate) service_timer_slack_us: u32,
+    /// `task.timekeeper_class`: the class the thread of the timekeeper is made with.
+    pub(crate) timekeeper_class: ThreadClass,
 }
 
 /// The rules the start reads.
@@ -719,6 +722,22 @@ impl Shared {
     #[inline]
     pub(crate) fn participant_count(&self) -> usize {
         self.slots.len()
+    }
+
+    /// The place of participant kept for the thread of the timekeeper: the last, out of the
+    /// count of `task.attached_participants_max` (amendment 38).
+    #[inline]
+    pub(crate) fn timekeeper_slot(&self) -> usize {
+        self.slots
+            .len()
+            .saturating_sub(crate::commands::TIMEKEEPER_PLACES as usize)
+    }
+
+    /// The places of the attached threads: past the workers, before the place of the
+    /// timekeeper.
+    #[inline]
+    pub(crate) fn attached_places(&self) -> core::ops::Range<usize> {
+        self.worker_places..self.timekeeper_slot()
     }
 
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a

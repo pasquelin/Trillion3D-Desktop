@@ -236,19 +236,25 @@ impl TaskEvents {
         events
     }
 
-    /// The panics the frontiers of the workers caught, as the last `observe` read them, with
-    /// the words of `task.worker_panicked` for the last: `{place, family, origin, head of the
-    /// message, panics so far}`. The facade compares the count with the one it read before: a
-    /// panic under `task.panic.on_system = stop` stops the engine. A few atomic reads.
+    /// The panics the frontiers of the workers caught, read now, with the words of
+    /// `task.worker_panicked` for the last of them: `{place, family, origin, head of the
+    /// message, panics so far}`. The count and the word are read together: the count read
+    /// again after the words, and all read again while it moved, so that the words name the
+    /// panic the count ends on — or, for a panic raised during the read itself, the next one,
+    /// which the next read counts. The facade compares the count with the one it read before:
+    /// a panic under `task.panic.on_system = stop` stops the engine. A few atomic reads, read
+    /// again only once per panic raised meanwhile.
     pub fn worker_panics(&self, scheduler: &Scheduler) -> (u64, [u64; EVENT_PAYLOAD_WORDS]) {
         let topic = StateTopic::Signal(Signal::WorkerPanicked);
-        let at = STATE_TOPICS
-            .iter()
-            .position(|(each, _)| *each == topic)
-            .unwrap_or(STATE_TOPICS.len());
-        let seen = self.seen.get(at).copied().unwrap_or(0);
-        let (_, word) = generation(scheduler, topic, (0, 0));
-        (seen, state_words(scheduler, topic, seen, word))
+        let signals = &scheduler.shared.signals;
+        loop {
+            let (count, word) = signals.read(Signal::WorkerPanicked);
+            let words = state_words(scheduler, topic, count, word);
+            core::sync::atomic::fence(Ordering::Acquire);
+            if signals.read(Signal::WorkerPanicked).0 == count {
+                return (count, words);
+            }
+        }
     }
 
     /// Emits what changed since the last call, and writes the stacks captured. The events
@@ -540,7 +546,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{StateTopic, state_words};
+    use super::{STATE_TOPICS, StateTopic, TaskEvents, state_words};
     use crate::diagnostics::{PanicSource, Signal, name_head};
     use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError, given_machine};
 
@@ -575,6 +581,39 @@ mod tests {
             name_head("the first panic"),
             "the head of the message of another panic"
         );
+        Ok(())
+    }
+
+    /// The count of the panics and the words of the last are read together, now: a panic
+    /// caught since the last `observe` is counted with its own words, never the count of the
+    /// last look with the words of a later panic.
+    #[test]
+    fn worker_panics_reads_the_count_with_its_words() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        // As the last `observe` left it: nothing seen.
+        let events = TaskEvents {
+            topics: [None; STATE_TOPICS.len()],
+            primed: None,
+            priming_failed: None,
+            seen: [0; STATE_TOPICS.len()],
+            told_at: [None; STATE_TOPICS.len()],
+            stacks_seen: 0,
+        };
+        scheduler.shared.signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Application,
+            "a panic since the last look",
+        );
+        let (count, words) = events.worker_panics(&scheduler);
+        assert_eq!(count, 1, "the count read with the words");
+        assert_eq!(words[0], 1, "the place of the panic counted");
+        assert_eq!(words[3], name_head("a panic since the last look"));
         Ok(())
     }
 }

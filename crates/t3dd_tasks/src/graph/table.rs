@@ -1554,7 +1554,9 @@ mod tests {
     /// service — and sleeps; the graph is replaced, its task of retirement held back: the worker
     /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
     /// until it gives its place back, its cache emptied, then frees the body on its own thread
-    /// (`ordonnanceur.md` amendment 36 point 1 (e)).
+    /// (`ordonnanceur.md` amendment 36 point 1 (e)). The thread of the timekeeper, behind the
+    /// installation too, is waited for until it gave its place back (amendment 38): the body is
+    /// freed whenever that thread leaves.
     #[test]
     fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
         let mut config = SchedulerConfig::default();

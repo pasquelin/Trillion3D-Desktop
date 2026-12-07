@@ -960,11 +960,17 @@ fn a_derived_reserve_stays_within_its_range() {
     }
 }
 
-/// The participants the reserves of `registry` count: `task.max_participants` and
-/// `task.attached_participants_max`, as the scheduler counts them.
+/// Fixed (structure): the place of participant the scheduler keeps for the thread of the
+/// timekeeper, out of `task.attached_participants_max`.
+const TIMEKEEPER_PLACES: u64 = 1;
+
+/// The participants the reserves of `registry` count: `task.max_participants`,
+/// `task.attached_participants_max` and the place of the timekeeper, as the scheduler counts
+/// them.
 fn reserved(registry: &SettingsRegistry) -> u64 {
     count_of(registry, "task.max_participants")
         + count_of(registry, "task.attached_participants_max")
+        + TIMEKEEPER_PLACES
 }
 
 /// Zone 2 T1 of the second review: a write of `task.max_participants` while the registry

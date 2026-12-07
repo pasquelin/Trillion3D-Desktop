@@ -569,6 +569,9 @@ pub struct ModuleBoard {
     /// Whether the facade lent the host of the modules to a lot (`ModuleBoard::lend`): a lot
     /// out always wakes the conductor as it comes back, which then reads the word.
     lent: AtomicBool,
+    /// Tests only: the wakes of the conductor `raise` sent, counted by the wake itself.
+    #[cfg(test)]
+    wakes_sent: AtomicU64,
     history: RingReader<ModuleChange>,
     /// The wake of the conductor.
     pub(crate) facts: FactBoard,
@@ -620,6 +623,8 @@ impl ModuleBoard {
             entries,
             demand: AtomicU8::new(0),
             lent: AtomicBool::new(false),
+            #[cfg(test)]
+            wakes_sent: AtomicU64::new(0),
             history,
             facts: FactBoard::default(),
             wanted: AtomicU64::new(0),
@@ -658,6 +663,8 @@ impl ModuleBoard {
         let before = self.demand.fetch_or(bits.0, Ordering::SeqCst);
         let asks = ModuleDemand::ASKS_A_LOT.0;
         if bits.0 & asks != 0 && before & asks == 0 && !self.lent.load(Ordering::SeqCst) {
+            #[cfg(test)]
+            self.wakes_sent.fetch_add(1, Ordering::SeqCst);
             self.wake_conductor();
         }
     }
@@ -1873,81 +1880,9 @@ mod tests {
         Ok(())
     }
 
-    /// Fixed (test): how long a wake that should not come is waited for.
-    const NO_WAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
-    /// Fixed (test): how long a wake that should come is waited for, at most.
-    const WAKE_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
-    /// Fixed (test): the step of the look at the count of the wakes.
-    const WAKE_LOOK: std::time::Duration = std::time::Duration::from_millis(1);
-
-    /// A thread that counts its wakes: the conductor of a test.
-    struct WakeCounter {
-        handle: t3dd_frame::conductor::WakeHandle,
-        wakes: std::sync::Arc<AtomicU64>,
-        done: std::sync::Arc<AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl WakeCounter {
-        fn start() -> Self {
-            let wakes = std::sync::Arc::new(AtomicU64::new(0));
-            let done = std::sync::Arc::new(AtomicBool::new(false));
-            let (sender, handle) = std::sync::mpsc::channel();
-            let thread = {
-                let wakes = std::sync::Arc::clone(&wakes);
-                let done = std::sync::Arc::clone(&done);
-                std::thread::spawn(move || {
-                    drop(sender.send(t3dd_frame::conductor::WakeHandle::of_current_thread()));
-                    loop {
-                        std::thread::park();
-                        if done.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        wakes.fetch_add(1, Ordering::SeqCst);
-                    }
-                })
-            };
-            let Ok(handle) = handle.recv() else {
-                panic!("the counting thread gave its handle");
-            };
-            Self {
-                handle,
-                wakes,
-                done,
-                thread: Some(thread),
-            }
-        }
-
-        /// The wakes counted once `at_least` came, or once the wait for them passed.
-        fn wakes(&self, at_least: u64) -> u64 {
-            let wait = if at_least == 0 {
-                NO_WAKE_WAIT
-            } else {
-                WAKE_MARGIN
-            };
-            let began = std::time::Instant::now();
-            loop {
-                let wakes = self.wakes.load(Ordering::SeqCst);
-                if (at_least > 0 && wakes >= at_least) || began.elapsed() >= wait {
-                    return wakes;
-                }
-                std::thread::sleep(WAKE_LOOK);
-            }
-        }
-    }
-
-    impl Drop for WakeCounter {
-        fn drop(&mut self) {
-            self.done.store(true, Ordering::SeqCst);
-            self.handle.wake();
-            if let Some(thread) = self.thread.take() {
-                drop(thread.join());
-            }
-        }
-    }
-
-    /// A board with no module, its conductor a thread that counts its wakes.
-    fn counted_board() -> (ModuleBoard, WakeCounter) {
+    /// A board with no module: its wakes are counted by `raise` itself, never by a thread that
+    /// could return from a park without a wake.
+    fn counted_board() -> ModuleBoard {
         let history = SequencedRing::new(NonZeroUsize::MIN);
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
         let switch = super::SwitchBoard {
@@ -1955,35 +1890,37 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        let board = ModuleBoard::new(&[], Vec::new(), history.reader(), switch);
-        let counter = WakeCounter::start();
-        board.set_wake(counter.handle.clone());
-        (board, counter)
+        ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
+    }
+
+    /// The wakes `board` sent.
+    fn wakes(board: &ModuleBoard) -> u64 {
+        board.wakes_sent.load(Ordering::SeqCst)
     }
 
     /// A bit raised while the host is lent wakes nobody; the same, once the host is back and
     /// the word taken, wakes (`core.md` amendment 35 point 2).
     #[test]
     fn a_raise_while_lent_wakes_nobody() {
-        let (board, counter) = counted_board();
+        let board = counted_board();
         board.lend(true);
         board.raise(ModuleDemand::WORK);
-        assert_eq!(counter.wakes(0), 0, "a raise while lent woke");
+        assert_eq!(wakes(&board), 0, "a raise while lent woke");
         board.lend(false);
         assert!(board.take(ModuleDemand::WORK));
         board.raise(ModuleDemand::WORK);
-        assert_eq!(counter.wakes(1), 1, "a raise once the host is back");
+        assert_eq!(wakes(&board), 1, "a raise once the host is back");
     }
 
     /// A deferred bit left up (`RECIPE_READY`) keeps no wake from coming: the compilation that
     /// ends wakes (`core.md` amendment 35 point 3 (b)).
     #[test]
     fn a_deferred_bit_never_swallows_a_wake() {
-        let (board, counter) = counted_board();
+        let board = counted_board();
         board.raise(ModuleDemand::RECIPE_READY);
-        assert_eq!(counter.wakes(0), 0, "a deferred bit woke alone");
+        assert_eq!(wakes(&board), 0, "a deferred bit woke alone");
         board.raise(ModuleDemand::COMPILED);
-        assert_eq!(counter.wakes(1), 1, "the compilation ended wakes");
+        assert_eq!(wakes(&board), 1, "the compilation ended wakes");
     }
 
     /// The refusal of a blocked module whose capability name was not kept says so, with the

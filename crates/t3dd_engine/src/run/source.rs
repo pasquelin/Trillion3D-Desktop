@@ -846,11 +846,14 @@ impl ServiceSource for FacadeServices {
         if !self.stopping {
             self.pressure.follow(false);
         }
-        // At the very end of the return that takes the host back: a bit raised from now on
-        // wakes the conductor, one raised before is read by the cycle that follows this return.
-        // The return of a lot of another track keeps the loan.
+        // At the very end of the return of the main lot: a bit raised from now on wakes the
+        // conductor, one raised before is read by the cycle that follows this return — the host
+        // back or not, so that a lot that lost it never leaves the wakes silenced. The return of
+        // a lot of another track keeps the loan.
         if host_back {
             self.post_pump();
+        }
+        if main_back {
             self.board.lend(false);
         }
     }
@@ -1501,6 +1504,27 @@ mod tests {
         assert!(
             harness.counter.wakes(before + 1) > before,
             "a bit raised once the host is back wakes"
+        );
+    }
+
+    /// A lot of the main track that comes back without the host — its load lost — ends the loan
+    /// all the same: a bit raised after it wakes the conductor, never silenced for good.
+    #[test]
+    fn a_main_lot_back_without_the_host_ends_the_loan() {
+        let mut harness = harness();
+        let board = harness.board();
+        let mut bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        assert!(
+            bundle.load.take().is_some(),
+            "the host leaves with the lot, then is lost"
+        );
+        harness.services.give_back(bundle);
+        let _was_up = board.take(ModuleDemand::WORK);
+        let before = harness.counter.wakes(0);
+        board.raise(ModuleDemand::WORK);
+        assert!(
+            harness.counter.wakes(before + 1) > before,
+            "a bit raised after the main lot came back without the host wakes"
         );
     }
 
