@@ -499,8 +499,10 @@ impl Envelope {
 
     /// The envelope as a JSON value, `t3dd.result.v1`: the same serialization as
     /// [`Envelope::write_json`], built as a value instead of a text, for a reader in the same
-    /// process that would read the text again. `Null` when it cannot be written (a number not
-    /// finite in its result), where `write_json` fails. Off the frame.
+    /// process that would read the text again. Each number reads as the text writes it (an
+    /// `f32` as the `f64` of the decimal the writer of `serde_json` gives it, not the bits of
+    /// the `f32` widened). `Null` when it cannot be written (a number not finite in its
+    /// result), where `write_json` fails. Off the frame.
     pub fn json_value(&self, registry: &Registry) -> serde_json::Value {
         EnvelopeJson {
             envelope: self,
@@ -839,12 +841,11 @@ impl Serialize for DetailJson<'_> {
 
 /// The JSON value of an envelope, built as the text `write_json` writes reads: the value
 /// serializer of `serde_json` widens an `f32` to the `f64` of its bits (`0.1` read back as
-/// `0.10000000149011612`), where the text writes the shortest decimal of the `f32` (`0.1`).
-/// This serializer gives an `f32` as the `f64` that decimal reads as, and builds every other
-/// value as the value serializer of `serde_json` does.
+/// `0.10000000149011612`), where the text writes the decimal the writer of `serde_json` gives
+/// the `f32` (`0.1`). This serializer writes that very decimal, by that very writer, on the
+/// stack, and gives the `f64` it reads as; an `f32` not finite is `Null`, as both serializers
+/// make it; every other value is built as the value serializer of `serde_json` builds it.
 mod value_out {
-    use std::io::Write as _;
-
     use serde::ser::{self, Serialize};
     use serde_json::{Map, Value};
 
@@ -853,18 +854,18 @@ mod value_out {
     /// The serializer into a JSON value, its `f32` read as its text reads.
     pub(super) struct ValueOut;
 
-    /// Fixed (format): room for the decimal `Display` writes of any finite `f32`, without an
-    /// exponent: at most 45 digits after the point for the smallest, 39 before it for the
-    /// largest, a sign and a point.
-    const F32_TEXT_BYTES: usize = 64;
+    /// Fixed (format): room for the text the writer of `serde_json` gives any `f32`: at most
+    /// a sign, nine digits, a point, an exponent and its sign and two digits (16 bytes), with
+    /// margin.
+    const F32_TEXT_BYTES: usize = 32;
 
-    /// The `f64` the shortest decimal of `value` reads as: the number the text of the envelope
-    /// gives a reader (not finite for a number not finite, which both serializers make `Null`).
-    /// Written on the stack. `None` when it cannot be written (never, for an `f32`).
+    /// The `f64` the text `write_json` writes for `value` reads as: its decimal written by the
+    /// writer of `serde_json` itself, on the stack, then read. `None` for a number not finite,
+    /// which that writer writes `null`.
     fn read_as_its_text(value: f32) -> Option<f64> {
         let mut bytes = [0; F32_TEXT_BYTES];
         let mut room = &mut bytes[..];
-        write!(room, "{value}").ok()?;
+        serde_json::to_writer(&mut room, &value).ok()?;
         let len = F32_TEXT_BYTES - room.len();
         core::str::from_utf8(bytes.get(..len)?).ok()?.parse().ok()
     }
@@ -937,7 +938,8 @@ mod value_out {
         fn serialize_f32(self, value: f32) -> Result<Value, Error> {
             match read_as_its_text(value) {
                 Some(read) => serde_json::value::Serializer.serialize_f64(read),
-                None => serde_json::value::Serializer.serialize_f32(value),
+                // Not finite: `null`, as the text writes it.
+                None => serde_json::value::Serializer.serialize_unit(),
             }
         }
         fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Value, Error> {
@@ -1325,9 +1327,21 @@ mod tests {
     #[test]
     fn a_narrow_number_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
         let registry = crate::tests::registry()?;
-        // A tenth, whose bits widened read 0.10000000149011612; a small number written with an
-        // exponent; the largest finite `f32`.
-        for value in [0.1_f32, 1e-7, f32::MAX] {
+        // A tenth and its negative, whose bits widened read 0.10000000149011612; a small number
+        // written with an exponent; the largest finite `f32` and its negative.
+        for value in [
+            0.1_f32,
+            -0.1,
+            1e-7,
+            f32::MAX,
+            -f32::MAX,
+            // Halfway between two shortest decimals, where the writer of `serde_json` and the
+            // `Display` of the standard library choose differently.
+            f32::from_bits(0x3980_0000),
+            f32::from_bits(0x4000_4000),
+            // The smallest subnormal.
+            f32::from_bits(1),
+        ] {
             let mut envelope = measured("", 0.0);
             envelope.result = Some(Box::new(MeasuredNarrow { value }));
             let mut out = Vec::new();

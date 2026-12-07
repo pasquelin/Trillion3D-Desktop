@@ -974,12 +974,7 @@ mod tests {
         let facts = t3dd_command::HostFacts {
             kind: t3dd_base::HostKind::Tool,
             profile: t3dd_base::HostProfile::Headless,
-            output: t3dd_command::ShippedOutput::Development,
-            capabilities: t3dd_command::Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: t3dd_base::SessionSeed(1),
-            steps_per_second: 60,
-            project_fingerprint: 1,
+            ..t3dd_command::HostFacts::for_tests()
         };
         let settings = t3dd_command::CommandSettingsValues::with_rules(None, 1 << 30);
         let mut builder = t3dd_command::RegistryBuilder::new(&[], &settings, facts);
