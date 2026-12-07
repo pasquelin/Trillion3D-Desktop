@@ -6,10 +6,9 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, SessionSeed};
-use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
-};
+use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
+use t3dd_command::test_support::test_host;
+use t3dd_command::{Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder};
 use t3dd_gpu::{BackendChoice, GpuSettings};
 use t3dd_module::test_support::{
     PrepareGiven, host_values, prepare, present_module, test_scheduler,
@@ -17,7 +16,7 @@ use t3dd_module::test_support::{
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
-use t3dd_topology::CpuTopology;
+use t3dd_topology::test_support::one_level_machine;
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -32,17 +31,16 @@ static PRESENT: PresentModule = present_module(
 
 /// Fixed (test): the memory allowed to the process of the test, in bytes.
 const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
-/// Fixed (test): the steps a second of the main track plays.
-const STEPS_PER_SECOND: u32 = 120;
+/// Fixed (test): the cores of the machine given to the scheduler.
+const CORES: u16 = 4;
 /// Fixed (test): the dedicated threads the modules may open.
 const MAX_DEDICATED_THREADS: usize = 8;
 
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
 fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
-    let topology =
-        CpuTopology::given_one_level(4).unwrap_or_else(|error| panic!("a topology: {error}"));
-    let scheduler = test_scheduler(&topology).unwrap_or_else(|error| panic!("{error}"));
+    let scheduler =
+        test_scheduler(&one_level_machine(CORES)).unwrap_or_else(|error| panic!("{error}"));
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],
@@ -56,14 +54,8 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
         DIRECTORY,
         &settings,
         HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
             capabilities: Capabilities::GPU,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0),
-            steps_per_second: STEPS_PER_SECOND,
-            project_fingerprint: 0,
+            ..test_host()
         },
     );
     for (_, declared) in host.declarations() {

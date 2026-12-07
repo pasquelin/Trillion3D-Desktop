@@ -255,9 +255,6 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     Ok(())
 }
 
-/// Fixed (structure): the steps a second of the main track of the tests plays.
-const STEPS_PER_SECOND: u32 = 120;
-
 /// The host of `present` and the registry of its commands, the board of the host published
 /// with it, as the facade builds them, each preparation reading `settings`.
 fn host_with_commands(
@@ -293,7 +290,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
     // it stays closed.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
@@ -399,7 +396,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
     // A text of two pieces, each a whole keystroke, and a touch on the second device.
@@ -1066,7 +1063,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let kit = status
         .producers
@@ -1244,7 +1241,7 @@ fn running_with(
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let gate = CommandGate::new(&registry)?;
     Ok((scheduler, host, world, gate))
 }
 

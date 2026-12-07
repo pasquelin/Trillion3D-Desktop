@@ -28,7 +28,7 @@ use std::sync::Mutex;
 
 use t3dd_base::{
     HostKind, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding,
-    TickIndex, TrackId,
+    SessionSeed, TickIndex, TrackId,
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
@@ -602,7 +602,7 @@ pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
     // The seed and the fingerprint the tests of the identities and of the checkpoints read.
     HostFacts {
         caller_may_wait,
-        session_seed: t3dd_base::SessionSeed(0xa1),
+        session_seed: SessionSeed(0xa1),
         project_fingerprint: 0x7e57,
         ..crate::test_support::test_host()
     }

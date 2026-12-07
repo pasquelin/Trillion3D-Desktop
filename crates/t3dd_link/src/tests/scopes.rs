@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 use t3dd_base::Nanos;
-use t3dd_command::test_support::{ServicePass, test_host};
+use t3dd_command::test_support::ServicePass;
 use t3dd_settings::commands::SettingsCatalog;
 
 use super::module::{Hosted, world_reading_link};
@@ -22,10 +22,7 @@ struct ServiceLot(ServicePass);
 impl ServiceLot {
     /// The service lot of `registry`: its main track and node S2 opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn Error>> {
-        Ok(Self(ServicePass::open(
-            registry,
-            test_host().steps_per_second,
-        )?))
+        Ok(Self(ServicePass::open(registry)?))
     }
 
     /// One service lot of `hosted`: the calls the boundary of the main track and node S2

@@ -801,6 +801,7 @@ mod tests {
     use crate::canvas::{rgb, rgb_word};
     use crate::theme;
     use crate::widgets::test_kit::filled_canvas;
+
     /// The sizes of the chart, in points.
     const CHART: [f64; 5] = [
         theme::ICON_TINY,

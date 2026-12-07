@@ -1400,7 +1400,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
         (
@@ -1497,7 +1497,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
     // the service of the module.
     for number in [1, 2] {
@@ -1566,7 +1566,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
         (said.state.as_str(), said.detail.as_str()),
@@ -1627,7 +1627,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     for name in [
         "gpu.adapter.list",
         "gpu.adapter.reread",
@@ -1675,7 +1675,7 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let planned = gate.call(ctx.world, reread_request().dry_run())?;
     let served = serve_point(&mut host, &mut ctx).served;
     let called: RereadResult = gate.result(ctx.world, REREAD, "{}")?;
@@ -1693,7 +1693,7 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+    let mut gate = CommandGate::new(&registry)?;
     let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
     assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
@@ -1868,7 +1868,7 @@ mod objects_served {
 
         /// The gate of the commands of its registry.
         fn gate(&self) -> Outcome<CommandGate> {
-            Ok(CommandGate::new(&self.registry, STEPS_PER_SECOND)?)
+            Ok(CommandGate::new(&self.registry)?)
         }
 
         /// Writes `value` to the setting `name` from the session, through the registry of the
@@ -2935,7 +2935,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+        let mut gate = CommandGate::new(&registry)?;
         let waiting = |gate: &mut CommandGate, world: &mut World| -> Outcome<u32> {
             let said: GpuStatus = gate.result(world, "gpu.status", "{}")?;
             Ok(said.retire.waiting_on_views)
@@ -3250,7 +3250,7 @@ mod objects_served {
             let mut host = host;
             let mut world = new_world(&host)?;
             let mut ctx = installed(&mut host, &mut world)?;
-            let mut gate = CommandGate::new(registry, STEPS_PER_SECOND)?;
+            let mut gate = CommandGate::new(registry)?;
             let mut said = Vec::new();
             for (name, args) in DEVICE_COMMANDS {
                 let refusal = refusal_of(&gate.run(ctx.world, name, args)?);
@@ -3289,7 +3289,7 @@ mod objects_served {
             host_with_commands(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+        let mut gate = CommandGate::new(&registry)?;
         let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
         // Its detail stays the reason of this host, never the device closed.
         assert_eq!(
@@ -3317,7 +3317,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         installed(&mut host, &mut world)?;
         drop(host);
-        let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+        let mut gate = CommandGate::new(&registry)?;
         let closed_text = String::from("the device of the module gpu is closed");
         for (name, args) in DEVICE_COMMANDS {
             let closed = gate.run(&mut world, name, args)?;
@@ -3353,7 +3353,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
+        let mut gate = CommandGate::new(&registry)?;
         // The queues first, before the test reaches the device.
         let queues: QueueListResult = gate.result(ctx.world, "gpu.queue.list", "{}")?;
         let roles: Vec<&str> = queues

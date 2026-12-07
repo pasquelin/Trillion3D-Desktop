@@ -136,7 +136,7 @@ const TEST_STEPS_PER_SECOND: u32 = 120;
 
 /// Fixed (structure): the history the main track of the tests keeps, far more than their calls
 /// record.
-pub const TEST_HISTORY: HistoryBounds = HistoryBounds {
+const TEST_HISTORY: HistoryBounds = HistoryBounds {
     max_steps: 100,
     max_bytes: 1 << 20,
 };
@@ -159,10 +159,10 @@ pub struct ServicePass {
 }
 
 impl ServicePass {
-    /// The service lot of `registry`, its main track playing `steps_per_second`: the main track
-    /// and node S2 opened.
-    pub fn open(registry: &Registry, steps_per_second: u32) -> Result<Self, String> {
-        let rate = NonZeroU32::new(steps_per_second).ok_or("a rate of steps")?;
+    /// The service lot of `registry`, its main track playing the steps a second of its host: the
+    /// main track and node S2 opened.
+    pub fn open(registry: &Registry) -> Result<Self, String> {
+        let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
             .open_track(MAIN_TRACK, &limits)
@@ -223,13 +223,13 @@ pub struct CommandGate {
 }
 
 impl CommandGate {
-    /// The gate of `registry`, its main track playing `steps_per_second`.
-    pub fn new(registry: &Arc<Registry>, steps_per_second: u32) -> Result<Self, String> {
+    /// The gate of `registry`, its main track playing the steps a second of its host.
+    pub fn new(registry: &Arc<Registry>) -> Result<Self, String> {
         let mut source = CallSource::interface(1);
         source.set_grants(Grants::interface().grant_all());
         Ok(Self {
             registry: Arc::clone(registry),
-            pass: ServicePass::open(registry, steps_per_second)?,
+            pass: ServicePass::open(registry)?,
             source,
         })
     }
@@ -265,7 +265,7 @@ impl CommandGate {
     }
 
     /// One service lot on `world`.
-    pub fn pass(&mut self, world: &mut dyn WorldAccess) {
+    fn pass(&mut self, world: &mut dyn WorldAccess) {
         self.pass.run(&self.registry, world);
     }
 

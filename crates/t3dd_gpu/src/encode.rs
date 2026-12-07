@@ -2019,7 +2019,7 @@ pub(crate) mod tests {
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
 
-    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::one_level_machine;
 
     use crate::test_images::TestImages;
 
@@ -2029,9 +2029,7 @@ pub(crate) mod tests {
     /// The graph of the images of `device` on `frame` workers of frame: its encoding, then its
     /// submission when `submits`.
     pub(crate) fn images(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> TestImages {
-        let topology = CpuTopology::given_one_level(IMAGE_CORES)
-            .unwrap_or_else(|error| panic!("a topology: {error}"));
-        TestImages::new(device, &topology, frame, submits)
+        TestImages::new(device, &one_level_machine(IMAGE_CORES), frame, submits)
     }
 
     /// A buffer of `words` words of four bytes on `device`, a source and a target of copies.

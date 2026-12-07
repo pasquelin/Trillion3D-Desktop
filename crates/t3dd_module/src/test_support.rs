@@ -26,7 +26,7 @@ const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
 /// Fixed (structure): the stack of each worker of the scheduler of the tests, small so that many
-/// fit, and the first arena of a task.
+/// fit.
 const STACK_BYTES: usize = 256 << 10;
 /// Fixed (structure): the first arena of a task of the scheduler of the tests.
 const ARENA_BYTES: usize = 64 << 10;
