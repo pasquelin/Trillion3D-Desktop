@@ -70,6 +70,9 @@ mod navigation;
 // The few numbers the geometry and the clocks write, each named once.
 #[cfg(target_os = "macos")]
 mod numbers;
+// What the first image needs, made at the opening on a thread of its own.
+#[cfg(target_os = "macos")]
+mod opening;
 #[cfg(target_os = "macos")]
 mod panel_menu;
 #[cfg(target_os = "macos")]
