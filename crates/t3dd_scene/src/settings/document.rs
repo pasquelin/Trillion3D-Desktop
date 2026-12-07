@@ -202,11 +202,8 @@ impl SceneDocumentSettings {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, StableId};
-    use t3dd_collections::ContentHash;
-    use t3dd_settings::{
-        Address, EntryValue, FileLayer, FileOrigin, FilePosition, Lookup, ParsedSettingsFile,
-        SettingValue, SettingsBuilder, SettingsError, SettingsRegistry,
-    };
+
+    use t3dd_settings::{SettingValue, SettingsBuilder, SettingsError, SettingsRegistry};
 
     use t3dd_reflect::{NumericRange, Reflected, TypeDesc};
 
@@ -217,6 +214,8 @@ mod tests {
     use crate::format::syntax::{SourceTree, SyntaxReader};
     use crate::index::{DocumentFiles, DocumentIndex};
 
+    use t3dd_settings::test_support::{common_value as value, project_file};
+
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
     /// A registry of the sets of the scene, the project file giving `values`.
@@ -225,30 +224,9 @@ mod tests {
         for set in SceneDocumentSettings::SETS {
             builder.add_set(ModuleName("scene"), set)?;
         }
-        let path = "settings/project.toml";
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from(path),
-            content: ContentHash::of(path.as_bytes()),
-        });
-        for (line, (name, value)) in (1..).zip(values) {
-            parsed.push_value(
-                builder.decl_index(),
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
+        let parsed = project_file(builder.decl_index(), values);
         builder.add_source_file(parsed);
         builder.freeze().map(|(registry, _)| registry)
-    }
-
-    /// The effective common value of `name`.
-    fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
-        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            return None;
-        };
-        registry.effective(key, Address::Common).cloned()
     }
 
     #[test]

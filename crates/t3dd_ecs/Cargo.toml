@@ -78,6 +78,9 @@ atomic_refcell = { workspace = true }
 # machine given rather than read, for the tests that run the nodes of the world on a
 # scheduler of 0, 1, 2, 3, 8 and 64 workers (lot L5).
 [dev-dependencies]
+# The test aids of the settings: a project file that gives values, the effective common value of
+# a setting (`test_support`).
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology" }
 

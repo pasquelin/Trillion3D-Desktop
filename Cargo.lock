@@ -3364,6 +3364,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_settings",
  "t3dd_settings_macros",
  "toml_edit",
  "zmij",

@@ -1498,12 +1498,8 @@ mod tests {
 
     /// The effective common value of `name` in `registry`.
     fn effective(registry: &t3dd_settings::SettingsRegistry, name: &str) -> Option<u64> {
-        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            panic!("{name} is declared");
-        };
-        registry
-            .effective(key, t3dd_settings::Address::Common)
-            .and_then(SettingValue::as_unsigned)
+        t3dd_settings::test_support::common_value(registry, name)
+            .and_then(|value| value.as_unsigned())
     }
 
     #[test]

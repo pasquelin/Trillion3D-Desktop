@@ -37,6 +37,12 @@ default = ["author-files"]
 # crate without it, which then reads only the cooked table and the file of the player:
 # `toml_edit` and the table of the machines are then not built.
 author-files = ["dep:toml_edit"]
+# The aids the tests of other crates share (`test_support`: the origin of a file, a file that
+# gives values, the effective common value of a setting). Asked only by a
+# `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 # The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one
 # reader and the descriptors of the reflection, the engine's tables, interned names and
@@ -63,6 +69,9 @@ serde_json = { workspace = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_settings = { path = ".", features = ["test-support"] }
 # The test aids of the journal: the sinks of a read (`test_support`).
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }

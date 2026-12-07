@@ -759,7 +759,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         let parity = step % 2 == 0;
         // Off the frame: the file of profiles read, compared to what is held, its shape
         // compiled.
-        let mut profiles = ParsedSettingsFile::new(crate::origin(
+        let mut profiles = ParsedSettingsFile::new(crate::file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/demo.toml",
         ));
