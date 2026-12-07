@@ -292,18 +292,17 @@ mod engine {
         Component, ComponentDecl, ComponentSet, EcsFacts, EcsRules, EntityHandle, FrozenTypes,
         ReflectedValues, StableIdentity, TypeRegistry, World,
     };
-    use t3dd_scene::compose::{
-        CompositionSources, Resolution, ResolveContext, ResolveLimits, Resolver,
-    };
+    use t3dd_scene::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
     use t3dd_scene::diff::{
         DenyRule, DiffEntry, DiffEntryKind, DiffReport, DiffWindow, ProjectionDiff,
         ProjectionDifferenceKind, RemarkSort, SceneDiff, Validation, Validator, codes, diff_trees,
         write_entry_line,
     };
-    use t3dd_scene::document::{Document, DocumentKey, DocumentWriter};
+    use t3dd_scene::document::DocumentWriter;
     use t3dd_scene::format::syntax::{SourceTree, write_source_tree};
     use t3dd_scene::format::{ComponentWriter, EntityIds, codes as format_codes};
     use t3dd_scene::migrate::MigrationRegistry;
+    use t3dd_scene::test_support::Shelf;
 
     use common::types::{
         Crate, Lamp, Placement, SECOND_OBJECT, migrations, one_object, read, types,
@@ -974,15 +973,6 @@ tags = []
 
     // ---- the comparison of a projection ----
 
-    /// The documents of a projection.
-    struct Sources(Vec<Document>);
-
-    impl CompositionSources for Sources {
-        fn document(&self, key: DocumentKey) -> Option<&Document> {
-            self.0.iter().find(|document| document.key() == Some(key))
-        }
-    }
-
     fn rules() -> EcsRules {
         EcsRules::with_rules(EcsFacts {
             l1d_bytes: Some(128 * 1024),
@@ -1424,10 +1414,10 @@ supplier = "north"
         text: &str,
         types: &FrozenTypes,
         migrations: &MigrationRegistry,
-    ) -> Result<(Sources, Resolution), Box<dyn std::error::Error>> {
+    ) -> Result<(Shelf, Resolution), Box<dyn std::error::Error>> {
         let document = open_document(text, types, migrations)?.0;
         let key = document.key().ok_or("a document with an identity")?;
-        let sources = Sources(vec![document]);
+        let sources = Shelf(vec![document]);
         let mut resolution = Resolution::new();
         Resolver::new().resolve(
             key,
@@ -1488,7 +1478,7 @@ supplier = "north"
     /// What a comparison of a projection gives.
     fn differences(
         resolution: &Resolution,
-        sources: &Sources,
+        sources: &Shelf,
         world: &World,
     ) -> Result<Vec<Found>, Box<dyn std::error::Error>> {
         let mut found = Vec::new();

@@ -35,7 +35,7 @@ use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
 
 use documents::open_document;
-use t3dd_scene::test_support::MemoryFiles;
+use t3dd_scene::test_support::{MemoryFiles, final_id};
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -3356,7 +3356,7 @@ fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outco
      -> Result<(Option<StableId>, Option<StableId>), Box<dyn std::error::Error>> {
         let mut handles = Handles::default();
         let door_crate = open
-            .crate_of(out, final_of(chain, door), &mut handles)?
+            .crate_of(out, final_id(chain, door), &mut handles)?
             .ok_or("the door")?;
         let mut seen = chain.to_vec();
         seen.push(mid_board);
@@ -3385,15 +3385,6 @@ fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outco
         (Some(nail_seen), Some(nail_seen))
     );
     Ok(())
-}
-
-/// The final identity of the object `id` seen through `chain`.
-fn final_of(chain: &[StableId], id: StableId) -> StableId {
-    if chain.is_empty() {
-        id
-    } else {
-        derived_id(chain, id)
-    }
 }
 
 /// A shelf that holds a board and includes an accessory document that adds a wedge under that
