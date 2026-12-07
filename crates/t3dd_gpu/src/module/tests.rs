@@ -6,13 +6,14 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_command::test_support::test_host;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_base::{SessionSeed, TickIndex, TrackId};
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
     CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope, HostFacts, Plan,
-    Registry, RegistryBuilder, ShippedOutput, Status,
+    Registry, RegistryBuilder, Status,
 };
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
@@ -159,25 +160,18 @@ fn command_settings() -> CommandSettingsValues {
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
 
-/// The host the registries of the commands of the tests serve: it has a GPU.
-fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::GPU,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0x5e7,
-    }
-}
-
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
 fn commands() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &settings,
+        HostFacts {
+            capabilities: Capabilities::GPU,
+            ..test_host()
+        },
+    );
     builder.add_set(&commands::memory::SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
@@ -1305,7 +1299,7 @@ fn host_with_commands(
         &settings,
         HostFacts {
             capabilities,
-            ..host_facts()
+            ..test_host()
         },
     );
     builder.add_set(&commands::SET)?;
@@ -3713,7 +3707,14 @@ mod objects_served {
         let scheduler = test_scheduler()?;
         // The registry frozen with the set of the adapters alone.
         let settings = command_settings();
-        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                capabilities: Capabilities::GPU,
+                ..test_host()
+            },
+        );
         builder.add_set(&commands::SET)?;
         let registry = Arc::new(builder.freeze()?);
         let Err(error) = host_of(&P_UNPREPARED, &Start::on(Vec::new()), &scheduler, &registry)
@@ -3741,7 +3742,14 @@ mod objects_served {
             MonotonicClock::start(),
         )?;
         let settings = command_settings();
-        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                capabilities: Capabilities::GPU,
+                ..test_host()
+            },
+        );
         for (_, declared) in host.declarations() {
             for set in declared.command_sets() {
                 builder.add_set(set)?;

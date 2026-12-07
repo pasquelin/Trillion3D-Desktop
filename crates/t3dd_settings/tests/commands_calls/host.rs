@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use t3dd_command::test_support::test_host;
 
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, SessionSeed, TickIndex};
 use t3dd_collections::NameId;
@@ -13,11 +14,11 @@ use t3dd_command::persist::StorageLock;
 use t3dd_command::test_support::{OneResource, ResourceList};
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
-    CallSource, CallTicket, Capabilities, CommandSettingsChanged, CommandSettingsValues, Envelope,
-    GlobalInput, HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask,
-    MAIN_TRACK, MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    ShippedOutput, SpawnRefused, StorageBackend, StorageError, StorageOp, StoragePath,
-    StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake, TrackCommands,
+    CallSource, CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
+    HistoryBounds, HistoryStore, InvocationId, JobPoll, JobTask, MAIN_TRACK, MemoryStorage,
+    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused,
+    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
+    StorageTicket, StorageWake, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -474,20 +475,6 @@ pub type MainWorld = ResourceList;
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub type Lent = OneResource<SettingsService>;
 
-/// The facts of the host of the tests.
-pub fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0xca11),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0xca11,
-    }
-}
-
 /// The steps per second of the main track.
 const STEPS_PER_SECOND: u32 = 120;
 
@@ -629,7 +616,7 @@ impl Host {
         let catalog = SettingsCatalog::freeze(&registry);
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
         let search = SettingsSearch::freeze(&registry, &catalog, &settings.search);
-        let mut commands = RegistryBuilder::new(super::order::DIRECTORY, &settings, host_facts());
+        let mut commands = RegistryBuilder::new(super::order::DIRECTORY, &settings, test_host());
         commands.add_set(&t3dd_command::CORE_SET)?;
         commands.add_set(&SETTING_COMMANDS)?;
         commands.add_set(&super::order::ORDER_SET)?;

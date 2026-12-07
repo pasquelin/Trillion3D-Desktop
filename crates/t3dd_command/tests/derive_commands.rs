@@ -3,14 +3,15 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use t3dd_base::{HostKind, HostProfile, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::OneResource;
+use t3dd_command::test_support::test_host;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandId, CommandRef,
-    CommandSettingsValues, Effect, Entry, Grants, HostFacts, JobPriority, NoDocuments, NoResult,
-    Phase, PlayInput, PlayKind, Registry, RegistryBuilder, Resumable, Scope, SentCommandSink,
-    ShippedOutput, Status, StepSink, SystemSendable, TypedCommand, UndoKind, codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CommandId, CommandRef, CommandSettingsValues,
+    Effect, Entry, Grants, JobPriority, NoDocuments, NoResult, Phase, PlayInput, PlayKind,
+    Registry, RegistryBuilder, Resumable, Scope, SentCommandSink, Status, StepSink, SystemSendable,
+    TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -268,7 +269,7 @@ static DIRECTORY: &[KnownModule] = &[
 #[test]
 fn prepared_commands_enter_the_registry() -> Outcome {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
     builder.add_set(&files::SET)?;
     let registry = builder.freeze()?;
     let save = registry
@@ -298,7 +299,7 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
     builder.add_set(&quiet::SET)?;
     let registry = builder.freeze()?;
     let rename = registry
@@ -310,27 +311,13 @@ fn private_set_enters_the_registry() -> Outcome {
     Ok(())
 }
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0xa1),
-        steps_per_second: 120,
-        project_fingerprint: 0x7e57,
-    }
-}
-
 /// A registry of the foundation, with the set of `demo` when `with_demo`, after `previous`.
 fn registry(
     with_demo: bool,
     previous: Option<&Registry>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     if with_demo {
         builder.add_set(&demo::SET)?;

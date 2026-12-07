@@ -10,16 +10,17 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
+use t3dd_command::test_support::test_host;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
 use t3dd_command::test_support::ResourceList;
 use t3dd_command::{
     AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
-    CallRequest, CallSource, CallTicket, Capabilities, CommandSettingsValues, Effect, Grants,
-    HistoryBounds, HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments,
-    OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SpawnRefused,
-    TrackCommands, command_args, command_result, command_set,
+    CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds,
+    HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments, OutboundWaker,
+    PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, TrackCommands, command_args,
+    command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -125,20 +126,6 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 /// The steps per second of the main track of the tests.
 const STEPS_PER_SECOND: u32 = 120;
 
-/// The facts of the host of the tests: a host that is never a game.
-fn facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Tool,
-        profile: HostProfile::Headless,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x4d),
-        steps_per_second: STEPS_PER_SECOND,
-        project_fingerprint: 0x4d,
-    }
-}
-
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
 fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
     registry_with(&command_settings())
@@ -153,7 +140,15 @@ fn command_settings() -> CommandSettingsValues {
 fn registry_with(
     settings: &CommandSettingsValues,
 ) -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        settings,
+        HostFacts {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            ..test_host()
+        },
+    );
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);

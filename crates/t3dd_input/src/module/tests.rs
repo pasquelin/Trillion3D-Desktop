@@ -4,14 +4,14 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_command::test_support::test_host;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-use t3dd_base::{MonotonicClock, SessionSeed, TrackId};
+use t3dd_base::{MonotonicClock, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput, Status,
+    CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
 };
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
@@ -76,25 +76,19 @@ const fn present(
 /// The module `input` of the game.
 static P_INPUT: PresentModule = present("input", &[], &MODULE);
 
-/// The host the registries of the commands of the tests serve: a tool, without a window.
-fn host_facts() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Tool,
-        profile: HostProfile::Headless,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x1d),
-        steps_per_second: 120,
-        project_fingerprint: 0x1d7,
-    }
-}
-
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
     let values = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host_facts());
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &values,
+        HostFacts {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            ..test_host()
+        },
+    );
     for (_, declared) in host.declarations() {
         for set in declared.command_sets() {
             builder.add_set(set)?;

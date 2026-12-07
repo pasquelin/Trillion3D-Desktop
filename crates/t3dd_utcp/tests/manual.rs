@@ -11,13 +11,13 @@
 //!   absent module is one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use t3dd_command::test_support::test_host;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
-    CORE_MODULE_LABEL, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
-    RegistryBuilder, ShippedOutput, command_args, command_result, command_set, envelope_schema,
-    nested_schema,
+    CORE_MODULE_LABEL, CommandSet, CommandSettingsValues, Registry, RegistryBuilder, command_args,
+    command_result, command_set, envelope_schema, nested_schema,
 };
 use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
@@ -177,24 +177,10 @@ static DIRECTORY: &[KnownModule] = &[
     },
 ];
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5),
-        steps_per_second: 120,
-        project_fingerprint: 0x07c9,
-    }
-}
-
 /// A registry of the foundation and of the modules `present`.
 fn registry(present: &[&str]) -> Result<Registry, Box<dyn std::error::Error>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     for (module, set) in MODULES {
         if present.contains(&module) {

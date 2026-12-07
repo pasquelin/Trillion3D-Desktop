@@ -27,8 +27,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime,
-    Rounding, SessionSeed, TickIndex, TrackId,
+    HostKind, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding,
+    TickIndex, TrackId,
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
@@ -50,7 +50,7 @@ use crate::history::{
 use crate::ids::{DocumentId, Revision};
 use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
-use crate::registry::{HostFacts, Registry, RegistryBuilder, ShippedOutput};
+use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
 use crate::test_support::ResourceList;
 
@@ -599,15 +599,12 @@ pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
 pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
+    // The seed and the fingerprint the tests of the identities and of the checkpoints read.
     HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
         caller_may_wait,
-        session_seed: SessionSeed(0xa1),
-        steps_per_second: STEPS_PER_SECOND,
+        session_seed: t3dd_base::SessionSeed(0xa1),
         project_fingerprint: 0x7e57,
+        ..crate::test_support::test_host()
     }
 }
 

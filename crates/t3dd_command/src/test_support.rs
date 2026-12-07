@@ -10,14 +10,15 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{EngineError, TickIndex};
+use t3dd_base::{EngineError, HostKind, HostProfile, SessionSeed, TickIndex};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
 use crate::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, Envelope,
-    GlobalCommands, Grants, HistoryBounds, HistoryStore, MAIN_TRACK, PlayLimits, Registry, Status,
-    TrackCommands, apply_global_writes, apply_surface_writes,
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
+    Capabilities, Envelope, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
+    MAIN_TRACK, PlayLimits, Registry, ShippedOutput, Status, TrackCommands, apply_global_writes,
+    apply_surface_writes,
 };
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
@@ -109,6 +110,29 @@ impl<T: Any + Send + Sync> WorldAccess for OneResource<T> {
         self
     }
 }
+
+/// The host the registries of the commands of the tests serve: a game in development, without
+/// capability, whose caller may wait, playing 120 steps a second; a test that needs another host
+/// changes its fields (`HostFacts { kind: HostKind::Tool, ..test_host() }`).
+pub fn test_host() -> HostFacts {
+    HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::NONE,
+        caller_may_wait: true,
+        session_seed: SessionSeed(TEST_SEED),
+        steps_per_second: TEST_STEPS_PER_SECOND,
+        project_fingerprint: TEST_FINGERPRINT,
+    }
+}
+
+/// Fixed (structure): the seed of the session of the host of the tests.
+const TEST_SEED: u64 = 0x5e;
+/// Fixed (structure): the fingerprint of the project of the host of the tests.
+const TEST_FINGERPRINT: u64 = 0x5e7;
+/// Fixed (structure): the steps a second the host of the tests plays.
+const TEST_STEPS_PER_SECOND: u32 = 120;
 
 /// Fixed (structure): the history the main track of the tests keeps, far more than their calls
 /// record.

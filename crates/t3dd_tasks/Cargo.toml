@@ -68,6 +68,7 @@ rustix = { workspace = true }
 # allocation of the process (the hot paths allocate nothing), the allocations of one thread,
 # and the interleavings of the queue of a participant explored by the model checker.
 [dev-dependencies]
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 allocation-counter = { workspace = true }

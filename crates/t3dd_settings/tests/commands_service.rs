@@ -4,11 +4,9 @@
 //! platform when asked; the service emits `setting.changed` and keeps the files of the player to
 //! write.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, SessionSeed, TrackId};
-use t3dd_command::{
-    CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
-    RegistryBuilder, ShippedOutput,
-};
+use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
+use t3dd_command::test_support::test_host;
+use t3dd_command::{CallSource, CommandSet, CommandSettingsValues, Registry, RegistryBuilder};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
 use t3dd_settings::commands::{
@@ -671,20 +669,6 @@ fn follow_platform_off_poses_current_values() {
     );
 }
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    }
-}
-
 /// The set of the domain `setting` the tests register: its topics, no command yet.
 static TOPIC_SET: CommandSet = CommandSet {
     module: None,
@@ -694,7 +678,7 @@ static TOPIC_SET: CommandSet = CommandSet {
 
 /// A registry of commands with the topics of the domain.
 fn command_registry(settings: &CommandSettingsValues) -> Registry {
-    let mut builder = RegistryBuilder::new(&[], settings, host());
+    let mut builder = RegistryBuilder::new(&[], settings, test_host());
     if let Err(error) = builder.add_set(&TOPIC_SET) {
         panic!("the topics of the domain are taken: {error}");
     }
@@ -1529,7 +1513,7 @@ impl t3dd_command::BackgroundRunner for HeldJobs {
 #[test]
 fn one_write_per_profile_at_a_time() {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    let mut builder = RegistryBuilder::new(&[], &settings, test_host());
     if let Err(error) = builder.add_set(&saves::SET) {
         panic!("the write is declared: {error}");
     }
