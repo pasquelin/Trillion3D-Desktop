@@ -45,7 +45,6 @@ use std::time::{Duration, Instant};
 
 /// The folder of the measured program, relative to the root, and its build folder.
 const PROBE: &str = "bench/prep-ordonnanceur/probe";
-const PROBE_TO_ROOT: &str = "../../..";
 const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
 const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
@@ -253,7 +252,10 @@ impl PrepOrdonnanceur {
 /// The arguments of the build of the probe, run in its folder.
 fn probe_build_args() -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!("{PROBE_TO_ROOT}/{PROBE_BUILD}"),
+        &format!(
+            "{back}/{PROBE_BUILD}",
+            back = bench_runner::back_to_root(PROBE)
+        ),
         bench_runner::named_level_config(PROBE_CPU),
         &PINNED_RELEASE,
         "",
@@ -1283,14 +1285,6 @@ mod tests {
                 None
             );
         }
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_probe() {
-        assert_eq!(
-            PROBE_TO_ROOT.split('/').count(),
-            Path::new(PROBE).components().count()
-        );
     }
 
     #[test]

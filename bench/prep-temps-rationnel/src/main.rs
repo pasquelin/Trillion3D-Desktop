@@ -35,7 +35,6 @@ use std::process::{Command, ExitCode};
 
 /// The folder of the timed program, relative to the root, and the build folder.
 const TIMED: &str = "bench/prep-temps-rationnel/timed";
-const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-temps-rationnel-timed";
 /// The timed program, as `ps` names it.
 const TIMED_PROGRAM: &str = "prep-temps-rationnel-timed";
@@ -69,7 +68,13 @@ fn main() -> ExitCode {
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
 /// timed program.
 fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args(cpu, &format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"))
+    bench_runner::release_build_args(
+        cpu,
+        &format!(
+            "{back}/{BUILD_FOLDER}",
+            back = bench_runner::back_to_root(TIMED)
+        ),
+    )
 }
 
 /// The build for the host and at the level of `cpu`, as a line that runs again from the root
@@ -255,10 +260,6 @@ mod tests {
         let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         assert!(
             replay_build(&m2).starts_with("(cd bench/prep-temps-rationnel/timed && cargo build")
-        );
-        assert_eq!(
-            TIMED_TO_ROOT.split('/').count(),
-            Path::new(TIMED).components().count()
         );
     }
 

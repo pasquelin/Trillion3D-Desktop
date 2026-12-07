@@ -92,7 +92,6 @@ const VARIANTS: [Variant; 2] = [
 
 /// The folder of the measured program, relative to the root, and the build folders.
 const WORK: &str = "bench/prep-scene-formats/work";
-const WORK_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-scene-formats-work";
 const PROGRAM: &str = "prep-scene-formats-work";
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM];
@@ -365,7 +364,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 /// The arguments of the build of `variant`, run in the folder of the measured program.
 fn build_args(variant: &Variant) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        &format!(
+            "{back}/{BUILD_FOLDER}/{}",
+            variant.name,
+            back = bench_runner::back_to_root(WORK)
+        ),
         bench_runner::named_level_config(CPU),
         &PINNED_RELEASE,
         variant.features,
@@ -1234,9 +1237,5 @@ mod tests {
         ));
         assert!(line.starts_with("(cd bench/prep-scene-formats/work && cargo build"));
         assert!(line.ends_with("--features simd)"));
-        assert_eq!(
-            WORK_TO_ROOT.split('/').count(),
-            Path::new(WORK).components().count()
-        );
     }
 }

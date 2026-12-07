@@ -38,7 +38,6 @@ use std::process::{Command, ExitCode};
 
 /// The folder of the timed program, relative to the root, and its build folders.
 const TIMED: &str = "bench/prep-pistes/timed";
-const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-pistes-timed";
 const WASM_BUILD_FOLDER: &str = "target/bench/prep-pistes-timed-wasm";
 const PROGRAM: &str = "prep-pistes-timed";
@@ -151,7 +150,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         "--release".to_owned(),
         "--locked".to_owned(),
         "--target-dir".to_owned(),
-        format!("{TIMED_TO_ROOT}/{folder}"),
+        format!("{back}/{folder}", back = bench_runner::back_to_root(TIMED)),
     ];
     match wasm {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),
@@ -562,10 +561,6 @@ mod tests {
         assert!(wasm.contains("--target wasm32-wasip1"));
         assert!(!wasm.contains("target-cpu"));
         assert!(wasm.contains(WASM_BUILD_FOLDER));
-        assert_eq!(
-            TIMED_TO_ROOT.split('/').count(),
-            Path::new(TIMED).components().count()
-        );
     }
 
     #[test]

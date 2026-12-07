@@ -73,10 +73,16 @@ impl SplitMix64 {
 
     /// The order `0..count`, shuffled ([`SplitMix64::shuffle`]).
     pub fn order(&mut self, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        self.shuffle(&mut order);
-        order
+        order_by(count, |n| self.below(n as u64) as usize)
     }
+}
+
+/// The order `0..count` shuffled by [`shuffle_by`] with `below`: the one shuffled order of the
+/// benches, however a bench draws.
+pub fn order_by(count: usize, below: impl FnMut(usize) -> usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    shuffle_by(&mut order, below);
+    order
 }
 
 /// `order` shuffled in place (Fisher and Yates, from the last place down), the place a value

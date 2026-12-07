@@ -193,7 +193,6 @@ const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
 /// folder of intermediate files shared by every build (`<BUILD_FOLDER>/<SHARED_BUILD>`, where
 /// Cargo keeps the artifacts of different features apart and builds what they share once).
 const KERNELS: &str = "bench/prep-memoire/kernels";
-const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
 const SHARED_BUILD: &str = "shared";
 /// The level of CPU of every build: the measuring machine's.
@@ -1180,14 +1179,21 @@ fn situates_the_allocators_build(n: &str) -> bool {
 /// The arguments of the build of `variant`, run in the folder of the loads.
 fn build_args(variant: &Variant) -> Vec<String> {
     let mut args = bench_runner::release_build_args_with(
-        &format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        &format!(
+            "{back}/{BUILD_FOLDER}/{}",
+            variant.name,
+            back = bench_runner::back_to_root(KERNELS)
+        ),
         bench_runner::named_level_config(CPU),
         &PINNED_RELEASE,
         variant.feature,
     );
     args.extend([
         "--config".to_owned(),
-        format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\""),
+        format!(
+            "build.build-dir=\"{back}/{BUILD_FOLDER}/{SHARED_BUILD}\"",
+            back = bench_runner::back_to_root(KERNELS)
+        ),
     ]);
     args
 }
@@ -3654,7 +3660,10 @@ mod tests {
     #[test]
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
         let (system, m3) = (build_args(&VARIANTS[0]), build_args(&VARIANTS[1]));
-        let shared = format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\"");
+        let shared = format!(
+            "build.build-dir=\"{back}/{BUILD_FOLDER}/{SHARED_BUILD}\"",
+            back = bench_runner::back_to_root(KERNELS)
+        );
         assert!(system.contains(&shared) && m3.contains(&shared));
         let target = |args: &[String]| {
             args.iter()
@@ -4458,14 +4467,6 @@ mod tests {
             rule["rows"][0]["verdict"]
                 .as_str()
                 .is_some_and(|v| v.starts_with("not applied"))
-        );
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_loads() {
-        assert_eq!(
-            KERNELS_TO_ROOT.split('/').count(),
-            Path::new(KERNELS).components().count()
         );
     }
 

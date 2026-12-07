@@ -153,6 +153,13 @@ pub fn replay_in(folder: &str, args: Vec<String>) -> String {
     format!("(cd {folder} && {})", cargo_line(args))
 }
 
+/// The way back to the root of the repository from `folder`, a folder relative to it
+/// (`bench/<bench>/<program>` gives `../../..`): where a build run in the folder of a measured
+/// program writes under the root.
+pub fn back_to_root(folder: &str) -> String {
+    vec![".."; std::path::Path::new(folder).components().count()].join("/")
+}
+
 /// `cargo` with `args`, as a command line.
 pub fn cargo_line(args: Vec<String>) -> String {
     let mut words = vec!["cargo".to_owned()];
@@ -179,6 +186,7 @@ mod tests {
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
         let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        assert_eq!(back_to_root("bench/b/timed"), "../../..");
         let line = replay_in("bench/b/timed", release_build_args(&linux, "t"));
         assert!(line.contains(
             "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"

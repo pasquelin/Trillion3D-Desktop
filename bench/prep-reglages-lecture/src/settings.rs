@@ -2,8 +2,7 @@
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
 use bench_runner::{
-    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Lookup, Stop, known_names_in, setting_text,
-    whole_setting,
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Stop, known_names_in, setting_text, whole_setting,
 };
 use serde_json::{Value, json};
 
@@ -264,13 +263,6 @@ fn rounds_within_passes(rounds: u64, passes: u64) -> Result<(), Stop> {
     Ok(())
 }
 
-/// [`CLOCK_CHANGES`] as `lookup` gives it: by default the setting every bench takes,
-/// `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result publishes the count the bench read; within
-/// the bounds of that setting, or refused by its own name.
-fn clock_changes(lookup: Lookup) -> Result<u64, Stop> {
-    bench_runner::own_clock_step_changes(CLOCK_CHANGES, lookup)
-}
-
 pub fn read(trial: bool) -> Result<Settings, Stop> {
     let forms = known_names_in(&setting_text, "T3DD_PREP_REGLAGES_LECTURE_FORMS", &FORMS)?;
     let writers = known_names_in(
@@ -321,7 +313,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         seed: whole_setting("T3DD_PREP_REGLAGES_LECTURE_SEED", DEFAULT_SEED, 0)?,
-        clock_changes: clock_changes(&setting_text)?,
+        clock_changes: bench_runner::own_clock_step_changes(CLOCK_CHANGES, &setting_text)?,
     })
 }
 
@@ -491,20 +483,6 @@ mod tests {
         } else {
             assert_eq!(read.cache_line_read_with, CACHE_LINE_ELSEWHERE);
         }
-    }
-
-    /// The bench's own count of the changes of the clock is bounded as the setting every bench
-    /// takes, and a value past the bound is refused by the bench's own name.
-    #[test]
-    fn a_count_of_clock_changes_past_its_bound_is_refused_by_its_name() {
-        let past = (bench_runner::MOST_CLOCK_STEP_CHANGES + 1).to_string();
-        let table = |name: &str| Ok((name == CLOCK_CHANGES).then(|| past.clone()));
-        let refused =
-            clock_changes(&table).map_err(|stop| (stop.code(), stop.message().to_owned()));
-        assert!(
-            matches!(&refused, Err((bench_runner::EXIT_USAGE, m)) if m.starts_with(CLOCK_CHANGES)),
-            "{refused:?}"
-        );
     }
 
     #[test]

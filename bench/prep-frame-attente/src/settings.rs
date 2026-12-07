@@ -1,7 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Lookup, Stop, setting_text, whole_setting, wholes_setting_in};
+use bench_runner::{Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -186,13 +186,6 @@ fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
     Ok((wakes, round_wakes))
 }
 
-/// [`TICK_CHANGES`] as `lookup` gives it: by default the setting every bench takes,
-/// `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result publishes the count the bench read; within
-/// the bounds of that setting, or refused by its own name.
-fn tick_changes(lookup: Lookup) -> Result<u64, Stop> {
-    bench_runner::own_clock_step_changes(TICK_CHANGES, lookup)
-}
-
 /// What the result file of a measure adds to the published name: the parts run, when not all
 /// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
 /// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
@@ -286,7 +279,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &CONDUCTOR_CLASSES,
     )?;
     classes_need_part_a(&parts, &conductor_classes)?;
-    let tick_change_count = tick_changes(&setting_text)?;
+    let tick_change_count = bench_runner::own_clock_step_changes(TICK_CHANGES, &setting_text)?;
     let a = json!({
         "conductor_classes": conductor_classes,
         "tick_changes": tick_change_count,
@@ -521,19 +514,6 @@ mod tests {
         assert!(classes_need_part_a(&owned(&["D"]), &owned(&["unset"])).is_ok());
         assert!(classes_need_part_a(&owned(&["A", "D"]), &owned(&["critical"])).is_ok());
         assert_eq!(variant_parts(&owned(&["D"]), &owned(&["critical"])), ["d"]);
-    }
-
-    /// The bench's own count of the changes of the clock is bounded as the setting every bench
-    /// takes, and a value past the bound is refused by the bench's own name.
-    #[test]
-    fn a_count_of_tick_changes_past_its_bound_is_refused_by_its_name() {
-        let past = (bench_runner::MOST_CLOCK_STEP_CHANGES + 1).to_string();
-        let table = |name: &str| Ok((name == TICK_CHANGES).then(|| past.clone()));
-        let refused = tick_changes(&table).map_err(|stop| (stop.code(), stop.message().to_owned()));
-        assert!(
-            matches!(&refused, Err((bench_runner::EXIT_USAGE, m)) if m.starts_with(TICK_CHANGES)),
-            "{refused:?}"
-        );
     }
 
     /// A count of wakes that leaves a shorter last round is refused, by the names of both

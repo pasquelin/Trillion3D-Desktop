@@ -83,9 +83,8 @@ const VARIANTS: [Variant; 3] = [
     },
 ];
 
-/// The folder of the measured program, relative to the root, and the way back.
+/// The folder of the measured program, relative to the root.
 const WORK: &str = "bench/prep-reglages-formats/work";
-const WORK_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-reglages-formats-work";
 const PROGRAM: &str = "prep-reglages-formats-work";
 /// The minimal program of F5 and F6, and the files of the root its copy takes.
@@ -295,7 +294,11 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
         "--locked",
         "--no-default-features",
         "--target-dir",
-        &format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        &format!(
+            "{back}/{BUILD_FOLDER}/{}",
+            variant.name,
+            back = bench_runner::back_to_root(WORK)
+        ),
         "--config",
         &bench_runner::named_level_config(CPU),
     ]
@@ -1184,14 +1187,6 @@ mod tests {
                 .map(|r| bench_runner::share_of_run(30, 4, r))
                 .collect::<Vec<_>>(),
             vec![8, 8, 7, 7]
-        );
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_program() {
-        assert_eq!(
-            WORK_TO_ROOT.split('/').count(),
-            Path::new(WORK).components().count()
         );
     }
 

@@ -16,9 +16,8 @@ use std::process::{Command, Stdio};
 
 /// The crate measured, relative to the root of the repository.
 pub const TASKS_CRATE: &str = "crates/t3dd_tasks";
-/// The measured program, relative to the root, and the way back.
+/// The measured program, relative to the root.
 pub const TIMED: &str = "bench/ordonnanceur/timed";
-const TIMED_TO_ROOT: &str = "../../..";
 /// The build folder, at the root of a copy.
 const BUILD_FOLDER: &str = "target";
 /// The profile of a shipped game, which unwinds (DEC-204): the cleanup pads the measure looks at
@@ -141,7 +140,10 @@ pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
         PROFILE.to_owned(),
         "--locked".to_owned(),
         "--target-dir".to_owned(),
-        format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"),
+        format!(
+            "{back}/{BUILD_FOLDER}",
+            back = bench_runner::back_to_root(TIMED)
+        ),
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
@@ -246,10 +248,6 @@ mod tests {
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        assert_eq!(
-            TIMED_TO_ROOT.split('/').count(),
-            Path::new(TIMED).components().count()
-        );
     }
 
     fn described(on: &[&str], debug: bool, panic: &str) -> Value {

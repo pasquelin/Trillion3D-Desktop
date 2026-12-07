@@ -100,13 +100,13 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, cargo_line, config_args, named_level_config,
-    pinned_release_stripped, release_build_args, release_build_args_with, released_program,
-    replay_in,
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line, config_args,
+    named_level_config, pinned_release_stripped, release_build_args, release_build_args_with,
+    released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
-pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, shuffle_by};
+pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, order_by, shuffle_by};
 pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};

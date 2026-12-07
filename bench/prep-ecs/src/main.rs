@@ -109,7 +109,6 @@ const COUNTING: Variant = Variant {
 };
 
 const LOOPS: &str = "bench/prep-ecs/loops";
-const LOOPS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
@@ -490,7 +489,11 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
 fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!("{LOOPS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        &format!(
+            "{back}/{BUILD_FOLDER}/{}",
+            variant.name,
+            back = bench_runner::back_to_root(LOOPS)
+        ),
         bench_runner::named_level_config(cpu),
         // Every key `loops/Cargo.toml` writes, `strip` among them.
         &pinned_release_stripped(),
@@ -1084,9 +1087,5 @@ mod tests {
         let line = replay_build(&MULTI_THREADED, "apple-m2");
         assert!(line.starts_with("(cd bench/prep-ecs/loops && cargo build"));
         assert!(line.contains("--features bevy-multi-threaded"));
-        assert_eq!(
-            LOOPS_TO_ROOT.split('/').count(),
-            Path::new(LOOPS).components().count()
-        );
     }
 }

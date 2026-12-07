@@ -96,7 +96,6 @@ const SIBLING: &str = "Trillion3D-Motor";
 const PACKAGE: &str = "packages/math/rust";
 /// The folder of the loops, relative to the root, and the build folders relative to it.
 const KERNELS: &str = "bench/prep-maths/kernels";
-const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-maths-kernels";
 
 const DEFAULT_SIZES: &str = "16,1024,65536,1048576";
@@ -369,7 +368,11 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 /// The arguments of the build of `variant`, run in the folder of the loops.
 fn build_args(variant: &Variant) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        &format!(
+            "{back}/{BUILD_FOLDER}/{}",
+            variant.name,
+            back = bench_runner::back_to_root(KERNELS)
+        ),
         bench_runner::named_level_config(variant.cpu),
         &PINNED_RELEASE,
         variant.features,
@@ -1158,15 +1161,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_loops() {
-        assert_eq!(
-            KERNELS_TO_ROOT.split('/').count(),
-            Path::new(KERNELS).components().count()
-        );
-        assert!(KERNELS_TO_ROOT.split('/').all(|part| part == ".."));
     }
 
     #[test]
