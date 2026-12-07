@@ -7,6 +7,7 @@
 //! its worker.
 
 mod image_period;
+mod journal_lines;
 mod l4_common;
 mod l4_holds;
 mod poll;
@@ -16,6 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use journal_lines::journal_lines;
 use l4_common::{one_level, until, within, workers};
 use l4_holds::{family_of_thread, hold};
 use released::Released;
@@ -1158,36 +1160,6 @@ fn a_panicking_job_step_keeps_its_worker() {
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
-}
-
-/// The messages of the journal that hold a text, counted.
-struct Counting<'a> {
-    text: &'a str,
-    count: usize,
-}
-
-impl t3dd_journal::JournalSink for Counting<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.count += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
-/// The messages of the journal that hold `text`, on the channel `channel` or on every channel,
-/// once the records written so far are drained into its history.
-fn journal_lines(channel: Option<&'static str>, text: &str) -> usize {
-    let filter = t3dd_journal::JournalFilter {
-        channel,
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let _ = t3dd_journal::drain();
-    let mut counting = Counting { text, count: 0 };
-    let _ = t3dd_journal::read_after(0, &filter, &mut counting);
-    counting.count
 }
 
 /// The handler of a job of a command that panics (docs/design/commandes.md §3.7.1): the

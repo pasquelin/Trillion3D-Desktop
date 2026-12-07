@@ -3,6 +3,7 @@
 //! (docs/design/ordonnanceur.md §3.10, §3.24 « 1 bis », §4). Every test waits for a fact,
 //! within a bound of time, never for a delay.
 
+mod journal_lines;
 mod l2_common;
 mod poll;
 mod released;
@@ -10,6 +11,7 @@ mod released;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 
+use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
@@ -124,33 +126,7 @@ fn counted(config: &SchedulerConfig) -> Result<(Arc<Scheduler>, Bodies), TaskErr
 
 /// The lines of the journal a stop without a wait wrote so far.
 fn stop_lines() -> usize {
-    journal_lines("stops from one of its threads or from a task")
-}
-
-/// The messages of the journal that hold a text, counted.
-struct Counting<'a> {
-    text: &'a str,
-    count: usize,
-}
-
-impl t3dd_journal::JournalSink for Counting<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.count += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
-/// The messages of the journal that hold `text`, once the records written so far are drained
-/// into its history.
-fn journal_lines(text: &str) -> usize {
-    let _ = t3dd_journal::drain();
-    let mut counting = Counting { text, count: 0 };
-    let _ = t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut counting);
-    counting.count
+    journal_lines(None, "stops from one of its threads or from a task")
 }
 
 /// A task that does nothing.
@@ -334,11 +310,13 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
             }),
         )?;
         drop(scheduler);
-        let _ = until(|| {
-            let _ = me.pump(NanoDuration(u64::MAX));
-            passed.load(Ordering::Acquire)
-        });
-        assert!(passed.load(Ordering::Acquire), "the stop never returned");
+        assert!(
+            until(|| {
+                let _ = me.pump(NanoDuration(u64::MAX));
+                passed.load(Ordering::Acquire)
+            }),
+            "the stop never returned"
+        );
         assert!(
             bodies.none_ended(),
             "the worker held left before it was let go"
@@ -474,7 +452,7 @@ fn unregister_port_drops_the_port_outside_its_cell() {
 
 /// The lines of the journal a start without a wait wrote so far.
 fn start_lines() -> usize {
-    journal_lines("starts from a task or on a worker")
+    journal_lines(None, "starts from a task or on a worker")
 }
 
 /// The start of a scheduler inside a task of another waits for none of its workers and says it

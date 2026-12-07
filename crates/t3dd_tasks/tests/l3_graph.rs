@@ -1405,22 +1405,14 @@ fn a_failed_run_says_the_origin_of_its_node() {
                 Ok(ticket) => ticket,
                 Err(refused) => panic!("the run was refused: {}", refused.error),
             };
-            let started = Instant::now();
-            let outcome = loop {
-                match harness.me.wait(ticket) {
-                    Ok(RunWait::Finished(outcome)) => break outcome,
-                    Ok(RunWait::NotYet) => {}
-                    Err(error) => panic!("the wait failed: {error}"),
-                }
-                assert!(started.elapsed() < LIMIT, "the run never ended");
-            };
+            // The test thread may block: its wait returns once the run ended.
             assert_eq!(
-                outcome,
-                RunOutcome::Failed {
+                harness.me.wait(ticket),
+                Ok(RunWait::Finished(RunOutcome::Failed {
                     node: "failing",
                     origin,
                     code: graph_codes::NODE_PANICKED
-                }
+                }))
             );
         }
     });
@@ -3305,6 +3297,13 @@ fn bound_node(
     node
 }
 
+/// The tasks `me` ran in a pump of `budget`; a pump refused fails the test.
+fn pumped(me: &mut t3dd_tasks::AttachedThread, budget: NanoDuration) -> u32 {
+    me.pump(budget)
+        .unwrap_or_else(|refused| panic!("the pump was refused: {refused}"))
+        .ran
+}
+
 /// Plays "urgent first" on the attached thread `to`, which takes its work by `take`: a node
 /// of a frame bound to it waits in its inbox, then an urgent node bound to it comes; the first
 /// task it takes — one task, its budget spent at once — is the urgent one. The two runs end.
@@ -3427,13 +3426,7 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             me,
-            &mut |harness, budget| {
-                harness
-                    .me
-                    .pump(budget)
-                    .unwrap_or_else(|refused| panic!("the pump was refused: {refused}"))
-                    .ran
-            },
+            &mut |harness, budget| pumped(&mut harness.me, budget),
             "an attached participant",
         );
         let main = harness
@@ -3448,11 +3441,7 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             main_id,
-            &mut |_, budget| {
-                main.pump(budget)
-                    .unwrap_or_else(|refused| panic!("the pump was refused: {refused}"))
-                    .ran
-            },
+            &mut |_, budget| pumped(&mut main, budget),
             "the main thread",
         );
     });
