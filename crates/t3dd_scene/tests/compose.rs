@@ -15,11 +15,10 @@ mod documents;
 mod files;
 
 use core::num::NonZeroU32;
+use t3dd_ecs::test_support::types_of;
 
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
-use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry,
-};
+use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
 use t3dd_scene::compose::{
     CatalogLimits, ComposeError, CompositionGraph, CompositionSources, DetachPlan, DetachSources,
     Detached, DocumentCatalog, LinkKind, OrphanReason, OverrideKind, OverrideState, Resolution,
@@ -250,18 +249,13 @@ static LATE_TYPES: ComponentSet = ComponentSet {
 
 /// The component types of the tests, frozen.
 fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.freeze()
+    types_of(&[&TEST_TYPES])
 }
 
 /// Other types, as many as those of the tests: the early thing in place of the hinge, in a
 /// module started first; the key of the crate is another.
 fn reversed_types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&EARLY_TYPES);
-    registry.declare(&LATE_TYPES);
-    registry.freeze()
+    types_of(&[&EARLY_TYPES, &LATE_TYPES])
 }
 
 /// The outcome of a test: a failure says what went wrong.

@@ -511,13 +511,14 @@ impl<D: RowAccess, F: RowFilter> core::fmt::Debug for QueryState<D, F> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::types_of;
     use t3dd_reflect::Reflect;
 
     use super::*;
     use crate::query::{RowsChanged, With};
     use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
-    use crate::registry::frozen::TypeRegistry;
+
     use crate::registry::rules::{EcsRules, test_facts};
 
     /// Marks of the tests, nine of them, each its own type.
@@ -563,9 +564,7 @@ mod tests {
     );
 
     fn types() -> Result<FrozenTypes, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&GAUGES);
-        registry.freeze()
+        types_of(&[&GAUGES])
     }
 
     #[test]

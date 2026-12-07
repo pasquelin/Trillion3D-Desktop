@@ -28,6 +28,7 @@ mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_ecs::test_support::types_of;
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
@@ -194,9 +195,7 @@ static HOLD: ComponentSet = component_set!(
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&HOLD);
-    registry.freeze()
+    types_of(&[&HOLD])
 }
 
 /// What an observer saw of one record: what was done, to which type, and to whom.
