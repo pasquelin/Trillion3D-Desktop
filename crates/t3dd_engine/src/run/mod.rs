@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
+use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
 use t3dd_journal::IdleWakerHold;
@@ -32,6 +33,15 @@ use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
 use crate::engine_commands::StopAsk;
 use crate::stop::{StopReport, finish};
+
+/// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
+/// last wins.
+pub(crate) fn put_last<T>(queue: &BoundedQueue<T>, value: T) {
+    if let Err(refused) = queue.push(value) {
+        let _older = queue.pop();
+        let _ = queue.push(refused);
+    }
+}
 
 /// Fixed (format): the build mark of a program that names no module.
 const NO_MARK: BuildMark = BuildMark("");
@@ -125,13 +135,20 @@ pub struct ExitReport {
     pub conductor: Option<ConductorStatus>,
 }
 
+impl ExitCause {
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    pub(crate) fn exit_code(self) -> ExitCode {
+        match self {
+            Self::Asked => ExitCode::SUCCESS,
+            Self::StoppedOnPanic => ExitCode::FAILURE,
+        }
+    }
+}
+
 impl ExitReport {
     /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
     pub fn exit_code(&self) -> ExitCode {
-        match self.cause {
-            ExitCause::Asked => ExitCode::SUCCESS,
-            ExitCause::StoppedOnPanic => ExitCode::FAILURE,
-        }
+        self.cause.exit_code()
     }
 }
 
@@ -231,7 +248,6 @@ impl Engine {
         // (c)).
         drop(services);
         finish(
-            (),
             scheduler,
             commands,
             self.journal_file.load(Ordering::Relaxed),

@@ -79,7 +79,7 @@ fn module_of(set: &'static SettingSetDecl) -> ModuleName {
 
 /// Inscribes `set` for `module`: a key that another set holds already stops the start, both
 /// sets named.
-fn inscribe(
+pub(crate) fn inscribe(
     builder: &mut SettingsBuilder,
     module: ModuleName,
     set: &'static SettingSetDecl,

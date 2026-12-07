@@ -117,20 +117,17 @@ pub(crate) fn write_pending_user_files(
     report.user_files_failed = left.len();
 }
 
-/// The end common to both stops, in this order: `settings`, what holds the settings service,
-/// let go first (it holds the registry of settings, nothing of the scheduler);
-/// `Scheduler::stop_here`, from this thread whatever other handles of it live; the registry of
-/// commands, or this hold of it, let go here, on the thread of the facade; then, when the host
-/// opened the file of the journal (`journal_file`), its last records written and the file
-/// closed.
-pub(crate) fn finish<S>(
-    settings: S,
+/// The end common to both stops, what holds the settings service let go before it (it holds the
+/// registry of settings, nothing of the scheduler); in this order: `Scheduler::stop_here`, from
+/// this thread whatever other handles of it live; the registry of commands, or this hold of it,
+/// let go here, on the thread of the facade; then, when the host opened the file of the journal
+/// (`journal_file`), its last records written and the file closed.
+pub(crate) fn finish(
     scheduler: Arc<Scheduler>,
     commands: Arc<Registry>,
     journal_file: bool,
     report: &mut StopReport,
 ) {
-    drop(settings);
     // Stopped from this thread, whatever other handles of it live: the stop waits here, where
     // this thread may wait, then this handle is let go.
     report.workers_left = scheduler.stop_here().workers_left;
@@ -171,13 +168,9 @@ pub fn stop(
         socle,
         ..
     } = service_loop;
-    finish(
-        lent,
-        scheduler,
-        commands,
-        socle.holds_journal_file(),
-        &mut report,
-    );
+    // The settings service goes first.
+    drop(lent);
+    finish(scheduler, commands, socle.holds_journal_file(), &mut report);
     report.threads_left = threads
         .iter()
         .filter(|thread| !thread.is_finished())

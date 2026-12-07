@@ -34,10 +34,7 @@ impl TaskValues {
 
     /// Deposits `config`, in place of the values not yet taken.
     pub(super) fn put(&self, config: SchedulerConfig) {
-        if let Err(refused) = self.0.push(config) {
-            let _older = self.0.pop();
-            let _ = self.0.push(refused);
-        }
+        super::put_last(&self.0, config);
     }
 
     /// The last values deposited.

@@ -143,10 +143,7 @@ impl Drop for CompileHold<'_> {
             end,
         };
         // One compilation in flight: its place is free. Were it not, the last end wins.
-        if let Err(refused) = self.job.out.push(compiled) {
-            let _older = self.job.out.pop();
-            let _ = self.job.out.push(refused);
-        }
+        super::put_last(&self.job.out, compiled);
         board.raise(ModuleDemand::COMPILED);
     }
 }
@@ -840,13 +837,11 @@ impl ServiceSource for FacadeServices {
         if !self.stopping {
             self.pressure.follow(false);
         }
-        if host_back {
-            self.post_pump();
-        }
         // At the very end of the return that takes the host back: a bit raised from now on
         // wakes the conductor, one raised before is read by the cycle that follows this return.
         // The return of a lot of another track keeps the loan.
         if host_back {
+            self.post_pump();
             self.board.lend(false);
         }
     }
@@ -996,22 +991,23 @@ mod tests {
 
     impl FacadeTrial {
         pub(super) fn refuse_post(&mut self) -> bool {
-            let refuse = self.posts_refused > 0;
-            self.posts_refused = self.posts_refused.saturating_sub(1);
-            refuse
+            take_one(&mut self.posts_refused)
         }
 
         pub(super) fn refuse_pump(&mut self) -> bool {
-            let refuse = self.pumps_refused > 0;
-            self.pumps_refused = self.pumps_refused.saturating_sub(1);
-            refuse
+            take_one(&mut self.pumps_refused)
         }
 
         pub(super) fn refuse_timer(&mut self) -> bool {
-            let refuse = self.timers_refused > 0;
-            self.timers_refused = self.timers_refused.saturating_sub(1);
-            refuse
+            take_one(&mut self.timers_refused)
         }
+    }
+
+    /// Whether `left` still counts a refusal: one is then taken from it.
+    fn take_one(left: &mut u32) -> bool {
+        let refuse = *left > 0;
+        *left = left.saturating_sub(1);
+        refuse
     }
 
     /// What replaces the application of `task.*` in a test: it counts, may hold the first

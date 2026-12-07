@@ -103,11 +103,11 @@ impl RunningHost {
         // What ended the loop decides the code: a stop asked ends in success, whatever the
         // server gives back as it stops; a stop on a panic in failure; the end of the server by
         // what it gave back.
-        let stopped_by = service_loop.stopped_by();
+        let stopped_by = service_loop.stopped_by;
         let report = stop(service_loop, &threads);
         let code = match (stopped_by, end.outcome.get()) {
-            (Some(crate::ExitCause::Asked), _) | (None, Some(Ok(()))) => ExitCode::SUCCESS,
-            (Some(crate::ExitCause::StoppedOnPanic), _) => ExitCode::FAILURE,
+            (Some(cause), _) => cause.exit_code(),
+            (None, Some(Ok(()))) => ExitCode::SUCCESS,
             (None, Some(Err(why))) => {
                 eprintln!("error: the server of the host stopped: {why}");
                 ExitCode::FAILURE

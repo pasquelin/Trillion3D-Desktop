@@ -15,7 +15,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
 use t3dd_base::{NS_PER_MS, NanoDuration};
@@ -69,7 +69,7 @@ struct PressureReader {
     rest: WholeRest,
     /// Its timer, and the period it was armed or retimed with, in milliseconds.
     timer: Option<(TimerHandle, u32)>,
-    out: std::sync::Arc<PressureOut>,
+    out: Arc<PressureOut>,
 }
 
 /// What passes between the reading and the rest of the host, lock-free.
@@ -107,10 +107,7 @@ impl PressureOut {
             u64::from(values.pressure_poll_interval_ms),
             Ordering::Release,
         );
-        if let Err(refused) = self.values.push(values) {
-            let _older = self.values.pop();
-            let _ = self.values.push(refused);
-        }
+        super::put_last(&self.values, values);
         self.values_new.store(true, Ordering::Release);
     }
 
@@ -141,9 +138,9 @@ impl PressureOut {
 
 /// The conductor's side of the reading: its timer, armed on a change of values only.
 pub(crate) struct PressureTimer {
-    out: std::sync::Arc<PressureOut>,
+    out: Arc<PressureOut>,
     /// The scheduler of the timer, whose clock the first due is read on.
-    scheduler: std::sync::Arc<Scheduler>,
+    scheduler: Arc<Scheduler>,
     armed: Option<TimerHandle>,
 }
 
@@ -155,9 +152,9 @@ impl PressureTimer {
         values: MemorySettingsValues,
         allowed_bytes: u64,
         wake: WakeHandle,
-        scheduler: std::sync::Arc<Scheduler>,
+        scheduler: Arc<Scheduler>,
     ) -> Self {
-        let out = std::sync::Arc::new(PressureOut {
+        let out = Arc::new(PressureOut {
             values: BoundedQueue::new(NonZeroUsize::MIN),
             armed: BoundedQueue::new(NonZeroUsize::MIN),
             values_new: AtomicBool::new(false),
@@ -172,7 +169,7 @@ impl PressureTimer {
             watcher,
             rest: WholeRest::new(t3dd_frame::idle::rest_turns()),
             timer: None,
-            out: std::sync::Arc::clone(&out),
+            out: Arc::clone(&out),
         });
         Self {
             out,
@@ -182,7 +179,7 @@ impl PressureTimer {
     }
 
     /// What the reading shares with the sink and the source.
-    pub(crate) fn out(&self) -> &std::sync::Arc<PressureOut> {
+    pub(crate) fn out(&self) -> &Arc<PressureOut> {
         &self.out
     }
 
@@ -215,10 +212,7 @@ impl PressureTimer {
         match armed {
             Ok(timer) => {
                 self.armed = Some(timer);
-                if let Err(refused) = self.out.armed.push((timer, ms)) {
-                    let _older = self.out.armed.pop();
-                    let _ = self.out.armed.push(refused);
-                }
+                super::put_last(&self.out.armed, (timer, ms));
             }
             Err(refused) => t3dd_journal::journal!(
                 warn,

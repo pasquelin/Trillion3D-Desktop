@@ -405,10 +405,7 @@ impl UpkeepOut {
     /// Node S3 deposits the energy state the facts gave: passed to the scheduler by the next
     /// pass of the pump, the last wins.
     pub(crate) fn deposit_energy(&self, state: EnergyState) {
-        if let Err(refused) = self.energy.push(state) {
-            let _older = self.energy.pop();
-            let _ = self.energy.push(refused);
-        }
+        crate::run::put_last(&self.energy, state);
     }
 
     /// Node S3 resolved `task.topology.same_level_ratio` to `ratio`: the next rereading reads

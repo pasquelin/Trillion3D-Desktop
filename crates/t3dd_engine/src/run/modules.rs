@@ -16,7 +16,7 @@ use t3dd_tasks::TaskSettings;
 use crate::boot::ConductorLaunch;
 use crate::boot::error;
 use crate::settings::foundation::{EngineSettings, ModuleSettings};
-use crate::settings::resolved;
+use crate::settings::{inscribe, resolved};
 
 /// The module the sets of the host of the modules are inscribed for: the domain of its set.
 const HOST_OF_THE_MODULES: ModuleName = ModuleName(ModuleStateSettings::DECL.domain);
@@ -177,17 +177,6 @@ pub(crate) fn inscribe_modules(
 /// The name of the set of keys the settings per key of `set` read; none for a set without one.
 fn keyed_by(set: &'static SettingSetDecl) -> Option<&'static str> {
     set.settings.iter().find_map(|setting| setting.keys)
-}
-
-/// Inscribes the set `set` of `module`.
-fn inscribe(
-    builder: &mut SettingsBuilder,
-    module: ModuleName,
-    set: &'static SettingSetDecl,
-) -> Result<(), EngineError> {
-    builder
-        .add_set(module, set)
-        .map_err(|refused| error::declaration(set.type_name, &refused))
 }
 
 /// After the freeze of the registry of settings: the unit of the setting each module names as

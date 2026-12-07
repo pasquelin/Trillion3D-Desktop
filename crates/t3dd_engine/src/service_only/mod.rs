@@ -739,11 +739,6 @@ impl ServiceOnlyLoop {
         taken.is_some()
     }
 
-    /// The cause of the stop the loop took, if it ended on one: `engine.stop`, or a panic.
-    pub(crate) fn stopped_by(&self) -> Option<crate::ExitCause> {
-        self.stopped_by
-    }
-
     /// From now on, the files of the player that wait are written at once, and the loop has a
     /// due at `deadline`, the end of the wait of the stop.
     pub fn flush_saves(&mut self, deadline: Nanos) {
