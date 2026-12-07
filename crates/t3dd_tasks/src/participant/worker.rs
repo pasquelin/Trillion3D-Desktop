@@ -1376,6 +1376,8 @@ pub(super) mod tests {
     use core::time::Duration;
     use std::time::Instant;
 
+    use t3dd_base::NanoDuration;
+
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
         Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
@@ -2261,7 +2263,7 @@ pub(super) mod tests {
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
             first_due: t3dd_base::Nanos(
-                shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(FAR_DUE).0,
+                shared.clock.now().0 + NanoDuration::from_duration(FAR_DUE).0,
             ),
             period: None,
             tolerance_ns: Some(0),
@@ -2284,7 +2286,7 @@ pub(super) mod tests {
             until(|| began.load(Ordering::Acquire)),
             "the worker is busy"
         );
-        let due = shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(NEAR_DUE).0;
+        let due = shared.clock.now().0 + NanoDuration::from_duration(NEAR_DUE).0;
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.near_due",
             module: t3dd_base::ModuleName("test"),
@@ -2299,7 +2301,7 @@ pub(super) mod tests {
         assert!(fired, "the nearer timer never fired");
         let late = (NEAR_FIRED_AT.load(Ordering::Acquire) - 1).saturating_sub(due);
         assert!(
-            late < t3dd_base::NanoDuration::from_duration(ON_TIME).0,
+            late < NanoDuration::from_duration(ON_TIME).0,
             "the nearer timer fired {late} ns late"
         );
         Ok(())
@@ -2502,7 +2504,7 @@ pub(super) mod tests {
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
             first_due: t3dd_base::Nanos(
-                scheduler.shared.clock.now().0 + t3dd_base::NanoDuration::from_duration(FAR_DUE).0,
+                scheduler.shared.clock.now().0 + NanoDuration::from_duration(FAR_DUE).0,
             ),
             period: None,
             tolerance_ns: Some(0),
