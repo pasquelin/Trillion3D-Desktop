@@ -908,7 +908,6 @@ pub(crate) mod tests {
         json!({"status": "done", "result": {"events": events, "last": last, "gaps": []}})
     }
 
-    /// [`events_page`], as the host gives it.
     /// The arguments of `read`.
     fn args_of(read: &WatchRead) -> Result<Value, String> {
         serde_json::from_str(&read.args).map_err(|error| error.to_string())
