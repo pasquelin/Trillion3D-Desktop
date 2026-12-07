@@ -533,7 +533,7 @@ pub(crate) fn timekeeper_leaves(shared: &Shared) {
     // The mark taken off, then the look at the keeper: a worker that becomes keeper reads the
     // mark after taking its role, so one of the two sees the other.
     fence(Ordering::SeqCst);
-    if let Some(keeper) = shared.sleep.keeper_mark().checked_sub(1) {
+    if let Some(keeper) = shared.sleep.keeper.load(Ordering::Acquire).checked_sub(1) {
         unpark_participant(shared, usize::try_from(keeper).unwrap_or(0));
     }
 }
@@ -666,11 +666,6 @@ impl Sleep {
             return None;
         }
         self.timekeeper.get()
-    }
-
-    /// The keeper of time, plus one; 0 when none.
-    fn keeper_mark(&self) -> u64 {
-        self.keeper.load(Ordering::Acquire)
     }
 
     /// The thread of the timekeeper, attached at participant `place`, takes its role: the

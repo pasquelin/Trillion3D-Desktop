@@ -21,8 +21,5 @@ pub fn payloads(
 
 /// The first eight bytes of the hash of `text`: how an event names a node, a module or a task.
 pub fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
+    ContentHash::of(text.as_bytes()).head_word()
 }

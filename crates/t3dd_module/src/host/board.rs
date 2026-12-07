@@ -1405,7 +1405,9 @@ mod tests {
     use super::{BoardEntry, DeclaredNames, ModuleBoard, ModuleDemand};
     use crate::commands::{name_head, status_of};
     use crate::contract::{PresentModule, RunningModule};
-    use crate::host::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+    use crate::host::test_kit::{
+        NeverPrepared, empty_commands, host_values, present_module, test_world,
+    };
 
     /// A module that is never prepared and declares nothing: the board alone is under test.
     static UNPREPARED: NeverPrepared = NeverPrepared {
@@ -1493,21 +1495,6 @@ mod tests {
         still_asked.sort_unstable();
         assert_eq!(still_asked, ["diamond_aside"]);
         Ok(())
-    }
-
-    /// An empty world, on a machine given rather than read.
-    fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
-        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
-        Ok(t3dd_ecs::World::new(&types, &rules)?)
     }
 
     /// A system of the tests, never built: only its node is under test.

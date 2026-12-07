@@ -1493,24 +1493,11 @@ mod tests {
         }
     }
 
-    /// A body replaced, its task of retirement posted and never run (no worker): the stop that
-    /// waits — the threads of the system, which let the caller wait — frees it on its own
-    /// thread, before it returns, the scheduler still held (`ordonnanceur.md` amendment 36
-    /// point 1 (e)).
-    #[test]
-    fn stop_here_frees_the_retired_graphs_on_its_thread() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) =
-            Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
-        else {
-            panic!("no scheduler");
-        };
+    /// A slot of `scheduler` holding a graph of one `Sentinel`, installed: the slot, and the flag
+    /// its drop raises.
+    fn sentinel_installed(
+        scheduler: &Scheduler,
+    ) -> (GraphSlot, std::sync::Arc<core::sync::atomic::AtomicBool>) {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
@@ -1529,6 +1516,28 @@ mod tests {
             panic!("not bound");
         };
         assert!(scheduler.install_graph(slot, bound).is_ok());
+        (slot, dropped)
+    }
+
+    /// A body replaced, its task of retirement posted and never run (no worker): the stop that
+    /// waits — the threads of the system, which let the caller wait — frees it on its own
+    /// thread, before it returns, the scheduler still held (`ordonnanceur.md` amendment 36
+    /// point 1 (e)).
+    #[test]
+    fn stop_here_frees_the_retired_graphs_on_its_thread() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) =
+            Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
+        else {
+            panic!("no scheduler");
+        };
+        let (slot, dropped) = sentinel_installed(&scheduler);
         install_finishes(&scheduler, slot);
         let graphs = &scheduler.shared.graphs;
         assert_eq!(graphs.retired.len(), 1, "the body replaced is retired");
@@ -1561,24 +1570,7 @@ mod tests {
         else {
             panic!("no scheduler");
         };
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
-        let dropped = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "sentinel",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        let (slot, dropped) = sentinel_installed(&scheduler);
         let graphs = &scheduler.shared.graphs;
         let runs = || graphs.cache_misses.load(Ordering::Acquire);
         {

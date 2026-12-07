@@ -2671,7 +2671,7 @@ mod tests {
         use t3dd_base::{HostKind, HostProfile, ModuleName};
         use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
-        use crate::host::test_kit::{empty_commands, host_values};
+        use crate::host::test_kit::{empty_commands, host_values, test_world};
 
         /// Counts the calls of `facts_moved`.
         struct Counted(Arc<AtomicU32>);
@@ -2712,17 +2712,7 @@ mod tests {
         )?;
         let moved = Arc::new(AtomicU32::new(0));
         host.set_core_settings(Box::new(Counted(Arc::clone(&moved))));
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
-        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
-        let mut world = t3dd_ecs::World::new(&types, &rules)?;
+        let mut world = test_world()?;
         let mut serve =
             |host: &mut crate::host::ModuleHost,
              service: &mut t3dd_settings::commands::SettingsService| {

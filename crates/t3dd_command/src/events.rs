@@ -351,14 +351,12 @@ impl Registry {
     /// `command.catalog_changed {fingerprint, generation}`, the fingerprint by its first
     /// eight bytes. Called at the exchange, while this one still serves.
     pub fn announce_replacement(&self, next: &Registry) {
-        let mut head = [0_u8; size_of::<u64>()];
-        head.copy_from_slice(&next.fingerprint().0[..size_of::<u64>()]);
         self.emit_core(
             CoreTopic::CatalogChanged,
             crate::gate::MAIN_TRACK,
             TickIndex(0),
             InvocationId::NONE,
-            [u64::from_le_bytes(head), next.generation(), 0],
+            [next.fingerprint().head_word(), next.generation(), 0],
         );
     }
 
