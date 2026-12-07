@@ -968,12 +968,32 @@ mod tests {
         }
     }
 
+    /// Fixed (test): the short runs of a host with fewer than two workers of the frame, read for
+    /// a measure that must not come.
+    const FEW_RUNS: u32 = 5;
+
     /// A host started without a worker of the frame measures the costs of the propagation once
     /// workers of the frame come in play (`task.frame_workers` from 0 to 2): the measure stayed
     /// due, a later return of a lot of the main track posts it, and the conductor completes it
     /// with the wake the scheduler calibrates then.
     #[test]
     fn a_measure_waits_for_the_workers_of_the_frame() {
+        measured_once_the_frame_shares_work(0);
+    }
+
+    /// A host started with one worker of the frame measures nothing: its propagation stays in
+    /// series, which no measure changes. Its second worker of the frame added in play, the
+    /// measure is made, handed to the conductor and completed (`core.md` amendment 38 point 9).
+    #[test]
+    fn one_worker_of_the_frame_measures_nothing_until_a_second_comes() {
+        measured_once_the_frame_shares_work(1);
+    }
+
+    /// A host started with `first` workers of the frame, fewer than two: no measure is made
+    /// while they are, nor any cost given to the conductor; then `task.frame_workers` written at
+    /// 2 in play: the measure is made once, handed, and completed by the conductor with the two
+    /// workers and the wake calibrated then.
+    fn measured_once_the_frame_shares_work(first: u32) {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
         let _any_world = AnyWorld::measured();
@@ -983,7 +1003,9 @@ mod tests {
         // In the file of the project, which a value of the session written in play wins over.
         let mut launch = launch_in(
             &folder,
-            Some("format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = 0\n"),
+            Some(&format!(
+                "format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = {first}\n"
+            )),
         );
         launch
             .arguments
@@ -1005,6 +1027,15 @@ mod tests {
         else {
             panic!("the engine runs");
         };
+        // Fewer than two workers of the frame: nothing measured, nothing given.
+        for _ in 0..FEW_RUNS {
+            run_a_little(&mut engine);
+        }
+        let measured_alone = super::costs::MEASURES.load(Ordering::SeqCst) - before;
+        let given_alone = engine
+            .running
+            .as_ref()
+            .and_then(|running| running.conductor.propagation_costs());
         let mut source = t3dd_command::CallSource::interface(u32::MAX);
         source.set_grants(t3dd_command::Grants::interface().grant_all());
         let ticket = commands.call(
@@ -1034,6 +1065,14 @@ mod tests {
         drop(commands);
         let _report = engine.stop();
         assert!(succeeded, "task.frame_workers written in play");
+        assert_eq!(
+            measured_alone, 0,
+            "no measure with {first} worker of the frame"
+        );
+        assert_eq!(
+            given_alone, None,
+            "no cost given with {first} worker of the frame"
+        );
         let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(super::costs::MEASURES.load(Ordering::SeqCst), before + 1);
         assert_eq!(

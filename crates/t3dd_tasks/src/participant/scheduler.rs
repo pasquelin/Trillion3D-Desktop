@@ -1447,6 +1447,12 @@ impl Scheduler {
         self.shared.rules.round_trips > 0 && calibration_due(&self.shared)
     }
 
+    /// Whether the workers of the frame can share work between them and calibrate their wake:
+    /// two of them or more. With fewer, what is shared among them stays in series.
+    pub fn frame_shares_work(&self) -> bool {
+        self.shared.workers_of(Family::Frame) >= CALIBRATION_WORKERS
+    }
+
     /// The places of participants: what a `WorkerLocal` holds one cell for.
     pub fn participant_slots(&self) -> usize {
         self.shared.participant_count()

@@ -232,21 +232,21 @@ impl PropagationMeasure {
         self.shared.out.pop()
     }
 
-    /// Posts the task of the measure on the workers of the frame. Not without a worker of the
-    /// frame — the conductor would play it on its own thread, between two images —, nor while
-    /// the scheduler calibrates its wake on two workers of the frame or more
-    /// (`Scheduler::wake_calibration_pending`), which would play on the same two workers: said
-    /// once, the measure stays due, posted at a later return of a lot of the main track. With one
-    /// worker of the frame, which no calibration of the wake comes to, it is posted at once. A
-    /// post refused for a full shelf is said and due again, posted at a later return.
+    /// Posts the task of the measure on the workers of the frame, only once they are two or
+    /// more (`Scheduler::frame_shares_work`) and their wake is calibrated (`wake_cost`): with
+    /// fewer, the propagation stays in series and the conductor never takes the measure; while
+    /// the wake is calibrated, the calibration plays on the same two workers. Not now: said
+    /// once, the measure stays due, posted at a later return of a lot of the main track — the
+    /// facade asks again while the wake is being calibrated, and the job of `task.*` when the
+    /// workers of the frame come. A post refused for a full shelf is said and due again.
     fn post(&self, scheduler: &Scheduler) {
-        if scheduler.worker_counts().frame == 0 || scheduler.wake_calibration_pending() {
+        if !scheduler.frame_shares_work() || scheduler.wake_cost().is_none() {
             self.shared.due.store(true, Ordering::SeqCst);
             if !self.shared.wait_said.swap(true, Ordering::SeqCst) {
                 t3dd_journal::journal!(
                     info,
                     "engine",
-                    "the costs of the propagation are not measured yet: no worker of the frame, or the wake of the workers of the frame not calibrated yet"
+                    "the costs of the propagation are not measured yet: fewer than two workers of the frame, or their wake not calibrated yet"
                 );
             }
             return;
