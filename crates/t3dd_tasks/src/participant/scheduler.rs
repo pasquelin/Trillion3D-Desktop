@@ -1189,7 +1189,7 @@ impl Scheduler {
         if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
         }
-        let calibrating = frame.len() > 1 && shared.rules.round_trips > 0;
+        let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
@@ -1208,11 +1208,10 @@ impl Scheduler {
         // Without round trips, or a start that may not wait, none is: what reads it stays in
         // series, said once.
         if !calibrating {
-            let measured = shared.rules.round_trips > 0
-                && may_wait
-                && started < CALIBRATION_WORKERS_LEAST
-                && crate::sleep::calibrate_on_threads_of_its_own(shared);
-            if !measured && shared.sleep.wake_cost().0 == 0 {
+            if shared.rules.round_trips > 0 && may_wait {
+                crate::sleep::calibrate_on_threads_of_its_own(shared);
+            }
+            if shared.sleep.wake_cost().0 == 0 {
                 t3dd_journal::journal!(
                     info,
                     "task",

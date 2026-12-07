@@ -14,7 +14,7 @@
 //! work instead — a periodic timer costs one wake per period (amendment 22 point 1).
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
@@ -982,23 +982,16 @@ const WAKE_PINGER_THREAD: &str = "t3dd-wake-pinger";
 /// Fixed (format): see `WAKE_CALIBRATION_THREADS`.
 const WAKE_PONGER_THREAD: &str = "t3dd-wake-ponger";
 
-/// Tells the start that a thread of the calibration ended, at whatever end of its body.
-struct CalibrationThreadEnd(std::sync::mpsc::Sender<()>);
-
-impl Drop for CalibrationThreadEnd {
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
 /// The calibration of the wake of a start without two workers of the frame (§3.9): the cost of
 /// a wake is a property of the machine, measured once, at the start, between two threads made
 /// for it, at the class of the workers of the frame, with their stack, then ended and joined by
-/// the start, which waits for them, off every image. Where the provider gives fewer than two
-/// threads, or one is refused: nothing measured, said. Whether it measured.
-pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) -> bool {
+/// the start, which waits for them, off every image. Each body holds a sender of `ended`: the
+/// start waits until every body ran to its end or was dropped unrun, never on a count of the
+/// threads made. Where the provider gives fewer than two threads, or one is refused: nothing
+/// measured, which the start says.
+pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
     if shared.provider.max_threads() < 2 {
-        return false;
+        return;
     }
     let class = shared.tunables.class_of(Family::Frame);
     let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Frame.index()];
@@ -1008,7 +1001,7 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) -
     let ponger = {
         let shared = std::sync::Arc::clone(shared);
         let pinger_thread = std::sync::Arc::clone(&pinger_thread);
-        let end = CalibrationThreadEnd(ended.clone());
+        let end = ended.clone();
         Box::new(move || {
             let _end = end;
             let _class = t3dd_topology::apply_class_to_current_thread(class);
@@ -1025,16 +1018,13 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) -
         .spawn(WAKE_PONGER_THREAD, stack, ponger)
         .is_err()
     {
-        return false;
+        return;
     }
-    let mut threads = 1;
-    let measured = std::sync::Arc::new(AtomicBool::new(false));
     if let Ok(ponger) = ponger_thread.recv() {
         let ponger_woken = ponger.clone();
         let pinger = {
             let shared = std::sync::Arc::clone(shared);
-            let measured = std::sync::Arc::clone(&measured);
-            let end = CalibrationThreadEnd(ended.clone());
+            let end = ended.clone();
             Box::new(move || {
                 let _end = end;
                 let _class = t3dd_topology::apply_class_to_current_thread(class);
@@ -1048,23 +1038,21 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) -
                     rules.fallback_percentile,
                     rules.max_duration,
                 );
-                measured.store(shared.sleep.wake_cost().0 > 0, Ordering::Release);
             })
         };
-        match shared.provider.spawn(WAKE_PINGER_THREAD, stack, pinger) {
-            Ok(()) => threads += 1,
+        if shared
+            .provider
+            .spawn(WAKE_PINGER_THREAD, stack, pinger)
+            .is_err()
+        {
             // No pinger: the ponger is told the calibration is done, and ends.
-            Err(_) => {
-                shared.sleep.ball.store(BALL_DONE, Ordering::Release);
-                ponger_woken.unpark();
-            }
+            shared.sleep.ball.store(BALL_DONE, Ordering::Release);
+            ponger_woken.unpark();
         }
     }
     drop(ended);
-    for _ in 0..threads {
-        let _ = joined.recv();
-    }
-    measured.load(Ordering::Acquire)
+    // Every sender gone: each body ended, or was dropped without running.
+    while joined.recv().is_ok() {}
 }
 
 /// The ponger of the calibration: sends the ball back until the pinger says it is done.
