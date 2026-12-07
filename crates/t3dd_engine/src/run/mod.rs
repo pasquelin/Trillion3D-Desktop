@@ -883,13 +883,13 @@ mod tests {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
         // Until every world holds the module `spatial`, the main world of a host does not
-        // propagate: the measure is asked all the same.
-        super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
+        // propagate: the measure is asked all the same, and left off whatever ends the test.
+        let _any_world = AnyWorld::measured();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
         let folder = std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id()));
-        let start = |name: &str| {
-            let mut launch = launch_in(&folder.join(name), None);
+        let start = |name: &str, project: Option<&str>| {
+            let mut launch = launch_in(&folder.join(name), project);
             launch.arguments.extend(
                 ["--set=frame.idle.sleep=false", "--set=task.frame_workers=2"].map(str::to_owned),
             );
@@ -904,7 +904,7 @@ mod tests {
             super::start::with_conductor(parts)
                 .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
         };
-        let mut first = start("first");
+        let mut first = start("first", None);
         let costs = run_until_costs(&mut first);
         assert_eq!(measures(), before + 1, "the first host measured once");
         assert_eq!(costs.workers, 2, "completed by the frame workers");
@@ -932,13 +932,109 @@ mod tests {
         }
         let _report = first.stop();
         // A second host of the process: the measure kept, none made.
-        let mut second = start("second");
+        let mut second = start("second", None);
         let costs = run_until_costs(&mut second);
         let _report = second.stop();
-        super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
+        let kept = measures();
+        // A third host whose worlds are made with other rules measures again: the measure kept
+        // was made with the rules of the first.
+        let mut third = start("third", Some(OTHER_CHUNKS));
+        let _costs = run_until_costs(&mut third);
+        let _report = third.stop();
         let _removed = std::fs::remove_dir_all(&folder);
-        assert_eq!(measures(), before + 2, "one measure per topology");
+        assert_eq!(kept, before + 2, "one measure per topology");
         assert_eq!(costs.workers, 2);
+        assert_eq!(measures(), kept + 1, "other rules, another measure");
+    }
+
+    /// Fixed (test): a project whose worlds take chunks of the largest size of their setting.
+    const OTHER_CHUNKS: &str =
+        "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.chunk.target_bytes\" = 1048576\n";
+
+    /// While held, every host measures the costs of the propagation, its main world propagating
+    /// or not; let go, even by a test that fails, none measures without propagating.
+    struct AnyWorld;
+
+    impl AnyWorld {
+        fn measured() -> Self {
+            super::costs::MEASURE_ANY_WORLD.store(true, std::sync::atomic::Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for AnyWorld {
+        fn drop(&mut self) {
+            super::costs::MEASURE_ANY_WORLD.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A host started without a worker of the frame measures the costs of the propagation once
+    /// workers of the frame come in play (`task.frame_workers` from 0 to 2): the measure stayed
+    /// due, and a later return of a lot of the main track posts it.
+    #[test]
+    fn a_measure_waits_for_the_workers_of_the_frame() {
+        use std::sync::atomic::Ordering;
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        super::costs::forget_measure();
+        let _any_world = AnyWorld::measured();
+        let before = super::costs::MEASURES.load(Ordering::SeqCst);
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-costs-workers-{}", std::process::id()));
+        // In the file of the project, which a value of the session written in play wins over.
+        let mut launch = launch_in(
+            &folder,
+            Some("format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = 0\n"),
+        );
+        launch
+            .arguments
+            .push("--set=frame.idle.sleep=false".to_owned());
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let mut engine = super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        let Some(commands) = engine
+            .running
+            .as_ref()
+            .map(|running| std::sync::Arc::clone(&running.commands))
+        else {
+            panic!("the engine runs");
+        };
+        let mut source = t3dd_command::CallSource::interface(u32::MAX);
+        source.set_grants(t3dd_command::Grants::interface().grant_all());
+        let _ticket = commands.call(
+            &mut source,
+            t3dd_command::CallRequest::json(
+                "setting.set",
+                r#"{"name":"task.frame_workers","value":"2"}"#,
+            ),
+        );
+        drop(commands);
+        // Measured, then handed to the conductor. Its completion waits for the wake the
+        // scheduler calibrates, which a scheduler started without a worker of the frame does not
+        // give: the conductor taking the measure is what is read here.
+        let handed = |engine: &super::Engine| {
+            super::costs::MEASURES.load(Ordering::SeqCst) > before
+                && engine
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.services.measure.as_ref())
+                    .is_some_and(|measure| !measure.waits())
+        };
+        let began = std::time::Instant::now();
+        while !handed(&engine) && began.elapsed() < BOUND {
+            run_a_little(&mut engine);
+        }
+        let ended = handed(&engine);
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert!(ended, "measured and handed once the workers came");
+        assert_eq!(super::costs::MEASURES.load(Ordering::SeqCst), before + 1);
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

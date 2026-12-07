@@ -299,10 +299,12 @@ impl ApplyJob {
             }
             return;
         }
-        if let Some(changed) = crate::tasks::upkeep::apply_task_values(&self.control, config)
-            && let Some(topology) = &self.topology
-        {
-            topology.topology_changed(changed);
+        let changed = crate::tasks::upkeep::apply_task_values(&self.control, config);
+        if let Some(topology) = &self.topology {
+            match changed {
+                Some(changed) => topology.topology_changed(changed),
+                None => topology.applied(),
+            }
         }
     }
 }

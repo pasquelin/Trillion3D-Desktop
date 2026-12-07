@@ -4,8 +4,9 @@
 //! topology the scheduler runs on (`task.topology.changed`); kept by the process, so that a
 //! second host on the same machine takes it without measuring, and handed to the conductor at
 //! the return of a lot of service of the main track, which completes it with the frame workers
-//! and the calibrated wake of the scheduler and gives it to each world. The measure times both forms on a world of its own
-//! (`t3dd_ecs::spatial::calibrate_propagation`), shaped by `ecs.spatial.calibration_*`.
+//! and the calibrated wake of the scheduler and gives it to each world. The measure times both
+//! forms on a world of its own (`t3dd_ecs::spatial::calibrate_propagation`), shaped by
+//! `ecs.spatial.calibration_*`.
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,11 +25,19 @@ use t3dd_topology::CpuTopology;
 use crate::boot::error;
 use crate::settings::resolved;
 
-/// The measure the process keeps, with the topology it was made on: taken by every host of the
-/// process on the same machine (`CpuTopology::same_machine`), replaced at a change of the
-/// topology. Read at the start of a host and written by the task of the measure, never on the
-/// path of an image.
-static MEASURED: Mutex<Option<(CpuTopology, PropagationCosts)>> = Mutex::new(None);
+/// The measure the process keeps, with the topology and the rules it was made on: taken by every
+/// host of the process on the same machine (`CpuTopology::same_machine`) whose world is made
+/// with the same rules, replaced at a change of the topology. Read at the start of a host and
+/// written by the task of the measure, never on the path of an image.
+static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
+
+/// A measure the process keeps, and what it was made on.
+struct Measured {
+    topology: CpuTopology,
+    rules: EcsRules,
+    spatial: SpatialRules,
+    costs: PropagationCosts,
+}
 
 /// For the tests: the measures made by the process.
 #[cfg(test)]
@@ -52,9 +61,11 @@ struct MeasureShared {
     out: BoundedQueue<PropagationCosts>,
     /// A task of the measure is posted and has not ended.
     in_flight: AtomicBool,
-    /// The topology changed since the last measure was posted, or a post was refused: one is
-    /// due.
+    /// The topology changed since the last measure was posted, a post was refused, or none could
+    /// be posted without a worker of the frame: one is due.
     due: AtomicBool,
+    /// That no worker of the frame takes the measure was said: once, until one does.
+    no_worker_said: AtomicBool,
     /// The topology the scheduler runs on, as the start and the job of `task.*` told it: the one
     /// a measure is made on. Taken by them and by the task of the measure, never by an image.
     topology: Mutex<CpuTopology>,
@@ -87,6 +98,15 @@ impl TopologyFollow {
             .unwrap_or_else(PoisonError::into_inner) = topology;
         self.shared.due.store(true, Ordering::SeqCst);
         self.shared.board.raise(ModuleDemand::WORK);
+    }
+
+    /// The scheduler took new values of `task.*`, its topology kept: a measure still due — none
+    /// could be posted without a worker of the frame — is asked again, since workers of the
+    /// frame may have come. One atomic load when none is due.
+    pub(crate) fn applied(&self) {
+        if self.shared.due.load(Ordering::SeqCst) {
+            self.shared.board.raise(ModuleDemand::WORK);
+        }
     }
 }
 
@@ -138,6 +158,7 @@ impl PropagationMeasure {
                 out: BoundedQueue::new(ONE_PLACE),
                 in_flight: AtomicBool::new(false),
                 due: AtomicBool::new(false),
+                no_worker_said: AtomicBool::new(false),
                 topology: Mutex::new(topology.clone()),
                 board,
             }),
@@ -146,8 +167,12 @@ impl PropagationMeasure {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .filter(|(measured_on, _)| measured_on.same_machine(topology))
-            .map(|(_, costs)| *costs);
+            .filter(|kept| {
+                kept.topology.same_machine(topology)
+                    && kept.rules == rules
+                    && kept.spatial == measure.shared.inputs.spatial
+            })
+            .map(|kept| kept.costs);
         match kept {
             Some(costs) => {
                 // Handed at the return of the lot of the main track the work asks.
@@ -182,18 +207,23 @@ impl PropagationMeasure {
     }
 
     /// Posts the task of the measure on the workers of the frame. Without a worker of the frame,
-    /// none is posted: the conductor would play it on its own thread, between two images, which
-    /// no image may wait for; the next change of the topology tries again. A post refused for a
-    /// full shelf is said and due again, posted at a later return of a lot of the main track.
+    /// none is posted — the conductor would play it on its own thread, between two images, which
+    /// no image may wait for —, said once, and the measure stays due: a later return of a lot of
+    /// the main track posts it once workers of the frame come. A post refused for a full shelf
+    /// is said and due again, posted at a later return of a lot of the main track.
     fn post(&self, scheduler: &Scheduler) {
         if scheduler.worker_counts().frame == 0 {
-            t3dd_journal::journal!(
-                info,
-                "engine",
-                "the costs of the propagation are not measured: no worker of the frame"
-            );
+            self.shared.due.store(true, Ordering::SeqCst);
+            if !self.shared.no_worker_said.swap(true, Ordering::SeqCst) {
+                t3dd_journal::journal!(
+                    info,
+                    "engine",
+                    "the costs of the propagation are not measured yet: no worker of the frame"
+                );
+            }
             return;
         }
+        self.shared.no_worker_said.store(false, Ordering::SeqCst);
         if self.shared.in_flight.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -219,13 +249,19 @@ impl PropagationMeasure {
 }
 
 /// Lowers the flight of the measure at whatever end of its task — its end, or a panic that
-/// unwinds —, then asks the lot that hands a measure, or posts one due meanwhile.
-struct InFlight<'a>(&'a MeasureShared);
+/// unwinds —, then asks a lot of the main track only when it has something to do: hand the
+/// measure put in the passage, or post one due meanwhile.
+struct InFlight<'a> {
+    shared: &'a MeasureShared,
+    handed: bool,
+}
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.0.in_flight.store(false, Ordering::SeqCst);
-        self.0.board.raise(ModuleDemand::WORK);
+        self.shared.in_flight.store(false, Ordering::SeqCst);
+        if self.handed || self.shared.due.load(Ordering::SeqCst) {
+            self.shared.board.raise(ModuleDemand::WORK);
+        }
     }
 }
 
@@ -247,7 +283,10 @@ fn spatial_types() -> Result<FrozenTypes, t3dd_ecs::EcsError> {
 /// measure ended after the topology changed again is dropped, the next one being due. A measure
 /// refused is said; the worlds keep the series until the next one.
 fn measure_body(shared: &MeasureShared) {
-    let _flight = InFlight(shared);
+    let mut flight = InFlight {
+        shared,
+        handed: false,
+    };
     let _zone = t3dd_profiling::cpu_zone!("engine measure of the propagation");
     let topology = shared
         .topology
@@ -268,8 +307,14 @@ fn measure_body(shared: &MeasureShared) {
         Ok(costs) => {
             #[cfg(test)]
             MEASURES.fetch_add(1, Ordering::SeqCst);
-            *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some((topology, costs));
+            *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Measured {
+                topology,
+                rules: inputs.rules,
+                spatial: inputs.spatial,
+                costs,
+            });
             super::put_last(&shared.out, costs);
+            flight.handed = true;
         }
         Err(refused) => t3dd_journal::journal!(
             warn,
@@ -282,6 +327,11 @@ fn measure_body(shared: &MeasureShared) {
 
 #[cfg(test)]
 impl PropagationMeasure {
+    /// For the tests: whether a measure waits in the passage, not yet handed to the conductor.
+    pub(crate) fn waits(&self) -> bool {
+        !self.shared.out.is_empty()
+    }
+
     /// For the tests: the topology the next measure is made on.
     pub(crate) fn topology(&self) -> CpuTopology {
         self.shared
