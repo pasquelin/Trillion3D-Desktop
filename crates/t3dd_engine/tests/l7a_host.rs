@@ -330,7 +330,7 @@ fn file_value_out_of_bounds_reported_with_its_range() {
 }
 
 #[test]
-fn socle_settings_take_effect_at_the_next_lot() {
+fn foundation_settings_take_effect_at_the_next_lot() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);

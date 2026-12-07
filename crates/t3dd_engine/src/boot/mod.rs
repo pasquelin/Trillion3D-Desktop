@@ -57,14 +57,14 @@ use self::files::{
 };
 use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
-use crate::engine_commands::{FoundationFacts, SOCLE_SET, StopAsk};
+use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
     JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
     forget_posted_drain, lot_rate,
 };
-use crate::settings::apply::{ChangedParts, SocleInForce};
+use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::foundation::EngineSettings;
@@ -831,7 +831,7 @@ pub(crate) struct StartParts {
     /// The number of the source of calls of the agent of the server, taken from the registry.
     pub(crate) agent: u32,
     pub(crate) scheduler: Arc<Scheduler>,
-    pub(crate) socle: SocleInForce,
+    pub(crate) socle: FoundationInForce,
     pub(crate) energy: EnergyFollower,
     pub(crate) pressure: PressureWatcher,
     /// The values of the memory put in force at the start.
@@ -902,7 +902,7 @@ pub(crate) fn start_parts(
     steps.push(BootStep::CatalogFrozen);
     // The crates of layer 0 take their values before any thread of the scheduler.
     let memory = memory_sets(&registry);
-    let mut socle = SocleInForce::resolved(memory_facts, commands_values.clone());
+    let mut socle = FoundationInForce::resolved(memory_facts, commands_values.clone());
     let memory_values = socle.apply_memory(&memory);
     socle.apply_journal_and_names(&registry, ChangedParts::ALL);
     steps.push(BootStep::LayerZeroApplied);
@@ -946,7 +946,7 @@ pub(crate) fn start_parts(
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
-        &SOCLE_SET,
+        &FOUNDATION_SET,
     ];
     // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
     // modules and the sets of each module present, in the order of the start.

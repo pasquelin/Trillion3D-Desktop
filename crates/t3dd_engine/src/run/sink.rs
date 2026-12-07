@@ -19,7 +19,7 @@ use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
-use crate::settings::apply::{ChangedParts, SocleInForce};
+use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::foundation::EngineSettings;
 use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::scheduler_config;
@@ -131,7 +131,7 @@ impl WaitFollow {
 
 /// The sink of the foundation.
 pub(crate) struct CoreSink {
-    pub(crate) socle: SocleInForce,
+    pub(crate) socle: FoundationInForce,
     pub(crate) commands: Arc<Registry>,
     pub(crate) board: Arc<ModuleBoard>,
     pub(crate) task_values: Arc<TaskValues>,

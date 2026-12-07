@@ -54,7 +54,7 @@ pub use world::ServiceOnlyWorld;
 
 use crate::engine_commands::StopAsk;
 use crate::host::{HostState, rank_of};
-use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
+use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::foundation::{EngineSettings, LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
@@ -320,7 +320,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) energy: EnergyFollower,
     pub(crate) pressure: PressureWatcher,
     pub(crate) next_pressure: Option<Nanos>,
-    pub(crate) socle: SocleInForce,
+    pub(crate) socle: FoundationInForce,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) resolution_ns: u64,
     pub(crate) state: Arc<HostState>,

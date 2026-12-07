@@ -18,7 +18,7 @@ use t3dd_frame::conductor::ConductorStop;
 
 use crate::settings::foundation::RoleChoice;
 
-pub(crate) use set::SET as SOCLE_SET;
+pub(crate) use set::SET as FOUNDATION_SET;
 
 /// What the commands of the foundation read of the host, fixed at its start.
 pub(crate) struct FoundationFacts {

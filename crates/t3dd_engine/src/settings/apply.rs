@@ -114,7 +114,7 @@ pub struct Targets<'a> {
 }
 
 /// What the facade put in force last, to tell what a new version changes.
-pub struct SocleInForce {
+pub struct FoundationInForce {
     /// The facts the memory rules read.
     pub memory_facts: MemoryRuleFacts,
     /// The values of `t3dd_command` in force.
@@ -139,7 +139,7 @@ pub struct Applied {
     pub scheduler: Result<(), t3dd_tasks::TaskError>,
 }
 
-impl SocleInForce {
+impl FoundationInForce {
     /// The values the registry resolved, before any is in force: `commands`, the values of
     /// `t3dd_command` the start computed already.
     pub fn resolved(memory_facts: MemoryRuleFacts, commands: CommandSettingsValues) -> Self {
