@@ -2506,17 +2506,12 @@ static CRASHING_LIST: [&PresentModule; 1] = [&CRASHING];
 /// outside, and the test fails on its cause.
 const PANIC_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A system of a module that panics, under `task.panic.on_system = stop`, stops a host that
-/// runs a conductor in order, from end to end (`core.md` amendment 30 point 5 (d)): the run of
-/// the main track fails on the node of the system, the conductor gives it back to the facade,
-/// which asks the stop on the panic; the run ends on its own with the cause `StoppedOnPanic`,
-/// and the stop, in order, fails the exit.
-#[test]
-fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop_in_a_host() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let (mut engine, lent) = started_with(builder(&project, &PANICS_STOP), &CRASHING_LIST);
-    // A watch that stops the run from outside past its bound: the test then fails on the cause.
+/// Runs `engine` to its end on a panic, a watch stopping it from outside past
+/// `PANIC_STOP_BOUND`, then stops it: the report of the run and of the stop.
+fn run_to_a_stop_on_panic(
+    mut engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+) -> (t3dd_engine::ExitReport, t3dd_engine::ExitReport) {
     let (ended, watch_end) = std::sync::mpsc::channel::<()>();
     let watched = Arc::clone(&lent);
     let watch = std::thread::spawn(move || {
@@ -2530,15 +2525,52 @@ fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop_in_a_host() {
     let _ended = ended.send(());
     assert!(watch.join().is_ok());
     drop(lent);
-    let stop = engine.stop();
+    (run, engine.stop())
+}
+
+/// Asserts a run that ended on a panic `what`, and a stop in order that fails the exit.
+fn stopped_in_order_on_panic(
+    (run, stop): (t3dd_engine::ExitReport, t3dd_engine::ExitReport),
+    what: &str,
+) {
     assert_eq!(
         run.cause,
         t3dd_engine::ExitCause::StoppedOnPanic,
-        "the run ended on the panic of the system"
+        "the run ended on the panic of {what}"
     );
     assert!(
         stop.stop.is_some_and(|stop| stop.registry_ended_here),
         "stopped in order: {stop:?}"
     );
     assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+}
+
+/// A system of a module that panics, under `task.panic.on_system = stop`, stops a host that
+/// runs a conductor in order, from end to end (`core.md` amendment 30 point 5 (d)): the run of
+/// the main track fails on the node of the system, the conductor gives it back to the facade,
+/// which asks the stop on the panic; the run ends on its own with the cause `StoppedOnPanic`,
+/// and the stop, in order, fails the exit.
+#[test]
+fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop_in_a_host() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, &PANICS_STOP), &CRASHING_LIST);
+    stopped_in_order_on_panic(run_to_a_stop_on_panic(engine, lent), "the system");
+}
+
+/// A node of the template of the steps of the main track that panics stops a host that runs a
+/// conductor in order, from end to end, whatever `task.panic.on_system` says (`core.md`
+/// amendment 30 point 5 (d)): the run of the step fails on the node, of the origin `template`,
+/// the conductor gives it back to the facade, which asks the stop on the panic; the run ends on
+/// its own with the cause `StoppedOnPanic`, and the stop, in order, fails the exit.
+#[test]
+fn engine_stops_in_order_on_a_template_node_panic_in_a_host() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _declared) = watched(&project, &["--set=frame.idle.sleep=false"]);
+    t3dd_frame::step::panic_a_template_node_once();
+    stopped_in_order_on_panic(
+        run_to_a_stop_on_panic(engine, lent),
+        "a node of the template",
+    );
 }

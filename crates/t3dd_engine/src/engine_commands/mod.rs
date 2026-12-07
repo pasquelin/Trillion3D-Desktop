@@ -2,8 +2,8 @@
 //! that read nothing of the conductor, inscribed in every host — a host without a track serves
 //! them too —: `journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`, `engine.stop` and
 //! `profiling.status`. What they read of the host is published with the registry at the start:
-//! the facts of the machine ([`FoundationFacts`]), the table of the codes ([`codes::CodeTable`]) and
-//! the request of the stop ([`StopAsk`]).
+//! the facts of the machine ([`FoundationFacts`]), the table of the codes
+//! ([`codes::CodeTable`]) and the request of the stop ([`StopAsk`]).
 
 pub(crate) mod codes;
 mod forms;

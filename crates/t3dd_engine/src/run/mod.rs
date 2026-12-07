@@ -361,6 +361,29 @@ mod tests {
         }
     }
 
+    /// An engine of `launch`, without a module, started on the calling thread.
+    pub(super) fn engine_of(launch: &HostLaunch) -> super::Engine {
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        super::start::with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
+    }
+
+    /// A folder of a test, removed when the test ends, failed or not.
+    pub(super) struct RemovedFolder(pub(super) std::path::PathBuf);
+
+    impl Drop for RemovedFolder {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A start of a host with a conductor refused once the pump of its scheduler is in place
     /// (the record of the global commands missing at `session.calls_capacity = 0`) lets go of
     /// its scheduler and of its registry of commands: the cell of the pump keeps no hold of them,
@@ -423,16 +446,7 @@ mod tests {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!("t3dd-second-run-{}", std::process::id()));
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-        };
-        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
-        let mut engine = super::start::with_conductor(parts)
-            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        let mut engine = engine_of(&launch_in(&folder, None));
         let Some(commands) = engine
             .running
             .as_ref()
@@ -510,13 +524,43 @@ mod tests {
         name: &str,
         args: &str,
     ) -> Option<serde_json::Value> {
+        match called(commands, name, args) {
+            t3dd_command::CallTicket::Ready(envelope) => envelope_json(commands, &envelope),
+            t3dd_command::CallTicket::Queued(_) => None,
+        }
+    }
+
+    /// `name` called with the arguments `args` by a person granted every class: its ticket.
+    pub(super) fn called(
+        commands: &t3dd_command::Registry,
+        name: &str,
+        args: &str,
+    ) -> t3dd_command::CallTicket {
         let mut source = t3dd_command::CallSource::interface(u32::MAX);
         source.set_grants(t3dd_command::Grants::interface().grant_all());
-        let t3dd_command::CallTicket::Ready(envelope) =
-            commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
-        else {
-            return None;
+        commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
+    }
+
+    /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
+    pub(super) fn answer_of(
+        commands: &t3dd_command::Registry,
+        ticket: t3dd_command::CallTicket,
+    ) -> Option<serde_json::Value> {
+        let envelope = match ticket {
+            t3dd_command::CallTicket::Ready(envelope) => envelope,
+            t3dd_command::CallTicket::Queued(invocation) => {
+                core::iter::from_fn(|| commands.take_outbound())
+                    .find(|envelope| envelope.invocation == invocation)?
+            }
         };
+        envelope_json(commands, &envelope)
+    }
+
+    /// `envelope` as JSON.
+    fn envelope_json(
+        commands: &t3dd_command::Registry,
+        envelope: &t3dd_command::Envelope,
+    ) -> Option<serde_json::Value> {
         let mut bytes = Vec::new();
         envelope.write_json(commands, &mut bytes).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -547,19 +591,7 @@ mod tests {
                 launch
                     .arguments
                     .extend(arguments.iter().map(|argument| (*argument).to_owned()));
-                let conductor = ConductorLaunch {
-                    present: &[],
-                    directory: &[],
-                    mark: NO_MARK,
-                    seed: None,
-                };
-                let parts =
-                    start_parts(&launch, Some(&conductor), host_storage).unwrap_or_else(|error| {
-                        panic!("the host starts: {}", crate::error_text(&error))
-                    });
-                let mut engine = super::start::with_conductor(parts).unwrap_or_else(|error| {
-                    panic!("the engine starts: {}", crate::error_text(&error))
-                });
+                let mut engine = engine_of(&launch);
                 if let Some(running) = engine.running.as_ref() {
                     let _sent = lent.send(std::sync::Arc::clone(&running.commands));
                 }
@@ -626,16 +658,7 @@ mod tests {
                 ]
                 .map(str::to_owned),
             );
-            let conductor = ConductorLaunch {
-                present: &[],
-                directory: &[],
-                mark: NO_MARK,
-                seed: None,
-            };
-            let parts = start_parts(&launch, Some(&conductor), host_storage)
-                .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
-            let mut engine = super::start::with_conductor(parts)
-                .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+            let mut engine = engine_of(&launch);
             let Some((commands, scheduler)) = engine.running.as_ref().map(|running| {
                 (
                     std::sync::Arc::clone(&running.commands),
@@ -887,22 +910,14 @@ mod tests {
         let _any_world = AnyWorld::measured();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
-        let folder = std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id()));
+        let folder =
+            RemovedFolder(std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id())));
         let start = |name: &str, project: Option<&str>| {
-            let mut launch = launch_in(&folder.join(name), project);
+            let mut launch = launch_in(&folder.0.join(name), project);
             launch.arguments.extend(
                 ["--set=frame.idle.sleep=false", "--set=task.frame_workers=2"].map(str::to_owned),
             );
-            let conductor = ConductorLaunch {
-                present: &[],
-                directory: &[],
-                mark: NO_MARK,
-                seed: None,
-            };
-            let parts = start_parts(&launch, Some(&conductor), host_storage)
-                .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
-            super::start::with_conductor(parts)
-                .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
+            engine_of(&launch)
         };
         let mut first = start("first", None);
         let costs = run_until_costs(&mut first);
@@ -941,7 +956,6 @@ mod tests {
         let mut third = start("third", Some(OTHER_CHUNKS));
         let _costs = run_until_costs(&mut third);
         let _report = third.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(kept, before + 2, "one measure per topology");
         assert_eq!(costs.workers, 2);
         assert_eq!(measures(), kept + 1, "other rules, another measure");
@@ -965,15 +979,6 @@ mod tests {
     impl Drop for AnyWorld {
         fn drop(&mut self) {
             super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
-        }
-    }
-
-    /// A folder of a test, removed when the test ends, failed or not.
-    struct RemovedFolder(std::path::PathBuf);
-
-    impl Drop for RemovedFolder {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1021,16 +1026,7 @@ mod tests {
         launch
             .arguments
             .push("--set=frame.idle.sleep=false".to_owned());
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-        };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
-        let mut engine = super::start::with_conductor(parts)
-            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        let mut engine = engine_of(&launch);
         let Some(commands) = engine
             .running
             .as_ref()
@@ -1047,32 +1043,16 @@ mod tests {
             .running
             .as_ref()
             .and_then(|running| running.conductor.propagation_costs());
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        let ticket = commands.call(
-            &mut source,
-            t3dd_command::CallRequest::json(
-                "setting.set",
-                r#"{"name":"task.frame_workers","value":"2"}"#,
-            ),
+        let ticket = called(
+            &commands,
+            "setting.set",
+            r#"{"name":"task.frame_workers","value":"2"}"#,
         );
         // Measured, handed to the conductor, and completed by it with the wake the scheduler
         // calibrated at its start.
         let costs = run_until_costs(&mut engine);
         // The write of the setting answered, in success.
-        let answer = match ticket {
-            t3dd_command::CallTicket::Ready(envelope) => Some(envelope),
-            t3dd_command::CallTicket::Queued(invocation) => {
-                core::iter::from_fn(|| commands.take_outbound())
-                    .find(|envelope| envelope.invocation == invocation)
-            }
-        };
-        let succeeded = answer.is_some_and(|envelope| {
-            let mut bytes = Vec::new();
-            envelope.write_json(&commands, &mut bytes).is_ok()
-                && serde_json::from_slice::<serde_json::Value>(&bytes)
-                    .is_ok_and(|value| value["error"].is_null())
-        });
+        let succeeded = answer_of(&commands, ticket).is_some_and(|value| value["error"].is_null());
         drop(commands);
         let _report = engine.stop();
         assert!(succeeded, "task.frame_workers written in play");

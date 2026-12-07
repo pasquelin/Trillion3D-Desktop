@@ -241,10 +241,12 @@ impl PropagationMeasure {
     /// (`Scheduler::frame_shares_work`) and the wake, calibrated at the start, is known
     /// (`wake_cost`): the one the process keeps for this machine, put in the passage at once —
     /// whether it was, which a lot then hands —, or one posted on the workers of the frame. With
-    /// fewer workers the propagation stays in series and the conductor would drop the measure;
-    /// without a cost of a wake, it never completes it: said once, the measure stays due, given
-    /// at a later return of a lot of the main track, which the job of `task.*` asks when the
-    /// workers of the frame come. A post refused for a full shelf is said and due again.
+    /// fewer workers, none is made, by choice (the conductor's decision, DEC-090): one worker has
+    /// no other to share the propagation with, which stays in series. Without a cost of a wake (a
+    /// start that could not calibrate it), the conductor would never complete a measure. In
+    /// both cases, said once, the measure stays due, given at a later return of a lot of the main
+    /// track, which the job of `task.*` asks when the workers of the frame come. A post refused
+    /// for a full shelf is said and due again.
     fn post(&self, scheduler: &Scheduler) -> bool {
         if !scheduler.frame_shares_work() || scheduler.wake_cost().is_none() {
             self.shared.due.store(true, Ordering::SeqCst);
