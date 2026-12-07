@@ -41,7 +41,7 @@ use t3dd_tasks::NodeRank;
 use crate::changed_rows::changed;
 use crate::page_rules::page_rules;
 use crate::read_value::read;
-use t3dd_ecs::test_support::type_key;
+use t3dd_ecs::test_support::{system_by_hand, type_key};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -1190,35 +1190,13 @@ fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
 #[t3dd_ecs::system(module = "hold")]
 fn gather(_query: t3dd_ecs::Query<'_, &Plain>) {}
 
-/// The build of a declaration written by hand that is refused before it is built.
-fn never_built(_setup: &t3dd_ecs::SystemSetup<'_>) -> Result<t3dd_ecs::BuiltSystem, EcsError> {
-    Err(EcsError::Busy)
-}
-
 /// A declaration written by hand, in the passes of `passes`, exclusive or in a family.
 const fn by_hand(
     passes: &'static str,
     exclusive: bool,
     family: Option<&'static str>,
 ) -> t3dd_ecs::SystemDecl {
-    t3dd_ecs::SystemDecl {
-        name: "hold.by_hand",
-        module: "hold",
-        build: never_built,
-        exclusive,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: t3dd_ecs::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family,
-        touches: None,
-        destroys_with: None,
-        passes: Some(passes),
-    }
+    system_by_hand(("hold.by_hand", "hold"), exclusive, family, Some(passes))
 }
 
 static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, None);

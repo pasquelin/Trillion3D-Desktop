@@ -24,7 +24,7 @@ use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
-use crate::test_support::close_step;
+use crate::test_support::{close_step, system_by_hand};
 use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
@@ -920,11 +920,6 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
     Ok(())
 }
 
-/// Builds nothing: a declaration written by hand that is refused before it is built.
-fn never_built(_setup: &SystemSetup<'_>) -> Result<crate::stage::BuiltSystem, EcsError> {
-    Err(EcsError::Busy)
-}
-
 /// Runs nothing: the run of an exclusive system written by hand.
 fn idle(_world: &mut World) -> Result<(), EcsError> {
     Ok(())
@@ -937,24 +932,7 @@ const fn by_hand(
     family: Option<&'static str>,
     passes: Option<&'static str>,
 ) -> SystemDecl {
-    SystemDecl {
-        name: "unit.by_hand",
-        module: "unit",
-        build: never_built,
-        exclusive,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: crate::stage::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family,
-        touches: None,
-        destroys_with: None,
-        passes,
-    }
+    system_by_hand(("unit.by_hand", "unit"), exclusive, family, passes)
 }
 
 static EXCLUSIVE_IN_PASSES: SystemDecl = by_hand(true, None, Some("unit.passes"));

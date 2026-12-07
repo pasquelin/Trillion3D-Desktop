@@ -1,14 +1,15 @@
 //! What the tests of this crate and of the crates that declare components share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates): the frozen types of a list of modules, the key of a type, a step closed by one node,
-//! a value given to a bundle.
+//! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
+//! step closed by one node, a declaration of a system written by hand and never built, a value
+//! given to a bundle.
 
 use t3dd_tasks::NodeRank;
 
-use crate::change::{NodeSet, VersionRange};
+use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::{
-    BundleValue, BundleVisitor, Component, ComponentKey, ComponentSet, EcsError, FrozenTypes,
-    TypeRegistry, World,
+    BuiltSystem, BundleValue, BundleVisitor, Component, ComponentKey, ComponentSet, EcsError,
+    FrozenTypes, SystemClasses, SystemDecl, SystemSetup, TypeRegistry, World,
 };
 
 /// The types of the modules `sets`, declared in this order, frozen.
@@ -31,6 +32,47 @@ pub fn close_step(world: &mut World, step: VersionRange) -> bool {
     let mut ran = NodeSet::with_capacity(1);
     ran.insert(NodeRank(0));
     world.written_in(step, &ran)
+}
+
+/// The versions of the step of base `base` and `nodes` nodes.
+pub fn step_versions(base: u64, nodes: u64) -> VersionRange {
+    VersionRange {
+        start: WorldVersion(base),
+        end: WorldVersion(base + nodes),
+    }
+}
+
+/// Builds nothing: a declaration written by hand that is refused before it is built.
+pub fn never_built(_setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
+    Err(EcsError::Busy)
+}
+
+/// A declaration `name` of `module` written by hand, never built: exclusive or not, in a family
+/// or not, in the passes of a setting or not.
+pub const fn system_by_hand(
+    (name, module): (&'static str, &'static str),
+    exclusive: bool,
+    family: Option<&'static str>,
+    passes: Option<&'static str>,
+) -> SystemDecl {
+    SystemDecl {
+        name,
+        module,
+        build: never_built,
+        exclusive,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family,
+        touches: None,
+        destroys_with: None,
+        passes,
+    }
 }
 
 /// Gives `visitor` the value of `value`, moved, when there is one.

@@ -1058,7 +1058,6 @@ fn localize_row(
 #[cfg(test)]
 mod counts {
     use core::cell::Cell;
-    use std::thread::LocalKey;
 
     thread_local! {
         /// The keyed types and links judged entity by entity, for a filter.
@@ -1083,15 +1082,7 @@ mod counts {
         pub(super) static CLOSING_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
     }
 
-    /// One more of `counter`.
-    pub(super) fn add(counter: &'static LocalKey<Cell<u64>>) {
-        counter.with(|count| count.set(count.get().saturating_add(1)));
-    }
-
-    /// The count of `counter`, set back to zero.
-    pub(super) fn take(counter: &'static LocalKey<Cell<u64>>) -> u64 {
-        counter.with(|count| count.replace(0))
-    }
+    pub(super) use crate::thread_counts::{add, take};
 }
 
 /// What an extraction costs, counted: what it looks at and the room it takes grow with what it
@@ -1745,11 +1736,11 @@ mod tests {
                 world.insert_now(entity, Note(1))?;
             }
             counts::take(&counts::LINK_STORES_READ);
-            destroy_counts::take();
+            crate::thread_counts::take(&destroy_counts::STORES_ASKED);
             extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
             asked.push((
                 counts::take(&counts::LINK_STORES_READ),
-                destroy_counts::take(),
+                crate::thread_counts::take(&destroy_counts::STORES_ASKED),
             ));
         }
         // The one store that holds something, the notes, asked once per entity as it leaves;
@@ -1771,10 +1762,13 @@ mod tests {
             world.relate_now(tie, source, target, &Tie)?;
         }
         counts::take(&counts::LINK_STORES_READ);
-        destroy_counts::take();
+        crate::thread_counts::take(&destroy_counts::STORES_ASKED);
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert_eq!(counts::take(&counts::LINK_STORES_READ), 1);
-        assert_eq!(destroy_counts::take(), 20 + 2 * 20);
+        assert_eq!(
+            crate::thread_counts::take(&destroy_counts::STORES_ASKED),
+            20 + 2 * 20
+        );
         // The link left with its entities.
         assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
         Ok(())

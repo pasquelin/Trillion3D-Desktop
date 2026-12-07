@@ -31,6 +31,7 @@ use std::thread;
 use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_command::{CommandError, WorldRead, with_resource};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{
     AloneReport, EcsError, EcsRules, Resource, ResourceKey, ResourceRead, ResourceSet,
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
@@ -133,10 +134,7 @@ fn world_and_share() -> Outcome<(World, StorageShare)> {
 
 /// The versions of the step of base `base`.
 fn step(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + STEP_VERSIONS),
-    }
+    step_versions(base, STEP_VERSIONS)
 }
 
 /// Opens the step that follows the version of `world` and enters its first node: its
