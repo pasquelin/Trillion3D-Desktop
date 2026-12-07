@@ -15,6 +15,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
+use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
@@ -29,8 +30,8 @@ use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot,
-    GraphSpec, NodeKind, NodeSpec, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, GraphSlot, GraphSpec,
+    RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -188,24 +189,6 @@ pub fn world_of(types: &TypeRegistry, rules: &EcsRules) -> World {
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
 
-/// What an exclusive node of a closure runs.
-pub type RunWhole = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
-    + Send
-    + Sync;
-
-/// An exclusive node of a closure.
-pub struct Excl(pub Box<RunWhole>);
-
-impl ExclusiveTask for Excl {
-    fn run(
-        &self,
-        ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        (self.0)(ctx, input)
-    }
-}
-
 /// A graph of one exclusive node running `run`, compiled and bound without storage.
 pub fn graph_of(
     scheduler: &Scheduler,
@@ -215,14 +198,7 @@ pub fn graph_of(
     + Sync
     + 'static,
 ) -> BoundGraph {
-    let spec = GraphSpec::new(
-        name,
-        vec![NodeSpec::new(
-            name,
-            MODULE,
-            NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-        )],
-    );
+    let spec = GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]);
     let compiled = match scheduler.compile_graph(spec) {
         Ok(compiled) => compiled,
         Err(error) => panic!("not compiled: {error}"),

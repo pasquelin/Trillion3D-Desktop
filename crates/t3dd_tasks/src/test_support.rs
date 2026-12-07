@@ -98,6 +98,16 @@ impl ExclusiveTask for WholeNode {
     }
 }
 
+/// The exclusive task that runs `run`, for a node a test makes itself.
+pub fn exclusive_task(
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync
+    + 'static,
+) -> Box<dyn ExclusiveTask> {
+    Box::new(WholeNode(Box::new(run)))
+}
+
 /// The exclusive node `name` of the module `module`, which runs `run`.
 pub fn exclusive_node(
     name: &'static str,
@@ -107,9 +117,5 @@ pub fn exclusive_node(
     + Sync
     + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        module,
-        NodeKind::Exclusive(Box::new(WholeNode(Box::new(run)))),
-    )
+    NodeSpec::new(name, module, NodeKind::Exclusive(exclusive_task(run)))
 }

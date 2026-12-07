@@ -23,7 +23,7 @@ use t3dd_settings::{
     CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsEntry, SettingsVersion,
 };
-use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
+use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
@@ -34,7 +34,7 @@ use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
+    INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
     service_lots, wait_for, within, within_alone,
 };
 
@@ -365,11 +365,7 @@ pub(crate) fn service_with_node(
     + 'static,
 ) -> ServiceGraph {
     let mut spec = template.assemble();
-    let node = NodeSpec::new(
-        "test.inserted",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    );
+    let node = t3dd_tasks::test_support::exclusive_node("test.inserted", MODULE, run);
     spec.nodes.insert(at, node);
     let compiled = match rig.scheduler.compile_graph(spec) {
         Ok(compiled) => compiled,

@@ -22,7 +22,8 @@ use super::trial::{
     add_track_of, assemble, core, order, ran, trial_world,
 };
 use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
-use crate::l2_common::{Excl, MODULE, Rig, STEP_120, locked, wait_for, within};
+use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
+use t3dd_tasks::test_support::exclusive_task;
 
 /// The names of the nodes of a graph, in their ranks.
 fn names(graph: &StepGraph) -> Vec<&'static str> {
@@ -137,9 +138,7 @@ fn empty_variant_adds_no_node() {
         let side = NodeSpec::new(
             "trial.side",
             MODULE,
-            NodeKind::Exclusive(Box::new(Excl(Box::new(|_, _| {
-                Ok(ExclusiveOutcome::Continue)
-            })))),
+            NodeKind::Exclusive(exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue))),
         );
         let variant = StepVariant {
             side_nodes: SideNodes(vec![side]),
@@ -433,13 +432,13 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
         let side = NodeSpec::new(
             "trial.ender",
             MODULE,
-            NodeKind::Exclusive(Box::new(Excl(Box::new(|_, _| {
+            NodeKind::Exclusive(exclusive_task(|_, _| {
                 if END_INSIDE.swap(false, Ordering::AcqRel) {
                     Ok(ExclusiveOutcome::EndRun)
                 } else {
                     Ok(ExclusiveOutcome::Continue)
                 }
-            })))),
+            })),
         );
         let variant = StepVariant {
             side_nodes: SideNodes(vec![side]),

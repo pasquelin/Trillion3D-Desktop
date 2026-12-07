@@ -583,8 +583,9 @@ fn depart(world: &World, place: u32) {
 }
 
 /// How deep the checker explores, by scenario: the switches where a thread could have gone
-/// on. One task: two by default, `LOOM_MAX_PREEMPTIONS` up to three. Two tasks: one, whatever
-/// is asked — two already take a quarter of an hour in an optimized build.
+/// on. One task: the bound shared by the checkers of the protocols of the crate
+/// (`atomics::PROTOCOL_BOUND`: two by default, `LOOM_MAX_PREEMPTIONS` up to three). Two tasks:
+/// one, whatever is asked — two already take a quarter of an hour in an optimized build.
 const ONE_TASK_BOUND: (usize, usize) = crate::atomics::PROTOCOL_BOUND;
 const TWO_TASKS_BOUND: (usize, usize) = (1, 1);
 
