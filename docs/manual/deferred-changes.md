@@ -77,7 +77,8 @@ At the start of the body of each block, at the entry of each run, and at the end
 no row is said. A record made then is refused when it is written, in every build: a creation,
 a write, a removal, an event or a command. It is counted in `world.status().deferred_refused`
 and, apart, in `rows_unsaid`, with the first system that made one (`rows_unsaid_first`). So a
-system records inside its walk, or reads the entity it records for by `get_mut` first:
+system records inside its walk, or reads the entity it records for by `get_mut` of that query
+first:
 
 ```rust
 #[system(module = "fire")]
@@ -95,8 +96,9 @@ fn spread(mut fires: Query<'_, &Fire>, deferred: &mut DeferredWriter<'_>) -> Res
 
 The records of a row may aim at any entity (its parent, a neighbour): the key is the row the
 task was at, not the target. A system that runs as one task over every block (it writes a
-resource, reads an inbox, or writes with a second query) keeps the order of its writing: it is
-the same on every machine, and nothing is refused.
+resource, reads an inbox, reads the rows added (`RowsAdded`), or writes with a second query)
+keeps the order of its writing: it is the same on every machine, and nothing is refused. So
+does a system without a query: it has one block on every machine.
 
 A block belongs to one task in a round. `write_deferred` refuses a block outside the plan of
 the round (`ecs.no_such_row`) or a block another task already holds (`ecs.busy`); the closure
