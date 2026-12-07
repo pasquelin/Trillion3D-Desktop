@@ -394,7 +394,14 @@ fn demo_edit(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) ->
     Ok(Applied::Done)
 }
 
-/// A job of three stages that writes a checkpoint at each.
+std::thread_local! {
+    /// What the first step of the last run of `demo.run` on this thread read of the checkpoint
+    /// it resumes from (`JobCtx::resumed_state`): the tests run its steps on their own thread.
+    pub(crate) static RESUMED_STATE_READ: core::cell::RefCell<Option<Vec<u8>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// A job of three stages that writes a checkpoint at each, its state the number of the stage.
 fn demo_render(
     _raw: &dyn Reflect,
     out: &mut dyn Reflect,
@@ -402,6 +409,8 @@ fn demo_render(
 ) -> Result<JobStep, CommandError> {
     let result = value_as_mut::<ValueResult>(out).ok_or_else(crate::gate::internal)?;
     let done = if result.value == 0 {
+        let read = ctx.resumed_state().to_vec();
+        RESUMED_STATE_READ.with(|kept| *kept.borrow_mut() = Some(read));
         i64::from(ctx.resumed_stage())
     } else {
         result.value
@@ -1038,49 +1047,6 @@ pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
 
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
-
-/// A storage shared between the registry and the test.
-pub(crate) struct SharedStorage(pub(crate) std::sync::Arc<crate::persist::MemoryStorage>);
-
-impl crate::persist::StorageBackend for SharedStorage {
-    fn begin(
-        &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(
-        &self,
-        path: &crate::persist::StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path, attempts)
-    }
-}
 
 /// A folder of the tests, erased when the test ends, failed or not.
 pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);

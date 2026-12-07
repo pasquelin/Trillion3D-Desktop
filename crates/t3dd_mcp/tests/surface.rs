@@ -4552,6 +4552,14 @@ impl CountedGate {
         Step::Do(Box::new(move || host.held(asleep)))
     }
 
+    /// The answer of the gate, counted inside it while it answers.
+    fn counted<R>(&self, answer: impl FnOnce(&GateHost) -> R) -> R {
+        self.inside.fetch_add(1, Ordering::AcqRel);
+        let answer = answer(&self.gate);
+        self.inside.fetch_sub(1, Ordering::AcqRel);
+        answer
+    }
+
     /// Waits until no call is in the gate.
     fn left(&self) -> Result<(), String> {
         until("no call in the gate", || {
@@ -4570,10 +4578,12 @@ impl McpHost for CountedGate {
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        self.inside.fetch_add(1, Ordering::AcqRel);
-        let answer = self.gate.call(call);
-        self.inside.fetch_sub(1, Ordering::AcqRel);
-        answer
+        self.counted(|gate| gate.call(call))
+    }
+
+    /// Relayed, as `call`: the server reads the answers of the gate by their values.
+    fn call_value(&self, call: &HostCall<'_>) -> Value {
+        self.counted(|gate| gate.call_value(call))
     }
 
     fn call_cancelled(&self, cancelled: &AtomicBool) {

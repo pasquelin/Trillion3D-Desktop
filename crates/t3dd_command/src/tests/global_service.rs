@@ -808,7 +808,7 @@ impl Prepared3 {
         witnesses: &'static core::sync::atomic::AtomicUsize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
-        let shared = SharedStorage(std::sync::Arc::clone(&storage));
+        let shared = std::sync::Arc::clone(&storage);
         let registry = registry_past_bounds(settings, host(true), |builder| {
             builder.with_storage(Box::new(shared));
             builder.add_set(&GI_WRITE_SET)

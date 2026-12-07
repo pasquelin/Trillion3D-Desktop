@@ -327,6 +327,37 @@ fn job_resumes_from_checkpoint() -> Outcome {
     Ok(())
 }
 
+/// What the first step of the last run of `demo.run` on this thread read of its checkpoint.
+fn resumed_state_read() -> Option<Vec<u8>> {
+    RESUMED_STATE_READ.with(|kept| kept.borrow_mut().take())
+}
+
+#[test]
+fn a_resumed_job_reads_the_state_of_its_checkpoint() -> Outcome {
+    let registry = registry()?;
+    let runner = recording_runner(&registry);
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    // A fresh job reads an empty state.
+    assert_eq!(resumed_state_read(), Some(Vec::new()));
+    runner.run_once(&registry);
+    assert!(registry.cancel_job(job)?);
+    runner.run_once(&registry);
+    let checkpoints = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0].stage, 2);
+    let mut source = interface();
+    let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
+    registry
+        .call(&mut source, CallRequest::json("job.resume", &args))
+        .ready()
+        .ok_or("now")?;
+    while runner.run_once(&registry) > 0 {}
+    // Its first step resumed reads the state its stage 2 confided, byte for byte.
+    assert_eq!(resumed_state_read(), Some(vec![2]));
+    Ok(())
+}
+
 #[test]
 fn job_checkpoint_stale_refused() -> Outcome {
     let storage = crate::persist::MemoryStorage::new();
@@ -463,6 +494,66 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
     while runner.run_once(&registry) > 0 {}
     assert_eq!(drain(&registry).len(), 1);
     assert_eq!(told(), 1, "a step that does not panic tells nothing");
+    Ok(())
+}
+
+/// A runner of the tests that keeps its jobs as `SharedRunner` does, and counts each method the
+/// registry calls.
+struct EveryMethodCounted {
+    jobs: SharedRunner,
+    spawned: std::sync::atomic::AtomicUsize,
+    cancelled: std::sync::atomic::AtomicUsize,
+    panicked: std::sync::atomic::AtomicUsize,
+}
+
+impl BackgroundRunner for EveryMethodCounted {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        self.spawned
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.jobs.spawn(job)
+    }
+
+    fn cancelled(&self, _job: crate::ids::JobId) {
+        self.cancelled
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn handler_panicked(&self) {
+        self.panicked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn an_arc_relays_every_method_of_its_runner() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&FAULTY_SET)
+    })?;
+    let jobs = std::sync::Arc::new(RecordingRunner::default());
+    let counted = std::sync::Arc::new(EveryMethodCounted {
+        jobs: SharedRunner(std::sync::Arc::clone(&jobs)),
+        spawned: std::sync::atomic::AtomicUsize::new(0),
+        cancelled: std::sync::atomic::AtomicUsize::new(0),
+        panicked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    // The registry holds the runner behind an `Arc`, the test the same runner.
+    registry.set_runner(Box::new(std::sync::Arc::clone(&counted)));
+    let job = start(&registry)?;
+    jobs.run_once(&registry);
+    assert!(registry.cancel_job(job)?);
+    while jobs.run_once(&registry) > 0 {}
+    let mut source = interface();
+    registry
+        .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
+        .ready()
+        .ok_or("pending now")?;
+    while jobs.run_once(&registry) > 0 {}
+    let count =
+        |calls: &std::sync::atomic::AtomicUsize| calls.load(std::sync::atomic::Ordering::Relaxed);
+    // Each method reaches the runner held, those with a body by default too.
+    assert_eq!(count(&counted.spawned), 2);
+    assert_eq!(count(&counted.cancelled), 1);
+    assert_eq!(count(&counted.panicked), 1);
     Ok(())
 }
 
@@ -783,7 +874,7 @@ fn registry_in_memory(
     values: &crate::settings::CommandSettingsValues,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
-    builder.with_storage(Box::new(SharedStorage(std::sync::Arc::clone(storage))));
+    builder.with_storage(Box::new(std::sync::Arc::clone(storage)));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
     builder.add_set(&CLOSING_SET)?;
@@ -1071,15 +1162,6 @@ impl BackgroundRunner for RefusingRenders {
     }
 }
 
-/// The refusing runner, shared with the test.
-struct SharedRefusing(std::sync::Arc<RefusingRenders>);
-
-impl BackgroundRunner for SharedRefusing {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
-        self.0.spawn(job)
-    }
-}
-
 #[test]
 fn life_resume_refused_by_the_runner_leaves_the_point() -> Outcome {
     for answers in BOTH {
@@ -1090,7 +1172,7 @@ fn life_resume_refused_by_the_runner_leaves_the_point() -> Outcome {
             inner: std::sync::Arc::clone(&inner),
             refuse: std::sync::atomic::AtomicBool::new(false),
         });
-        registry.set_runner(Box::new(SharedRefusing(std::sync::Arc::clone(&runner))));
+        registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
         storage.answer_later(answers == Answers::AtRelease);
         storage.apply_at_release(answers == Answers::AtRelease);
         let path = left_checkpoint(&registry, &inner, &storage)?;
@@ -2140,7 +2222,7 @@ fn a_job_refused_after_a_wake_ends_through_its_last_step() -> Outcome {
         inner: std::sync::Arc::clone(&inner),
         refuse: std::sync::atomic::AtomicBool::new(false),
     });
-    registry.set_runner(Box::new(SharedRefusing(std::sync::Arc::clone(&runner))));
+    registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
     // Its first checkpoint written, its next step waits on the storage.
     let job = start(&registry)?;
     until_written(&registry, &inner, &storage)?;
@@ -2464,55 +2546,12 @@ impl crate::persist::StorageBackend for Watching {
     }
 }
 
-/// A watching storage shared between a registry and its test.
-struct SharedWatching(std::sync::Arc<Watching>);
-
-impl crate::persist::StorageBackend for SharedWatching {
-    fn begin(
-        &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(
-        &self,
-        path: &crate::persist::StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path, attempts)
-    }
-}
-
 /// A registry over a watching storage.
 fn watched_registry(
     watching: &std::sync::Arc<Watching>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(SharedWatching(std::sync::Arc::clone(watching))));
+    builder.with_storage(Box::new(std::sync::Arc::clone(watching)));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
     builder.add_set(&CLOSING_SET)?;

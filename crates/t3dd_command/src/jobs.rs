@@ -572,8 +572,8 @@ impl JobControl {
         self.resumed_stage
     }
 
-    /// The bytes the checkpoint it resumes from kept.
-    pub fn resumed_state(&self) -> &[u8] {
+    /// The bytes the checkpoint it resumes from kept (empty for a fresh job).
+    pub(crate) fn resumed_state(&self) -> &[u8] {
         &self.resumed_state
     }
 }
@@ -616,6 +616,10 @@ pub enum JobPoll {
 }
 
 /// Provided by the facade over the scheduler (`JobRunner` of the scheduler's design).
+///
+/// A runner held behind an `Arc` is a runner too: the relay below gives each method to the
+/// runner it holds. A method added here with a body by default enters that relay as well;
+/// otherwise the relay would answer the default in place of the runner it holds.
 pub trait BackgroundRunner: Send + Sync {
     /// Runs `job` on the band of its priority; the job comes back to
     /// `Registry::step_job` until it is over. Refused, the job comes back with the reason.
@@ -635,6 +639,22 @@ pub trait BackgroundRunner: Send + Sync {
     /// keeps of that panic on this thread goes. Called on the thread of the panic, once per
     /// panic, never on the way of a step that does not panic. Nothing by default.
     fn handler_panicked(&self) {}
+}
+
+/// A runner shared by its holders (a registry and its test): each method given to the runner
+/// held, those with a body by default too.
+impl<T: BackgroundRunner + ?Sized> BackgroundRunner for std::sync::Arc<T> {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        (**self).spawn(job)
+    }
+
+    fn cancelled(&self, job: JobId) {
+        (**self).cancelled(job);
+    }
+
+    fn handler_panicked(&self) {
+        (**self).handler_panicked();
+    }
 }
 
 /// A job the runner refused, given back with the reason.

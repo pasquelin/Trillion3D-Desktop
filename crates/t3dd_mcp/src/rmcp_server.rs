@@ -382,7 +382,7 @@ async fn watch_events(
         let stale = {
             let mut server = lock(&server);
             match &watched {
-                Ok((read, answered)) => server.watched(read, answered.as_deref(), &mut out),
+                Ok((read, answered)) => server.watched(read, answered.as_ref(), &mut out),
                 Err(_) => server.watch_lost(),
             }
             !server.fresh()

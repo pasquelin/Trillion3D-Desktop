@@ -321,6 +321,10 @@ pub enum StorageStart {
 /// `Registry::service_storage`, and the job that waits on it is taken again by the
 /// scheduler. Nothing waits on a thread of a frame: the registry calls a backend from the
 /// tasks of jobs only (`files` of a context), where a native file is written in the call.
+///
+/// A backend held behind an `Arc` is a backend too: the relay below gives each method to the
+/// backend it holds. A method added here with a body by default enters that relay as well;
+/// otherwise the relay would answer the default in place of the backend it holds.
 pub trait StorageBackend: Send + Sync {
     /// Begins `op` for `wake`.
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart;
@@ -356,6 +360,51 @@ pub trait StorageBackend: Send + Sync {
     /// is listed once per process. `None`: no memory, listed at each write.
     fn pending_names(&self) -> Option<&PendingNames> {
         None
+    }
+}
+
+/// A backend shared by its holders (a host and the reader of its start, a registry and its test):
+/// each of the eight methods given to the backend held, those with a body by default too.
+impl<T: StorageBackend + ?Sized> StorageBackend for std::sync::Arc<T> {
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        (**self).begin(op, wake)
+    }
+
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+        (**self).take(ticket)
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+        (**self).woken(out);
+    }
+
+    fn answers_at_once(&self) -> bool {
+        (**self).answers_at_once()
+    }
+
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        (**self).try_lock(path)
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        (**self).write_locked(path, bytes, sync)
+    }
+
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        (**self).create_locked(path, attempts)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        (**self).pending_names()
     }
 }
 
@@ -951,27 +1000,16 @@ pub(crate) fn fresh_token() -> u128 {
     process_token().wrapping_add(u128::from(DRAWN.fetch_add(1, Ordering::Relaxed)))
 }
 
-/// Fixed (structure): what the draw of the upper half of the token of the process hashes
-/// first, so that the two halves differ.
-const HIGH_HALF_SALT: u64 = 1;
-
-/// Fixed (structure): what the draw of the lower half of the token of the process hashes
-/// first.
-const LOW_HALF_SALT: u64 = 2;
-
-/// The token of this process: 128 bits drawn at its start (the random keys the standard
-/// library gives each process, over the clock and the number of the process).
+/// The token of this process: 128 bits drawn at its first use, two draws of the one source of
+/// seeds of the engine (`t3dd_collections::drawn_bits`, which never waits nor fails): from the
+/// system's entropy where the standard library has a source of it; on the web, until the host
+/// of the web export gives the entropy of the browser, the same from run to run of a build.
 pub(crate) fn process_token() -> u128 {
     static TOKEN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
     *TOKEN.get_or_init(|| {
-        use std::hash::{BuildHasher, Hasher};
-        let draw = |salt: u64| {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u64(salt);
-            hasher.write_u128(t3dd_base::MonotonicClock::start().now().0.into());
-            hasher.finish()
-        };
-        (u128::from(draw(HIGH_HALF_SALT)) << u64::BITS) | u128::from(draw(LOW_HALF_SALT))
+        let high = t3dd_collections::drawn_bits();
+        let low = t3dd_collections::drawn_bits();
+        (u128::from(high) << u64::BITS) | u128::from(low)
     })
 }
 
@@ -1861,6 +1899,8 @@ pub struct MemoryStorage {
     at_release: AtomicBool,
     /// The operations begun, all modes.
     begun: AtomicU64,
+    /// The lists of the folder of the resume records (`pending/`), all modes.
+    pending_lists: AtomicU64,
     /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart.
     locks_tried: AtomicU64,
     /// The removals of the files whose names end so fail (`""` for all).
@@ -1902,6 +1942,11 @@ impl MemoryStorage {
     /// The operations begun so far.
     pub fn begun(&self) -> u64 {
         self.begun.load(Ordering::Relaxed)
+    }
+
+    /// The lists of the folder of the resume records (`pending/`) so far.
+    pub fn listed(&self) -> u64 {
+        self.pending_lists.load(Ordering::Relaxed)
     }
 
     /// The locks tried alone so far (`try_lock`), taken or not.
@@ -2089,7 +2134,12 @@ impl MemoryStorage {
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
             // Every root of a storage in memory is there: it holds its files, no folder.
             StorageOp::RootExists(_) => Ok(StorageAnswer::Flag(true)),
-            StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
+            StorageOp::List(folder) => {
+                if folder.root == StorageRoot::Backup && folder.relative == PENDING_FOLDER {
+                    self.pending_lists.fetch_add(1, Ordering::Relaxed);
+                }
+                self.list(folder).map(StorageAnswer::Names)
+            }
             StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
             // No folder without a file in it here: an empty one is already gone.
             StorageOp::RemoveFolder(folder) => {
@@ -3946,6 +3996,111 @@ mod tests {
         for root in StorageRoot::ALL {
             assert!(calls.root_exists(root).map_err(io)?, "{}", root.as_str());
         }
+        Ok(())
+    }
+
+    /// Fixed (structure): the methods of `StorageBackend`.
+    const STORAGE_METHODS: usize = 8;
+
+    /// A backend that counts each method called and keeps a memory of names.
+    #[derive(Default)]
+    struct EveryMethodCounted {
+        /// One count per method of the trait, in the order of the trait.
+        calls: [AtomicU64; STORAGE_METHODS],
+        names: PendingNames,
+    }
+
+    impl EveryMethodCounted {
+        fn called(&self, method: usize) {
+            self.calls[method].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl StorageBackend for EveryMethodCounted {
+        fn begin(&self, _op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
+            self.called(0);
+            StorageStart::Ready(Ok(StorageAnswer::Done))
+        }
+        fn take(&self, _ticket: StorageTicket) -> Option<StorageResult> {
+            self.called(1);
+            None
+        }
+        fn woken(&self, _out: &mut dyn FnMut(StorageWake)) {
+            self.called(2);
+        }
+        fn answers_at_once(&self) -> bool {
+            self.called(3);
+            true
+        }
+        fn try_lock(&self, _path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+            self.called(4);
+            Ok(None)
+        }
+        fn write_locked(
+            &self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _sync: bool,
+        ) -> Result<Option<StorageLock>, StorageError> {
+            self.called(5);
+            Ok(None)
+        }
+        fn create_locked(
+            &self,
+            _path: &StoragePath,
+            _attempts: u32,
+        ) -> Result<StorageLock, StorageError> {
+            self.called(6);
+            Ok(StorageLock::new(Box::new(())))
+        }
+        fn pending_names(&self) -> Option<&PendingNames> {
+            self.called(7);
+            Some(&self.names)
+        }
+    }
+
+    #[test]
+    fn an_arc_relays_every_method_of_its_storage() -> Outcome {
+        let counted = std::sync::Arc::new(EveryMethodCounted::default());
+        let shared: Box<dyn StorageBackend> = Box::new(std::sync::Arc::clone(&counted));
+        let file = path("a.toml")?;
+        let _started = shared.begin(StorageOp::Exists(&file), StorageWake::NOBODY);
+        let _taken = shared.take(StorageTicket(1));
+        shared.woken(&mut |_| {});
+        let _at_once = shared.answers_at_once();
+        let _tried = shared.try_lock(&file).map_err(io)?;
+        let _written = shared.write_locked(&file, b"", false).map_err(io)?;
+        let _created = shared.create_locked(&file, 1).map_err(io)?;
+        // The memory of the names of the backend held, never the default of the trait.
+        assert!(shared.pending_names().is_some());
+        for (method, calls) in counted.calls.iter().enumerate() {
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "method {method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_registry_over_a_shared_memory_lists_pending_once() -> Outcome {
+        let storage = std::sync::Arc::new(MemoryStorage::new());
+        let mut builder = crate::registry::RegistryBuilder::new(
+            crate::tests::DIRECTORY,
+            &crate::tests::settings(),
+            crate::tests::host(true),
+        );
+        builder.with_storage(Box::new(std::sync::Arc::clone(&storage)));
+        builder.add_set(&crate::commands::CORE_SET)?;
+        let registry = builder.freeze()?;
+        let file = path("scenes/a.toml")?;
+        for bytes in [b"a1", b"a2"] {
+            replace_files(
+                &mut StorageCalls::immediate(registry.storage()),
+                &[FileWrite { path: &file, bytes }],
+                &options(PersistSync::Full, None),
+            )?;
+        }
+        // Two batches, one list of `pending/`: the names are kept by the memory behind the
+        // `Arc`, as by the memory itself.
+        assert_eq!(storage.listed(), 1);
         Ok(())
     }
 }

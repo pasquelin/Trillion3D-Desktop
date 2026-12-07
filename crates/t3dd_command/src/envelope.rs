@@ -497,6 +497,21 @@ impl Envelope {
         .map_err(io::Error::other)
     }
 
+    /// The envelope as a JSON value, `t3dd.result.v1`: the same serialization as
+    /// [`Envelope::write_json`], built as a value instead of a text, for a reader in the same
+    /// process that would read the text again. Each number reads as the text writes it (an
+    /// `f32` as the `f64` of the decimal the writer of `serde_json` gives it, not the bits of
+    /// the `f32` widened). `Null` when it cannot be written (a number not finite in its
+    /// result), where `write_json` fails. Off the frame.
+    pub fn json_value(&self, registry: &Registry) -> serde_json::Value {
+        EnvelopeJson {
+            envelope: self,
+            registry,
+        }
+        .serialize(value_out::ValueOut)
+        .unwrap_or(serde_json::Value::Null)
+    }
+
     /// The length of the JSON [`Envelope::write_json`] writes, counted without writing it, and
     /// no further than `most` bytes: the same serialization, into a counter. Off the frame.
     pub fn measure_json(&self, registry: &Registry, most: u64) -> JsonMeasure {
@@ -623,7 +638,7 @@ impl Serialize for EnvelopeJson<'_> {
         )?;
         map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
-        map.serialize_entry("job", &envelope.job.map(|job| job.to_string()))?;
+        map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
         map.serialize_entry("dry_run", &envelope.dry_run)?;
         map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
@@ -633,6 +648,16 @@ impl Serialize for EnvelopeJson<'_> {
             map.serialize_entry("answer_follows", &true)?;
         }
         map.end()
+    }
+}
+
+/// A value written as the JSON text of its `Display`, straight into the output: no text made
+/// for it apart (an identifier of an envelope, written at each envelope).
+struct DisplayJson<T>(T);
+
+impl<T: core::fmt::Display> Serialize for DisplayJson<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
 }
 
@@ -654,7 +679,7 @@ const UNDO_JSON_ENTRIES: usize = 2;
 impl Serialize for UndoJson {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(UNDO_JSON_ENTRIES))?;
-        map.serialize_entry("document", &self.0.document.to_string())?;
+        map.serialize_entry("document", &DisplayJson(self.0.document))?;
         map.serialize_entry("step", &self.0.step.0)?;
         map.end()
     }
@@ -669,7 +694,7 @@ struct InvocationJson<'a> {
 impl Serialize for InvocationJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("id", &self.invocation.to_string())?;
+        map.serialize_entry("id", &DisplayJson(self.invocation))?;
         if let Some(key) = self.request_key {
             map.serialize_entry("request_key", key)?;
         }
@@ -688,7 +713,7 @@ impl Serialize for StampJson<'_> {
         let stamp = self.stamp;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("player", &stamp.player.to_raw())?;
-        map.serialize_entry("source", &stamp.source.to_string())?;
+        map.serialize_entry("source", &DisplayJson(stamp.source))?;
         map.serialize_entry("seq", &stamp.seq)?;
         map.serialize_entry("target_tick", &stamp.target.as_tick().map(|tick| tick.0))?;
         map.serialize_entry("origin", stamp.origin.as_str())?;
@@ -814,6 +839,276 @@ impl Serialize for DetailJson<'_> {
     }
 }
 
+/// The JSON value of an envelope, built as the text `write_json` writes reads: the value
+/// serializer of `serde_json` widens an `f32` to the `f64` of its bits (`0.1` read back as
+/// `0.10000000149011612`), where the text writes the decimal the writer of `serde_json` gives
+/// the `f32` (`0.1`). This serializer writes that very decimal, by that very writer, on the
+/// stack, and gives the `f64` it reads as; an `f32` not finite is `Null`, as both serializers
+/// make it; every other value is built as the value serializer of `serde_json` builds it.
+mod value_out {
+    use serde::ser::{self, Serialize};
+    use serde_json::{Map, Value};
+
+    type Error = serde_json::Error;
+
+    /// The serializer into a JSON value, its `f32` read as its text reads.
+    pub(super) struct ValueOut;
+
+    /// Fixed (format): room for the text the writer of `serde_json` gives any `f32`. Its worst
+    /// case is the form without an exponent at the lowest exponent written so (-6), such as
+    /// `-0.00000123456789`: 17 bytes; the writer itself never needs more than 24. Kept above
+    /// both.
+    const F32_TEXT_BYTES: usize = 32;
+
+    /// The `f64` the text `write_json` writes for `value` reads as: its decimal written by the
+    /// writer of `serde_json` itself, on the stack, then read. `None` for a number not finite,
+    /// which that writer writes `null`.
+    fn read_as_its_text(value: f32) -> Option<f64> {
+        let mut bytes = [0; F32_TEXT_BYTES];
+        let mut room = &mut bytes[..];
+        serde_json::to_writer(&mut room, &value).ok()?;
+        let len = F32_TEXT_BYTES - room.len();
+        core::str::from_utf8(bytes.get(..len)?).ok()?.parse().ok()
+    }
+
+    /// A key of an object: a text, or a number or a boolean written as text, as `serde_json`
+    /// takes them.
+    fn key_of<T: ?Sized + Serialize>(key: &T) -> Result<String, Error> {
+        match key.serialize(ValueOut)? {
+            Value::String(text) => Ok(text),
+            Value::Number(number) => Ok(number.to_string()),
+            Value::Bool(flag) => Ok(flag.to_string()),
+            _ => Err(ser::Error::custom("key must be a string")),
+        }
+    }
+
+    /// One entry: `{variant: value}`, or `value` alone without a variant.
+    fn in_variant(variant: Option<&'static str>, value: Value) -> Value {
+        match variant {
+            Some(variant) => {
+                let mut map = Map::with_capacity(1);
+                map.insert(variant.to_owned(), value);
+                Value::Object(map)
+            }
+            None => value,
+        }
+    }
+
+    /// Methods that hold no value inside them, given to the value serializer of `serde_json`.
+    macro_rules! as_serde_json {
+        ($($method:ident($($arg:ident: $ty:ty),*);)*) => {$(
+            fn $method(self, $($arg: $ty),*) -> Result<Value, Error> {
+                serde_json::value::Serializer.$method($($arg),*)
+            }
+        )*};
+    }
+
+    impl ser::Serializer for ValueOut {
+        type Ok = Value;
+        type Error = Error;
+        type SerializeSeq = Elements;
+        type SerializeTuple = Elements;
+        type SerializeTupleStruct = Elements;
+        type SerializeTupleVariant = Elements;
+        type SerializeMap = Entries;
+        type SerializeStruct = Entries;
+        type SerializeStructVariant = Entries;
+
+        as_serde_json! {
+            serialize_bool(value: bool);
+            serialize_i8(value: i8);
+            serialize_i16(value: i16);
+            serialize_i32(value: i32);
+            serialize_i64(value: i64);
+            serialize_i128(value: i128);
+            serialize_u8(value: u8);
+            serialize_u16(value: u16);
+            serialize_u32(value: u32);
+            serialize_u64(value: u64);
+            serialize_u128(value: u128);
+            serialize_f64(value: f64);
+            serialize_char(value: char);
+            serialize_str(value: &str);
+            serialize_bytes(value: &[u8]);
+            serialize_none();
+            serialize_unit();
+            serialize_unit_struct(name: &'static str);
+            serialize_unit_variant(name: &'static str, index: u32, variant: &'static str);
+        }
+
+        fn serialize_f32(self, value: f32) -> Result<Value, Error> {
+            match read_as_its_text(value) {
+                Some(read) => serde_json::value::Serializer.serialize_f64(read),
+                // Not finite: `null`, as the text writes it.
+                None => serde_json::value::Serializer.serialize_unit(),
+            }
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Value, Error> {
+            value.serialize(self)
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            value: &T,
+        ) -> Result<Value, Error> {
+            value.serialize(self)
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            variant: &'static str,
+            value: &T,
+        ) -> Result<Value, Error> {
+            Ok(in_variant(Some(variant), value.serialize(self)?))
+        }
+        fn serialize_seq(self, len: Option<usize>) -> Result<Elements, Error> {
+            Ok(Elements::new(None, len.unwrap_or(0)))
+        }
+        fn serialize_tuple(self, len: usize) -> Result<Elements, Error> {
+            Ok(Elements::new(None, len))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            len: usize,
+        ) -> Result<Elements, Error> {
+            Ok(Elements::new(None, len))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Elements, Error> {
+            Ok(Elements::new(Some(variant), len))
+        }
+        fn serialize_map(self, len: Option<usize>) -> Result<Entries, Error> {
+            Ok(Entries::new(None, len.unwrap_or(0)))
+        }
+        fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Entries, Error> {
+            Ok(Entries::new(None, len))
+        }
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Entries, Error> {
+            Ok(Entries::new(Some(variant), len))
+        }
+    }
+
+    /// The elements of an array, of a variant when it has a name.
+    pub(super) struct Elements {
+        variant: Option<&'static str>,
+        values: Vec<Value>,
+    }
+
+    impl Elements {
+        fn new(variant: Option<&'static str>, len: usize) -> Self {
+            Self {
+                variant,
+                values: Vec::with_capacity(len),
+            }
+        }
+    }
+
+    /// The traits of the elements: each takes one value more, then the array.
+    macro_rules! elements {
+        ($($kind:ident::$method:ident),*) => {$(
+            impl ser::$kind for Elements {
+                type Ok = Value;
+                type Error = Error;
+                fn $method<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
+                    self.values.push(value.serialize(ValueOut)?);
+                    Ok(())
+                }
+                fn end(self) -> Result<Value, Error> {
+                    Ok(in_variant(self.variant, Value::Array(self.values)))
+                }
+            }
+        )*};
+    }
+
+    elements!(
+        SerializeSeq::serialize_element,
+        SerializeTuple::serialize_element,
+        SerializeTupleStruct::serialize_field,
+        SerializeTupleVariant::serialize_field
+    );
+
+    /// The entries of an object, of a variant when it has a name.
+    pub(super) struct Entries {
+        variant: Option<&'static str>,
+        map: Map<String, Value>,
+        /// The key given, until its value comes.
+        key: Option<String>,
+    }
+
+    impl Entries {
+        fn new(variant: Option<&'static str>, len: usize) -> Self {
+            Self {
+                variant,
+                map: Map::with_capacity(len),
+                key: None,
+            }
+        }
+
+        fn insert<T: ?Sized + Serialize>(&mut self, key: String, value: &T) -> Result<(), Error> {
+            self.map.insert(key, value.serialize(ValueOut)?);
+            Ok(())
+        }
+
+        fn done(self) -> Result<Value, Error> {
+            Ok(in_variant(self.variant, Value::Object(self.map)))
+        }
+    }
+
+    impl ser::SerializeMap for Entries {
+        type Ok = Value;
+        type Error = Error;
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Error> {
+            self.key = Some(key_of(key)?);
+            Ok(())
+        }
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
+            let key = self
+                .key
+                .take()
+                .ok_or_else(|| ser::Error::custom("a value without its key"))?;
+            self.insert(key, value)
+        }
+        fn end(self) -> Result<Value, Error> {
+            self.done()
+        }
+    }
+
+    /// The traits of the fields of a structure: each takes its name and its value.
+    macro_rules! fields {
+        ($($kind:ident),*) => {$(
+            impl ser::$kind for Entries {
+                type Ok = Value;
+                type Error = Error;
+                fn serialize_field<T: ?Sized + Serialize>(
+                    &mut self,
+                    key: &'static str,
+                    value: &T,
+                ) -> Result<(), Error> {
+                    self.insert(key.to_owned(), value)
+                }
+                fn end(self) -> Result<Value, Error> {
+                    self.done()
+                }
+            }
+        )*};
+    }
+
+    fields!(SerializeStruct, SerializeStructVariant);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +1211,159 @@ mod tests {
         assert_eq!(
             envelope.measure_json(&registry, u64::MAX),
             JsonMeasure::Unwritable
+        );
+        Ok(())
+    }
+
+    /// An envelope that names a job, a document and a stamp, `named`, or none of them.
+    fn with_ids(named: bool) -> Result<Envelope, Box<dyn std::error::Error>> {
+        let generation = core::num::NonZeroU32::new(1).ok_or("a generation")?;
+        let mut envelope = Envelope::new(
+            InvocationId {
+                source: crate::ids::SourceId::live(5),
+                seq: 7,
+            },
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.status = Status::Done;
+        if named {
+            envelope.job = Some(JobId::from_raw(t3dd_base::RawHandle::new(3, generation)));
+            envelope.undo = Some(UndoRef {
+                document: DocumentId::from_raw(t3dd_base::RawHandle::new(2, generation)),
+                step: StepNumber(4),
+            });
+            envelope.stamp = Some(PlayStamp {
+                player: t3dd_base::PlayerId::FIRST_LOCAL,
+                source: crate::ids::SourceId::replay(2, crate::ids::SourceId::live(1)),
+                seq: 9,
+                target: crate::play::StampTarget::tick(t3dd_base::TickIndex(3)),
+                origin: CallOrigin::Local,
+                sub_step: 0,
+            });
+        }
+        Ok(envelope)
+    }
+
+    /// Fixed (test): room enough for the envelopes of the test, reserved before they are
+    /// written, so that the writing alone is counted.
+    const WRITTEN_ROOM: usize = 1024;
+
+    #[test]
+    fn writing_the_ids_of_an_envelope_allocates_nothing() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let registry = crate::tests::registry()?;
+        // The bytes, written by hand: the identifiers as their `Display` writes them.
+        let expected = [
+            (
+                false,
+                concat!(
+                    r#"{"format":"t3dd.result.v1","status":"done","result":null,"error":null,"#,
+                    r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"stamp":null,"#,
+                    r#""undo":null,"undoable":false,"job":null,"dry_run":false,"warnings":[],"#,
+                    r#""warnings_dropped":0,"events_after":0}"#
+                ),
+            ),
+            (
+                true,
+                concat!(
+                    r#"{"format":"t3dd.result.v1","status":"done","result":null,"error":null,"#,
+                    r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"#,
+                    r#""stamp":{"player":0,"source":"1r2","seq":9,"target_tick":3,"#,
+                    r#""origin":"local","late_by":0,"state":"authoritative"},"#,
+                    r#""undo":{"document":"2v1","step":4},"undoable":true,"job":"3v1","#,
+                    r#""dry_run":false,"warnings":[],"warnings_dropped":0,"events_after":0}"#
+                ),
+            ),
+        ];
+        for (named, text) in expected {
+            let envelope = with_ids(named)?;
+            let mut out = Vec::with_capacity(WRITTEN_ROOM);
+            let mut result = Ok(());
+            let allocations = allocation_counter::measure(|| {
+                result = envelope.write_json(&registry, &mut out);
+            })
+            .count_total;
+            result?;
+            assert_eq!(String::from_utf8_lossy(&out), text);
+            assert_eq!(allocations, 0, "named: {named}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_envelope_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let mut refused = measured("", 0.0);
+        refused.fail(crate::gate::internal());
+        // A refusal whose detail is an `f32` not finite: `null` in the text and in the value.
+        let mut refused_not_finite = measured("", 0.0);
+        refused_not_finite.fail(CommandError::new(
+            crate::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!("the scale {scale} is not finite", scale = f32::NAN),
+        ));
+        for envelope in [
+            with_ids(false)?,
+            with_ids(true)?,
+            measured("é", 1.5),
+            refused,
+            refused_not_finite,
+        ] {
+            let mut out = Vec::new();
+            envelope.write_json(&registry, &mut out)?;
+            let read: serde_json::Value = serde_json::from_slice(&out)?;
+            assert_eq!(envelope.json_value(&registry), read);
+        }
+        // Unwritable: nothing, as the text is nothing.
+        assert_eq!(
+            measured("a", f64::NAN).json_value(&registry),
+            serde_json::Value::Null
+        );
+        Ok(())
+    }
+
+    /// A result of the tests of a narrow number: an `f32`.
+    #[crate::command_result]
+    #[reflect(name = "test.measured_narrow", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct MeasuredNarrow {
+        /// A number of 32 bits.
+        value: f32,
+    }
+
+    #[test]
+    fn a_narrow_number_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        // A tenth and its negative, whose bits widened read 0.10000000149011612; a small number
+        // written with an exponent; the largest finite `f32` and its negative.
+        for value in [
+            0.1_f32,
+            -0.1,
+            1e-7,
+            f32::MAX,
+            -f32::MAX,
+            // Halfway between two shortest decimals, where the writer of `serde_json` and the
+            // `Display` of the standard library choose differently.
+            f32::from_bits(0x3980_0000),
+            f32::from_bits(0x4000_4000),
+            // The smallest subnormal.
+            f32::from_bits(1),
+        ] {
+            let mut envelope = measured("", 0.0);
+            envelope.result = Some(Box::new(MeasuredNarrow { value }));
+            let mut out = Vec::new();
+            envelope.write_json(&registry, &mut out)?;
+            let read: serde_json::Value = serde_json::from_slice(&out)?;
+            let built = envelope.json_value(&registry);
+            assert_eq!(built, read, "{value}");
+        }
+        // The tenth as the text of the envelope gives it, not the bits of the `f32` widened.
+        let mut envelope = measured("", 0.0);
+        envelope.result = Some(Box::new(MeasuredNarrow { value: 0.1 }));
+        assert_eq!(
+            envelope.json_value(&registry)["result"]["value"].to_string(),
+            "0.1"
         );
         Ok(())
     }
