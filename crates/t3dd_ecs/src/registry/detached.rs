@@ -188,6 +188,18 @@ pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result
     }
 }
 
+/// Stages the value of `source` in `staged`: a value left waiting goes first, so that a refused
+/// conversion leaves nothing staged. The one staging of every column that takes a value before
+/// it knows its row.
+pub(crate) fn stage_from_source<T: Reflected>(
+    staged: &mut Option<T>,
+    source: BundleValue<'_>,
+) -> Result<(), EcsError> {
+    *staged = None;
+    *staged = Some(value_from_source::<T>(source)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
