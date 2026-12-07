@@ -144,8 +144,10 @@ pub fn name_distance(typed: &[u8], known: &[u8], limit: usize) -> Option<usize> 
         if row_best > limit {
             return None;
         }
-        before = previous;
-        previous = current;
+        // The rows turn: no copy. The row that was two back becomes the next one, every
+        // cell of which the next byte writes before reading it.
+        core::mem::swap(&mut before, &mut previous);
+        core::mem::swap(&mut previous, &mut current);
     }
     let distance = previous[known.len()];
     (distance <= limit).then_some(distance)

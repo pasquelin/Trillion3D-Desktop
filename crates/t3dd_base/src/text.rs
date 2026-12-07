@@ -214,8 +214,11 @@ pub(crate) enum DecimalRefusal {
     Above,
 }
 
-/// The whole number `text` writes in canonical decimal, the one reading of that form in the
-/// crate: digits only, no sign, no blank, no leading zero but for `0` itself.
+/// The whole number of 64 bits `text` writes in canonical decimal (digits only, no sign, no
+/// blank, no leading zero but for `0` itself), and why it is refused: the reading in a
+/// constant, for `read_unsigned_decimal` and the build settings. `read_number` reads the same
+/// form, its leading zeros refused, into any width, out of a constant (a generic over the
+/// width cannot be constant), for the handles and the other text forms of the crate.
 pub(crate) const fn canonical_decimal(text: &str) -> Result<u64, DecimalRefusal> {
     let bytes = text.as_bytes();
     if bytes.is_empty() || matches!(bytes, [b'0', _, ..]) {
