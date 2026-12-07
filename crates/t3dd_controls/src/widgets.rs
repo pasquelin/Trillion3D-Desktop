@@ -165,7 +165,7 @@ pub use capture::{
     CaptureIntent, KeyCapture, KeyWords, capital_letter, shortcut_words, single_key, small_letter,
 };
 pub use category::{Catalog, ShelfIntent, Shelves};
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use category::{ShelfPart, WALKS};
 pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
@@ -729,6 +729,10 @@ pub struct Look {
     /// Whether the language of the interface runs from right to left: the box of a slider then
     /// fills from its right edge, a drag and the sideways arrows read from there.
     pub right_to_left: bool,
+    /// Whether the motions of the interface are cut (a person, or the system, asked to reduce
+    /// them): every transition of a control reads it, the one point they pass by, and goes at
+    /// once while it holds. Off in the chart; the host sets it.
+    pub reduce_motion: bool,
     /// The delay before a tooltip opens, in milliseconds.
     pub tooltip_delay: u64,
     /// The space between a tooltip and what it explains.
@@ -803,8 +807,10 @@ pub struct Look {
     pub empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub sash_step: i64,
-    /// The height of the bar of the title of a window, of a header of a panel.
+    /// The height of the bar of the title of a window.
     pub title_bar: i64,
+    /// The height of the head of a panel.
+    pub panel_head: i64,
     /// The room the title of a window other than the main one keeps clear at each end of its bar.
     pub window_title_room: i64,
     /// The height of the bar of title the system draws over a window other than the main one, in
@@ -1016,6 +1022,7 @@ impl Look {
             shift_factor: v.fast_steps,
             decimal: ',',
             right_to_left: false,
+            reduce_motion: false,
             tooltip_delay: v.tooltip_delay_ms,
             tooltip_offset: px(v.tooltip_offset),
             tooltip_padding: (px(v.tooltip_padding_across), px(v.tooltip_padding_down)),
@@ -1060,6 +1067,7 @@ impl Look {
             empty_width: px(v.empty_width),
             sash_step: px(v.sash_step),
             title_bar: px(v.title_bar),
+            panel_head: px(v.panel_head),
             window_title_room: px(v.window_title_room),
             // None where the system draws no bar: `px` gives at least one pixel.
             window_bar: if system.title_bar > 0.0 {
@@ -1393,7 +1401,7 @@ mod chart_tests;
 mod composed_tests;
 #[cfg(test)]
 mod surface_tests;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_kit;
 #[cfg(test)]
 mod tests;

@@ -1436,7 +1436,7 @@ et le bloc « Validation » ne changent pas.
 | **Écrit par** | l'architecte, le 2026-12-05, d'après la conformité finale du lot E1 (`.claude/worktrees/comptes-rendus/conformite/e1-editeur-composants-conformite-finale-2026-12-05.md`, m4, m6 et M1) et l'entrée de `docs/plan/ETAT.md` du 2026-12-05 « ce que E1b doit faire dans l'éditeur » |
 | **Code lu** | la branche `lot/P3b-editeur-composants`, fusionnée dans `develop` (`3024454fd`) : `crates/t3dd_controls/src/{widgets.rs,widgets/clipboard.rs,text.rs,settings.rs}` |
 | **Nature** | amendement de précision : il écrit ce que le code a fixé et que l'esquisse du §4 et la table du §9 ne disaient pas ; **aucune promesse n'est retirée** (DEC-264) ; ce qui reste à faire est confié au lot E1b |
-| **Validé par** | à valider par DEC-233 |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après la conformité finale du lot E2 et sa seconde lecture (`.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md` : « validables tels quels »), en l'absence du mainteneur (DEC-090) |
 
 **Point 1 — le §4, ce que l'API publique est devenue.** L'esquisse du §4 reste juste dans sa forme ; trois points d'entrée ont gagné ce que l'éditeur et le jeu doivent lire du système, car les composants ne nomment aucun système (§3.2, « Sur toutes les plateformes »).
 
@@ -1472,7 +1472,7 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 |---|---|
 | **Écrit par** | l'agent qui conduit, le 2026-12-06, d'après la relecture complète du lot E1b (branche `apercu/relecture`, `82da0188b`…`e45cb6844`) et la demande du mainteneur du 2026-12-06 : « mettre l'éditeur à jour si des réglages sont ajoutés au moteur » |
 | **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
-| **Validé par** | à valider par DEC-233, à la fusion de l'éditeur |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après la conformité finale du lot E2 et sa seconde lecture (`.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md` : « validables tels quels »), en l'absence du mainteneur (DEC-090) |
 
 **Point 1 — l'option `test-support` de `t3dd_controls`.** Les aides d'essai des composants (les comptes de mise en page et de mise en forme du texte, `Shelves::part_rect`, `WALKS`, `TreeRow::name_rect`, `Canvas::clip_of` et `pixels_mut`, `Toolbar::due`, `widgets::test_kit`) sont ouvertes aux essais des autres crates par une option de crate, `test-support`, sans dépendance, sous `cfg(any(test, all(feature = "test-support", debug_assertions)))` (accordé le 2026-12-06 au code de la branche et à la règle de `docs/regles/07-conventions-rust.md`, « Les aides d'essai partagées entre crates » ; la première écriture disait `cfg(any(test, feature = "test-support"))`, contraire à la phrase qui suit). **Où elles vivent** (m-6 de la troisième lecture) : à côté du type qu'elles fabriquent, règlent ou comptent, la forme que la règle admet, chacune sous les deux barrières : dans `crates/t3dd_controls/src/canvas.rs` (`Canvas::clip_of`, `pixels_mut`), `src/text.rs` (les comptes de mise en forme du texte), `src/widgets.rs` (les comptes de mise en page, `TreeRow::name_rect`, et la réexportation de `WALKS`), `src/widgets/category.rs` (`Shelves::part_rect`, le compteur `WALKS` et son incrément dans le code de la liste, l'incrément lui-même sous les deux barrières), `src/widgets/toolbar.rs` (`Toolbar::due`), et le module `src/widgets/test_kit.rs`, tout entier sous elles ; aucun de ces comptes n'existe dans un build livré. Seuls les `[dev-dependencies]` d'une crate qui les emploie la demandent : un build livré n'en bâtit rien. Ainsi les essais de l'éditeur prouvent « rien n'est remis en page » par le compte de mises en page, et non par la seule absence d'allocation, que des caches chauds ne distinguent pas ; et l'éditeur ne recopie aucune aide d'essai des composants (DEC-265). Même règle que l'option `hold-on-gpu` de la frontière Metal (`gpu.md` amendement 30 ligne 6) : deux barrières, chacune suffisante — hors des essais de la crate elle-même, tout ce qu'elle ouvre n'existe que sous `all(feature = "test-support", debug_assertions)`, et seule une dépendance d'essai la demande.
 
@@ -1481,6 +1481,171 @@ La ligne E1b du §14.1 renvoie à ce point ; son critère de fin gagne les cinq 
 **Point 3 — le presse-papiers d'essai.** L'essai du copier-coller avec une autre application emploie toujours le même presse-papiers nommé, vidé à la fin par un gardien, sous un verrou de fichier du dossier temporaire pour que deux essais lancés en même temps s'attendent : le libérer demande un appel que la liaison employée (`objc2-app-kit` 0.3.2) n'expose pas sans `unsafe`, ce qu'un essai ne justifie pas (DEC-083) ; un seul presse-papiers reste donc inscrit, vide, et le fichier de verrou reste vide dans le dossier temporaire. La passe en fenêtre (copier-coller réel avec une autre application) se fait à la fin du lot, par l'agent qui conduit.
 
 **Point 4 — ce que le code a fixé en plus.** (a) **Dépendances neuves de l'éditeur** : pour inscrire leurs réglages (point 2), `t3dd_module`, `t3dd_gpu`, `t3dd_input`, `t3dd_link` et `t3dd_mcp` (celle-ci sans ses options par défaut, donc sans serveur) : l'éditeur n'en appelle que les déclarations (`ModuleDefinition::declare`), jamais `prepare` : aucun appareil, aucun fil ; et l'option `NSRange` d'`objc2-foundation`, pour la lecture bornée du presse-papiers. Elles remplacent la phrase « aucune dépendance neuve » pour ce lot. (b) **Les modules d'inscription** suivent ce que fait le moteur (le module qui déclare le jeu), non le seul préfixe du domaine. (c) **La ligne « Taille du texte »** écrit `controls.text.scale` dans le registre ; ses bornes et son pas viennent du réglage. (d) **`--icons` et `--icon-bytes`** sont bornés à la lecture de la ligne de commande par la plage déclarée de `controls.text.cache_icons` et `cache_icon_bytes` : une valeur hors plage est refusée avec un message qui la nomme (`--icon-bytes 4096` l'est). (e) **La barre de titre** : quand la sonde du système échoue, sa hauteur retombe sur celle de macOS (28 points, barre standard d'une fenêtre à titre sans barre d'outils), et les boutons restent où la plateforme les met. (f) **La fenêtre des réglages** range chaque domaine sur sa page, les bornes des caches du texte dans la section « Mémoire du texte », et grise avec sa raison une ligne qui n'a pas d'effet dans l'éditeur.
+
+### Amendement 4 — ce que le lot E2 a fixé : les réglages de l'éditeur, leurs prises d'effet, ses dépendances (2026-12-06)
+
+| | |
+|---|---|
+| **Écrit par** | l'implémenteur du lot E2, à la demande de l'agent qui conduit (ses décisions du 2026-12-06 sur la relecture complète et la conformité finale du lot ; DEC-090, DEC-277) |
+| **Nature** | amendement de précision ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe` |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après deux lectures de conformité du lot E2 (la seconde : `.claude/worktrees/comptes-rendus/conformite/e2-conformite-2-2026-12-07.md`, N1, N2 et m-a à m-f versés dans `4cd240e6b`) et trois tours de relecture complète de ses corrections, en l'absence du mainteneur (DEC-090) |
+
+**Point 1 — un nom, jamais deux.** À la table « Réglages » du §9 : la ligne `editor.tooltip.delay_ms` se lit
+`controls.look.tooltip_delay_ms` (déclaré au lot E1, le même délai) ; `editor.look.accent` se lit
+`controls.look.accent`. Aucun des deux n'est déclaré une seconde fois. Une ligne d'exemple de la fenêtre des
+réglages qui montre un réglage (les six de `sample_data::MIRRORED` : la langue → `editor.language`, le thème →
+`editor.look.theme`, la densité → `editor.look.density`, l'accent → `controls.look.accent`, la réduction des
+animations → `editor.look.reduce_motion`, la taille des poignées → `editor.chart.handle_size` ; et la taille du
+texte → `controls.text.scale`) s'écrit par le nom du réglage seul : la fenêtre envoie ce nom et les mots du
+réglage, et `preview.setting.set` ou `.clear` refuse le nom de la ligne en nommant le réglage. La ligne montre
+ce que tient le réglage, quelle que soit la façon dont il a été écrit.
+
+**Point 2 — l'apparence de la fenêtre.** `editor.look.theme` (`dark`, `light`, `system` : l'apparence du
+système, **suivie pendant que l'éditeur tourne** : la fenêtre principale entend son changement et les chartes
+sont refaites), `editor.look.density` (`comfortable`, `compact`) et `editor.look.reduce_motion` (`system` par
+défaut, l'option d'accessibilité du système ; `on` ou `off`, réglés à la main, passent avant ; le web garde ce
+réglage indépendant du système : un écart voulu au web, **choisi par le mainteneur** (« Suit le système
+(Recommandé) », questionnaire du 2026-12-07), inscrit à la ligne 12 de la liste des écarts voulus au web). Les
+valeurs du
+thème clair et de la densité compacte des composants vivent dans `t3dd_controls`, un jeu chacune :
+`controls.look_light.*` (§2.1 à §2.3 de la charte ; une couleur qu'elle ne redit pas garde sa valeur sombre) et
+`controls.look_compact.*` (`control`, `tick`, `control_inline`, `gutter`, `indent`, `rail_button`,
+`slider_rail`, `slider_thumb`, `label_max`, `tile_row`, `panel_head` aux valeurs de §2.7 ; 388 et 268 de l'amendement 2,
+point 5) ; celles du cadre de l'éditeur dans `editor.chart_compact.*` (`rail` 42, `tab` 32, §2.7) et
+`editor.chart_light.*` (vingt couleurs, §2.1 à §2.4, dont les seize teintes de sortes de fichier du thème clair).
+`LookValues::themed` pose les variantes sur le `Look`. La tête d'un panneau (son titre, ses outils, le bouton qui
+le ferme, `PanelHead`) a son réglage, `controls.look.panel_head` (`--sc-header` : 40 en confort, 28 en compact,
+`controls.look_compact.panel_head`), distinct de la barre du haut de la fenêtre, `controls.look.title_bar`
+(`--sc-title-bar`, 40 dans les deux densités ; essai
+`the_variants_lay_their_values_and_a_picked_accent_derives_its_family`). Des gabarits de §2.7 **ne sont pas
+dessinés** par l'éditeur aujourd'hui, donc sans réglage : `--sc-row-stacked` et `--sc-row-filled` (aucune ligne
+à sous-titre ni à fond qui reste), `--sc-track-header` (pas de séquenceur). Un accent choisi par la personne dérive sa famille comme l'éditeur web
+(`src/shared/domain/color.ts`, commit `7a9fe9d0`) : le texte posé dessus, le survol, la ligne choisie, par le
+contraste de WCAG 2.2 calculé sur la courbe sRGB de `t3dd_math` ; un membre que la personne a réglé est gardé,
+dans chaque thème. Les deux valeurs du web sont des réglages (`controls.look.accent_hover_step`,
+`controls.look.hover_seen_ratio`, avec `controls.look.accent_soft_share` et `controls.look_light.accent_soft_share`).
+**L'encre de l'accent** (`--color-accent-ink`) d'un accent choisi est calculée par la fonction publique
+`t3dd_controls::variants::ink_for` : elle va vers le blanc ou le noir, **celui qui contraste le plus avec le
+fond** (mieux que le web, qui choisit par la luminance et laisse un gris moyen sous 4,5:1), jusqu'au premier pas
+lisible à 4,5:1 ; une encre que la personne a réglée (`editor.chart.accent_ink`, `editor.chart_light.accent_ink`)
+est gardée. **La réduction des animations** : le `Look` porte `reduce_motion`, le seul point de passage des
+transitions ; **l'éditeur n'en a aucune aujourd'hui** : la ligne est grisée avec sa raison (« aucune animation à
+réduire pour l'instant ») et listée par `editor.unbuilt.list` (aujourd'hui `preview.unbuilt.list`), jusqu'à la première transition (essai
+`the_appearance_lines_write_their_settings_and_show_what_they_hold`).
+
+**Point 3 — tous les réglages neufs ou changés, par jeu.**
+
+| Jeu | Réglages | Prise d'effet |
+|---|---|---|
+| `editor.*` | `most_boxes`, `growth`, `wheel_rows`, `key_turn`, `key_steps`, `log_lines` (les six `preview.*` devenus `editor.*`), `language` ; `zoom` et `swarm` | immédiat ; `zoom` et `swarm` au rechargement : chaque fenêtre de l'éditeur prend le zoom en s'ouvrant (sa taille, sa plus petite taille et la densité de ce qu'elle pose), le monde est fait à l'ouverture |
+| `editor.history` | `depth` | **immédiat**, comme le §9 le promet : une profondeur plus petite oublie les plus anciens pas, l'historique se dit alors rogné |
+| `editor.readout` | `period_ms`, `per_image` | immédiat (la période suivie en direct, le compte de fin aussi) |
+| `editor.tooltip` | `host` (`own` par défaut ; `system` dit sur sa ligne « pas encore dans le moteur » et listé par `editor.unbuilt.list`, aujourd'hui `preview.unbuilt.list`, §14.1) | immédiat |
+| `editor.click`, `editor.wheel` | `slop_px`, `points_per_step` | immédiat |
+| `editor.window` | `open_maximized` | au rechargement (la fenêtre s'ouvre une fois) |
+| `editor.window.default_size_pt` | `width`, `height` (un couple n'est pas un type de réglage : un domaine de deux réglages) | au rechargement |
+| `editor.project`, `editor.font` | `path` | au rechargement (lus à l'ouverture) |
+| `editor.present` | `images_in_flight` ; `assumed_rate_hz` ; `display_margin_ms` (4) et `close_wait_ms` (2000), neufs : la marge avant l'échéance d'une image et l'attente de la fin de l'appareil | `assumed_rate_hz` **immédiat**, comme le §9 le promet : chaque lien redemande la cadence de son écran, chaque fenêtre même après une qui échoue ; sur un écran qui n'en dit aucune, le pas du monde (`apply_step_facts` de l'ECS, l'ancre de cadence déplacée au premier pas non joué) et le quota, l'avance et le budget de la frontière prennent la valeur écrite dès l'image suivante (`Host::follow_rate`, essai `a_rate_assumed_written_between_two_images_takes_the_next_one`). La piste principale n'est jamais rouverte : ses tables sont dimensionnées une fois, à l'ouverture, pour la plus grande demande de toutes les cadences de la plage du réglage (24 à 1 000 Hz), si bien qu'aucun appel sans date n'est refusé, aucun joueur oublié, aucun pas renuméroté (une action datée au-delà de l'avance à la nouvelle cadence est refusée : elle est désormais plus loin dans le temps) ; le choix de suivre le réglage se fait sur l'écran de l'ouverture. Coût, avec les valeurs par défaut de `command.play.*` : 19 200 places d'actions datées au lieu de 9 600 à 60 Hz, et 1 600 places d'ordre au lieu de 640, soit 215 040 octets de plus (deux tables de 9 600 pointeurs de 8 octets, 960 entrées d'ordre de 64 octets), et seulement quand l'écran ne dit pas sa cadence ; les trois autres au rechargement (l'anneau d'images, les fils de présentation et l'appareil naissent à l'ouverture ; les suivre en direct coûterait pendant une image) |
+| `editor.view` | `bands` (le compte exact de bandes), `threads_most` et `bands_per_thread` (la règle quand `bands` vaut 0) | au rechargement (les fils de la vue naissent avec elle) |
+| `editor.measure` | `least_presented`, `most_idle_wakes` | immédiat (lus à chaque vérification d'une course mesurée) |
+| `editor.navigation` | `fly_speed`, `speed_choices`, `boost_factor`, `boost_key` (`shift` ou `alt`), `orbit_turn_per_height`, `look_turn_per_point`, `walk_seconds_per_point`, `dolly_points_per_step`, `fly_step_most_ms` | immédiat (la vitesse de départ va aussitôt à la caméra) |
+| `editor.camera` | `travel_most_m` | immédiat ; une commande appelée par son nom au-delà est refusée (`preview.too_far`, au pas 2 `editor.too_far`) ; le pas d'un geste de la fenêtre y est coupé, jamais refusé |
+| `editor.look` | `theme`, `density`, `reduce_motion` | immédiat |
+| `system_ui.full_screen` | `hold_head`, `reserve_menu_band`, `hover_signs`, `band_fill`, `exit_answer_wait_ms`, `exit_resend_span_ms` (`presentation.md` 16.7 et 16.17) | immédiat (les boutons replacés) |
+| `editor.system_buttons` (neuf) | `pointer_recalls` (2), `settle_looks` (15), `settle_every_ms` (100) : les règles de l'éditeur pour suivre ses boutons et son plein écran ; **ni dans `system_ui`**, que `presentation.md` déclare | immédiat |
+| `editor.chart` (neuf) | 152 réglages : couleurs, mesures, parts et listes du cadre de l'éditeur, chacun avec son origine (la charte quand elle donne le chiffre ; sinon la valeur de l'aperçu, dite comme telle) ; les bornes appariées rangées, les fondus gardant un écart, la direction de la lumière non nulle et le départ de la caméra dans ses bornes, en un seul endroit (`theme::Chart::of`) | immédiat : la charte est remplacée hors des images et lue sans verrou |
+| `editor.chart_light` (neuf) | 20 couleurs du thème clair | immédiat |
+| `editor.chart_compact` (neuf) | `rail`, `tab` | immédiat |
+| `controls.look_light` (neuf) | 14 réglages (§2.1 à §2.3) | immédiat |
+| `controls.look_compact` (neuf) | 13 réglages (§2.7) | immédiat |
+| `controls.look` | `accent_hover_step`, `hover_seen_ratio`, `accent_soft_share`, `panel_head` (neufs) | immédiat |
+
+`editor.navigation.boost_key` garde ses deux choix du §9 (`shift`, `alt`). Option sert aussi aux gestes de la
+caméra avec un bouton (orbite, glissement, travelling) : **pendant un vol, si Option est la touche
+d'accélération, elle accélère et ne lance aucun geste**, car aucune pression ne lance de geste pendant un vol, Option
+tenue ou non : le geste qui tient le vol garde la souris ; hors d'un vol, elle fait les gestes comme toujours (essai
+`the_key_of_the_boost_chosen_makes_the_flight_faster` pour l'accélération ; la pression pendant un vol, l'auto-essai
+la joue par les événements de la fenêtre, au pas `PressInFlight` : le vol continue).
+
+**Point 4 — le grisé.** La fenêtre des réglages grise, avec sa raison, toute ligne d'un ensemble du moteur que
+l'éditeur ne lit pas (tous sauf ceux du registre, de l'éditeur et des composants), et la ligne « Réduire les
+animations » (point 2) ; les ensembles de l'outil `t3dd_project` restent dans `LEFT_OUT` jusqu'à la demande du
+§13.5. Chaque ligne grisée d'un réglage du moteur est listée avec sa raison par `editor.unbuilt.list` (aujourd'hui
+`preview.unbuilt.list`), qui la lit dans la session : la commande est jouée à la frontière, l'hôte de l'éditeur
+jouant les lectures que la frontière range (`play_boundary_reads`), et la fenêtre et la commande tiennent la raison
+d'une seule règle, `EngineSettings::greyed` (essai `the_list_of_what_is_not_built_gives_each_setting_greyed_and_why`).
+Chaque section d'un jeu de l'éditeur porte le titre que son jeu déclare (`editor(title = …)`), sur la
+page que sa catégorie nomme.
+
+**Point 5 — au §10, les dépendances.**
+
+| Crate | Version | Licence | Pour |
+|---|---|---|---|
+| `arc-swap` | 1.9.5 (déjà dans l'espace de travail, pour `gpu.md`) | MIT OR Apache-2.0 (`rustversion` dans sa chaîne, même licence) | la charte de l'éditeur, remplacée hors des images et lue sans verrou ni allocation sur le chemin d'une image |
+| `objc2-app-kit` | 0.3.2, option `NSPasteboard` | Zlib OR Apache-2.0 OR MIT | le presse-papiers du système (amendement 3, point 3) |
+| `objc2-quartz-core` | 0.3.2 | Zlib OR Apache-2.0 OR MIT | l'horloge de Core Animation pour l'échéance d'une image |
+| `t3dd_math` pour `t3dd_controls` | — | — | la courbe sRGB du contraste d'un accent (les maths viennent du socle) |
+| `t3dd_base` pour `t3dd_controls` (jusqu'ici pour ses essais seuls) | — | — | le millième (`t3dd_base::PERMILLE`) des parts que les composants gardent en millièmes : un seul endroit pour ce nombre |
+
+L'éditeur prend `muda`, `rfd`, `objc2-foundation`, `objc2-app-kit` et `objc2-quartz-core` de l'espace de travail
+(`workspace = true`) ; les clés communes `objc2-foundation` et `objc2-app-kit` gardent leur version large : le
+fichier `Cargo.lock` fixe la version, et d'autres designs tiennent ces clés. Les nombres partagés viennent du
+socle et des composants : `t3dd_math::AXES`, `t3dd_base::{NS_PER_SECOND, MS_PER_SECOND}`, et
+`t3dd_controls::numbers`, devenu public (les moitiés, la moitié `HALF`, les doubles, le retour en arrière, les
+deux bouts d'un intervalle `SPAN_ENDS`, les trois canaux d'une couleur `RGB_CHANNELS`, chacun écrit là une seule
+fois, la couche la plus basse qui le peut, `t3dd_math` gardant sa moitié pour lui ; son millième et ses axes, lus
+du socle, restent à la crate) ; `numbers.rs` de
+l'éditeur ne garde que ce que ni l'un ni l'autre ne nomme.
+
+**Point 6 — demandes aux autres designs (§13.5).** À `presentation.md` : rien à déclarer pour l'éditeur ; les
+trois règles de suivi des boutons restent à l'éditeur (`editor.system_buttons.*`). Si le service de
+l'interface du système veut les reprendre, il les déclare sous ses noms et l'éditeur les lit, un nom chacune.
+
+**Ce qui reste au pas 5**, comme le §2 le disait déjà : `editor.region` (EX-40) et `editor.layout.save_delay_ms`
+(EX-22).
+
+### Amendement 5 — une file occupée n'arrête jamais l'éditeur (2026-12-07)
+
+| | |
+|---|---|
+| **Écrit par** | l'implémenteur du lot `P2-ecran-endormi` (branche `lot/P2-ecran-endormi`), le 2026-12-07, d'après l'auto-essai d'E2 tombé trois fois sur `gpu.queue_busy` (« the submission: refused by the bridge »), écran endormi ou verrouillé ; reporté sur la branche `apercu/relecture` par l'implémenteur du lot E2, qui l'applique, à la demande de l'agent qui conduit |
+| **Nature** | amendement de précision de l'aperçu : il prend la reprise après `gpu.queue_busy` que `presentation.md` (amendement 18, ligne 5) donne à la présentation du moteur, et **s'en écarte sur quatre points**, dits et justifiés ci-dessous (« Ce qui diffère de `presentation.md` ») ; un réglage neuf (`editor.present.late_busy_retries`) et une phrase neuve de la bulle de la lecture du moteur ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe`, aucune dépendance neuve ; il emploie une fonction neuve du pont, `BridgeSurface::let_go_held` (`gpu.md` amendement 37, dans `develop`), point 4 |
+| **Validé par** | DEC-233, par l'agent qui conduit, le 2026-12-07, après la relecture complète de la file occupée et sa conformité (`.claude/worktrees/comptes-rendus/conformite/e2-file-occupee-conformite-2026-12-07.md`, G1, M1 à M3 et les mineurs versés ; `let_go_held` du pont fusionné, `gpu.md` amendement 37), en l'absence du mainteneur (DEC-090) |
+
+**Le défaut.** Toutes les fenêtres de l'éditeur présentent par **un seul appareil et une seule file** (`presenter.rs`, `Gpu`) ; chaque fenêtre a son fil de présentation, et chacun envoie son image à la file. La file n'accepte qu'un envoi à la fois : le second, au même instant, est refusé par `gpu.queue_busy`, sans rien faire (`gpu.md` §10, invariant 6). Ce refus est **passager** : il dit « refais l'envoi quand le jeton est rendu », et le jeton n'est tenu que le temps de quelques appels qui n'attendent jamais. Or `WindowScreen::show` le traite comme une faute : il rend une erreur, le fil de présentation s'arrête, et l'éditeur avec lui. Deux envois tombent ensemble surtout quand **toutes les fenêtres se remontrent à la fois** : l'écran se rallume, la session se déverrouille, on revient sur le bureau de l'éditeur. Chaque fenêtre reçoit alors « n'est plus cachée » (`WindowEvent::Occluded(false)`), compose une image, relance son lien d'affichage, et tous les fils envoient au même rafraîchissement de l'écran. Sur une machine chargée, le fil qui tient le jeton peut en plus être suspendu par le système le temps d'une tranche, ce qui élargit la fenêtre. C'est ce qu'a montré l'auto-essai : 3 824 images en 81 s, 45 s sans image (écran éteint : rien n'est envoyé, comme il se doit), puis le refus au réveil.
+
+**La règle.** `gpu.queue_busy` à l'envoi d'une image n'est jamais une faute du fil de présentation, et n'arrête jamais l'éditeur :
+
+1. le lot de l'image est **gardé tel quel** : le pont laisse les lots intacts quand il refuse (`BridgeDevice::submit`, « refused, nothing native is done and `batches` is left as it was ») ; l'image de l'écran reste dans le lot, et l'image composée reste celle à montrer ;
+2. le fil **cède son tour** (`std::thread::yield_now`, sans sommeil ni verrou) et **renvoie le même lot** (`Screen::send_again`) : rien n'est ouvert, repris ni encodé de nouveau ;
+3. il recommence tant que **l'échéance de l'image** n'est pas passée : celle que le fil tient déjà pour le rafraîchissement en cours (`Screen::updated`, l'échéance de rendu donnée par le lien moins `editor.present.display_margin_ms`). Un rafraîchissement lu dans ce tour (le fil réveillé en retard, sur une machine chargée) garde en plus **au moins `editor.present.late_busy_retries` renvois** (8 par défaut, de 0 à 1 000), même son échéance passée : l'écran le montre au pire à son rafraîchissement suivant, il ne se remet pas au premier refus. Le fil s'arrête aussi de renvoyer dès qu'on lui demande de **finir** ou de **prêter sa surface** : il remet alors l'image ;
+4. **remettre** l'image (`Screen::put_off`) : le lot est jeté dans sa réserve (`CommandPool::discard`, son refus ignoré comme à tout envoi refusé), et l'image de l'écran revient tenue à sa surface (P150 de `gpu.md`) ; puis les **seules images tenues** sont lâchées, par une seule fonction de l'éditeur, `let_go_held_images`, qui appelle `BridgeSurface::let_go_held` du pont et rend leur nombre : ni la génération de la surface, ni l'image de la dernière mise à jour, ni la file du lien ne sont touchées. Ainsi la mise à jour suivante, même arrivée pendant les renvois, présente dans **sa propre image**, avec son heure, et non dans l'image périmée ; sa propre image n'est jamais laissée sans être prise puis remplacée (`link_replaced`), et aucune mise à jour n'est jetée sans être comptée. `BridgeSurface::recreate` est écarté : il vide aussi l'image de la dernière mise à jour et la file du lien, et jetterait sans la compter la mise à jour arrivée pendant les renvois. `let_go_held` est dans `develop` (`gpu.md` amendement 37, F21, avec son essai dans le pont). L'image composée attend le rafraîchissement suivant, comme après `Shown::Later` ;
+5. tout est **compté** dans les temps du fil (`PresentTimes::busy` : les envois refaits, les images remises, la plus longue suite de renvois **pour une image**, cumulée sur tous les rafraîchissements où elle a été envoyée, et les images de l'écran lâchées à la remise) ; les comptes de **chaque fenêtre qui présente** (la principale, les réglages, les fenêtres de l'éditeur, les panneaux détachés, le sélecteur de couleur et les fenêtres flottantes) sont additionnés et lus par **l'affichage des mesures** (la bulle de la lecture du moteur, une phrase de plus dès que la file a été occupée) et par **l'auto-essai** (sa ligne de fin les écrit).
+
+Un autre refus du pont à l'envoi reste une faute, comme aujourd'hui. Sur le chemin d'un envoi accepté s'ajoutent une comparaison de ce que l'envoi rend, l'écriture du temps d'acquisition dans un champ (`WindowScreen::acquired_in`) et le test des renvois (`retries > 0`), sans allocation.
+
+**Ce qui diffère de `presentation.md` (amendement 18, ligne 5), et pourquoi.** L'aperçu parle au pont (`t3dd_metal_bridge`) directement, pas à `t3dd_present` ; il garde la reprise de la ligne 5 (céder son tour, refaire l'envoi tant que l'échéance n'est pas passée, tout compter) et s'en écarte sur quatre points :
+
+- (a) **l'échéance** vient de `editor.present.display_margin_ms` (l'échéance de rendu que donne le lien, moins cette marge), non de `present.acquire_timeout_periods` : l'aperçu n'a pas ce réglage, et son fil tient déjà, pour chaque rafraîchissement, l'échéance que le lien lui donne ; en prendre une autre ferait deux échéances pour une image ;
+- (b) **un réglage neuf**, `editor.present.late_busy_retries`, là où la ligne 5 n'en ajoute aucun (m2) : un rafraîchissement lu après son échéance (le fil réveillé en retard, sur une machine chargée, le cas même qui a fait tomber l'auto-essai) serait sinon remis au premier refus, alors que l'écran le montre au pire à son rafraîchissement suivant ;
+- (c) **l'image passée l'échéance est remise** au rafraîchissement suivant, non perdue et comptée `LostReason::PresentQueueBusy` : l'aperçu compose sur le processeur une image qui ne change que quand quelque chose change ; la perdre laisserait l'écran sur l'image d'avant jusqu'au prochain changement, parfois longtemps ; elle est comptée remise (`busy.put_off`) ;
+- (d) **le même lot est renvoyé, puis l'image tenue est lâchée**, au lieu de garder l'image tenue et de refaire `acquire` puis `present` (P150) : renvoyer le lot ne refait rien (aucun encodage ni acquisition de plus), et lâcher l'image tenue à la remise fait présenter le rafraîchissement suivant dans sa propre image, avec son heure, au lieu de l'image périmée, dont l'heure est passée, tandis que l'image de la mise à jour suivante serait laissée sans être prise puis remplacée.
+
+**Au pas 9**, quand `t3dd_present` présente les fenêtres de l'éditeur et que `present.*` remplace `editor.present.*` (« un nom, jamais deux », comme `images_in_flight` au §9) : la reprise devient celle de `presentation.md` ligne 5 ; `editor.present.late_busy_retries` est **retiré**, comme `images_in_flight` et `display_margin_ms`, sauf si la mesure montre qu'un rafraîchissement lu en retard doit garder ses renvois : la demande en est alors faite à `presentation.md` (§13.5), sous un nom de `present.*` ; les comptes de `PresentTimes::busy` deviennent ceux de `present.status`, `busy_retries` pour les envois refaits et `busy_lost` pour les images perdues à l'échéance (qui y remplacent les images remises), la plus longue suite et les images lâchées suivant la demande faite à `presentation.md` si l'on veut les garder.
+
+**Ce qu'un écran éteint fait, et ne fait pas.** Écran éteint, verrouillé, ou fenêtre entièrement couverte, l'éditeur ne compose ni n'envoie rien (le lien d'affichage s'arrête, `Occluded(true)` met la fenêtre au repos : c'est déjà le code, et la règle de `presentation.md`, `present.occluded_policy = pause`) ; il ne rend jamais d'erreur pour cela. Au réveil, il reprend à la première image, sans faute même si toutes les fenêtres envoient ensemble. Unreal, quand sa fenêtre n'est plus visible, ne fait pas d'erreur non plus, mais continue de dessiner : l'image non présentable est ignorée sous Direct3D 12, rendue dans une texture de remplacement sous Metal, sans être comptée (`docs/specs/presentation-et-latence.md` §4.2 et `LAT-F16`) ; l'éditeur fait mieux : rien n'est dessiné pour rien, et chaque reprise est comptée.
+
+**Essais demandés au lot qui porte `presenter.rs` et `handoff.rs`.** (a) `a_busy_queue_is_tried_again_until_the_deadline` : un `Screen` d'essai dont l'envoi rend `gpu.queue_busy` trois fois puis réussit ; l'image est présentée au même rafraîchissement, dans son image, trois renvois comptés, le lot fait une seule fois, le fil vit. (b) `a_queue_busy_past_the_deadline_waits_for_the_next_update` : l'envoi refusé jusqu'après l'échéance ; l'image est présentée au rafraîchissement suivant, comptée remise, jamais d'erreur. (b bis) `an_image_put_off_is_presented_into_the_image_of_the_next_update` : une mise à jour arrive pendant les renvois ; après la remise, elle montre l'image dans sa propre image, avec son heure, et aucune image d'un rafraîchissement n'est remplacée sans avoir été prise ; l'écran d'essai qui vide aussi la file du lien, comme `recreate`, fait tomber l'essai. (b) vérifie aussi que la plus longue suite compte les renvois de l'image sur ses deux rafraîchissements. (b ter) `a_fresh_update_read_late_still_sends_again` : le fil réveillé après l'échéance, la file occupée une fois, l'image part quand même. (b quater) `a_busy_queue_gives_way_to_the_end_of_the_thread` et `a_busy_queue_gives_way_to_a_lend_of_the_surface` : la file occupée ne retient pas un fil à qui l'on demande de finir, ni un fil à qui l'on demande sa surface, prêtée au tour suivant. (c) `two_windows_sending_at_once_never_end_a_thread` : deux fenêtres sur une même file, la première la garde jusqu'à ce que la seconde ait été refusée, à chaque tour : le télescopage est sûr, sans dépendre de l'ordonnancement ni d'une durée fixe ; aucun fil ne s'arrête, chaque image est montrée dans son tour. (d) l'auto-essai ajoute, la fenêtre des réglages ouverte, un pas « écran mis en veille puis rallumé » : toutes les fenêtres qui présentent sont cachées ensemble puis remontrées ensemble (seulement celles qu'il a cachées) ; il vérifie que la fenêtre des réglages est de nouveau ouverte et montrée, que l'auto-essai continue, et sa ligne de fin écrit les comptes de la file occupée. La remise réelle (`WindowScreen::put_off`) demande une vraie surface et n'a pas d'essai sans fenêtre : l'essai (b bis) en tient la règle sur un écran d'essai qui se comporte comme la surface (image tenue reprise avant celle du rafraîchissement, image non prise remplacée et comptée) ; `let_go_held` a son essai dans le pont.
+
+**À côté, corrigé dans la frontière Metal, sans amendement** (dans `develop`) : sous Metal 3, l'envoi qui porte des attentes fabriquait son command buffer d'attente **sous le jeton**, et Metal fait attendre cette fabrication quand la file n'a plus de command buffer libre (« blocks the calling CPU thread when the queue doesn't have any free command buffers », fiche `makeCommandBuffer()` d'Apple) : une carte en retard faisait alors refuser par `gpu.queue_busy` tous les autres envois de la file. Le command buffer d'attente est maintenant fabriqué et écrit **avant** de prendre le jeton, et seulement validé sous lui, ce que l'invariant 6 de `gpu.md` promettait déjà (essai `metal3_wait_buffer_is_made_off_the_token`, rouge avant, vert après). L'éditeur n'envoie pas d'attente : ce n'est pas la cause de son arrêt, mais le même défaut sur le chemin du moteur.
+
+**Ce que l'amendement touche.** Le §9 gagne la ligne :
+
+| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Dans le jeu livré |
+|---|---|---|---|---|---|---|---|
+| `editor.present.late_busy_retries` | entier | 8, **par raisonnement, à mesurer** : la file n'est tenue que le temps de quelques appels qui n'attendent jamais, et quelques tours cédés laissent finir l'envoi de l'autre fenêtre, bien en deçà d'une période de l'écran ; aucune mesure ne le dit encore : les comptes de l'auto-essai (`busy.longest_run`, la plus longue suite de renvois pour une image) en donnent la matière, au banc des fenêtres de l'éditeur (pas 1) ; retiré au pas 9 (ci-dessus) | 0 à 1 000 | renvoi | poste | rechargement (les fils de présentation le prennent à leur démarrage) | — |
+
+L'échéance vient toujours de `editor.present.display_margin_ms`. La lecture du moteur gagne une phrase de sa bulle, dans toutes les langues de l'éditeur (`Label::ReadoutBusySays`). Le manuel (`docs/manual/editor.md`) dit le réglage et la phrase. La ligne du lot qui porte l'aperçu et son critère de fin gagnent la règle et les essais (a) à (d). Le statut et le bloc « Validation » ne changent pas.
 
 ## 16. Validation
 
