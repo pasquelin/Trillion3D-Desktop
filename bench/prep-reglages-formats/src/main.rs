@@ -283,9 +283,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
         scratch: own,
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profiles",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
@@ -299,7 +297,7 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
         "--target-dir",
         &format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
         "--config",
-        &format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
+        &bench_runner::named_level_config(CPU),
     ]
     .map(str::to_owned)
     .to_vec();

@@ -104,9 +104,33 @@ pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::pat
     target_dir.join(RELEASE_FOLDER).join(program)
 }
 
+/// Fixed (structure): the host of the benches that build at a CPU level they name, not the one
+/// read on the machine: the measuring machine's (`docs/regles/08-machine-de-reference.md`), whose
+/// levels they name; the replay of their builds writes it.
+pub const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
+
+/// The setting of a Cargo build (given after `--config`) that builds for [`NAMED_LEVEL_HOST`] at
+/// the CPU level `level`, which a bench names.
+pub fn named_level_config(level: &str) -> String {
+    format!("target.{NAMED_LEVEL_HOST}.rustflags=[\"-C\",\"target-cpu={level}\"]")
+}
+
 /// The arguments of `cargo` that build a timed program in release, at the level of the machine
 /// `cpu`, into `target_dir` (relative to the program's folder), with the pinned profile.
 pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String> {
+    release_build_args_with(target_dir, cpu.rustflags_config(), &PINNED_RELEASE, "")
+}
+
+/// The arguments of `cargo` that build a timed program in release, with its lock, into
+/// `target_dir` (relative to the program's folder), with the compiler flags of `rustflags` (the
+/// setting of a level, [`crate::CpuLevel::rustflags_config`] or [`named_level_config`]), the
+/// settings `pinned` (a pinned profile) and the features `features`, none when empty.
+pub fn release_build_args_with(
+    target_dir: &str,
+    rustflags: String,
+    pinned: &[&str],
+    features: &str,
+) -> Vec<String> {
     let mut args = vec![
         "build".to_owned(),
         "--release".to_owned(),
@@ -114,9 +138,12 @@ pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String
         "--target-dir".to_owned(),
         target_dir.to_owned(),
         "--config".to_owned(),
-        cpu.rustflags_config(),
+        rustflags,
     ];
-    args.extend(config_args(&PINNED_RELEASE));
+    args.extend(config_args(pinned));
+    if !features.is_empty() {
+        args.extend(["--features".to_owned(), features.to_owned()]);
+    }
     args
 }
 

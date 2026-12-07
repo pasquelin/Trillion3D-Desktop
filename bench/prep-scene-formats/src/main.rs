@@ -358,28 +358,18 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         time: setting_text("T3DD_PREP_SCENE_FORMATS_TIME")?
             .unwrap_or_else(|| "/usr/bin/time".into()),
         git: setting_text("T3DD_PREP_SCENE_FORMATS_GIT")?.unwrap_or_else(|| "git".into()),
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
 /// The arguments of the build of `variant`, run in the folder of the measured program.
 fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args_with(
+        &format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        bench_runner::named_level_config(CPU),
+        &PINNED_RELEASE,
+        variant.features,
+    )
 }
 
 /// The build of `variant`, as a line that runs again from the root of the repository.

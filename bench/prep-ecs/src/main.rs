@@ -473,9 +473,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
@@ -495,21 +493,13 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
 fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{LOOPS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
-    ];
-    // Every key `loops/Cargo.toml` writes, `strip` among them.
-    args.extend(bench_runner::config_args(&pinned_release_stripped()));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args_with(
+        &format!("{LOOPS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        bench_runner::named_level_config(cpu),
+        // Every key `loops/Cargo.toml` writes, `strip` among them.
+        &pinned_release_stripped(),
+        variant.features,
+    )
 }
 
 fn replay_build(variant: &Variant, cpu: &str) -> String {

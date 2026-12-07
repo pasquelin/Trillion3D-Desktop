@@ -166,7 +166,7 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::rust_build_environment_or_stop("the builds behind the bench's level and profile")
+    bench_runner::rust_build_environment_or_stop()
 }
 
 /// One release build of a measured program.

@@ -334,9 +334,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
@@ -370,23 +368,12 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 
 /// The arguments of the build of `variant`, run in the folder of the loops.
 fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
-        "--config".to_owned(),
-        format!(
-            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={}\"]",
-            variant.cpu
-        ),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args_with(
+        &format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        bench_runner::named_level_config(variant.cpu),
+        &PINNED_RELEASE,
+        variant.features,
+    )
 }
 
 /// The build of `variant`, as a line that runs again from the root of the repository.

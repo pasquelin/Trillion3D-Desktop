@@ -253,17 +253,12 @@ impl PrepOrdonnanceur {
 
 /// The arguments of the build of the probe, run in its folder.
 fn probe_build_args() -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{PROBE_TO_ROOT}/{PROBE_BUILD}"),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    args
+    bench_runner::release_build_args_with(
+        &format!("{PROBE_TO_ROOT}/{PROBE_BUILD}"),
+        bench_runner::named_level_config(PROBE_CPU),
+        &PINNED_RELEASE,
+        "",
+    )
 }
 
 /// The build of the probe, as a line that runs again from the root of the repository.
@@ -1151,9 +1146,7 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        let recorded = bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?;
+        let recorded = bench_runner::rust_build_environment_or_stop()?;
         let mut written = p.to_json();
         written["build_environment"] = json!(recorded);
         self.params = Some(p);

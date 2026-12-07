@@ -335,9 +335,7 @@ impl Bench for PrepFrame {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop(
-            "the build behind the bench's level and profile",
-        )?;
+        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.built.environment);

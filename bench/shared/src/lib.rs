@@ -96,8 +96,9 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, pinned_release_stripped, release_build_args,
-    released_program, replay_in,
+    NAMED_LEVEL_HOST, PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, named_level_config,
+    pinned_release_stripped, release_build_args, release_build_args_with, released_program,
+    replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -716,9 +717,14 @@ impl TimedBuild {
 
 /// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
 /// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
-/// ([`situates_a_build`]).
-pub fn rust_build_environment_or_stop(what: &str) -> Result<Map<String, Value>, Stop> {
-    build_environment_or_stop(changes_a_build, situates_a_build, what)
+/// ([`situates_a_build`]); the refusal says the variables would change the builds behind the
+/// bench's level and profile.
+pub fn rust_build_environment_or_stop() -> Result<Map<String, Value>, Stop> {
+    build_environment_or_stop(
+        changes_a_build,
+        situates_a_build,
+        "the builds behind the bench's level and profile",
+    )
 }
 
 /// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names

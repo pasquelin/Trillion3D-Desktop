@@ -1179,21 +1179,16 @@ fn situates_the_allocators_build(n: &str) -> bool {
 
 /// The arguments of the build of `variant`, run in the folder of the loads.
 fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+    let mut args = bench_runner::release_build_args_with(
+        &format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+        bench_runner::named_level_config(CPU),
+        &PINNED_RELEASE,
+        variant.feature,
+    );
+    args.extend([
         "--config".to_owned(),
         format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\""),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    if !variant.feature.is_empty() {
-        args.extend(["--features".to_owned(), variant.feature.to_owned()]);
-    }
+    ]);
     args
 }
 
