@@ -174,6 +174,11 @@ pub trait ServiceSource {
     fn wait_change(&mut self) -> Option<WaitChange> {
         None
     }
+
+    /// The conductor refused the wait `wait_change` gave last (a method the system does not
+    /// carry, a helper refused a thread): it keeps the wait in force, and says so in the
+    /// journal. Called once per refusal, off the steady state; nothing by default.
+    fn wait_refused(&mut self) {}
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.

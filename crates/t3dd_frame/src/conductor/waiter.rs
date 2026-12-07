@@ -92,8 +92,9 @@ pub struct WaitPrecision {
 }
 
 /// The handle that wakes the conductor: lock-free, it never allocates. A wake sets the flag
-/// of the conductor, moves its futex word under Linux and Android (a system call only when a
-/// futex wait sleeps on it), and unparks its thread: one store, one count, one unpark.
+/// of the conductor, then moves only what the wait in force sleeps on: under Linux and Android,
+/// the futex word while a futex wait is in force (a system call only when it sleeps on it);
+/// otherwise, it unparks its thread. One store, one read of the method, one action.
 ///
 /// Every wake of the conductor goes through its handle: the waits of the engine sleep on a
 /// flag of their own, or on the word, which only a handle moves, so that an unpark of the
@@ -114,19 +115,34 @@ struct WakeTarget {
     thread: Thread,
     /// Set by a wake, taken by a wait that parks.
     woken: Arc<AtomicBool>,
-    /// The word of a futex wait (Linux, Android), moved by every wake.
+    /// The word of a futex wait (Linux, Android), moved by a wake while a futex wait is in
+    /// force.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     word: Arc<super::futex::FutexWord>,
+    /// Whether the wait in force sleeps on the word (Linux, Android): set by each wait when it
+    /// is made, read by each wake.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    by_futex: AtomicBool,
 }
 
 impl WakeTarget {
-    /// Wakes what it reaches: the flag, then the word, then the thread, so that a wait on
-    /// either sees its own before it sleeps, or is woken by what follows.
+    /// Wakes the wait in force: the flag first, then the method of the wait read, then only
+    /// what that wait sleeps on — the word of a futex wait, or the thread.
+    ///
+    /// No wake is lost while a new wait replaces the one in force: the new wait writes its
+    /// method, then reads what it sleeps on — the flag before a park, the count then the flag
+    /// for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
+    /// wake that read the old method stored its flag before that read, so before the method
+    /// was written, so before the new wait reads the flag: the new wait sees the flag and
+    /// returns at once. A wake that read the new method moves what the new wait sleeps on.
     #[inline]
     fn wake_now(&self) {
         self.woken.store(true, Ordering::SeqCst);
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        self.word.wake();
+        if self.by_futex.load(Ordering::SeqCst) {
+            self.word.wake();
+            return;
+        }
         self.thread.unpark();
     }
 }
@@ -155,8 +171,18 @@ impl WakeHandle {
                 woken,
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 word: Arc::default(),
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                by_futex: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// The wait made over this handle sleeps on the futex word (`true`) or parks the thread
+    /// (`false`): each wake moves only that from now on. Written by each wait when it is made,
+    /// on the conductor's thread, before the wait reads what it sleeps on (`wake_now`).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn sleeps_on_futex(&self, futex: bool) {
+        self.target.by_futex.store(futex, Ordering::SeqCst);
     }
 
     /// The thread the handle unparks: the conductor's, which the helpers of a wait wake.
@@ -479,6 +505,9 @@ impl ParkWaiter {
         spin_margin: NanoDuration,
         window: NonZeroUsize,
     ) -> Self {
+        // From now on a wake unparks the thread; the flag is read by the first wait, after.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        handle.sleeps_on_futex(false);
         Self {
             clock,
             woken: Arc::clone(handle.woken()),

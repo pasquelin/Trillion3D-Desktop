@@ -1912,9 +1912,10 @@ impl FrameConductor {
 
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
     /// in flight would change what it does before then, and looks at the port once more, so
-    /// that a lot that came back meanwhile is never missed. Without a worker of the frame, it
-    /// first plays its lots in flight itself (`play_alone`), and sleeps only once nothing is left
-    /// for it to play.
+    /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
+    /// a lot is in flight, or without a worker of the service, it first plays what has no worker
+    /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
+    /// —, and sleeps only once nothing is left for it to play.
     ///
     /// # Errors
     ///
@@ -1924,13 +1925,17 @@ impl FrameConductor {
         for port in self.ports() {
             port.set_wake_on_return(wanted);
         }
-        if self.in_flight > 0
-            && scheduler.worker_counts().frame == 0
-            && self.play_alone(scheduler, until)?
-        {
-            // Its budget spent with work left: the next cycle comes first, then it plays on.
-            self.status.sleeps_skipped += 1;
-            return Ok(());
+        let workers = scheduler.worker_counts();
+        if (self.in_flight > 0 && workers.frame == 0) || workers.service == 0 {
+            if self.ports().any(FrameCompletionPort::has_returned) {
+                self.status.sleeps_skipped += 1;
+                return Ok(());
+            }
+            if self.play_alone(scheduler, until)? {
+                // Its budget spent with work left: the next cycle comes first, then it plays on.
+                self.status.sleeps_skipped += 1;
+                return Ok(());
+            }
         }
         if self.ports().any(FrameCompletionPort::has_returned) {
             self.status.sleeps_skipped += 1;
@@ -1964,11 +1969,13 @@ impl FrameConductor {
         Ok(())
     }
 
-    /// Plays the lots in flight on the conductor's own thread, while the frame has no worker
-    /// (`task.frame_workers` at 0, the calling thread alone, §3.5 amendment 34): it takes the
-    /// tasks of the bands of the image as a participant until none is left, or until `until`,
-    /// the instant it would wake at, so that the next cycle is never later than its sleep would
-    /// make it. A conductor attached as a participant plays on its own attachment; otherwise its
+    /// Plays on the conductor's own thread what has no worker (§3.5 amendment 34): the lots in
+    /// flight while the frame has none (`task.frame_workers` at 0), the tasks of the service
+    /// between two images while the service has none (`task.service_workers` at 0, "the service
+    /// passes on the caller between two images"). It takes the tasks as a participant — the
+    /// bands of the image, and every band without a worker of the service — until none is left,
+    /// or until `until`, the instant it would wake at, so that the next cycle is never later
+    /// than its sleep would make it. A conductor attached as a participant plays on its own attachment; otherwise its
     /// thread attaches once more as one, the first time, off the frame, and keeps it. Whether
     /// work is left: its budget was spent before none was.
     ///
@@ -2002,6 +2009,22 @@ impl FrameConductor {
             .pump(budget)
             .map_err(|refused| errors::scheduler(&refused))?;
         Ok(!report.idle)
+    }
+
+    /// Plays, without a worker of the service, every task left until none is (`play_alone`
+    /// without a budget): what a host does before a stop that awaits a task of the service it
+    /// posted, which no other thread would play (§3.5 amendment 34). With a worker of the
+    /// service: one read of the counts, nothing played. Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// Those of `play_alone`.
+    pub fn play_service_left(&mut self, scheduler: &Scheduler) -> Result<(), FrameError> {
+        if scheduler.worker_counts().service != 0 {
+            return Ok(());
+        }
+        while self.play_alone(scheduler, None)? {}
+        Ok(())
     }
 
     /// The conductor leaves the rest, if it rested: the wake of the log disarmed, and the bit of
@@ -2713,8 +2736,10 @@ impl FrameConductor {
                 load,
             );
             // The lot that put a new wait in force: made now, at the boundary it reached.
-            if let Some(change) = services.wait_change() {
-                self.change_wait(scheduler, &change);
+            if let Some(change) = services.wait_change()
+                && !self.change_wait(scheduler, &change)
+            {
+                services.wait_refused();
             }
         }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
@@ -2725,8 +2750,8 @@ impl FrameConductor {
     /// window of lateness passes to the new wait, so that the board goes on reading it, with the
     /// new method. Refused (a method the system does not carry, a helper refused a thread), the
     /// wait in force stays and the refusal is said in the journal. Only after a change: off the
-    /// steady state.
-    fn change_wait(&mut self, scheduler: &Scheduler, change: &WaitChange) {
+    /// steady state. Whether the new wait is in force.
+    fn change_wait(&mut self, scheduler: &Scheduler, change: &WaitChange) -> bool {
         let made =
             change
                 .wait
@@ -2740,7 +2765,7 @@ impl FrameConductor {
                     "the wait of the conductor stays as it was: {}",
                     refused.to_string()
                 );
-                return;
+                return false;
             }
         };
         if let (Some(kept), Some(fresh)) = (self.waiter.window_mut(), waiter.window_mut()) {
@@ -2751,6 +2776,7 @@ impl FrameConductor {
         if let Some(board) = self.status_board.as_deref_mut() {
             board.read_lateness(self.waiter.lateness());
         }
+        true
     }
 
     /// A lot of service of the main track came back having done `progress`: none, it is counted

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use t3dd_base::NS_PER_US;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
-use t3dd_frame::conductor::WaitChange;
+use t3dd_frame::conductor::{WaitChange, WaitMethod};
 use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
 use t3dd_settings::SettingsRegistry;
@@ -46,41 +46,83 @@ impl TaskValues {
 }
 
 /// The passage of a new wait from node S3 to the facade, which hands it to the conductor at the
-/// return of the lot: one place, the last wait wins.
-pub(crate) struct WaitOut(BoundedQueue<WaitChange>);
+/// return of the lot: one place, the last wait wins; and the word the facade raises when the
+/// conductor refused the wait it was handed.
+pub(crate) struct WaitOut {
+    next: BoundedQueue<WaitChange>,
+    refused: AtomicBool,
+}
 
 impl WaitOut {
     /// An empty passage.
     pub(crate) fn new() -> Self {
-        Self(BoundedQueue::new(NonZeroUsize::MIN))
+        Self {
+            next: BoundedQueue::new(NonZeroUsize::MIN),
+            refused: AtomicBool::new(false),
+        }
     }
 
     /// The last wait deposited, once.
     pub(crate) fn take(&self) -> Option<WaitChange> {
-        self.0.pop()
+        self.next.pop()
+    }
+
+    /// The conductor refused the wait it was handed: it keeps the one in force.
+    pub(crate) fn refuse(&self) {
+        self.refused.store(true, Ordering::Release);
     }
 }
 
-/// The wait of the conductor as node S3 follows it: the one in force, and the passage of the
-/// next. Only `frame.wait.method` and `frame.wait.spin_margin_us` take effect at a boundary;
-/// the other settings of the wait keep the values the host read when it made its conductor.
+/// The wait of the conductor as node S3 follows it: the one in force, the one deposited last and
+/// not yet known taken, and the passage of the next. Only `frame.wait.method` and
+/// `frame.wait.spin_margin_us` take effect at a boundary; the other settings of the wait keep
+/// the values the host read when it made its conductor.
 pub(crate) struct WaitFollow {
-    pub(crate) in_force: WaitChange,
-    pub(crate) out: Arc<WaitOut>,
+    in_force: WaitChange,
+    deposited: Option<WaitChange>,
+    out: Arc<WaitOut>,
 }
 
 impl WaitFollow {
-    /// The set `frame.wait` changed in `registry`: a method or a margin other than the wait in
-    /// force deposits the new wait; nothing else does.
+    /// The wait the conductor was made with, `in_force`, followed through `out`.
+    pub(crate) fn new(in_force: WaitChange, out: Arc<WaitOut>) -> Self {
+        Self {
+            in_force,
+            deposited: None,
+            out,
+        }
+    }
+
+    /// The set `frame.wait` changed in `registry`: followed (`follow`).
     fn changed(&mut self, registry: &SettingsRegistry) {
-        let read = resolved::<FrameWaitSettings>(registry, FrameWaitSettings::DECL);
-        let wait = &mut self.in_force.wait;
-        if (read.method, read.spin_margin_us) == (wait.method, wait.spin_margin_us) {
+        self.follow(&resolved::<FrameWaitSettings>(
+            registry,
+            FrameWaitSettings::DECL,
+        ));
+    }
+
+    /// The set `frame.wait` reads `read`: a method other than the wait in force, or a margin
+    /// other than its own under the method that spins, deposits the new wait; nothing else does.
+    /// The wait deposited last is in force from now on unless the conductor refused it: it was
+    /// handed at the return of the lot that deposited it, before this pass.
+    fn follow(&mut self, read: &FrameWaitSettings) {
+        if let Some(deposited) = self.deposited.take()
+            && !self.out.refused.swap(false, Ordering::AcqRel)
+        {
+            self.in_force = deposited;
+        }
+        let wait = &self.in_force.wait;
+        let margin_counts = read.method == WaitMethod::ParkThenSpin;
+        if read.method == wait.method
+            && (!margin_counts || read.spin_margin_us == wait.spin_margin_us)
+        {
             return;
         }
-        wait.method = read.method;
-        wait.spin_margin_us = read.spin_margin_us;
-        super::put_last(&self.out.0, self.in_force.clone());
+        let mut next = self.in_force.clone();
+        next.wait.method = read.method;
+        next.wait.spin_margin_us = read.spin_margin_us;
+        super::put_last(&self.out.next, next.clone());
+        self.deposited = Some(next);
     }
 }
 
@@ -178,5 +220,85 @@ impl CoreSettingsSink for CoreSink {
                 .put(scheduler_config(registry, memory, self.resolution_ns));
             self.board.raise(ModuleDemand::TASK_VALUES);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use t3dd_frame::conductor::{WaitChange, WaitMethod};
+    use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
+
+    use super::{WaitFollow, WaitOut};
+
+    /// Fixed (test): a margin of the wait that spins, within the bounds of its setting.
+    const SPIN_MARGIN_US: u32 = 100;
+
+    /// The settings of the wait read with `method` and `spin_margin_us`, the others at their
+    /// defaults.
+    fn read(method: WaitMethod, spin_margin_us: u32) -> FrameWaitSettings {
+        FrameWaitSettings {
+            method,
+            spin_margin_us,
+            ..FrameWaitSettings::default()
+        }
+    }
+
+    /// A wait made with a park, followed.
+    fn parked() -> (WaitFollow, Arc<WaitOut>) {
+        let out = Arc::new(WaitOut::new());
+        let follow = WaitFollow::new(
+            WaitChange {
+                wait: read(WaitMethod::Park, 0),
+                helpers: FrameWaitHelperSettings::default(),
+            },
+            Arc::clone(&out),
+        );
+        (follow, out)
+    }
+
+    /// `frame.wait.spin_margin_us` counts only for the wait that spins: changed under a park, it
+    /// deposits no wait; under a park then a spin, it does, and the method that comes to spin
+    /// takes the margin read (`frame.md` §9).
+    #[test]
+    fn a_margin_deposits_a_wait_only_under_the_wait_that_spins() {
+        let (mut follow, out) = parked();
+        follow.follow(&read(WaitMethod::Park, SPIN_MARGIN_US));
+        assert_eq!(out.take(), None, "a margin under a park changes no wait");
+        follow.follow(&read(WaitMethod::ParkThenSpin, SPIN_MARGIN_US));
+        assert_eq!(
+            out.take()
+                .map(|change| (change.wait.method, change.wait.spin_margin_us)),
+            Some((WaitMethod::ParkThenSpin, SPIN_MARGIN_US)),
+            "the wait that spins, with the margin read"
+        );
+        follow.follow(&read(WaitMethod::ParkThenSpin, SPIN_MARGIN_US + 1));
+        assert!(
+            out.take().is_some(),
+            "a margin under the wait that spins changes it"
+        );
+    }
+
+    /// A wait the conductor refused is not taken for the wait in force: the method in force read
+    /// again deposits nothing, and the method refused read again is asked again.
+    #[test]
+    fn a_wait_refused_is_not_taken_for_the_wait_in_force() {
+        let (mut follow, out) = parked();
+        follow.follow(&read(WaitMethod::HelperSleep, 0));
+        assert!(out.take().is_some(), "the new wait is handed");
+        out.refuse();
+        follow.follow(&read(WaitMethod::Park, 0));
+        assert_eq!(
+            out.take(),
+            None,
+            "the wait in force read again changes nothing"
+        );
+        follow.follow(&read(WaitMethod::HelperSleep, 0));
+        assert_eq!(
+            out.take().map(|change| change.wait.method),
+            Some(WaitMethod::HelperSleep),
+            "the wait refused read again is asked again"
+        );
     }
 }

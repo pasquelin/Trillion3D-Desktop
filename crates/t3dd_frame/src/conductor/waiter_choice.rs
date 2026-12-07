@@ -243,6 +243,50 @@ mod tests {
         Ok(())
     }
 
+    /// Fixed (test): the deadline of a wait that no wake must end, past the instant it is asked.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NEAR_NS: u64 = 20_000_000;
+
+    /// A wake a futex wait took is not seen again by a park made over its handle after it: the
+    /// park waits to its deadline, never returns for it (the flag taken at each return of the
+    /// futex wait); a wake given after the change still ends the park.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_wake_a_futex_wait_took_does_not_end_the_park_after_it() -> crate::step::tests::Outcome {
+        let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
+        let clock = scheduler.clock();
+        let helpers = FrameWaitHelperSettings::default();
+        let futex = FrameWaitSettings {
+            method: WaitMethod::FutexDeadline,
+            ..FrameWaitSettings::default()
+        };
+        let mut first = futex.make_waiter(&helpers, &scheduler)?;
+        let given = first.wake_handle();
+        given.wake();
+        assert!(
+            woken_soon(&mut *first, clock),
+            "the futex wait takes the wake"
+        );
+        let mut next = FrameWaitSettings::default().make_waiter_over(
+            &helpers,
+            &scheduler,
+            first.wake_handle(),
+        )?;
+        drop(first);
+        let deadline = Nanos(clock.now().0.saturating_add(NEAR_NS));
+        assert_eq!(
+            next.wait_until(Some(deadline)),
+            WakeCause::Deadline,
+            "the park returned for a wake the futex wait took"
+        );
+        given.wake();
+        assert!(
+            woken_soon(&mut *next, clock),
+            "a wake after the change ends the park"
+        );
+        Ok(())
+    }
+
     #[test]
     fn the_waiter_wakes_on_the_conductors_clock() -> crate::step::tests::Outcome {
         let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;

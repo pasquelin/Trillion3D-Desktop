@@ -9,7 +9,7 @@ pub(crate) mod codes;
 mod forms;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
 use t3dd_base::TickIndex;
@@ -65,76 +65,89 @@ fn role_name(role: RoleChoice) -> &'static str {
         .map_or("", |variant| variant.name)
 }
 
-/// Fixed (format): the cause of a stop asked by `engine.stop`, as `StopAsk` keeps it.
-const CAUSE_ASKED: u8 = 0;
-/// Fixed (format): the cause of a stop asked on a panic; it wins over an asked one.
-const CAUSE_PANIC: u8 = 1;
+/// Fixed (format): the bit of the word of `StopAsk` raised while a stop is asked.
+const ASKED: u8 = 1;
+/// Fixed (format): the bit raised with `ASKED` when a panic asked the stop; it wins over an
+/// asked one.
+const ON_PANIC: u8 = 1 << 1;
+/// Fixed (format): the bit raised once a panic asked the stop: `engine.stopped_on_panic` is told
+/// once per run.
+const PANIC_SAID: u8 = 1 << 2;
 
 /// The request of the stop of a host, by `engine.stop` or on a panic, with its cause: a host
 /// without a track takes it after the lot that served the call; a host with a conductor is told
 /// through its conductor.
+///
+/// The request, its cause and whether a panic was told live in one word, so that each is asked,
+/// and taken, in one step: a request that comes while a run ends belongs wholly to that run, or
+/// wholly to the next, never half to each.
 #[derive(Default)]
 pub(crate) struct StopAsk {
-    asked: AtomicBool,
-    /// A panic asked the stop already: `engine.stopped_on_panic` is told once.
-    panic_said: AtomicBool,
-    /// `CAUSE_ASKED`, or `CAUSE_PANIC` once a stop on a panic was asked.
-    cause: AtomicU8,
+    /// `ASKED`, `ON_PANIC`, `PANIC_SAID`.
+    state: AtomicU8,
     conductor: OnceLock<ConductorStop>,
+    /// For the tests: what runs inside `end_of_run`, once the request of the run is taken.
+    #[cfg(test)]
+    during_end: OnceLock<fn(&StopAsk)>,
+}
+
+/// The cause the word `state` of a request carries: a panic once one asked it.
+fn cause_of(state: u8) -> crate::ExitCause {
+    if state & ON_PANIC == 0 {
+        crate::ExitCause::Asked
+    } else {
+        crate::ExitCause::StoppedOnPanic
+    }
 }
 
 impl StopAsk {
     /// Asks the stop for `cause`; false when it was asked already. A stop on a panic wins over
     /// an asked one: the cause stays the panic.
     pub(crate) fn ask(&self, cause: crate::ExitCause) -> bool {
-        if cause == crate::ExitCause::StoppedOnPanic {
-            self.cause.store(CAUSE_PANIC, Ordering::Release);
-        }
-        // The request written, then the conductor read, a full fence between: with the fence of
-        // `follow_conductor` between its conductor given and its request read, either this read
-        // finds the conductor, or that read finds the request; a stop asked while the conductor
-        // is given is never lost to both.
-        let first = !self.asked.swap(true, Ordering::SeqCst);
+        let bits = if cause == crate::ExitCause::StoppedOnPanic {
+            ASKED | ON_PANIC
+        } else {
+            ASKED
+        };
+        self.raise(bits) & ASKED == 0
+    }
+
+    /// Raises `bits` in one step, then tells the conductor; the word before. The request
+    /// written, then the conductor read, a full fence between: with the fence of
+    /// `follow_conductor` between its conductor given and its request read, either this read
+    /// finds the conductor, or that read finds the request; a stop asked while the conductor is
+    /// given is never lost to both.
+    fn raise(&self, bits: u8) -> u8 {
+        let before = self.state.fetch_or(bits, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
         }
-        first
+        before
     }
 
     /// Asks the stop on a panic; whether it is the first panic that asks it.
     fn ask_on_panic(&self) -> bool {
-        let first = !self.panic_said.swap(true, Ordering::AcqRel);
-        let _asked = self.ask(crate::ExitCause::StoppedOnPanic);
-        first
+        self.raise(ASKED | ON_PANIC | PANIC_SAID) & PANIC_SAID == 0
     }
 
     /// Takes the request: its cause, once after each stop asked.
     pub(crate) fn take(&self) -> Option<crate::ExitCause> {
-        self.asked
-            .swap(false, Ordering::AcqRel)
-            .then(|| self.cause())
+        let before = self.state.fetch_and(!(ASKED | ON_PANIC), Ordering::AcqRel);
+        (before & ASKED != 0).then(|| cause_of(before))
     }
 
     /// The end of a run of the conductor: the cause of its stop, and the request forgotten, its
-    /// cause and the panic told with it, so that the next run ends on its own stop and tells a
-    /// panic of its own.
+    /// cause and the panic told with it, all in one step, so that the next run ends on its own
+    /// stop and tells a panic of its own; a request that comes after the step stays whole for
+    /// the next run.
     pub(crate) fn end_of_run(&self) -> crate::ExitCause {
-        let cause = self.cause();
-        self.panic_said.store(false, Ordering::Release);
-        self.cause.store(CAUSE_ASKED, Ordering::Release);
-        self.asked.store(false, Ordering::SeqCst);
-        cause
-    }
-
-    /// The cause of the stop asked: a panic once one asked it, the request of a person or a
-    /// program otherwise.
-    pub(crate) fn cause(&self) -> crate::ExitCause {
-        if self.cause.load(Ordering::Acquire) == CAUSE_ASKED {
-            crate::ExitCause::Asked
-        } else {
-            crate::ExitCause::StoppedOnPanic
+        let ended = self.state.swap(0, Ordering::SeqCst);
+        #[cfg(test)]
+        if let Some(during) = self.during_end.get() {
+            during(self);
         }
+        cause_of(ended)
     }
 
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
@@ -144,7 +157,7 @@ impl StopAsk {
         // The fence that answers the one of `ask`.
         std::sync::atomic::fence(Ordering::SeqCst);
         if given
-            && self.asked.load(Ordering::SeqCst)
+            && self.state.load(Ordering::SeqCst) & ASKED != 0
             && let Some(conductor) = self.conductor.get()
         {
             conductor.request();
@@ -782,4 +795,44 @@ mod set {
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
     pub type StoppedOnPanic = EngineEventWords;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::{ASKED, StopAsk};
+    use crate::ExitCause;
+
+    /// A stop on a panic asked while a run ends, once the cause of that run is taken, belongs to
+    /// the next run: neither erased nor changed into a stop asked; the next run ends on it, in
+    /// failure.
+    #[test]
+    fn a_stop_on_a_panic_asked_during_the_end_of_a_run_is_kept_for_the_next() {
+        let ask = StopAsk::default();
+        if ask
+            .during_end
+            .set(|ask| {
+                let _first = ask.ask_on_panic();
+            })
+            .is_err()
+        {
+            panic!("the hook of the end of a run is set once");
+        }
+        assert!(ask.ask(ExitCause::Asked), "the first stop is asked");
+        assert_eq!(
+            ask.end_of_run(),
+            ExitCause::Asked,
+            "the run ends on its own stop"
+        );
+        assert!(
+            ask.state.load(Ordering::Acquire) & ASKED != 0,
+            "the stop on the panic asked during the end is kept"
+        );
+        assert_eq!(
+            ask.end_of_run(),
+            ExitCause::StoppedOnPanic,
+            "the next run ends on the panic, in failure"
+        );
+    }
 }

@@ -1427,12 +1427,18 @@ fn journal_mark() -> (u64, t3dd_base::Nanos) {
     )
 }
 
-/// Fails when the journal holds a record written since `mark`, naming each: `what` names the
-/// window or the rest. The records not drained yet are drained first.
-fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Result<(), String> {
+/// Drains the records not drained yet into the history, waiting out a drain at work: a mark
+/// taken after it is past every record written before.
+fn drain_journal() {
     while t3dd_journal::drain().busy {
         std::thread::yield_now();
     }
+}
+
+/// Fails when the journal holds a record written since `mark`, naming each: `what` names the
+/// window or the rest. The records not drained yet are drained first.
+fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Result<(), String> {
+    drain_journal();
     let written = records_after(after, since);
     if written.is_empty() {
         return Ok(());
@@ -2219,6 +2225,8 @@ fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
 fn a_topology_reread_ends_at_rest_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
+    // The records of the tests before drained first: none of them is numbered past the mark.
+    drain_journal();
     let mark = t3dd_journal::newest_sequence();
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, move |lent| {

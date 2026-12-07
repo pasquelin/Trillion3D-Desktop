@@ -223,6 +223,17 @@ impl Engine {
         else {
             return (report, None);
         };
+        // Without a worker of the service, the tasks the facade posted — the pump of the
+        // scheduler, an application of `task.*` — are played on this thread first: the stop that
+        // follows awaits them, and no other thread would play them.
+        if let Err(refused) = conductor.play_service_left(&scheduler) {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the tasks of the service left were not played before the stop: {}",
+                refused.to_string()
+            );
+        }
         services.stop_applying();
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
@@ -423,6 +434,127 @@ mod tests {
             [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
             "each run ends on its own stop"
         );
+    }
+
+    /// Fixed (test): the cycles of the conductor played before the stop is asked.
+    const CYCLES: u64 = 8;
+
+    /// Fixed (test): the longest a start, its run and its stop may take, far above what they
+    /// take on a loaded machine; past it, the run or the stop is held and the test fails.
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Fixed (test): the step of a look at the cycles of the conductor.
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(2);
+
+    /// Fixed (test): the launches played one after the other, each with the families it leaves
+    /// without a worker: the service alone, then both (the calling thread alone); the main track
+    /// kept awake, so that it plays an image at each cycle.
+    const WITHOUT_WORKERS: [&[&str]; 2] = [
+        &[
+            "--set=frame.idle.sleep=false",
+            "--set=task.service_workers=0",
+        ],
+        &[
+            "--set=frame.idle.sleep=false",
+            "--set=task.frame_workers=0",
+            "--set=task.service_workers=0",
+        ],
+    ];
+
+    /// What `commands` answers to `name`, called by a person granted every class, as JSON;
+    /// `None` when the call waits for a boundary or its answer is not read.
+    fn answer(commands: &t3dd_command::Registry, name: &str) -> Option<serde_json::Value> {
+        let mut source = t3dd_command::CallSource::interface(u32::MAX);
+        source.set_grants(t3dd_command::Grants::interface().grant_all());
+        let t3dd_command::CallTicket::Ready(envelope) =
+            commands.call(&mut source, t3dd_command::CallRequest::json(name, "{}"))
+        else {
+            return None;
+        };
+        let mut bytes = Vec::new();
+        envelope.write_json(commands, &mut bytes).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// A host without a worker of the service, or without any worker, plays its cycles, then
+    /// stops on `engine.stop` and stops in order: the tasks of the service its facade posted —
+    /// the pump of the scheduler at each return of the main lot — are played by the conductor,
+    /// between two images and before the stop, which awaits them (`frame.md` §3.5, amendment
+    /// 34; `ordonnanceur.md` §9, `task.service_workers`: "0: the service passes on the caller
+    /// between two images"). Bounded in time: a stop held fails the test, it never holds it.
+    #[test]
+    fn a_host_without_workers_plays_and_stops_on_engine_stop() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        for (case, arguments) in WITHOUT_WORKERS.into_iter().enumerate() {
+            let folder = std::env::temp_dir().join(format!(
+                "t3dd-without-workers-{}-{case}",
+                std::process::id()
+            ));
+            let (lent, commands) = std::sync::mpsc::channel();
+            let (done, ended) = std::sync::mpsc::channel();
+            let launched = folder.clone();
+            // The engine runs on a thread of its own, its attachments with it, so that a run or
+            // a stop held never holds the test.
+            let _engine = std::thread::spawn(move || {
+                let mut launch = launch_in(&launched, None);
+                launch
+                    .arguments
+                    .extend(arguments.iter().map(|argument| (*argument).to_owned()));
+                let conductor = ConductorLaunch {
+                    present: &[],
+                    directory: &[],
+                    mark: NO_MARK,
+                    seed: None,
+                };
+                let parts =
+                    start_parts(&launch, Some(&conductor), host_storage).unwrap_or_else(|error| {
+                        panic!("the host starts: {}", crate::error_text(&error))
+                    });
+                let mut engine = super::start::with_conductor(parts).unwrap_or_else(|error| {
+                    panic!("the engine starts: {}", crate::error_text(&error))
+                });
+                if let Some(running) = engine.running.as_ref() {
+                    let _sent = lent.send(std::sync::Arc::clone(&running.commands));
+                }
+                let run = engine
+                    .run()
+                    .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+                let report = engine.stop();
+                let _sent = done.send((run.cause, report.conductor.map(|status| status.cycles)));
+            });
+            let commands = commands
+                .recv_timeout(BOUND)
+                .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
+            let began = std::time::Instant::now();
+            while answer(&commands, "frame.status")
+                .and_then(|status| {
+                    status["result"]["conductor"]["cycles"]
+                        .as_str()
+                        .and_then(|cycles| cycles.parse::<u64>().ok())
+                })
+                .is_none_or(|cycles| cycles < CYCLES)
+            {
+                assert!(
+                    began.elapsed() < BOUND,
+                    "{arguments:?}: {CYCLES} cycles not played within {BOUND:?}"
+                );
+                std::thread::sleep(LOOK);
+            }
+            assert!(
+                answer(&commands, "engine.stop").is_none(),
+                "{arguments:?}: engine.stop waits for the boundary"
+            );
+            drop(commands);
+            let (cause, cycles) = ended.recv_timeout(BOUND).unwrap_or_else(|_| {
+                panic!("{arguments:?}: the run and its stop did not end within {BOUND:?}")
+            });
+            let _removed = std::fs::remove_dir_all(&folder);
+            assert_eq!(cause, ExitCause::Asked, "{arguments:?}");
+            assert!(
+                cycles.is_some_and(|cycles| cycles >= CYCLES),
+                "{arguments:?}: {cycles:?} cycles"
+            );
+        }
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

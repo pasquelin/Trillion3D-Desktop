@@ -66,9 +66,13 @@ impl FutexDeadlineWaiter {
     /// and not yet taken by the wait it replaces ends its first wait.
     pub(crate) fn over(handle: WakeHandle, clock: MonotonicClock, window: NonZeroUsize) -> Self {
         let word = Arc::clone(handle.futex_word());
-        // The count read first, then the flag taken: a wake whose count came before the read
-        // set the flag before it, so that the swap sees it; one whose count came after moves
-        // the word past `seen`. Either way the first wait returns at once.
+        // The method written first: a wake that reads it moves the word from now on; one that
+        // read the old method set the flag before, which the swap below sees
+        // (`WakeTarget::wake_now`). Then the count read, then the flag taken: a wake whose count
+        // came before the read set the flag before it, so that the swap sees it; one whose
+        // count came after moves the word past `seen`. Either way the first wait returns at
+        // once.
+        handle.sleeps_on_futex(true);
         let mut seen = word.wakes.load(Ordering::SeqCst);
         if handle.woken().swap(false, Ordering::SeqCst) {
             seen = seen.wrapping_sub(1);
@@ -80,6 +84,18 @@ impl FutexDeadlineWaiter {
             seen,
             window: LatenessWindow::new(window),
         }
+    }
+}
+
+impl FutexDeadlineWaiter {
+    /// At each return of a wait: the wakes counted so far taken (`seen`), then the flag they
+    /// set taken, so that a wait made over the same handle after it (a park) never returns for
+    /// a wake this one took. The count read before the flag: a flag left set after the swap
+    /// was set by a wake whose count moves after the read, which the next wait sees anyway.
+    #[inline]
+    fn take_wakes(&mut self) {
+        self.seen = self.word.wakes.load(Ordering::SeqCst);
+        self.handle.woken().store(false, Ordering::SeqCst);
     }
 }
 
@@ -105,7 +121,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
                 let now = self.clock.now();
                 if now >= deadline {
                     // No wait took place: nothing to measure (amendment 9, point 8).
-                    self.seen = self.word.wakes.load(Ordering::SeqCst);
+                    self.take_wakes();
                     return WakeCause::Deadline;
                 }
                 let system = clock_gettime(ClockId::Monotonic);
@@ -128,7 +144,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
             NonZeroU32::MAX,
         );
         self.word.sleeping.store(false, Ordering::SeqCst);
-        self.seen = self.word.wakes.load(Ordering::SeqCst);
+        self.take_wakes();
         let after = self.clock.now();
         self.window.outcome(after, deadline)
     }

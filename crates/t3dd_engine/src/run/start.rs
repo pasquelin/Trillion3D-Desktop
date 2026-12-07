@@ -346,13 +346,13 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         post_retry: Arc::clone(&post_retry),
         energy,
         upkeep: Arc::clone(&upkeep),
-        wait: WaitFollow {
-            in_force: WaitChange {
+        wait: WaitFollow::new(
+            WaitChange {
                 wait: sets.wait.clone(),
                 helpers,
             },
-            out: Arc::clone(&wait_out),
-        },
+            Arc::clone(&wait_out),
+        ),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();

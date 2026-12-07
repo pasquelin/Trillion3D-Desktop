@@ -903,6 +903,12 @@ impl ServiceSource for FacadeServices {
         self.wait.as_deref().and_then(super::sink::WaitOut::take)
     }
 
+    fn wait_refused(&mut self) {
+        if let Some(out) = self.wait.as_deref() {
+            out.refuse();
+        }
+    }
+
     fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
         // The main track's runs, and the images of every stage of this host: a panic of the
         // image is never swallowed.
@@ -1322,16 +1328,16 @@ mod tests {
             post_retry: Arc::clone(&post_retry),
             energy,
             upkeep: Arc::clone(&upkeep),
-            wait: WaitFollow {
-                in_force: WaitChange {
+            wait: WaitFollow::new(
+                WaitChange {
                     wait: crate::settings::resolved::<FrameWaitSettings>(
                         service.registry(),
                         FrameWaitSettings::DECL,
                     ),
                     helpers: FrameWaitHelperSettings::default(),
                 },
-                out: Arc::clone(&wait_out),
-            },
+                Arc::clone(&wait_out),
+            ),
         };
         let mut services =
             FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);

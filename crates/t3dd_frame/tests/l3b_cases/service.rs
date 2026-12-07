@@ -657,9 +657,11 @@ fn a_note_is_written_once_per_series() {
 /// Fixed (test): the margin of the wait a facade asks in play.
 const NEW_MARGIN_US: u32 = 100;
 
-/// A facade that serves nothing and asks, once, the wait `change`.
+/// A facade that serves nothing and asks, once, the wait `change`; it counts the waits the
+/// conductor refused.
 struct WaitFacade {
     change: Option<WaitChange>,
+    refused: u32,
 }
 
 impl ServiceSource for WaitFacade {
@@ -675,6 +677,10 @@ impl ServiceSource for WaitFacade {
 
     fn wait_change(&mut self) -> Option<WaitChange> {
         self.change.take()
+    }
+
+    fn wait_refused(&mut self) {
+        self.refused += 1;
     }
 }
 
@@ -697,6 +703,7 @@ fn a_wait_changed_in_play_takes_effect_at_the_next_boundary() {
                 wait,
                 helpers: FrameWaitHelperSettings::default(),
             }),
+            refused: 0,
         };
         // Not before a lot of service of the main track comes back.
         let start = rig.conductor.time();
@@ -707,6 +714,38 @@ fn a_wait_changed_in_play_takes_effect_at_the_next_boundary() {
             rig.conductor.wait_precision().method,
             WaitMethod::ParkThenSpin,
             "the new wait in force at the boundary"
+        );
+    });
+}
+
+/// A wait refused in play (a margin past the bounds of its setting, refused on every system) is
+/// told to the facade, once, and the wait in force stays: the facade no longer takes it for the
+/// wait in force (`frame.md` amendment 34).
+#[test]
+fn a_wait_refused_in_play_is_told_to_the_facade() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        let wait = FrameWaitSettings {
+            method: WaitMethod::ParkThenSpin,
+            spin_margin_us: u32::MAX,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 1, "the refusal told once");
+        assert_eq!(
+            rig.conductor.wait_precision().method,
+            WaitMethod::Park,
+            "the wait in force stays"
         );
     });
 }
