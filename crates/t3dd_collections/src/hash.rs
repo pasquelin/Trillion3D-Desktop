@@ -67,12 +67,11 @@ struct InstalledSeed {
 /// Installs the seed of the seeded tables: once, by the facade, at the first step of the
 /// start, from `drawn_bits` (the system's entropy where the standard library has a source of
 /// it; on the web, a seed the same from run to run of a build), before any module declares
-/// anything. The
-/// first call wins and gets `true`; a later one changes nothing and gets `false`, so that two
-/// tables of the process never disagree on their secret, and only the host whose call put
-/// the seed reads `unseeded_tables`. A seeded table created before it (a test, a tool without
-/// the facade) takes the hash's own seed, drawn from the addresses of the process, and is
-/// counted.
+/// anything. The first call wins and gets `true`; a later one changes nothing and gets
+/// `false`, so that two tables of the process never disagree on their secret, and only the
+/// host whose call put the seed reads `unseeded_tables`. A seeded table created before it (a
+/// test, a tool without the facade) takes the hash's own seed, drawn from the addresses of
+/// the process, and is counted.
 pub fn install_hash_seed(seed: u64) -> bool {
     INSTALLED_SEED
         .set(InstalledSeed {

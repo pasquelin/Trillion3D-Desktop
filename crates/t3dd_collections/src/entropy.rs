@@ -7,9 +7,9 @@
 //! systems). Where it has none, the web (`wasm32-unknown-unknown`) among them, they come from
 //! the addresses of the program's memory, the same from one run of a build to the next
 //! (measured: two runs of one module of the web give the same draws): there a seed is known
-//! in advance for a given build. The secrets (the token of a session of the link) are filled by `fill_system_bytes`, from
-//! the system's own source, on the targets listed below only; elsewhere they are refused
-//! (`NoEntropy`), never made up.
+//! in advance for a given build. The secrets (the token of a session of the link) are filled
+//! by `fill_system_bytes`, from the system's own source, on the targets listed below only;
+//! elsewhere they are refused (`NoEntropy`), never made up.
 
 use core::hash::{BuildHasher, Hasher};
 use std::hash::RandomState;
