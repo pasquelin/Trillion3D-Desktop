@@ -585,25 +585,14 @@ fn depart(world: &World, place: u32) {
 /// How deep the checker explores, by scenario: the switches where a thread could have gone
 /// on. One task: two by default, `LOOM_MAX_PREEMPTIONS` up to three. Two tasks: one, whatever
 /// is asked — two already take a quarter of an hour in an optimized build.
-const ONE_TASK_BOUND: (usize, usize) = (2, 3);
+const ONE_TASK_BOUND: (usize, usize) = crate::atomics::PROTOCOL_BOUND;
 const TWO_TASKS_BOUND: (usize, usize) = (1, 1);
-
-/// The checker of a scenario of `bound` (by default, at most).
-fn checker((default, most): (usize, usize)) -> loom::model::Builder {
-    let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(
-        model
-            .preemption_bound
-            .map_or(default, |asked| asked.min(most)),
-    );
-    model
-}
 
 /// (a) A poster of its own in a race with a departure: the attached participant leaves as
 /// a task is posted; the worker takes it.
 #[test]
 fn wake_protocol_a_poster_races_a_departure() {
-    checker(ONE_TASK_BOUND).check(|| {
+    crate::atomics::bounded_checker(ONE_TASK_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
@@ -621,7 +610,7 @@ fn wake_protocol_a_poster_races_a_departure() {
 /// participant woken for it does not take it: going to sleep, it wakes the worker.
 #[test]
 fn wake_protocol_the_shelf_goes_to_the_worker() {
-    checker(ONE_TASK_BOUND).check(|| {
+    crate::atomics::bounded_checker(ONE_TASK_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 1,
@@ -638,7 +627,7 @@ fn wake_protocol_the_shelf_goes_to_the_worker() {
 /// (c) Two tasks in a row: the chain of wakes brings a second participant.
 #[test]
 fn wake_protocol_two_tasks_chain() {
-    checker(TWO_TASKS_BOUND).check(|| {
+    crate::atomics::bounded_checker(TWO_TASKS_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
@@ -652,7 +641,7 @@ fn wake_protocol_two_tasks_chain() {
 /// count is held.
 #[test]
 fn wake_protocol_two_posters() {
-    checker(TWO_TASKS_BOUND).check(|| {
+    crate::atomics::bounded_checker(TWO_TASKS_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
@@ -666,7 +655,7 @@ fn wake_protocol_two_posters() {
 /// posted, the other takes it.
 #[test]
 fn wake_protocol_the_shelf_without_workers() {
-    checker(ONE_TASK_BOUND).check(|| {
+    crate::atomics::bounded_checker(ONE_TASK_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Attached, Kind::Attached],
             runs_open: 0,
@@ -848,7 +837,7 @@ const TARGETED_BOUND: (usize, usize) = (3, 3);
 /// last count back, it tries again and wakes the sleeper.
 #[test]
 fn wake_protocol_targeted_wake_one_retries() {
-    checker(TARGETED_BOUND).check(|| {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); place 1: one asleep that wakes by itself.
         let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
         targeted(
@@ -871,7 +860,7 @@ fn wake_protocol_targeted_wake_one_retries() {
 /// and wakes the worker.
 #[test]
 fn wake_protocol_targeted_wake_worker_retries() {
-    checker(TARGETED_BOUND).check(|| {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); place 1: an attached participant asleep for good.
         let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
         targeted(
@@ -887,7 +876,7 @@ fn wake_protocol_targeted_wake_worker_retries() {
 /// to the count: giving the last count back, it wakes that sleeper (amendment 10 point 1).
 #[test]
 fn wake_protocol_targeted_wake_worker_hands_over_to_wake_one() {
-    checker(TARGETED_BOUND).check(|| {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: a worker, busy (never asleep); place 1: the sleeper, attached.
         let world = targeted_world(vec![Kind::Worker, Kind::Attached], 0, 0);
         targeted(
@@ -903,7 +892,7 @@ fn wake_protocol_targeted_wake_worker_hands_over_to_wake_one() {
 /// barrier between its write and its look, so one of them always tells the worker asleep.
 #[test]
 fn wake_protocol_targeted_shelf_post_races_the_close() {
-    checker(TARGETED_BOUND).check(|| {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); a run open at first.
         let world = targeted_world(vec![Kind::Worker], 0, 1);
         targeted(
@@ -941,7 +930,7 @@ enum KeeperAtStart {
 /// it is place 1, asleep for good, and the one that leaves is place 2: a wake from there
 /// reaches the worker of place 0 first. Otherwise the one that leaves is place 1.
 fn deadline_scenario(start: KeeperAtStart) {
-    checker(TARGETED_BOUND).check(move || {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
         let keeper_elsewhere = matches!(start, KeeperAtStart::InPlace);
         let (kinds, asleep, leaver): (_, u32, u32) = if keeper_elsewhere {
             (vec![Kind::Worker, Kind::Worker, Kind::Worker], 1 << 1, 2)
@@ -1044,7 +1033,7 @@ const NO_DEADLINE: u32 = u32::MAX;
 /// on its own thread first, while place 1, a worker asleep for good, must stay asleep.
 /// Otherwise it is place 1, on a thread of its own, while the worker of place 0 goes to sleep.
 fn returning_keeper_scenario(after: AfterDue) {
-    checker(TARGETED_BOUND).check(move || {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
         let counted = matches!(
             after,
             AfterDue::WorksCounted | AfterDue::LeavesCounted | AfterDue::WorksWhileAnotherSearches
@@ -1239,7 +1228,7 @@ impl Steps {
 /// A step posted while both workers fall asleep, a run open or not, the run closing or not:
 /// a worker that takes it is awake, or saw it before it parked.
 fn shelf_of_steps(run_open: bool, closes: bool) {
-    checker(TARGETED_BOUND).check(move || {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
         let world = Arc::new(Steps {
             shelf: AtomicU32::new(0),
             runs_open: AtomicU32::new(u32::from(run_open)),
@@ -1297,7 +1286,7 @@ fn wake_protocol_targeted_the_shelf_of_steps_is_taken() {
 /// cleared, the participant asleep stays asleep — the clear tells the keeper alone.
 #[test]
 fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
-    checker(TARGETED_BOUND).check(|| {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0, an attached participant, never keeps time; place 1, a worker, is busy.
         let world = targeted_world(vec![Kind::Attached, Kind::Worker], 0, 0);
         let stayed_asleep = targeted(&world, 0, Vec::new(), |world| {

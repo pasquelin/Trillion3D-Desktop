@@ -108,12 +108,27 @@ mod backoff_tests {
     }
 }
 
-/// The model checker of a protocol: two switches where a thread could have gone on by
-/// default, `LOOM_MAX_PREEMPTIONS` up to three.
+/// How deep the checker of a protocol explores: two switches where a thread could have gone on
+/// by default, `LOOM_MAX_PREEMPTIONS` up to three.
+#[cfg(test)]
+pub(crate) const PROTOCOL_BOUND: (usize, usize) = (2, 3);
+
+/// The model checker of a protocol, within `PROTOCOL_BOUND`.
 #[cfg(test)]
 pub(crate) fn checker() -> loom::model::Builder {
+    bounded_checker(PROTOCOL_BOUND)
+}
+
+/// The model checker that explores `default` switches where a thread could have gone on,
+/// `LOOM_MAX_PREEMPTIONS` up to `most`.
+#[cfg(test)]
+pub(crate) fn bounded_checker((default, most): (usize, usize)) -> loom::model::Builder {
     let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
+    model.preemption_bound = Some(
+        model
+            .preemption_bound
+            .map_or(default, |asked| asked.min(most)),
+    );
     model
 }
 
