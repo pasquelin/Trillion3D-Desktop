@@ -7,7 +7,8 @@
 //! systems). Where it has none, the web (`wasm32-unknown-unknown`) among them, they come from
 //! the addresses of the program's memory, the same from one run of a build to the next
 //! (measured: two runs of one module of the web give the same draws): there a seed is known
-//! in advance for a given build. The secrets (the token of a session of the link) are filled
+//! in advance for a given build, until the host of the web export gives the engine the
+//! entropy of the browser (work package P8b), before any seed is drawn. The secrets (the token of a session of the link) are filled
 //! by `fill_system_bytes`, from the system's own source, on the targets listed below only;
 //! elsewhere they are refused (`NoEntropy`), never made up.
 
@@ -36,7 +37,8 @@ impl std::error::Error for NoEntropy {}
 /// standard library draws once per thread, hashing the number of this draw in the process,
 /// so that two calls give two different words. Never waits, never fails. From the system's
 /// entropy where the standard library has a source of it; from addresses of the program, the
-/// same from run to run of a build, where it has none (the web: see the module).
+/// same from run to run of a build, where it has none, until the host of the web export gives
+/// the entropy of the browser (the web: see the module).
 pub fn drawn_bits() -> u64 {
     // Relaxed: only the uniqueness of the number counts, not an order with other memory.
     let draw = DRAWS.fetch_add(1, Ordering::Relaxed);

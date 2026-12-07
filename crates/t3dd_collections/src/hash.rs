@@ -7,7 +7,8 @@
 //! start (`drawn_bits`): from the system's entropy where the standard library has a source of
 //! it, so that keys chosen to collide cannot then be prepared in advance; on a target where it
 //! has none (the web), the seed is the same from run to run of a build, and that protection
-//! does not hold. A table facing an attacker who can try and time requests over the
+//! does not hold until the host of the web export gives the engine the entropy of the
+//! browser (work package P8b). A table facing an attacker who can try and time requests over the
 //! network takes the standard library's `RandomState`, which resists that too, at a higher
 //! cost; those tables live off the frame.
 //!
@@ -66,7 +67,8 @@ struct InstalledSeed {
 
 /// Installs the seed of the seeded tables: once, by the facade, at the first step of the
 /// start, from `drawn_bits` (the system's entropy where the standard library has a source of
-/// it; on the web, a seed the same from run to run of a build), before any module declares
+/// it; on the web, a seed the same from run to run of a build until the host of the web
+/// export gives the entropy of the browser, P8b), before any module declares
 /// anything. The first call wins and gets `true`; a later one changes nothing and gets
 /// `false`, so that two tables of the process never disagree on their secret, and only the
 /// host whose call put the seed reads `unseeded_tables`. A seeded table created before it (a
