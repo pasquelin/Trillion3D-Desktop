@@ -40,7 +40,7 @@ pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
     name_status, name_text,
 };
-pub use order::{OnCycle, reversed, stable_order};
+pub use order::{OnCycle, stable_order};
 pub use queue::BoundedQueue;
 pub use rank_stock::RankStock;
 pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};
