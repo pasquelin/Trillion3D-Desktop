@@ -12,11 +12,10 @@ use t3dd_base::{
     NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
-use t3dd_command::test_support::{CommandGate, ResourceList};
+use t3dd_command::test_support::{CommandGate, ResourceList, local_person};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, EVENT_PAYLOAD_WORDS,
-    Envelope, EventSorter, Grants, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
-    SourceId, Status, TopicId,
+    CallRequest, CallSource, CommandSettingsValues, EVENT_PAYLOAD_WORDS, Envelope, EventSorter,
+    HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
@@ -1013,20 +1012,9 @@ impl Heard {
     }
 }
 
-/// The source of the calls of the tests: a person granted every class.
-fn person_source() -> CallSource {
-    CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    )
-}
-
 /// Makes `request` as a person granted every class; the envelope, at once.
 pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = person_source();
+    let mut source = local_person(false);
     let name = request.name.to_owned();
     registry
         .call(&mut source, request)

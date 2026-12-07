@@ -1,22 +1,9 @@
 //! What the test programs of lot L5 that call the commands `task.*` share: a source of calls
 //! of a person on the machine, granted the scope `admin` or not, and a call answered at once.
 
-use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Envelope, Grants, Registry, Status,
-};
+use t3dd_command::{CallRequest, CallSource, Envelope, Registry, Status};
 
-/// A source of calls of a person on the machine: every class granted, and `admin` when
-/// `admin`.
-pub fn source(admin: bool) -> CallSource {
-    let grants = Grants::NONE.grant_all();
-    CallSource::new(
-        1,
-        CallOrigin::Local,
-        if admin { grants.grant_admin() } else { grants },
-        (AuthorKind::Person, 0),
-        true,
-    )
-}
+pub use t3dd_command::test_support::local_person as source;
 
 /// Makes `request` from `source`; the envelope, at once.
 pub fn call_from(

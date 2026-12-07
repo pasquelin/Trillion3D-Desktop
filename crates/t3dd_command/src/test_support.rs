@@ -2,7 +2,8 @@
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
-//! of a module (amendment 50 point 2 (a) and (d), amendment 51), each written once.
+//! of a module (amendment 50 point 2 (a) and (d), amendment 51), and the source of a person at a
+//! terminal, each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -21,6 +22,19 @@ use crate::{
     MAIN_TRACK, PlayLimits, PlayerTable, Registry, ShippedOutput, Status, TrackCommands,
     apply_global_writes, apply_surface_writes,
 };
+
+/// The source of the calls of a person at a terminal of the machine, numbered 1: every class
+/// granted, and `admin` when `admin`. The one source of the tests that call as a person.
+pub fn local_person(admin: bool) -> CallSource {
+    let grants = Grants::NONE.grant_all();
+    CallSource::new(
+        1,
+        crate::CallOrigin::Local,
+        if admin { grants.grant_admin() } else { grants },
+        (crate::AuthorKind::Person, 0),
+        true,
+    )
+}
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
 /// the type answers.

@@ -21,9 +21,10 @@ use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
+use t3dd_command::test_support::local_person;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope, Grants,
-    HostFacts, Registry, RegistryBuilder, Status, codes as command_codes,
+    CallRequest, CommandSettingsValues, Envelope, HostFacts, Registry, RegistryBuilder, Status,
+    codes as command_codes,
 };
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
@@ -136,13 +137,7 @@ fn registry(reader: Option<StatusReader>) -> Registry {
 
 /// Makes `name` with `args` as a person on the machine; the envelope, at once.
 fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
-    let mut source = CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
+    let mut source = local_person(false);
     match registry
         .call(&mut source, CallRequest::json(name, args))
         .ready()

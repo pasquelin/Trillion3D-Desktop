@@ -6,12 +6,11 @@
 use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::OneResource;
+use t3dd_command::test_support::{OneResource, local_person};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandId, CommandRef, CommandSettingsValues,
-    Effect, Entry, Grants, JobPriority, NoDocuments, NoResult, Phase, PlayInput, PlayKind,
-    Registry, RegistryBuilder, Resumable, Scope, SentCommandSink, Status, StepSink, SystemSendable,
-    TypedCommand, UndoKind, codes,
+    CallRequest, CommandId, CommandRef, CommandSettingsValues, Effect, Entry, JobPriority,
+    NoDocuments, NoResult, Phase, PlayInput, PlayKind, Registry, RegistryBuilder, Resumable, Scope,
+    SentCommandSink, Status, StepSink, SystemSendable, TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -399,13 +398,7 @@ fn typed_commands_follow_their_declaration() {
 #[test]
 fn gate_calls_the_typed_handler() -> Outcome {
     let registry = registry(true, None)?;
-    let mut source = CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
+    let mut source = local_person(false);
     let envelope = registry
         .call(
             &mut source,
