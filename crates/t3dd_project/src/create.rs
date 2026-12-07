@@ -480,18 +480,27 @@ mod lock_system {
         }
     }
 
-    /// Lets go of the lock file `lock` at `lock_path`, on every system but Windows. It is removed
-    /// first, so that a creation that opens it next meets a new file, never the lock that a
-    /// passing copy of this one, held by a child process started at that moment, may still keep.
+    /// What Unix and the systems with neither Unix files nor Windows ones share: how a lock file
+    /// is let go, written once for both.
     #[cfg(not(windows))]
-    pub(super) fn let_go(lock: std::fs::File, lock_path: &std::path::Path) {
-        // A lock file left behind is the worst that happens; the next creation takes it.
-        let _ = std::fs::remove_file(lock_path);
-        drop(lock);
+    pub(super) mod not_on_windows {
+        use std::fs::File;
+        use std::path::Path;
+
+        /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
+        /// creation that opens it next meets a new file, never the lock that a passing copy of
+        /// this one, held by a child process started at that moment, may still keep.
+        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
+            // A lock file left behind is the worst that happens; the next creation takes it.
+            let _ = std::fs::remove_file(lock_path);
+            drop(lock);
+        }
     }
 
     #[cfg(not(any(unix, windows)))]
     pub(super) use elsewhere::*;
+    #[cfg(not(windows))]
+    pub(super) use not_on_windows::*;
     #[cfg(unix)]
     pub(super) use on_unix::*;
     #[cfg(windows)]
