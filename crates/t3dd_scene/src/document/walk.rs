@@ -1,25 +1,81 @@
 //! The references to entities inside a value: found and rewritten through the reflection,
 //! only for a type that can hold one somewhere (any other type pays nothing). Whether it can
 //! is a fact of the freeze of the types (`FrozenTypes::may_hold_references`), read by the
-//! sites that hold the freeze and kept by each column of a document from its birth.
+//! sites that hold the freeze and kept by each column of a document from its birth. A
+//! reference is a value of the kind « reference to an entity », an `EntityHandle` or a
+//! `RawHandle` (the same word): found so here and by the walk of the components that
+//! renumbers them.
 
-use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_base::RawHandle;
 use t3dd_ecs::{EntityHandle, map_entity_references};
-use t3dd_reflect::{CellCoords, FieldDesc, Reflect, TypeDesc, ValueVisitor, VariantDesc};
-
-use crate::format::WORLD_AXES;
+use t3dd_reflect::{Reflect, TypeDesc, TypeKind, ValueKind, value_as};
 
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
 /// (`target`, `slots.target`; the items of a list share the path of the list), written into
-/// `path`, a buffer kept by the caller, with `depths`.
+/// `path`, a buffer kept by the caller. A list whose items are plain values (numbers, texts)
+/// costs one look at its description.
 pub(crate) fn each_handle_at(
     value: &dyn Reflect,
-    (path, depths): (&mut String, &mut Vec<usize>),
+    path: &mut String,
     each: &mut dyn FnMut(RawHandle, &str),
 ) {
     path.clear();
-    depths.clear();
-    value.visit(&mut PathHandles { each, path, depths });
+    handles_under(value, path, each);
+}
+
+/// The walk of `each_handle_at`, under the path `path`, which it gives back as it found it.
+fn handles_under(value: &dyn Reflect, path: &mut String, each: &mut dyn FnMut(RawHandle, &str)) {
+    let desc = value.type_desc();
+    if desc.value_kind == ValueKind::EntityHandle {
+        if let Some(handle) = entity_in(value) {
+            each(handle, path);
+        }
+        return;
+    }
+    if desc.kind == TypeKind::Opaque {
+        // A list or an optional value: its items share its path.
+        if desc.item().is_some_and(|item| is_plain(item.type_desc())) {
+            return;
+        }
+        let mut index = 0;
+        while let Some(item) = value.field(index) {
+            handles_under(item, path, each);
+            index += 1;
+        }
+        return;
+    }
+    let named = match value.variant_rank() {
+        Some(rank) => desc
+            .variants
+            .get(rank)
+            .map_or(&[][..], |variant| variant.fields),
+        None => desc.fields,
+    };
+    let base = path.len();
+    for (index, field) in named.iter().enumerate() {
+        let Some(inner) = value.field(index) else {
+            continue;
+        };
+        if base > 0 {
+            path.push('.');
+        }
+        path.push_str(field.name);
+        handles_under(inner, path, each);
+        path.truncate(base);
+    }
+}
+
+/// The entity `value`, of the kind « reference to an entity », names: an `EntityHandle` or a
+/// `RawHandle`, the same word.
+fn entity_in(value: &dyn Reflect) -> Option<RawHandle> {
+    value_as::<RawHandle>(value)
+        .copied()
+        .or_else(|| value_as::<EntityHandle>(value).map(|handle| handle.raw()))
+}
+
+/// Whether a value of `desc` is plain: no field, no variant, and no reference.
+fn is_plain(desc: &'static TypeDesc) -> bool {
+    desc.fields.is_empty() && desc.variants.is_empty() && desc.value_kind != ValueKind::EntityHandle
 }
 
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it, through
@@ -48,50 +104,4 @@ pub(crate) fn renumber(
 std::thread_local! {
     /// The values `renumber` walked on this thread: the walks a test counts.
     pub(crate) static RENUMBERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
-/// The visitor that gives the references of a walk with the path of their field.
-struct PathHandles<'f> {
-    each: &'f mut dyn FnMut(RawHandle, &str),
-    path: &'f mut String,
-    /// The length of the path at the start of each composite open.
-    depths: &'f mut Vec<usize>,
-}
-
-impl ValueVisitor for PathHandles<'_> {
-    fn begin_composite(&mut self, _desc: &'static TypeDesc) {
-        self.depths.push(self.path.len());
-    }
-    fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
-    fn field(&mut self, field: &'static FieldDesc, _rank: usize) {
-        let base = self.depths.last().copied().unwrap_or(0);
-        self.path.truncate(base);
-        if base > 0 {
-            self.path.push('.');
-        }
-        self.path.push_str(field.name);
-    }
-    fn end_composite(&mut self) {
-        let base = self.depths.pop().unwrap_or(0);
-        self.path.truncate(base);
-    }
-    fn begin_list(&mut self, _count: usize) {}
-    fn end_list(&mut self) {}
-    fn none(&mut self) {}
-    fn bool(&mut self, _value: bool) {}
-    fn signed(&mut self, _value: i64, _bits: u8) {}
-    fn unsigned(&mut self, _value: u64, _bits: u8) {}
-    fn float(&mut self, _value: f64, _bits: u8) {}
-    fn text(&mut self, _value: &str) {}
-    fn name(&mut self, _value: &str) {}
-    fn stable_id(&mut self, _value: StableId) {}
-    fn entity(&mut self, value: RawHandle) {
-        (self.each)(value, self.path);
-    }
-    fn world_position(&mut self, _value: [f64; WORLD_AXES]) {}
-    fn asset_ref(&mut self, _value: AssetId) {}
-    fn rate(&mut self, _value: Rate) {}
-    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}
-    fn cell_key(&mut self, _value: CellCoords) {}
-    fn text_key(&mut self, _value: &str) {}
 }

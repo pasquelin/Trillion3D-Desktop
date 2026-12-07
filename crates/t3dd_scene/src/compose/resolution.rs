@@ -348,8 +348,12 @@ impl Resolution {
     /// copied —, the references numbered again, the texts renumbered; no text is read again
     /// and, once warm, nothing allocated (amendment 16 points 2 and 12); whether a type can
     /// hold a reference read from `types`, the freeze the values were decoded with. `false`
-    /// when a row is out of its column: the caller forgets them all.
+    /// when a row is out of its column, or when there are more columns than types of `types`
+    /// (columns of another freeze, never read with its answers): the caller forgets them all.
     pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> bool {
+        if self.values.len() > types.len() {
+            return false;
+        }
         let Self {
             values,
             value_refs,
@@ -427,8 +431,7 @@ impl Resolution {
         refs.clear();
         numbers.clear();
         // The columns are those of `types` (`forget_decoded_types` drops them under others),
-        // each at the rank of its key.
-        debug_assert!(values.len() <= types.len(), "the columns of another freeze");
+        // each at the rank of its key: more columns than types, refused at the start.
         for (key, column) in types.keys().zip(values.iter_mut()) {
             let Some(column) = column.as_mut() else {
                 continue;
@@ -676,11 +679,11 @@ impl Resolution {
     }
 
     /// Calls `each` with each identity the decoded value of the override at `at` names, as
-    /// its text writes it; `buffers` are those of the walk of the value, kept by the caller.
+    /// its text writes it; `path` is the buffer of the walk of the value, kept by the caller.
     pub(crate) fn override_names(
         &self,
         at: u32,
-        buffers: (&mut String, &mut Vec<usize>),
+        path: &mut String,
         each: &mut dyn FnMut(StableId),
     ) {
         let Some(found) = self.overrides.get(at as usize) else {
@@ -698,7 +701,7 @@ impl Resolution {
         } else {
             value
         };
-        each_handle_at(value, buffers, &mut |handle, _| {
+        each_handle_at(value, path, &mut |handle, _| {
             if handle.generation() == VALUE_REFERENCE
                 && let Some(&id) = self.value_refs.get(handle.index() as usize)
             {
@@ -1410,7 +1413,7 @@ fn rewrite(
 
 /// Whether a value of the type of `key` can hold a reference, read from the freeze `types`:
 /// a key outside its table, a type it does not know, says yes and is walked, so that no
-/// reference is missed (amendment 16 point 15, amendment 25 point 1).
+/// reference is missed (amendment 16 point 16, amendment 25 point 1).
 pub(crate) fn may_hold_references(types: &FrozenTypes, key: ComponentKey) -> bool {
     usize::from(key.raw()) >= types.len() || types.may_hold_references(key)
 }

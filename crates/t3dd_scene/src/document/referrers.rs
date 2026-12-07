@@ -297,8 +297,7 @@ pub(crate) fn refer_in(
     let Some(value) = column.values.row(row) else {
         return;
     };
-    let buffers = (&mut work.walk_path, &mut work.walk_depths);
-    each_handle_at(value, buffers, &mut |handle, _| {
+    each_handle_at(value, &mut work.walk_path, &mut |handle, _| {
         if let Some(target) = references.id_of_handle(handle) {
             referrers.add(target, owner, key);
         }

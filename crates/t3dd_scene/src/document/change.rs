@@ -2193,6 +2193,56 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A value that names an object by the handle of an entity.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.holder")]
+    struct Holder {
+        held: Option<t3dd_ecs::EntityHandle>,
+    }
+
+    impl Component for Holder {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Holder>().with_role(Role::Authored);
+    }
+
+    static HOLDERS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Holder::DECL],
+    };
+
+    /// A field that holds the handle of an entity is a reference as a `RawHandle` is: its
+    /// value enters the index of who refers to whom, and a retargeting finds and changes it
+    /// (amendment 25 point 6).
+    #[test]
+    fn an_entity_handle_field_is_seen_by_the_referrers() -> Result<(), Box<dyn std::error::Error>> {
+        let types = types_of(&[&HOLDERS])?;
+        let (mut document, _, roots) = rooted(2, 63)?;
+        let (holder, target) = (
+            *roots.first().ok_or("a root")?,
+            *roots.get(1).ok_or("a second root")?,
+        );
+        let target_id = document.id(target).ok_or("the target")?;
+        let handle = document.reference_to(target_id);
+        document.set_component(
+            holder,
+            &types,
+            &Holder {
+                held: Some(t3dd_ecs::EntityHandle::from_raw(handle)),
+            },
+            &mut Replaced::default(),
+        )?;
+        let elsewhere = StableId::from_parts(9, 9);
+        assert_eq!(document.retarget_references(target_id, elsewhere)?, 1);
+        let key = types.key_of::<Holder>().ok_or("the holder")?;
+        let held = document
+            .component(holder, key)
+            .and_then(t3dd_reflect::value_as::<Holder>)
+            .and_then(|value| value.held)
+            .ok_or("the handle held")?;
+        assert_eq!(document.referenced(held.raw()), Some(elsewhere));
+        Ok(())
+    }
+
     /// A value that names an object beside many numbers.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
     #[reflect(name = "test.strand")]

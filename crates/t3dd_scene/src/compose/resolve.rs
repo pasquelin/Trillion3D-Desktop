@@ -1907,10 +1907,9 @@ mod tests {
         let things = crate::document::things()?;
         let pointer = things.type_by_name("test.pointer")?;
         let thing = things.type_by_name("test.thing")?;
-        assert!(
-            usize::from(pointer.raw()) >= socle.len(),
-            "outside the socle"
-        );
+        for key in [pointer, thing] {
+            assert!(usize::from(key.raw()) >= socle.len(), "outside the socle");
+        }
         assert!(may_hold_references(&socle, pointer));
         assert!(may_hold_references(&socle, thing));
         assert!(may_hold_references(&things, pointer));

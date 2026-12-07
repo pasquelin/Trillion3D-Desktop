@@ -120,9 +120,8 @@ pub struct ProjectionDiff {
     /// The fields of the object whose value, in the world, names an entity without identity:
     /// by stable type name and field.
     unidentified: Vec<(&'static str, &'static str)>,
-    /// The buffers of the walk of the references of a value.
+    /// The buffer of the walk of the references of a value.
     path: String,
-    depths: Vec<usize>,
 }
 
 impl ProjectionDiff {
@@ -302,20 +301,16 @@ impl ProjectionDiff {
         if stand_in.used.get() {
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
-            each_handle_at(
-                &*held,
-                (&mut self.path, &mut self.depths),
-                &mut |handle, path| {
-                    let top = path.split('.').next().unwrap_or(path);
-                    let field = desc.fields.iter().find(|field| field.name == top);
-                    if let Some(field) = field
-                        && !unidentified.contains(&(desc.stable_name, field.name))
-                        && ids.id_of(handle).is_none()
-                    {
-                        unidentified.push((desc.stable_name, field.name));
-                    }
-                },
-            );
+            each_handle_at(&*held, &mut self.path, &mut |handle, path| {
+                let top = path.split('.').next().unwrap_or(path);
+                let field = desc.fields.iter().find(|field| field.name == top);
+                if let Some(field) = field
+                    && !unidentified.contains(&(desc.stable_name, field.name))
+                    && ids.id_of(handle).is_none()
+                {
+                    unidentified.push((desc.stable_name, field.name));
+                }
+            });
         }
         Some(())
     }

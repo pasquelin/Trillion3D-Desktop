@@ -520,7 +520,7 @@ impl Finish<'_> {
         if !any {
             return;
         }
-        let (mut path, mut depths, mut subject) = (String::new(), Vec::new(), String::new());
+        let (mut path, mut subject) = (String::new(), String::new());
         for column in document.columns.iter().flatten() {
             if !column.holds_references {
                 continue;
@@ -530,7 +530,7 @@ impl Finish<'_> {
                 let Some(value) = column.values.row(u32::try_from(row).unwrap_or(NONE)) else {
                     continue;
                 };
-                each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
+                each_handle_at(value, &mut path, &mut |handle, field| {
                     if let Some(id) = document.references.id_of_handle(handle)
                         && !document.index.contains_key(&id)
                     {

@@ -202,9 +202,8 @@ pub(crate) struct Work {
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
     pub(crate) siblings: Vec<u32>,
-    /// The path of a field, its depths, and a subject, for the walks of the references.
+    /// The path of a field and a subject, for the walks of the references.
     pub(crate) walk_path: String,
-    pub(crate) walk_depths: Vec<usize>,
     pub(crate) walk_subject: String,
     /// The values that name an object being removed: their object and their type.
     pub(crate) referring: Vec<(u32, ComponentKey)>,

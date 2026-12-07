@@ -64,7 +64,6 @@ pub struct DetachPlan {
     /// Buffers of the walk of a value, of a chain and its identities, and of a value
     /// written again.
     path: String,
-    depths: Vec<usize>,
     chain: Vec<StableId>,
     chain_ids: Vec<StableId>,
     text: String,
@@ -338,7 +337,7 @@ impl DetachPlan {
         // The overrides of the other instances of the document that name objects copied:
         // given to the copies (amendment 16 point 5).
         let copies = &self.copies;
-        let (retexts, path, depths) = (&mut self.retexts, &mut self.path, &mut self.depths);
+        let (retexts, path) = (&mut self.retexts, &mut self.path);
         for (rank, entry) in resolution.overrides.iter().enumerate() {
             let written_here = entry.document == 0 && !entry.variant;
             let decoded = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
@@ -353,7 +352,7 @@ impl DetachPlan {
             }
             let rank = to_u32(rank);
             let mut names = false;
-            resolution.override_names(rank, (path, depths), &mut |id| {
+            resolution.override_names(rank, path, &mut |id| {
                 names |= copies.contains_key(&id);
             });
             if names {
@@ -427,7 +426,7 @@ impl DetachPlan {
             }
             let mut named = None;
             let copies = &self.copies;
-            resolution.override_names(rank, (&mut self.path, &mut self.depths), &mut |id| {
+            resolution.override_names(rank, &mut self.path, &mut |id| {
                 if copies.contains_key(&id) {
                     named = Some(id);
                 }
