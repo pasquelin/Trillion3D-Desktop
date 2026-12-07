@@ -1,25 +1,10 @@
-//! The kernel's pressure stall information (Linux, Android) and the control group of the
-//! process: read from text files, parsed here, without a system call of our own. Compiled
-//! on every system for its tests, which run on sample texts.
-
-use std::path::{Path, PathBuf};
+//! The kernel's pressure stall information (Linux, Android) and the memory of the control
+//! group of the process: read from text files, parsed here, without a system call of our own.
+//! Compiled on every system for its tests, which run on sample texts. The group itself is
+//! found by `crate::system_reads`.
 
 use super::FactOrigin;
 use crate::pressure::{MemoryPressure, PressureThresholds};
-
-/// Fixed (format): the fields of a line of `/proc/self/cgroup`, `<id>:<controllers>:<path>`.
-const GROUP_LINE_FIELDS: usize = 3;
-
-/// Fixed (format): the fields of a line of `mountinfo` before the root of the mount: the
-/// mount's identifier, its parent's and the device.
-const MOUNT_FIELDS_BEFORE_ROOT: usize = 3;
-
-/// Fixed (format): the bytes of an escape in a path of `mountinfo`, a backslash and three
-/// octal digits.
-const OCTAL_ESCAPE_BYTES: usize = 4;
-
-/// Fixed (math): the base of an octal digit.
-const OCTAL_BASE: u8 = 8;
 
 /// The shares of time the tasks of the group stalled on memory over the last 10 seconds,
 /// in percent: `some` (at least one task), `full` (all of them).
@@ -67,125 +52,6 @@ pub(crate) fn parse_stall_shares(text: &str) -> Option<StallShares> {
         }
     }
     some.map(|some| StallShares { some, full })
-}
-
-/// The path of the control group of the process under the unified hierarchy (version 2),
-/// from the text of `/proc/self/cgroup`: the line `0::<path>`. `None` under the version 1
-/// hierarchy alone.
-pub(crate) fn unified_group_path(text: &str) -> Option<&str> {
-    text.lines()
-        .find_map(|line| line.strip_prefix("0::"))
-        .map(str::trim)
-        .filter(|path| path.starts_with('/'))
-}
-
-/// The path of the process's group in the memory controller of the version 1 hierarchy,
-/// from the text of `/proc/self/cgroup`: the line `<id>:<controllers>:<path>` whose
-/// controllers name `memory`.
-pub(crate) fn legacy_memory_group_path(text: &str) -> Option<&str> {
-    text.lines().find_map(|line| {
-        let mut fields = line.splitn(GROUP_LINE_FIELDS, ':');
-        let _id = fields.next()?;
-        let controllers = fields.next()?;
-        let path = fields.next()?.trim();
-        (controllers.split(',').any(|name| name == "memory") && path.starts_with('/'))
-            .then_some(path)
-    })
-}
-
-/// The control group hierarchies a folder of the process's group is looked for in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum GroupHierarchy {
-    /// The unified hierarchy (version 2), a `cgroup2` mount.
-    Unified,
-    /// The memory controller of the first hierarchy, a `cgroup` mount with `memory` among
-    /// its options.
-    LegacyMemory,
-}
-
-/// The folders where the files of the process's group `group` (a path from
-/// `/proc/self/cgroup`) may be, most likely first: through each mount of `hierarchy` in
-/// `mountinfo` (the text of `/proc/self/mountinfo`) whose root holds the group; then the
-/// group pasted under `usual_root`, the usual mount point; then `usual_root` itself, where
-/// a container that sees its own group as the root of the mount finds it (Docker under the
-/// first hierarchy, or a container sharing the host's group names).
-pub(crate) fn group_folders(
-    mountinfo: &str,
-    hierarchy: GroupHierarchy,
-    group: &str,
-    usual_root: &str,
-) -> Vec<PathBuf> {
-    let mounted = mountinfo.lines().filter_map(|line| {
-        let mut fields = line.split(' ');
-        // The mount's identifier, its parent's and the device come first.
-        let root = fields.nth(MOUNT_FIELDS_BEFORE_ROOT)?;
-        let mount_point = fields.next()?;
-        // The optional fields end with a lone dash.
-        if !fields.by_ref().any(|field| field == "-") {
-            return None;
-        }
-        let filesystem = fields.next()?;
-        let _source = fields.next()?;
-        let options = fields.next()?;
-        let wanted = match hierarchy {
-            GroupHierarchy::Unified => filesystem == "cgroup2",
-            GroupHierarchy::LegacyMemory => {
-                filesystem == "cgroup" && options.split(',').any(|option| option == "memory")
-            }
-        };
-        if !wanted {
-            return None;
-        }
-        let root = decode_mount_path(root);
-        let inside = Path::new(group).strip_prefix(&root).ok()?;
-        Some(Path::new(&decode_mount_path(mount_point)).join(inside))
-    });
-    let pasted = Path::new(usual_root).join(group.trim_start_matches('/'));
-    let mut folders: Vec<PathBuf> = mounted.collect();
-    for folder in [pasted, PathBuf::from(usual_root)] {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    folders
-}
-
-/// A path of `mountinfo`, whose space, tab, line feed and backslash the kernel writes as
-/// three octal digits after a backslash.
-fn decode_mount_path(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        let escaped = if byte == b'\\' {
-            bytes
-                .get(at + 1..at + OCTAL_ESCAPE_BYTES)
-                .and_then(octal_byte)
-        } else {
-            None
-        };
-        match escaped {
-            Some(value) => {
-                decoded.push(value);
-                at += OCTAL_ESCAPE_BYTES;
-            }
-            None => {
-                decoded.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded).unwrap_or_else(|_| field.to_owned())
-}
-
-/// The byte three octal digits write.
-fn octal_byte(digits: &[u8]) -> Option<u8> {
-    digits.iter().try_fold(0_u8, |value, digit| {
-        let digit = digit
-            .checked_sub(b'0')
-            .filter(|digit| *digit < OCTAL_BASE)?;
-        value.checked_mul(OCTAL_BASE)?.checked_add(digit)
-    })
 }
 
 /// The value of `key` in a group's `memory.stat`: lines `<key> <bytes>`.
@@ -312,96 +178,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_memory_group_of_the_first_hierarchy_is_found() {
-        let legacy = "12:cpu,cpuacct:/docker/abc\n11:memory:/docker/abc\n0::/\n";
-        assert_eq!(legacy_memory_group_path(legacy), Some("/docker/abc"));
-        let joined = "4:memory,hugetlb:/kubepods/pod1\n";
-        assert_eq!(legacy_memory_group_path(joined), Some("/kubepods/pod1"));
-        assert_eq!(legacy_memory_group_path("0::/user.slice\n"), None);
-        assert_eq!(legacy_memory_group_path("7:memoryx:/a\n"), None);
-    }
-
-    #[test]
-    fn the_group_folder_is_found_through_the_mounts() {
-        let legacy_root = "/sys/fs/cgroup/memory";
-        // Docker under the first hierarchy: its own group is the root of the mount.
-        let docker = "\
-            1046 1039 0:93 / /sys/fs/cgroup ro,nosuid shared:1 - tmpfs tmpfs rw\n\
-            1052 1046 0:31 /docker/abc /sys/fs/cgroup/memory ro,nosuid master:15 - cgroup cgroup rw,memory\n\
-            1053 1046 0:32 /docker/abc /sys/fs/cgroup/cpu ro,nosuid - cgroup cgroup rw,cpu,cpuacct\n";
-        let folders = group_folders(
-            docker,
-            GroupHierarchy::LegacyMemory,
-            "/docker/abc",
-            legacy_root,
-        );
-        // The mount's folder and the root of the usual mount are one folder, kept once.
-        assert_eq!(
-            folders,
-            [
-                PathBuf::from("/sys/fs/cgroup/memory"),
-                PathBuf::from("/sys/fs/cgroup/memory/docker/abc"),
-            ]
-        );
-        // The unified hierarchy at an unusual place, the group under the mount's root.
-        let moved = "\
-            30 23 0:26 / /run/groups rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n\
-            31 23 0:27 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n";
-        let unified = group_folders(
-            moved,
-            GroupHierarchy::Unified,
-            "/user.slice/app",
-            "/sys/fs/cgroup",
-        );
-        assert_eq!(
-            unified.first(),
-            Some(&PathBuf::from("/run/groups/user.slice/app"))
-        );
-        assert_eq!(
-            unified.get(1),
-            Some(&PathBuf::from("/sys/fs/cgroup/user.slice/app"))
-        );
-        // A mount whose root does not hold the group gives no folder; the fallbacks stay.
-        let elsewhere = "40 23 0:26 /other /mnt/groups rw - cgroup2 cgroup2 rw\n";
-        let fallbacks = group_folders(
-            elsewhere,
-            GroupHierarchy::Unified,
-            "/user.slice",
-            "/sys/fs/cgroup",
-        );
-        assert_eq!(
-            fallbacks,
-            [
-                PathBuf::from("/sys/fs/cgroup/user.slice"),
-                PathBuf::from("/sys/fs/cgroup")
-            ]
-        );
-        // With the host's group names in a container and no readable mounts, the pasted
-        // path comes first, then the root of the mount.
-        let blind = group_folders("", GroupHierarchy::LegacyMemory, "/docker/abc", legacy_root);
-        assert_eq!(blind.len(), 2);
-        // An escaped space in a mount point.
-        let spaced = "50 23 0:26 / /mnt/my\\040groups rw - cgroup2 cgroup2 rw\n";
-        let decoded = group_folders(spaced, GroupHierarchy::Unified, "/a", "/sys/fs/cgroup");
-        assert_eq!(decoded.first(), Some(&PathBuf::from("/mnt/my groups/a")));
-        // The pressure file is looked for the same way: under an unusual mount of the
-        // unified hierarchy, the group's folder there comes before the usual place.
-        let pressure = group_folders(moved, GroupHierarchy::Unified, "/app", "/sys/fs/cgroup")
-            .into_iter()
-            .map(|folder| folder.join("memory.pressure"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            pressure,
-            [
-                PathBuf::from("/run/groups/app/memory.pressure"),
-                PathBuf::from("/sys/fs/cgroup/app/memory.pressure"),
-                PathBuf::from("/sys/fs/cgroup/memory.pressure"),
-            ]
-        );
-        assert_eq!(decode_mount_path("a\\134b\\9"), "a\\b\\9");
-    }
-
     fn thresholds() -> PressureThresholds {
         PressureThresholds {
             psi_warning_percent: 7.0,
@@ -462,19 +238,5 @@ mod tests {
         ] {
             assert_eq!(parse_stall_shares(unreadable), None, "{unreadable:?}");
         }
-    }
-
-    #[test]
-    fn the_unified_group_is_found() {
-        let unified = "0::/user.slice/user-1000.slice/session-2.scope\n";
-        assert_eq!(
-            unified_group_path(unified),
-            Some("/user.slice/user-1000.slice/session-2.scope")
-        );
-        let mixed = "12:memory:/docker/abc\n0::/docker/abc\n";
-        assert_eq!(unified_group_path(mixed), Some("/docker/abc"));
-        let legacy = "12:memory:/docker/abc\n11:cpu,cpuacct:/docker/abc\n";
-        assert_eq!(unified_group_path(legacy), None);
-        assert_eq!(unified_group_path("0::/\n"), Some("/"));
     }
 }

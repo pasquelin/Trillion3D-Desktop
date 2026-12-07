@@ -7,12 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
-use super::psi::{
-    GroupHierarchy, allowed_under_group, group_folders, legacy_memory_group_path,
-    memory_stat_value, parse_stall_shares, unified_group_path, working_free_bytes,
-};
+use super::psi::{allowed_under_group, memory_stat_value, parse_stall_shares, working_free_bytes};
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
+use crate::system_reads::{GroupHierarchy, MEMORY_CONTROLLER, group_folders, process_groups};
 
 /// The kernel file of the cache line of the first core's first cache.
 const CACHE_LINE_FILE: &str = "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size";
@@ -205,25 +203,33 @@ impl PressureProbe {
 /// hierarchy. The group's folder is found through the mounts the process sees, as the
 /// reading of the limits finds it, else at the usual mount points (`group_folders`).
 fn find_stat_file() -> Option<(PathBuf, &'static str)> {
-    let groups = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
+    let text = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
+    let groups = process_groups(&text);
     let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
-    let legacy = legacy_memory_group_path(&groups)
+    let legacy = groups
+        .memory
         .map(|group| {
             group_folders(
                 &mounts,
-                GroupHierarchy::LegacyMemory,
+                GroupHierarchy::Legacy(MEMORY_CONTROLLER),
                 group,
                 LEGACY_MEMORY_ROOT,
             )
         })
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| (folder.join(GROUP_STAT_FILE), LEGACY_INACTIVE_FILE_KEY));
-    let unified = unified_group_path(&groups)
+        .map(|found| (found.folder.join(GROUP_STAT_FILE), LEGACY_INACTIVE_FILE_KEY));
+    let unified = groups
+        .unified
         .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| (folder.join(GROUP_STAT_FILE), UNIFIED_INACTIVE_FILE_KEY));
+        .map(|found| {
+            (
+                found.folder.join(GROUP_STAT_FILE),
+                UNIFIED_INACTIVE_FILE_KEY,
+            )
+        });
     legacy.chain(unified).find(|(path, key)| {
         std::fs::read_to_string(path)
             .ok()
@@ -236,13 +242,14 @@ fn find_stat_file() -> Option<(PathBuf, &'static str)> {
 /// sees as `memory.stat` is (`group_folders`), else the system's; none without pressure
 /// stall information.
 fn find_stall_file() -> Option<PathBuf> {
-    let groups = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
+    let text = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
     let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
-    unified_group_path(&groups)
+    process_groups(&text)
+        .unified
         .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| folder.join(GROUP_PRESSURE_FILE))
+        .map(|found| found.folder.join(GROUP_PRESSURE_FILE))
         .chain([PathBuf::from(SYSTEM_PRESSURE_FILE)])
         .find(|path| readable(path))
 }
