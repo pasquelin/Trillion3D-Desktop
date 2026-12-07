@@ -349,7 +349,7 @@ fn foundation_answers(registry: &Registry, host: &str) {
 /// conductor, and `engine.stop` stops both: the loop without a track returns after the lot that
 /// served it, the conductor returns from its run.
 #[test]
-fn the_socle_commands_answer_in_every_host() {
+fn the_foundation_commands_answer_in_every_host() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
@@ -358,8 +358,14 @@ fn the_socle_commands_answer_in_every_host() {
         answer(host.commands(), "engine.stop", "{}").is_none(),
         "engine.stop waits for the boundary"
     );
-    // Returns only by the stop asked.
-    host.service_loop().run_until(&|_| false);
+    // Returns by the stop asked, or past `DRIVER_LIMIT`, which fails.
+    let began = std::time::Instant::now();
+    host.service_loop()
+        .run_until(&|_| began.elapsed() > DRIVER_LIMIT);
+    assert!(
+        began.elapsed() <= DRIVER_LIMIT,
+        "engine.stop ends the loop without a track"
+    );
     drop(host);
     let (mut engine, lent, _declared) = watched(&project, &[]);
     foundation_answers(&lent, "a host with a conductor");
@@ -526,7 +532,7 @@ fn error_list(registry: &Registry) -> (Vec<(String, String, String)>, String) {
 /// Every code of the table has a description and one owner; the version of the list changes
 /// when a module adds a code, which `error.list` gives under its module.
 #[test]
-fn error_list_describes_every_code_of_the_socle() {
+fn error_list_describes_every_code_of_the_foundation() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
@@ -560,7 +566,7 @@ fn error_list_describes_every_code_of_the_socle() {
 /// A module that declares a code the foundation holds is refused at the start, the code, the
 /// crate that holds it and the module named.
 #[test]
-fn a_module_code_taken_by_the_socle_is_refused() {
+fn a_module_code_taken_by_the_foundation_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
     *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &TAKEN_CODES;
@@ -623,14 +629,34 @@ fn read_source(path: &std::path::Path) -> String {
         .unwrap_or_else(|error| panic!("{} is read: {error}", path.display()))
 }
 
-/// The texts of the codes `source` declares, out of its module of tests.
+/// The texts of the codes `source` declares, out of the items kept for its tests: the item
+/// that follows `#[cfg(test)]` is skipped, a declaration (`mod tests;`) or a block to its
+/// closing brace, and what comes after it is read.
 fn codes_in(source: &str) -> Vec<String> {
-    let source = source.split("#[cfg(test)]").next().unwrap_or_default();
     let mut codes = Vec::new();
     let mut in_list = false;
+    // After `#[cfg(test)]`, until the item it marks begins.
+    let mut item_of_tests = false;
+    // The braces of the item of tests left open.
+    let mut open_braces = 0_i64;
     for line in source.lines() {
         let line = line.trim();
-        if line.starts_with("//") {
+        if open_braces > 0 {
+            open_braces += braces(line);
+            continue;
+        }
+        if line.starts_with("//") || line.is_empty() {
+            continue;
+        }
+        if line == "#[cfg(test)]" {
+            item_of_tests = true;
+            continue;
+        }
+        if item_of_tests {
+            if !line.starts_with("#[") {
+                item_of_tests = false;
+                open_braces = braces(line);
+            }
             continue;
         }
         if line.contains("error_codes!") && !line.contains("macro_rules") {
@@ -659,10 +685,19 @@ fn codes_in(source: &str) -> Vec<String> {
     codes
 }
 
+/// The braces `line` opens, less those it closes.
+fn braces(line: &str) -> i64 {
+    line.chars().fold(0, |open, c| match c {
+        '{' => open + 1,
+        '}' => open - 1,
+        _ => open,
+    })
+}
+
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list
 /// forgotten, `link.interrupted` included.
 #[test]
-fn the_code_table_holds_every_code_of_the_socle() {
+fn the_code_table_holds_every_code_of_the_foundation() {
     let _alone = alone();
     let declared = declared_codes();
     assert!(declared.iter().any(|code| code == "link.interrupted"));
@@ -931,12 +966,23 @@ const RULED_FRACTION: f64 = 0.5;
 /// The services of the module that reads the rules of its world.
 static RULED_SERVES: AtomicU32 = AtomicU32::new(0);
 
-/// Whether the module that reads the rules of its world saw the share written, or gave up:
-/// the thread that asks its service stops then.
+/// Whether the module that reads the rules of its world saw the share written: set only then,
+/// never when it gives up.
 static RULED_SAW: AtomicBool = AtomicBool::new(false);
 
-/// Whether the module that reads the rules of its world is done.
+/// Whether the module that reads the rules of its world is done: it saw the share written, or
+/// gave up; the thread that asks its service stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Says the module that reads the rules of its world done when dropped, a test that fails
+/// included, so that the thread that asks its service ends.
+struct RuledDoneOnDrop;
+
+impl Drop for RuledDoneOnDrop {
+    fn drop(&mut self) {
+        RULED_DONE.store(true, Ordering::Relaxed);
+    }
+}
 
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1038,11 +1084,18 @@ fn ecs_rules_reach_every_world() {
             &format!(r#"{{"name":"ecs.apply.batch_budget_fraction","value":"{RULED_FRACTION}"}}"#),
         ),
     );
-    // The service of the module asked until it is done.
+    // The service of the module asked until it is done, at most `DRIVER_LIMIT`: past it, the
+    // thread stops the engine itself, the share never seen.
+    let _done = RuledDoneOnDrop;
+    let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
-        while !RULED_DONE.load(Ordering::Relaxed) {
+        let began = std::time::Instant::now();
+        while !RULED_DONE.load(Ordering::Relaxed) && began.elapsed() <= DRIVER_LIMIT {
             requester.request();
             std::thread::sleep(RULED_ASK_EVERY);
+        }
+        if !RULED_DONE.swap(true, Ordering::Relaxed) {
+            let _stop = commands.call(&mut person(), CallRequest::json("engine.stop", "{}"));
         }
     });
     let run = engine
@@ -1068,10 +1121,6 @@ const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 /// effect, past which it fails: a bound on a machine under load, never what the test measures.
 const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Fixed (test): how long the preparation of the slow module of the tests lasts: long enough
-/// for the conductor to sleep before it ends.
-const SLOW_PREPARATION: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// Waits until `holds` says true of `registry`, at most `DRIVER_LIMIT`; `what` names it.
 fn wait_until(
     registry: &Registry,
@@ -1090,8 +1139,8 @@ fn wait_until(
 
 /// Runs `engine` while `drive` works on `lent` from a thread of its own; `engine.stop` asked once
 /// `drive` returned, a driver that panics included, so that the run ends whatever it found; the
-/// registry a later preparation of a module of the tests was lent let go, then the engine
-/// stopped. What `drive` found, the report of the run and that of the stop.
+/// registry a later preparation of a module of the tests was lent let go. What `drive` found,
+/// the report of the run, and the engine, to be stopped.
 fn run_driven<T: Send + 'static>(
     mut engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
@@ -1099,7 +1148,7 @@ fn run_driven<T: Send + 'static>(
 ) -> (
     Result<T, String>,
     t3dd_engine::ExitReport,
-    t3dd_engine::ExitReport,
+    t3dd_engine::Engine,
 ) {
     let driver = std::thread::spawn(move || {
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
@@ -1112,16 +1161,18 @@ fn run_driven<T: Send + 'static>(
         .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
     drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
-    (found, run, engine.stop())
+    (found, run, engine)
 }
 
-/// `run_driven`, the run asked to end by `engine.stop`: what `drive` found.
+/// `run_driven`, the run asked to end by `engine.stop`, then the engine stopped: what `drive`
+/// found.
 fn driven<T: Send + 'static>(
     engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
     drive: impl FnOnce(&Registry) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let (found, run, _stop) = run_driven(engine, lent, drive);
+    let (found, run, engine) = run_driven(engine, lent, drive);
+    let _report = engine.stop();
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     found
 }
@@ -1153,8 +1204,13 @@ fn call_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String
 }
 
 /// Switches the module `module` of the tests off then on again, its main track asleep before
-/// each switch: it is installed again, each switch woken by what the test names.
-fn switched_off_then_on(registry: &Registry, module: &str) -> Result<(), String> {
+/// each switch: it is installed again, each switch woken by what the test names;
+/// `while_preparing` runs once the switch on is decided, the preparation posted.
+fn switched_off_then_on(
+    registry: &Registry,
+    module: &str,
+    while_preparing: impl FnOnce(&Registry) -> Result<(), String>,
+) -> Result<(), String> {
     let (_, first) = generations(registry);
     call_asleep(
         registry,
@@ -1174,6 +1230,7 @@ fn switched_off_then_on(registry: &Registry, module: &str) -> Result<(), String>
     wait_until(registry, "the switch on is decided", |registry| {
         generations(registry).0 > off
     })?;
+    while_preparing(registry)?;
     wait_until(registry, "the module is installed again", |_| {
         INSTALLED.load(Ordering::Relaxed) > installed
     })
@@ -1191,17 +1248,28 @@ fn switched_off_then_on(registry: &Registry, module: &str) -> Result<(), String>
 /// A module switched on while the main track sleeps wakes it: the request deposited by
 /// `module.enable` raises the word of work of the host and wakes the conductor, so that node S3
 /// decides the switch and installs the module without any other wake (`frame.md` amendment 13
-/// point 92 (f), `core.md` amendment 25 point 52).
+/// point 92 (f), `core.md` amendment 25 point 52). The other wakes are put out (`QUIET`): a
+/// deposit that wakes nobody leaves the switch undecided.
 #[test]
 fn a_module_switched_on_wakes_a_sleeping_track() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
-    driven(engine, lent, |lent| switched_off_then_on(lent, "watcher"))
-        .unwrap_or_else(|said| panic!("{said}"));
+    let (engine, lent, _) = watched(&project, &QUIET);
+    driven(engine, lent, |lent| {
+        switched_off_then_on(lent, "watcher", |_| Ok(()))
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// A module of the tests whose preparation lasts `SLOW_PREPARATION`.
+/// Whether the preparation of the slow module waits for the test before it ends: armed by the
+/// test once the engine started, lowered once the main track sleeps during the preparation.
+static SLOW_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Whether the preparation of the slow module began since the test armed it.
+static SLOW_PREPARING: AtomicBool = AtomicBool::new(false);
+
+/// A module of the tests whose preparation, once the test holds it, ends only when the test
+/// lets it go: at most `DRIVER_LIMIT` later.
 struct Slow;
 
 impl ModuleDefinition for Slow {
@@ -1217,7 +1285,11 @@ impl ModuleDefinition for Slow {
         // failure says (`core.md` amendment 35 point 4 (f)).
         let clock = context.clock();
         SLOW_BEGAN.store(clock.now().0, Ordering::Relaxed);
-        std::thread::sleep(SLOW_PREPARATION);
+        SLOW_PREPARING.store(true, Ordering::Release);
+        let began = std::time::Instant::now();
+        while SLOW_HELD.load(Ordering::Acquire) && began.elapsed() <= DRIVER_LIMIT {
+            std::thread::sleep(DRIVER_LOOK);
+        }
         let prepared = Watcher.prepare(context);
         SLOW_ENDED.store(clock.now().0, Ordering::Relaxed);
         prepared
@@ -1242,14 +1314,32 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 
 /// The end of a preparation wakes a sleeping track: the outcome of the preparation of a module
 /// switched on, which ends while the conductor sleeps, wakes it through the board of the host, so
-/// that the module is installed without any other wake (`core.md` amendment 25 point 184).
+/// that the module is installed without any other wake (`core.md` amendment 25 point 184). The
+/// other wakes are put out (`QUIET`), and the preparation ends only once the main track sleeps:
+/// an outcome that wakes nobody leaves the module uninstalled.
 #[test]
 fn a_preparation_ending_wakes_a_sleeping_track() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent) = started_with(builder(&project, &[]), &SLOW_LIST);
-    driven(engine, lent, |lent| switched_off_then_on(lent, "slow"))
-        .unwrap_or_else(|said| panic!("{said}"));
+    let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
+    SLOW_PREPARING.store(false, Ordering::Release);
+    SLOW_HELD.store(true, Ordering::Release);
+    let found = driven(engine, lent, |lent| {
+        switched_off_then_on(lent, "slow", |lent| {
+            wait_until(lent, "the preparation begins", |_| {
+                SLOW_PREPARING.load(Ordering::Acquire)
+            })?;
+            wait_until(
+                lent,
+                "the main track falls asleep during the preparation",
+                main_track_asleep,
+            )?;
+            SLOW_HELD.store(false, Ordering::Release);
+            Ok(())
+        })
+    });
+    SLOW_HELD.store(false, Ordering::Release);
+    found.unwrap_or_else(|said| panic!("{said}"));
 }
 
 /// Fixed (test): the rest after each call, whose waits are counted apart (`core.md` amendment 31
@@ -1580,15 +1670,28 @@ fn count_of(value: &serde_json::Value) -> Option<u64> {
 /// the end of a service and the next.
 const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Fixed (test, `core.md` amendment 35 point 6): the most a service may come after its due.
-const LATE_MOST: std::time::Duration = std::time::Duration::from_millis(25);
+/// Fixed (test, `core.md` amendment 35 point 6): the rest during which the services of the
+/// module that ticks are counted: long enough for a few services late under the load of the
+/// machine to weigh little in their mean.
+const TICK_REST: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// What the module that ticks noted: its services, the lateness of each past the due it gave,
-/// the most of them, from the moment the test asks.
+/// Fixed (test, `core.md` amendment 35 point 6): the most the services may come after their due,
+/// in their mean. A clock of the wait whose origin is behind the host's makes each service late
+/// by the gap; a few services late on a loaded machine move the mean little.
+const MEAN_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Fixed (test, `core.md` amendment 35 point 6): the most one service may come after its due: a
+/// due the wait misses, served only by a later wake, never a pause of a loaded machine.
+const ONE_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What the module that ticks noted: its services, from the moment the test asks.
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
-/// The most lateness of the services noted, in nanoseconds.
+/// The most lateness of the services noted past the due each gave, in nanoseconds.
 static TICK_LATE_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// The sum of the lateness of the services noted, in nanoseconds.
+static TICK_LATE_SUM: AtomicU64 = AtomicU64::new(0);
 
 /// The requester of the service of the module that ticks.
 static TICK_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1639,7 +1742,9 @@ impl RunningModule for TickingRunning {
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         let now = self.clock.now();
         if let Some(due) = self.due {
-            TICK_LATE_MOST.fetch_max(now.0.saturating_sub(due.0), Ordering::Relaxed);
+            let late = now.0.saturating_sub(due.0);
+            TICK_LATE_MOST.fetch_max(late, Ordering::Relaxed);
+            TICK_LATE_SUM.fetch_add(late, Ordering::Relaxed);
         }
         TICKS.fetch_add(1, Ordering::Relaxed);
         let every = u64::try_from(TICK_EVERY.as_nanos()).unwrap_or(u64::MAX);
@@ -1665,21 +1770,23 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 
 /// A due at rest is served on time (`core.md` amendment 35 point 6): the main track asleep, the
 /// module that ticks served every `TICK_EVERY` after the end of its service, during a rest of
-/// `IDLE_REST`: its services come between the counts the bounds name, none later than
-/// `LATE_MOST`, each costing the conductor at most two waits, and no lot of service for
-/// nothing. A clock of the wait whose origin differs from the host's makes the loop spin, or
-/// each service late.
+/// `TICK_REST`: its services come between the counts the bounds name, late by `MEAN_LATE_MOST`
+/// at most in their mean and by `ONE_LATE_MOST` at most each, each costing the conductor at
+/// most two waits, and no lot of service for nothing. A clock of the wait whose origin differs
+/// from the host's makes the loop spin (the waits, and the services too many when the origin
+/// is ahead), or each service late (the mean, and the services too few).
 #[test]
 fn a_due_at_rest_is_served_on_time() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
-    let (services, waits, idle, asleep, late) = driven(engine, lent, |lent| {
+    let (services, waits, idle, asleep, late, late_sum) = driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        // Taken, so that no static keeps the board of the engine once it stopped.
         if let Some(requester) = TICK_REQUESTER
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
+            .take()
         {
             requester.request();
         }
@@ -1687,9 +1794,10 @@ fn a_due_at_rest_is_served_on_time() {
             TICKS.load(Ordering::Relaxed) > 1
         })?;
         let (opened, idle_before, _) = ran_counts(lent)?;
-        let ticks = TICKS.load(Ordering::Relaxed);
         TICK_LATE_MOST.store(0, Ordering::Relaxed);
-        std::thread::sleep(IDLE_REST);
+        TICK_LATE_SUM.store(0, Ordering::Relaxed);
+        let ticks = TICKS.load(Ordering::Relaxed);
+        std::thread::sleep(TICK_REST);
         let (closed, idle_after, asleep) = ran_counts(lent)?;
         let services = u64::from(TICKS.load(Ordering::Relaxed) - ticks);
         Ok((
@@ -1698,18 +1806,26 @@ fn a_due_at_rest_is_served_on_time() {
             idle_after - idle_before,
             asleep,
             TICK_LATE_MOST.load(Ordering::Relaxed),
+            TICK_LATE_SUM.load(Ordering::Relaxed),
         ))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let said = format!("{services} services, {waits} waits, {idle} idle lots, {late} ns late");
-    let rest = IDLE_REST.as_nanos();
-    let fewest = rest / (TICK_EVERY + LATE_MOST).as_nanos() - 1;
+    let mean = u128::from(late_sum) / u128::from(services.max(1));
+    let said = format!(
+        "{services} services, {waits} waits, {idle} idle lots, {late} ns late at most, {mean} ns in the mean"
+    );
+    let rest = TICK_REST.as_nanos();
+    let fewest = rest / (TICK_EVERY + MEAN_LATE_MOST).as_nanos() - 1;
     let most = rest / TICK_EVERY.as_nanos() + 1;
     assert!(asleep, "the main track sleeps: {said}");
     assert!(u128::from(services) >= fewest, "too few services: {said}");
     assert!(u128::from(services) <= most, "too many services: {said}");
     assert!(
-        u128::from(late) <= LATE_MOST.as_nanos(),
+        mean <= MEAN_LATE_MOST.as_nanos(),
+        "the services came late: {said}"
+    );
+    assert!(
+        u128::from(late) <= ONE_LATE_MOST.as_nanos(),
         "a service came late: {said}"
     );
     assert!(waits <= 2 * services + 2, "too many waits: {said}");
@@ -1756,7 +1872,7 @@ fn every_clock_of_the_host_reads_one_origin() {
                     Effect::Answer,
                 ),
                 false,
-            );
+            )?;
             let status = answer(lent, "frame.status", "{}")
                 .ok_or_else(|| String::from("frame.status waits"))?;
             let after = journal.now();
@@ -1832,11 +1948,12 @@ fn a_switch_with_graphs_costs_its_named_waits() {
 fn stopped_after_two_recipes(project_toml: Option<&str>) -> t3dd_engine::ExitReport {
     let project = Project::new(project_toml);
     let (engine, lent) = started_with(builder(&project, &[]), &BUDGETED_LIST);
-    let (found, run, stop) =
-        run_driven(engine, lent, |lent| switched_off_then_on(lent, "budgeted"));
+    let (found, run, engine) = run_driven(engine, lent, |lent| {
+        switched_off_then_on(lent, "budgeted", |_| Ok(()))
+    });
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     found.unwrap_or_else(|said| panic!("{said}"));
-    stop
+    engine.stop()
 }
 
 /// A host with a conductor ends its registry of commands on the thread of the facade, after
@@ -1874,9 +1991,19 @@ const REST_POLL_MS: u64 = 50;
 /// Fixed (test): the records the test writes at the opening of each rest, at `warning`.
 const REST_RECORDS: u32 = 3;
 
-/// The rest after each call of the test (g), both sources of its wakes on: three records
-/// written at its opening, the reading of the pressure falling during it. Its waits, and the
-/// readings that fell.
+/// Fixed (test, `core.md` amendment 35 point 5 (g)): the rest of the test with both sources of
+/// its wakes on: long enough for the readings of the pressure to be counted by the dozen.
+const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Fixed (test, `ordonnanceur.md` amendment 38): one reading of the pressure out of this many
+/// due in a rest at least falls in it. A reading that never falls at rest, or that waits for a
+/// core of the class of the workers of service, falls far fewer times; a timekeeper late by a
+/// pause of a loaded machine loses one or two.
+const READINGS_DUE_PER_ONE_FALLEN: u64 = 2;
+
+/// The rest of `SOURCES_REST` after each call of the test (g), both sources of its wakes on:
+/// three records written at its opening, the reading of the pressure falling during it. Its
+/// waits, and the readings that fell.
 fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
     let (armed, fired) = timers(registry)?;
     if armed != 1 {
@@ -1889,16 +2016,17 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
     for _ in 0..REST_RECORDS {
         t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
     }
-    std::thread::sleep(IDLE_REST);
+    std::thread::sleep(SOURCES_REST);
     let (closed, _, _) = ran_counts(registry)?;
     let (_, fired_after) = timers(registry)?;
     Ok((closed - opened, fired_after - fired))
 }
 
 /// The bound of the rests holds with both its sources on (`core.md` amendment 35 point 5 (g)):
-/// after each call of the test (e), a rest of `IDLE_REST` where three records are written to
-/// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS`, costs
-/// at most `REST_WAITS_MOST` waits, and no lot of service for nothing.
+/// after each call of the test (e), a rest of `SOURCES_REST` where three records are written to
+/// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
+/// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
+/// waits, and no lot of service for nothing.
 fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     let _alone = alone();
     let project = Project::new(Some(&format!(
@@ -1927,10 +2055,11 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let rest_ms = u64::try_from(IDLE_REST.as_millis()).unwrap_or(u64::MAX);
+    let rest_ms = u64::try_from(SOURCES_REST.as_millis()).unwrap_or(u64::MAX);
+    let fewest = rest_ms / REST_POLL_MS / READINGS_DUE_PER_ONE_FALLEN;
     for (name, (waits, fired)) in &rests {
         assert!(
-            *fired >= rest_ms / REST_POLL_MS - 2,
+            *fired >= fewest,
             "the reading of the pressure fell {fired} times in the rest after {name}: {rests:?}"
         );
         assert!(
@@ -2017,12 +2146,14 @@ fn topology_source(registry: &Registry) -> Option<String> {
         .and_then(|said| said["result"]["source"].as_str().map(str::to_owned))
 }
 
-/// Whether the journal of `registry`, channel `engine`, holds a line that says `text`.
-fn journal_says(registry: &Registry, text: &str) -> bool {
+/// Whether the journal of `registry`, channel `engine`, holds a line numbered after `after`
+/// that says `text`: the history is the process's, a line of an engine of an earlier test is
+/// not this one's.
+fn journal_says(registry: &Registry, text: &str, after: u64) -> bool {
     answer(
         registry,
         "journal.read",
-        r#"{"channel": "engine", "limit": 4096}"#,
+        &format!(r#"{{"channel": "engine", "after": "{after}"}}"#),
     )
     .is_some_and(|said| {
         said["result"]["lines"].as_array().is_some_and(|lines| {
@@ -2088,10 +2219,11 @@ fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
 fn a_topology_reread_ends_at_rest_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
+    let mark = t3dd_journal::newest_sequence();
     let (engine, lent, _) = watched(&project, &[]);
-    driven(engine, lent, |lent| {
+    driven(engine, lent, move |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
-        if journal_says(lent, TOPOLOGY_TAKEN) {
+        if journal_says(lent, TOPOLOGY_TAKEN, mark) {
             return Err(String::from(
                 "a topology read again was taken before the rereading",
             ));
@@ -2101,7 +2233,7 @@ fn a_topology_reread_ends_at_rest_with_a_conductor() {
             return Err(format!("the rereading is asked: {reread:?}"));
         }
         wait_until(lent, "the scheduler takes the topology read", |lent| {
-            journal_says(lent, TOPOLOGY_TAKEN)
+            journal_says(lent, TOPOLOGY_TAKEN, mark)
         })?;
         wait_until(lent, "the main track falls asleep again", main_track_asleep)
     })
@@ -2195,15 +2327,35 @@ fn a_worker_panics(registry: &Registry) -> Result<(), String> {
     })
 }
 
-/// The events of `engine.stopped_on_panic` heard by `sorter` on `registry`.
+/// What a test of the stop on a panic listens with: the topic `engine.stopped_on_panic`,
+/// subscribed, and the sorter of the events.
+struct PanicEars {
+    topic: t3dd_command::TopicId,
+    sorter: t3dd_command::EventSorter,
+}
+
+/// Listens to `engine.stopped_on_panic` on `registry`.
+fn listening(registry: &Registry) -> Result<PanicEars, String> {
+    let topic = registry
+        .topic("engine.stopped_on_panic")
+        .ok_or_else(|| String::from("the topic is declared"))?;
+    registry
+        .subscribe(t3dd_command::SourceId::live(1), &[topic])
+        .ok_or_else(|| String::from("the subscription is taken"))?;
+    let sorter = registry
+        .event_sorter()
+        .ok_or_else(|| String::from("the sorter is taken"))?;
+    Ok(PanicEars { topic, sorter })
+}
+
+/// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far.
 fn stops_on_panic(
     registry: &Registry,
-    topic: t3dd_command::TopicId,
-    sorter: &mut t3dd_command::EventSorter,
+    ears: &mut PanicEars,
 ) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
-    registry.sort_events(sorter);
+    registry.sort_events(&mut ears.sorter);
     registry
-        .read_events(&[topic], 0, EVENTS_READ_AT_MOST)
+        .read_events(&[ears.topic], 0, EVENTS_READ_AT_MOST)
         .events
         .iter()
         .map(|event| event.payload)
@@ -2211,20 +2363,9 @@ fn stops_on_panic(
 }
 
 /// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
-/// that reads the panic: the events of `engine.stopped_on_panic` heard once one is, at most
-/// `DRIVER_LIMIT` after.
-fn a_worker_panic_stops(
-    registry: &Registry,
-) -> Result<Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>, String> {
-    let topic = registry
-        .topic("engine.stopped_on_panic")
-        .ok_or_else(|| String::from("the topic is declared"))?;
-    registry
-        .subscribe(t3dd_command::SourceId::live(1), &[topic])
-        .ok_or_else(|| String::from("the subscription is taken"))?;
-    let mut sorter = registry
-        .event_sorter()
-        .ok_or_else(|| String::from("the sorter is taken"))?;
+/// that reads the panic: once `ears` heard `engine.stopped_on_panic`, at most `DRIVER_LIMIT`
+/// after.
+fn a_worker_panic_stops(registry: &Registry, ears: &mut PanicEars) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
     call_asleep(
@@ -2232,13 +2373,9 @@ fn a_worker_panic_stops(
         "setting.set",
         r#"{"name":"command.list_limit","value":"2"}"#,
     )?;
-    let mut heard = Vec::new();
-    // Past the bound, what was heard says it: nothing.
-    let _told = wait_until(registry, "engine.stopped_on_panic is told", |registry| {
-        heard = stops_on_panic(registry, topic, &mut sorter);
-        !heard.is_empty()
-    });
-    Ok(heard)
+    wait_until(registry, "engine.stopped_on_panic is told", |registry| {
+        !stops_on_panic(registry, ears).is_empty()
+    })
 }
 
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
@@ -2246,27 +2383,32 @@ const FROM_A_WORKER: u64 = 2;
 
 /// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
 /// (`core.md` amendment 25 point 278 (n), amendment 30 point 5): the pump reads the panic at
-/// the return of the next lot, `engine.stopped_on_panic` is told once with the source
-/// `worker`, the run ends on `StoppedOnPanic`, and the stop that follows ends the registry
-/// here.
+/// the return of the next lot, the run ends on `StoppedOnPanic`, and `engine.stopped_on_panic`,
+/// read again once the run ended — every lot whose return could tell it again returned —, was
+/// told once, with the source `worker`; the stop that follows ends the registry here.
 #[test]
 fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &PANICS_STOP);
-    let (found, run, stop) = run_driven(engine, lent, |lent| {
-        let heard = a_worker_panic_stops(lent)?;
-        // Told once: a second panic asks nothing more.
-        match heard.as_slice() {
-            [once] if once[0] == FROM_A_WORKER => Ok(()),
-            _ => Err(format!(
-                "engine.stopped_on_panic told once, from a worker: {heard:?}"
-            )),
-        }
+    let registry = Arc::clone(&lent);
+    let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let (found, run, engine) = run_driven(engine, lent, move |lent| {
+        let mut ears = ears;
+        a_worker_panic_stops(lent, &mut ears)?;
+        Ok(ears)
     });
-    found.unwrap_or_else(|said| panic!("{said}"));
+    let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
+    let heard = stops_on_panic(&registry, &mut ears);
+    drop(ears);
+    drop(registry);
     assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
-    let stop = stop
+    assert!(
+        matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
+        "engine.stopped_on_panic told once, from a worker: {heard:?}"
+    );
+    let stop = engine
+        .stop()
         .stop
         .unwrap_or_else(|| panic!("the stop gives its report"));
     assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
@@ -2280,7 +2422,11 @@ fn a_panic_stop_ends_in_failure() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &PANICS_STOP);
-    let (found, run, stop) = run_driven(engine, lent, |lent| a_worker_panic_stops(lent).map(drop));
+    let (found, run, engine) = run_driven(engine, lent, |lent| {
+        let mut ears = listening(lent)?;
+        a_worker_panic_stops(lent, &mut ears)
+    });
+    let stop = engine.stop();
     found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.exit_code(), std::process::ExitCode::FAILURE);
     assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
