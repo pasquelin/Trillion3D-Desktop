@@ -70,8 +70,9 @@ serde_json = { workspace = true }
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
-# on itself, never renamed.
-t3dd_settings = { path = ".", features = ["test-support"] }
+# on itself, never renamed; without the default features, which would turn `author-files` back on
+# under `--no-default-features` and leave the code built without it untested.
+t3dd_settings = { path = ".", default-features = false, features = ["test-support"] }
 # The test aids of the journal: the sinks of a read (`test_support`).
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
