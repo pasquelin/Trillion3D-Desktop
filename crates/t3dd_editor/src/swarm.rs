@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_alloc::rules::memory_budget_rule;
 use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
-use t3dd_base::{Rate, RateAnchor, TickIndex};
+use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
@@ -614,6 +614,32 @@ impl Swarm {
     /// The steps the world played.
     pub(crate) fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// Numbers the steps not played yet at `rate_hz` steps a second (`editor.present.
+    /// assumed_rate_hz` written, on a screen that gives no rate): the length of a step the world
+    /// knows, and the instant of each, from the next step on; the steps played keep theirs.
+    /// Nothing when the rate is the world's already. Between two images, never inside a step.
+    pub(crate) fn follow_rate(&mut self, rate_hz: u32) -> Result<(), String> {
+        let rate_hz = rate_hz.max(1);
+        let step_nanos = t3dd_base::NS_PER_SECOND / u64::from(rate_hz);
+        if step_nanos == self.world.rules().facts.step_nanos {
+            return Ok(());
+        }
+        self.world
+            .apply_step_facts(NanoDuration(step_nanos), MAX_BACKLOG_TICKS)
+            .map_err(|error| format!("the rate of the world: {error:?}"))?;
+        self.anchor = self
+            .anchor
+            .moved_to(TickIndex(self.steps), Rate::whole(rate_hz));
+        Ok(())
+    }
+
+    /// The length of a step of the world, in nanoseconds, and the rate the next step is
+    /// numbered at.
+    #[cfg(test)]
+    pub(crate) fn step_rate(&self) -> (u64, Rate) {
+        (self.world.rules().facts.step_nanos, self.anchor.rate)
     }
 
     /// The edits made to what the view shows since the world was made.

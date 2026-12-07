@@ -726,7 +726,6 @@ struct Running {
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
-    rate_hz: Option<u32>,
     period_ms: f32,
     /// The screen the main window was on last.
     screen: ScreenOf,
@@ -1959,9 +1958,9 @@ impl Running {
     /// gives none (`editor.present.assumed_rate_hz`) follow their settings when one changed, at
     /// once: the oldest steps forgotten past a smaller depth, the panel of the history and the mark
     /// of a scene not saved painted again; every window's link asking the rate of its screen again,
-    /// each window even past one that failed. The steps of the world and the budget of the
-    /// boundary keep the rate of the opening: the tables of the main track are sized by it (see
-    /// the setting). Off the images; nothing when no version moved.
+    /// each window even past one that failed; on a screen that gives none, the steps of the world
+    /// and the budget of the boundary from the next image on ([`Host::follow_rate`]). Off the
+    /// images; nothing when no version moved.
     fn follow_history_and_rate(&mut self) {
         let followed = self.session.settings.followed();
         let versions = kept_versions(followed);
@@ -1974,6 +1973,10 @@ impl Running {
         if self.session.editor.history.set_depth(depth) {
             self.layer_stale = true;
             self.woken = true;
+        }
+        if let Err(message) = self.host.follow_rate(&mut self.session) {
+            self.events
+                .fact(format_args!("the rate of the steps: {message}"));
         }
         if assumed.to_bits() == self.gpu.assumed_period_ms.to_bits() {
             return;
@@ -4431,7 +4434,7 @@ impl Running {
         };
         let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
         let (sender, receiver) = sync_channel(1);
-        let rate_hz = self.rate_hz;
+        let rate_hz = Some(self.host.rate_hz());
         let proxy = self.proxy.clone();
         let started = std::thread::Builder::new()
             .name("world-maker".to_owned())
@@ -4487,6 +4490,8 @@ impl Running {
         if self.session.swarm.paused() {
             made.toggle_pause();
         }
+        // A rate written while it was made: its steps take it.
+        made.follow_rate(self.host.rate_hz())?;
         let renamed = |entity: EntityHandle| {
             old.iter()
                 .position(|known| *known == entity)
@@ -6222,9 +6227,19 @@ impl App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (f64::from(millihertz) / crate::readout::MILLI).round() as u32);
-        let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(assumed_rate_hz);
-        let swarm = Swarm::new(self.options.swarm, Some(rate_hz))?;
-        let (host, mut session) = Host::open(swarm, rate_hz, settings)?;
+        // The screen gives none: the steps follow `editor.present.assumed_rate_hz`.
+        let rate = rate_hz.filter(|hz| *hz > 0).map_or(
+            crate::session::StepRate {
+                hz: assumed_rate_hz,
+                follows_assumed: true,
+            },
+            |hz| crate::session::StepRate {
+                hz,
+                follows_assumed: false,
+            },
+        );
+        let swarm = Swarm::new(self.options.swarm, Some(rate.hz))?;
+        let (host, mut session) = Host::open(swarm, rate, settings)?;
         let followed = session.settings.followed();
         // The camera at the speed of its setting, and the list of the speeds of the bar.
         let navigation = followed.navigation.now();
@@ -6345,7 +6360,6 @@ impl App {
             moved_outside: false,
             naming: None,
             making: None,
-            rate_hz: Some(rate_hz),
             period_ms,
             screen,
             readout: Readout::new(Duration::from_secs_f64(

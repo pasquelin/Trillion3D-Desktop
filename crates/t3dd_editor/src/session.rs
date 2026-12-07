@@ -690,6 +690,14 @@ impl WorldAccess for Session {
     }
 }
 
+/// The rate the steps of the world and of the boundary are numbered at, in steps a second, and
+/// whether it is `editor.present.assumed_rate_hz` (the screen gave none), which it then follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepRate {
+    pub(crate) hz: u32,
+    pub(crate) follows_assumed: bool,
+}
+
 /// The engine's registry of commands, and what its boundary keeps: the window calls through it.
 pub(crate) struct Host {
     registry: Registry,
@@ -697,8 +705,31 @@ pub(crate) struct Host {
     track: TrackCommands,
     limits: PlayLimits,
     budget: BoundaryBudget,
+    rate: StepRate,
     steps: NoDocuments,
     tick: u64,
+}
+
+/// The limits the main track is opened with: those of `rate`, its tables sized for every rate
+/// the steps may take while it lives (each of the bounds of `editor.present.assumed_rate_hz` when
+/// the rate follows it), so that a rate written later changes the quota, the lead and the budget
+/// at the next boundary and never opens the track again. At the opening: a walk of the rates of
+/// the range.
+fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
+    let at = |hz: u32| {
+        NonZeroU32::new(hz)
+            .map(PlayLimits::with_rules)
+            .ok_or("a rate of zero steps a second")
+    };
+    let mut sized = at(rate.hz)?;
+    if rate.follows_assumed {
+        for hz in crate::settings::PresentSettings::ASSUMED_RATE_HZ_RANGE {
+            let limits = at(hz)?;
+            sized.max_per_tick = sized.max_per_tick.max(limits.max_per_tick);
+            sized.pending_capacity = sized.pending_capacity.max(limits.pending_capacity);
+        }
+    }
+    Ok(sized)
 }
 
 impl Host {
@@ -708,9 +739,10 @@ impl Host {
     /// those settings. At the opening: it allocates.
     pub(crate) fn open(
         swarm: Swarm,
-        rate_hz: u32,
+        rate: StepRate,
         engine_settings: EngineSettings,
     ) -> Result<(Self, Session), String> {
+        let rate_hz = rate.hz;
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
         let mut builder = RegistryBuilder::new(
@@ -738,10 +770,11 @@ impl Host {
             .map_err(|error| failed("the registry of commands", &error))?;
         let steps = NonZeroU32::new(rate_hz).ok_or("a rate of zero steps a second")?;
         let limits = PlayLimits::with_rules(steps);
+        let sized = track_limits(rate)?;
         let track = registry
-            .open_track(MAIN_TRACK, &limits)
+            .open_track(MAIN_TRACK, &sized)
             .map_err(|error| failed("the main track", &error))?;
-        let players = PlayerTable::new(&limits).map_err(|error| failed("the players", &error))?;
+        let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
         let followed = engine_settings.followed();
         let mut editor =
             Editor::new(usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX));
@@ -781,6 +814,7 @@ impl Host {
                     t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
                 ),
                 limits,
+                rate,
                 steps: NoDocuments,
                 tick: 0,
             },
@@ -807,6 +841,39 @@ impl Host {
             CallTicket::Ready(envelope) => Some(envelope),
             CallTicket::Queued(_) => None,
         }
+    }
+
+    /// The rate the steps are numbered at, in steps a second.
+    pub(crate) fn rate_hz(&self) -> u32 {
+        self.rate.hz
+    }
+
+    /// Follows `editor.present.assumed_rate_hz` when the rate is it (the screen gave none): the
+    /// steps of the world of `session` not played yet, the quota and the lead of the actions and
+    /// the budget of the boundary take the rate written from the next image on; the track is not
+    /// opened again (its tables were sized for every rate of the range), so no call waiting is
+    /// refused, no player forgotten, no step numbered again. Whether the rate changed. Between two
+    /// images; nothing allocated, and nothing done when the rate is the same.
+    pub(crate) fn follow_rate(&mut self, session: &mut Session) -> Result<bool, String> {
+        if !self.rate.follows_assumed {
+            return Ok(false);
+        }
+        let hz = session.settings.followed().present.now().assumed_rate_hz;
+        if hz == self.rate.hz {
+            return Ok(false);
+        }
+        let steps = NonZeroU32::new(hz).ok_or("a rate of zero steps a second")?;
+        session.swarm.follow_rate(hz)?;
+        self.rate.hz = hz;
+        self.limits = PlayLimits::with_rules(steps);
+        self.budget = BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz));
+        Ok(true)
+    }
+
+    /// The budget of the boundary the next image is given.
+    #[cfg(test)]
+    pub(crate) fn budget(&self) -> BoundaryBudget {
+        self.budget
     }
 
     /// The boundary of the main track: the calls waiting are applied on `session`; how many.
@@ -868,6 +935,55 @@ mod tests {
         for (place, kind) in WindowKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), place, "{kind:?}");
         }
+    }
+
+    /// On a screen that gives no rate, `editor.present.assumed_rate_hz` written between two images
+    /// numbers the steps of the next one at its rate: the world's step and the budget of the
+    /// boundary follow, the track is not opened again (a call sent before is applied, not
+    /// refused), and the world plays its next step.
+    #[test]
+    fn a_rate_assumed_written_between_two_images_takes_the_next_one() -> Result<(), String> {
+        use super::{Host, StepRate};
+        use crate::settings::PresentSettings;
+        use t3dd_base::{NS_PER_SECOND, Rate};
+        let opening = PresentSettings::ASSUMED_RATE_HZ_DEFAULT;
+        let swarm = crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(opening))?;
+        let rate = StepRate {
+            hz: opening,
+            follows_assumed: true,
+        };
+        let (mut host, mut session) = Host::open(swarm, rate, crate::test_kit::settings())?;
+        let step_at = |hz: u32| NS_PER_SECOND / u64::from(hz);
+        assert_eq!(host.budget().step_ns, step_at(opening));
+        assert_eq!(
+            host.follow_rate(&mut session),
+            Ok(false),
+            "the same rate: nothing"
+        );
+        // An image: a call waits for the boundary; then the rate is written.
+        assert!(
+            host.call_json("preview.camera_speed.set", r#"{"speed": 8.0}"#)
+                .is_none()
+        );
+        let written = opening * 2;
+        assert_eq!(
+            session.set_setting("editor.present.assumed_rate_hz", &written.to_string()),
+            Ok(())
+        );
+        assert_eq!(host.follow_rate(&mut session), Ok(true));
+        // The next image: its step and its budget at the rate written.
+        assert_eq!(host.budget().step_ns, step_at(written));
+        assert_eq!(host.rate_hz(), written);
+        assert_eq!(
+            session.swarm.step_rate(),
+            (step_at(written), Rate::whole(written))
+        );
+        assert_eq!(host.boundary(&mut session), 1, "the call waiting applied");
+        assert_eq!(session.editor.camera.speed(), 8.0);
+        let steps = session.swarm.steps();
+        session.swarm.step_and_draw(|_| Ok(()))?;
+        assert_eq!(session.swarm.steps(), steps + 1, "the world steps on");
+        Ok(())
     }
 
     /// The line « Text size » takes the registry's scale at each write or put back of the scale,

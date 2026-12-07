@@ -128,13 +128,12 @@ settings (`editor.*`, `system_ui.*`) sit on the page their category names, a sec
 its title. Most are taken at once: the theme (`system` follows the appearance of the system as it
 changes), the density and the accent change the window as soon as they are chosen, and the chart
 of the editor, the navigation, the readout, the depth of the history, the rate assumed of a
-screen (for the pace of the windows) and the full screen follow their values. A few take effect at the next opening, and say so
+screen (the pace of the windows and, on a screen that tells no rate, the steps of the world and
+the budget of the boundary from the next image on) and the full screen follow their values. A few take effect at the next opening, and say so
 in their bubble: `editor.zoom` and `editor.swarm` (the world is made at the opening),
 `editor.window.open_maximized` and `editor.window.default_size_pt.*`, `editor.project.path`,
 `editor.font.path`, `editor.present.images_in_flight`, `display_margin_ms` and `close_wait_ms`
-(the ring of images, the margin of the threads of presentation and the end of the device), the
-rate assumed of a screen for the steps of the world and the budget of the boundary (the main
-track of the commands is sized by it when it opens) and
+(the ring of images, the margin of the threads of presentation and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of

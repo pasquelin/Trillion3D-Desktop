@@ -44,7 +44,14 @@ pub(crate) fn opened(boxes: u64) -> (crate::session::Host, crate::session::Sessi
         Ok(swarm) => swarm,
         Err(error) => panic!("a world: {error}"),
     };
-    match crate::session::Host::open(swarm, TEST_RATE_HZ, settings()) {
+    match crate::session::Host::open(
+        swarm,
+        crate::session::StepRate {
+            hz: TEST_RATE_HZ,
+            follows_assumed: false,
+        },
+        settings(),
+    ) {
         Ok(opened) => opened,
         Err(error) => panic!("the registry: {error}"),
     }
