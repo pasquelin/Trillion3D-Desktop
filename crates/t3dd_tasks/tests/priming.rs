@@ -750,13 +750,16 @@ fn task_priming_list_reports_each_entry() {
         );
         assert!(second.fault_participant.is_some() && !second.panicked);
         // The workers show the last number they played — the second enlistment may ask a
-        // worker again after its first play: waited for —; the status counts the live ones.
+        // worker again after its first play: waited for —; the status counts the live ones. The
+        // place of the thread of the timekeeper, an attached participant, is listed apart.
         assert!(until(|| {
             let workers: WorkerList = result(registry, "task.worker.list", "{}");
-            workers.workers.len() == 2
+            let mut workers = workers
+                .workers
+                .iter()
+                .filter(|worker| worker.role != "attached");
+            workers.clone().count() == 2
                 && workers
-                    .workers
-                    .iter()
                     .all(|worker| worker.last_priming >= second.number && !worker.priming_asked)
         }));
         let status: StatusReport = result(registry, "task.status", "{}");

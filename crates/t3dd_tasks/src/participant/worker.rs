@@ -1211,7 +1211,7 @@ fn sleep(
         tests::hold_at_point(&slot.state.hold_after_sleep, &slot.state.held_after_sleep);
     }
     let due = if kept_time {
-        shared.sleep.take_due(shared.clock.now())
+        shared.sleep.take_due_as_keeper(shared.clock.now())
     } else {
         None
     };

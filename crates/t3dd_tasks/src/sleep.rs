@@ -490,6 +490,10 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
         return;
     };
     let (owned, at) = (std::sync::Arc::clone(shared), enlisted.at);
+    // The start of the thread is awaited until it took its place or knew it has none: what it
+    // makes there (its arena, its inbox) is made within the growth that asked it, never later
+    // under the feet of an image or of a measure.
+    let (told, settled) = std::sync::mpsc::sync_channel::<()>(1);
     let spawned = shared.provider.spawn(
         TIMEKEEPER_THREAD,
         stack,
@@ -504,14 +508,20 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
                 .update(at, |record| record.read_back = read_back);
             // A place of attached participant, to fire what is due on: none free, the thread
             // leaves and every keeper of time sleeps until its deadline itself.
-            if let Ok(mut attached) = crate::participant::attach_timekeeper(&owned, at) {
+            let attached = crate::participant::attach_timekeeper(&owned, at);
+            let _ = told.send(());
+            if let Ok(mut attached) = attached {
                 attached.keep_the_time();
             }
             owned.threads.release(at);
         }),
     );
-    if spawned.is_err() {
-        shared.threads.release(at);
+    match spawned {
+        // A thread that ended before it told leaves the channel closed: no wait.
+        Ok(_) => {
+            let _ = settled.recv();
+        }
+        Err(_) => shared.threads.release(at),
     }
 }
 
@@ -750,6 +760,19 @@ impl Sleep {
         }
         self.settle();
         Some((due.kind, due.payload))
+    }
+
+    /// What a keeper of time woken takes due at `now`: nothing while the thread of the
+    /// timekeeper runs, which fires it itself, so that what is due never waits for a worker of a
+    /// low class (amendment 38); `take_due` otherwise.
+    pub(crate) fn take_due_as_keeper(
+        &self,
+        now: Nanos,
+    ) -> Option<(&'static TaskKind, TaskPayload)> {
+        if self.timekeeper().is_some() {
+            return None;
+        }
+        self.take_due(now)
     }
 
     /// Brings the copy of the deadline in accord with the queue: the deadline in the queue,

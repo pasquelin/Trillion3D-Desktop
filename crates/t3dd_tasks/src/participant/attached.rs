@@ -864,7 +864,7 @@ impl AttachedThread {
             }
             if kept_time {
                 // It kept time: what is due runs now, whoever keeps time from here on.
-                if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
+                if let Some((kind, payload)) = shared.sleep.take_due_as_keeper(shared.clock.now()) {
                     super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
                     arena.end_stage(None);
                     emptied = false;
@@ -981,7 +981,7 @@ fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
     if perf_hint_pending(shared) {
         super::caller::unmarked_task(|| serve_perf_hint(shared));
     }
-    match shared.sleep.take_due(shared.clock.now()) {
+    match shared.sleep.take_due_as_keeper(shared.clock.now()) {
         Some((kind, payload)) => {
             super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
             arena.end_stage(None);
