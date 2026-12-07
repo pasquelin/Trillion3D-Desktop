@@ -71,9 +71,16 @@ fn resolved(session: &crate::settings::Session) -> Result<crate::settings::Resol
     })
 }
 
-/// The series `args` ask for, their settings resolved in a repository without a project file.
+/// The workspace of this repository, whose graph gives the crate an incremental measure that
+/// names none modifies.
+fn this_workspace() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The series `args` ask for, their settings resolved in a repository without a project file,
+/// on the workspace of this repository.
 fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
-    args.series(&resolved(&args.session()?)?)
+    args.series(&resolved(&args.session()?)?, &this_workspace())
 }
 
 /// The tool, or the error of the test.
@@ -914,6 +921,36 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     Ok(())
 }
 
+/// An incremental measure that names no crate modifies the leaf the graph of the workspace
+/// gives, read when the options are made, so that the replay spells it out; a crate named is
+/// kept; the other measures modify none.
+#[test]
+fn an_incremental_measure_naming_no_crate_modifies_the_leaf_of_the_graph() -> Result<()> {
+    let settings = crate::settings::BuildTimeSettings::default();
+    let workspace = crate::workspace::Workspace::load(&this_workspace())?;
+    let measure = |mode, modified_crate| build_time::MeasureArgs {
+        mode: Some(mode),
+        modified_crate,
+        ..build_time::MeasureArgs::default()
+    };
+    let unnamed = measure(build_time::MeasureMode::Incremental, None)
+        .options(&settings, &this_workspace())?;
+    assert_eq!(
+        unnamed.modified_crate,
+        crate::build_time::default_modified_crate(&workspace)?
+    );
+    let named = measure(
+        build_time::MeasureMode::Incremental,
+        Some("t3dd_base".to_owned()),
+    )
+    .options(&settings, &this_workspace())?;
+    assert_eq!(named.modified_crate, "t3dd_base");
+    let cold =
+        measure(build_time::MeasureMode::Cold, None).options(&settings, &this_workspace())?;
+    assert_eq!(cold.modified_crate, "");
+    Ok(())
+}
+
 /// What a published command still holds of the home directory is refused in every argument the
 /// replay may hide it in, before anything runs.
 #[test]
@@ -942,7 +979,10 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
     ] {
         assert!(
             matches!(
-                args.options(&crate::settings::BuildTimeSettings::default()),
+                args.options(
+                    &crate::settings::BuildTimeSettings::default(),
+                    &this_workspace()
+                ),
                 Err(Error::Usage(message)) if message.contains("<home>")
             ),
             "{args:?}"

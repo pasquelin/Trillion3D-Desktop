@@ -1,20 +1,21 @@
 //! `dev.build_time.measure` and `dev.build_time.run_series` (`crate::build_time`).
 
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use t3dd_command::{InvocationId, Registry, command_args, command_result, command_set};
 
 use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_settings};
 use crate::build_time::{
-    ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_MODIFIED_CRATE,
-    DEFAULT_PROFILE, MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT,
-    ProgressEvent, SEED_ARGUMENT, Seed, silences_cargo,
+    ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_PROFILE, MODE_ARGUMENT,
+    MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, ProgressEvent, SEED_ARGUMENT,
+    Seed, default_modified_crate, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
 use crate::provenance::HOME_LABEL;
 use crate::settings::{BenchSettings, BuildTimeSettings, Resolved, Session};
+use crate::workspace::Workspace;
 use t3dd_settings::SettingList;
 
 /// The measures, as the argument `mode` names them.
@@ -83,8 +84,9 @@ pub struct MeasureArgs {
     pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
     pub profile: String,
-    /// The crate changed before each incremental trial (incremental only); `t3dd_engine` when
-    /// absent.
+    /// The crate changed before each incremental trial (incremental only); when absent, the
+    /// leaf on top of the graph of the workspace, read at each measure (a default member no
+    /// member depends on, the one that depends on the most members).
     pub modified_crate: Option<String>,
     /// Accept a modified crate that other crates depend on (incremental only).
     pub allow_dependents: bool,
@@ -170,7 +172,14 @@ impl MeasureArgs {
 
     /// The options of the measure these arguments ask for, with the settings `settings`
     /// resolved for the call; refused (2) what they ask and cannot be, before anything runs.
-    pub fn options(&self, settings: &BuildTimeSettings) -> Result<Options> {
+    /// An incremental measure that names no crate modifies the leaf the graph of the workspace
+    /// that holds `workspace_directory` gives ([`default_modified_crate`]), read once every
+    /// argument has passed.
+    pub fn options(
+        &self,
+        settings: &BuildTimeSettings,
+        workspace_directory: &Path,
+    ) -> Result<Options> {
         let mode = self.mode.ok_or_else(|| {
             Error::Usage(format!(
                 "`{MODE_ARGUMENT}` names the measure, and must be given: cold, incremental, \
@@ -201,13 +210,9 @@ impl MeasureArgs {
         let trials = settings.timed_builds()?;
         let log_read_chunk_bytes = settings.log_chunk()?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
-        let modified_crate = match &self.modified_crate {
-            Some(name) => {
-                refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?;
-                name.clone()
-            }
-            None => DEFAULT_MODIFIED_CRATE.to_owned(),
-        };
+        if let Some(name) = &self.modified_crate {
+            refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?;
+        }
         for argument in &self.cargo_args {
             refuse_home_label(CARGO_ARGS_ARGUMENT, argument)?;
         }
@@ -243,17 +248,27 @@ impl MeasureArgs {
                  out"
             )));
         }
+        let build_directory = self
+            .build_dir
+            .as_deref()
+            .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
+            .transpose()?;
+        // Last, once nothing else can refuse: the leaf is read from Cargo's description of the
+        // workspace. The other measures modify no crate, and read none.
+        let modified_crate = match (&self.modified_crate, measure) {
+            (Some(name), _) => name.clone(),
+            (None, Measure::Incremental) => {
+                default_modified_crate(&Workspace::load(workspace_directory)?)?
+            }
+            (None, Measure::Cold | Measure::NoChange | Measure::FreshTree) => String::new(),
+        };
         Ok(Options {
             measure,
             trials,
             profile: self.profile.clone(),
             modified_crate,
             allow_dependents: self.allow_dependents,
-            build_directory: self
-                .build_dir
-                .as_deref()
-                .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
-                .transpose()?,
+            build_directory,
             keep_build_directory: self.keep_build_dir,
             cargo_color: settings.cargo_color.color(),
             trial_timeout: NonZeroU64::new(u64::from(settings.trial_timeout_seconds)),
@@ -429,9 +444,9 @@ impl SeriesArgs {
         Ok(session)
     }
 
-    /// The series these arguments ask for, with the settings `resolved` for the call; refused
-    /// (2) what they ask and cannot be.
-    pub fn series(&self, resolved: &Resolved) -> Result<SeriesOptions> {
+    /// The series these arguments ask for, with the settings `resolved` for the call, on the
+    /// workspace at `root`; refused (2) what they ask and cannot be.
+    pub fn series(&self, resolved: &Resolved, root: &Path) -> Result<SeriesOptions> {
         let name = &self.name;
         if name.is_empty() || name.contains(std::path::is_separator) || name == "." || name == ".."
         {
@@ -450,7 +465,7 @@ impl SeriesArgs {
         }
         Ok(SeriesOptions {
             name: name.clone(),
-            measure: self.measure().options(&build_time)?,
+            measure: self.measure().options(&build_time, root)?,
             results_dir: build_time.results_dir.clone(),
             results_dir_given: self.results_dir.is_some(),
             trial: self.trial,
@@ -596,7 +611,7 @@ pub mod commands {
             .session()
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         let resolved = settings::resolve(root, &session)?;
-        args.series(&resolved)
+        args.series(&resolved, root)
             .map_err(|error| command_error(&error, SERIES_FAILED))
     }
 
@@ -620,7 +635,7 @@ pub mod commands {
         args.give(&mut session);
         let resolved = settings::resolve(&repository_root(&start)?, &session)?;
         let options = args
-            .options(&resolved.set())
+            .options(&resolved.set(), &start)
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
@@ -642,9 +657,10 @@ pub mod commands {
     pub fn measure_plan(args: &MeasureArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let mut session = Session::new();
         args.give(&mut session);
-        let resolved = settings::resolve(&start_root()?, &session)?;
+        let root = start_root()?;
+        let resolved = settings::resolve(&root, &session)?;
         let options = args
-            .options(&resolved.set())
+            .options(&resolved.set(), &root)
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         Ok(Plan {
             summary: measure_summary(&options),

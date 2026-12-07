@@ -172,7 +172,7 @@ envelope in a file, redirect standard output.
 | `mode` | the measure: `cold`, `incremental`, `no_change` or `fresh_tree` | required |
 | `trials` | number of timed builds, a whole number (the setting `dev.build_time.trials`) | that of the setting |
 | `profile` | Cargo profile of the measured build | `dev` |
-| `modified_crate` | crate changed before each trial; `incremental` only | `t3dd_engine` |
+| `modified_crate` | crate changed before each trial; `incremental` only | the leaf on top of the crate graph, read at each measure (see below) |
 | `allow_dependents` | accept a modified crate that other crates depend on; `incremental` only | `false` |
 | `seed` | what prepares each tree of `fresh_tree`, untimed: `none`, nothing; `clone:<DIR>`, the build directory `<DIR>` of a tree already built, cloned into the new tree; or `wrapper`, a compiler wrapper with a cache, which the priming build fills (give it in `cargo_args`: `["--config", "build.rustc-wrapper=<program>"]`). `fresh_tree` only | `none` |
 | `cargo_color` | the color Cargo writes the timed builds in: `never`, `always` or `auto` (the setting `dev.build_time.cargo_color`) | that of the setting |
@@ -190,6 +190,12 @@ Notes on the arguments:
 - A text may not be empty.
 - `modified_crate` and `allow_dependents` are refused but with `incremental`, `seed` but
   with `fresh_tree`.
+- Left out, `modified_crate` is read from the crate graph at each measure, never written
+  down: of the default members of the workspace (`crates/*`) on which no crate depends
+  (test-only dependencies aside), the one that depends, directly or not, on the most crates;
+  the first by name between equals. The result and its replay command name the crate the
+  measure modified. A workspace where every such crate has a dependent is refused: name
+  the crate.
 - `--color` is refused in `cargo_args`: the measure sets the color of the timed builds, with
   `cargo_color`, so that the color of your terminal or of the CI never changes what is
   timed.
@@ -323,7 +329,7 @@ measure.
 {
   "format": "t3dd.build-time.v2",
   "measure": "incremental",
-  "command": "cargo xtask call dev.build_time.measure --args '{\"mode\":\"incremental\",\"trials\":5,\"profile\":\"dev\",\"modified_crate\":\"t3dd_engine\",\"allow_dependents\":false,\"cargo_color\":\"never\",\"trial_timeout_seconds\":0,\"build_dir\":\"target/xtask/build-time\",\"keep_build_dir\":false,\"cargo_args\":[]}'",
+  "command": "cargo xtask call dev.build_time.measure --args '{\"mode\":\"incremental\",\"trials\":5,\"profile\":\"dev\",\"modified_crate\":\"t3dd_editor\",\"allow_dependents\":false,\"cargo_color\":\"never\",\"trial_timeout_seconds\":0,\"build_dir\":\"target/xtask/build-time\",\"keep_build_dir\":false,\"cargo_args\":[]}'",
   "measured_command": "cargo build --profile dev --manifest-path ... --target-dir ... --config ... --color never",
   "paths_relative_to": "workspace root",
   "date": "2000-01-01T00:00:00Z",
@@ -344,7 +350,7 @@ measure.
   ],
   "parameters": {
     "trials": 5, "profile": "dev",
-    "modified_crate": "t3dd_engine", "modified_file": "...",
+    "modified_crate": "t3dd_editor", "modified_file": "...",
     "modified_crate_dependents": [], "allow_dependents": false,
     "cargo_color": "never", "trial_timeout_seconds": 0,
     "keep_build_directory": false, "build_directory": "...", "cargo_arguments": []
