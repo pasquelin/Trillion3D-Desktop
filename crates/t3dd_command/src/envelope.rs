@@ -843,7 +843,7 @@ impl Serialize for DetailJson<'_> {
 /// This serializer gives an `f32` as the `f64` that decimal reads as, and builds every other
 /// value as the value serializer of `serde_json` does.
 mod value_out {
-    use core::fmt::Write as _;
+    use std::io::Write as _;
 
     use serde::ser::{self, Serialize};
     use serde_json::{Map, Value};
@@ -858,34 +858,15 @@ mod value_out {
     /// largest, a sign and a point.
     const F32_TEXT_BYTES: usize = 64;
 
-    /// A text on the stack, as long as the decimal of an `f32`.
-    struct StackText {
-        bytes: [u8; F32_TEXT_BYTES],
-        len: usize,
-    }
-
-    impl core::fmt::Write for StackText {
-        fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            let end = self.len + text.len();
-            let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-            room.copy_from_slice(text.as_bytes());
-            self.len = end;
-            Ok(())
-        }
-    }
-
     /// The `f64` the shortest decimal of `value` reads as: the number the text of the envelope
-    /// gives a reader. `None` when it cannot be written (never, for a finite `f32`).
+    /// gives a reader (not finite for a number not finite, which both serializers make `Null`).
+    /// Written on the stack. `None` when it cannot be written (never, for an `f32`).
     fn read_as_its_text(value: f32) -> Option<f64> {
-        let mut text = StackText {
-            bytes: [0; F32_TEXT_BYTES],
-            len: 0,
-        };
-        write!(text, "{value}").ok()?;
-        core::str::from_utf8(&text.bytes[..text.len])
-            .ok()?
-            .parse()
-            .ok()
+        let mut bytes = [0; F32_TEXT_BYTES];
+        let mut room = &mut bytes[..];
+        write!(room, "{value}").ok()?;
+        let len = F32_TEXT_BYTES - room.len();
+        core::str::from_utf8(bytes.get(..len)?).ok()?.parse().ok()
     }
 
     /// A key of an object: a text, or a number or a boolean written as text, as `serde_json`
@@ -899,11 +880,25 @@ mod value_out {
         }
     }
 
-    /// One entry: `{variant: value}`.
-    fn variant_of(variant: &'static str, value: Value) -> Value {
-        let mut map = Map::new();
-        map.insert(variant.to_owned(), value);
-        Value::Object(map)
+    /// One entry: `{variant: value}`, or `value` alone without a variant.
+    fn in_variant(variant: Option<&'static str>, value: Value) -> Value {
+        match variant {
+            Some(variant) => {
+                let mut map = Map::with_capacity(1);
+                map.insert(variant.to_owned(), value);
+                Value::Object(map)
+            }
+            None => value,
+        }
+    }
+
+    /// Methods that hold no value inside them, given to the value serializer of `serde_json`.
+    macro_rules! as_serde_json {
+        ($($method:ident($($arg:ident: $ty:ty),*);)*) => {$(
+            fn $method(self, $($arg: $ty),*) -> Result<Value, Error> {
+                serde_json::value::Serializer.$method($($arg),*)
+            }
+        )*};
     }
 
     impl ser::Serializer for ValueOut {
@@ -917,76 +912,36 @@ mod value_out {
         type SerializeStruct = Entries;
         type SerializeStructVariant = Entries;
 
-        fn serialize_bool(self, value: bool) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_bool(value)
+        as_serde_json! {
+            serialize_bool(value: bool);
+            serialize_i8(value: i8);
+            serialize_i16(value: i16);
+            serialize_i32(value: i32);
+            serialize_i64(value: i64);
+            serialize_i128(value: i128);
+            serialize_u8(value: u8);
+            serialize_u16(value: u16);
+            serialize_u32(value: u32);
+            serialize_u64(value: u64);
+            serialize_u128(value: u128);
+            serialize_f64(value: f64);
+            serialize_char(value: char);
+            serialize_str(value: &str);
+            serialize_bytes(value: &[u8]);
+            serialize_none();
+            serialize_unit();
+            serialize_unit_struct(name: &'static str);
+            serialize_unit_variant(name: &'static str, index: u32, variant: &'static str);
         }
-        fn serialize_i8(self, value: i8) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_i8(value)
-        }
-        fn serialize_i16(self, value: i16) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_i16(value)
-        }
-        fn serialize_i32(self, value: i32) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_i32(value)
-        }
-        fn serialize_i64(self, value: i64) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_i64(value)
-        }
-        fn serialize_i128(self, value: i128) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_i128(value)
-        }
-        fn serialize_u8(self, value: u8) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_u8(value)
-        }
-        fn serialize_u16(self, value: u16) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_u16(value)
-        }
-        fn serialize_u32(self, value: u32) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_u32(value)
-        }
-        fn serialize_u64(self, value: u64) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_u64(value)
-        }
-        fn serialize_u128(self, value: u128) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_u128(value)
-        }
+
         fn serialize_f32(self, value: f32) -> Result<Value, Error> {
-            match read_as_its_text(value).filter(|_| value.is_finite()) {
+            match read_as_its_text(value) {
                 Some(read) => serde_json::value::Serializer.serialize_f64(read),
                 None => serde_json::value::Serializer.serialize_f32(value),
             }
         }
-        fn serialize_f64(self, value: f64) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_f64(value)
-        }
-        fn serialize_char(self, value: char) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_char(value)
-        }
-        fn serialize_str(self, value: &str) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_str(value)
-        }
-        fn serialize_bytes(self, value: &[u8]) -> Result<Value, Error> {
-            serde_json::value::Serializer.serialize_bytes(value)
-        }
-        fn serialize_none(self) -> Result<Value, Error> {
-            Ok(Value::Null)
-        }
         fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Value, Error> {
             value.serialize(self)
-        }
-        fn serialize_unit(self) -> Result<Value, Error> {
-            Ok(Value::Null)
-        }
-        fn serialize_unit_struct(self, _name: &'static str) -> Result<Value, Error> {
-            Ok(Value::Null)
-        }
-        fn serialize_unit_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-        ) -> Result<Value, Error> {
-            Ok(Value::String(variant.to_owned()))
         }
         fn serialize_newtype_struct<T: ?Sized + Serialize>(
             self,
@@ -1002,23 +957,20 @@ mod value_out {
             variant: &'static str,
             value: &T,
         ) -> Result<Value, Error> {
-            Ok(variant_of(variant, value.serialize(self)?))
+            Ok(in_variant(Some(variant), value.serialize(self)?))
         }
         fn serialize_seq(self, len: Option<usize>) -> Result<Elements, Error> {
-            Ok(Elements {
-                variant: None,
-                values: Vec::with_capacity(len.unwrap_or(0)),
-            })
+            Ok(Elements::new(None, len.unwrap_or(0)))
         }
         fn serialize_tuple(self, len: usize) -> Result<Elements, Error> {
-            self.serialize_seq(Some(len))
+            Ok(Elements::new(None, len))
         }
         fn serialize_tuple_struct(
             self,
             _name: &'static str,
             len: usize,
         ) -> Result<Elements, Error> {
-            self.serialize_seq(Some(len))
+            Ok(Elements::new(None, len))
         }
         fn serialize_tuple_variant(
             self,
@@ -1027,33 +979,22 @@ mod value_out {
             variant: &'static str,
             len: usize,
         ) -> Result<Elements, Error> {
-            Ok(Elements {
-                variant: Some(variant),
-                values: Vec::with_capacity(len),
-            })
+            Ok(Elements::new(Some(variant), len))
         }
-        fn serialize_map(self, _len: Option<usize>) -> Result<Entries, Error> {
-            Ok(Entries {
-                variant: None,
-                map: Map::new(),
-                key: None,
-            })
+        fn serialize_map(self, len: Option<usize>) -> Result<Entries, Error> {
+            Ok(Entries::new(None, len.unwrap_or(0)))
         }
         fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Entries, Error> {
-            self.serialize_map(Some(len))
+            Ok(Entries::new(None, len))
         }
         fn serialize_struct_variant(
             self,
             _name: &'static str,
             _index: u32,
             variant: &'static str,
-            _len: usize,
+            len: usize,
         ) -> Result<Entries, Error> {
-            Ok(Entries {
-                variant: Some(variant),
-                map: Map::new(),
-                key: None,
-            })
+            Ok(Entries::new(Some(variant), len))
         }
     }
 
@@ -1064,63 +1005,37 @@ mod value_out {
     }
 
     impl Elements {
-        fn push<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
-            self.values.push(value.serialize(ValueOut)?);
-            Ok(())
-        }
-
-        fn done(self) -> Value {
-            let array = Value::Array(self.values);
-            match self.variant {
-                Some(variant) => variant_of(variant, array),
-                None => array,
+        fn new(variant: Option<&'static str>, len: usize) -> Self {
+            Self {
+                variant,
+                values: Vec::with_capacity(len),
             }
         }
     }
 
-    impl ser::SerializeSeq for Elements {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
-            self.push(value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
+    /// The traits of the elements: each takes one value more, then the array.
+    macro_rules! elements {
+        ($($kind:ident::$method:ident),*) => {$(
+            impl ser::$kind for Elements {
+                type Ok = Value;
+                type Error = Error;
+                fn $method<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
+                    self.values.push(value.serialize(ValueOut)?);
+                    Ok(())
+                }
+                fn end(self) -> Result<Value, Error> {
+                    Ok(in_variant(self.variant, Value::Array(self.values)))
+                }
+            }
+        )*};
     }
 
-    impl ser::SerializeTuple for Elements {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
-            self.push(value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
-    }
-
-    impl ser::SerializeTupleStruct for Elements {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
-            self.push(value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
-    }
-
-    impl ser::SerializeTupleVariant for Elements {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Error> {
-            self.push(value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
-    }
+    elements!(
+        SerializeSeq::serialize_element,
+        SerializeTuple::serialize_element,
+        SerializeTupleStruct::serialize_field,
+        SerializeTupleVariant::serialize_field
+    );
 
     /// The entries of an object, of a variant when it has a name.
     pub(super) struct Entries {
@@ -1131,17 +1046,21 @@ mod value_out {
     }
 
     impl Entries {
+        fn new(variant: Option<&'static str>, len: usize) -> Self {
+            Self {
+                variant,
+                map: Map::with_capacity(len),
+                key: None,
+            }
+        }
+
         fn insert<T: ?Sized + Serialize>(&mut self, key: String, value: &T) -> Result<(), Error> {
             self.map.insert(key, value.serialize(ValueOut)?);
             Ok(())
         }
 
-        fn done(self) -> Value {
-            let object = Value::Object(self.map);
-            match self.variant {
-                Some(variant) => variant_of(variant, object),
-                None => object,
-            }
+        fn done(self) -> Result<Value, Error> {
+            Ok(in_variant(self.variant, Value::Object(self.map)))
         }
     }
 
@@ -1160,39 +1079,31 @@ mod value_out {
             self.insert(key, value)
         }
         fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
+            self.done()
         }
     }
 
-    impl ser::SerializeStruct for Entries {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_field<T: ?Sized + Serialize>(
-            &mut self,
-            key: &'static str,
-            value: &T,
-        ) -> Result<(), Error> {
-            self.insert(key.to_owned(), value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
+    /// The traits of the fields of a structure: each takes its name and its value.
+    macro_rules! fields {
+        ($($kind:ident),*) => {$(
+            impl ser::$kind for Entries {
+                type Ok = Value;
+                type Error = Error;
+                fn serialize_field<T: ?Sized + Serialize>(
+                    &mut self,
+                    key: &'static str,
+                    value: &T,
+                ) -> Result<(), Error> {
+                    self.insert(key.to_owned(), value)
+                }
+                fn end(self) -> Result<Value, Error> {
+                    self.done()
+                }
+            }
+        )*};
     }
 
-    impl ser::SerializeStructVariant for Entries {
-        type Ok = Value;
-        type Error = Error;
-        fn serialize_field<T: ?Sized + Serialize>(
-            &mut self,
-            key: &'static str,
-            value: &T,
-        ) -> Result<(), Error> {
-            self.insert(key.to_owned(), value)
-        }
-        fn end(self) -> Result<Value, Error> {
-            Ok(self.done())
-        }
-    }
+    fields!(SerializeStruct, SerializeStructVariant);
 }
 
 #[cfg(test)]
