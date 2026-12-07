@@ -1690,6 +1690,62 @@ La ligne de `editor.present.late_busy_retries` (amendement 5) garde son défaut,
 
 Le point 2 de l'amendement 5 se lit désormais « le fil **attend, endormi, que le jeton soit rendu** (au plus `editor.present.busy_wait_most_us`, jamais au-delà de l'échéance), puis renvoie le même lot » ; ses quatre écarts à `presentation.md` restent, et un cinquième s'y ajoute : (e) la ligne 5 de l'amendement 18 de `presentation.md` cède son tour ; l'éditeur attend le réveil du détenteur, pour la raison dite ci-dessus. Le manuel (`docs/manual/editor.md`) dit le réglage. La ligne du lot qui porte l'aperçu (E2, §14) et son critère de fin gagnent la règle et les essais ci-dessus, comme l'amendement 5 y a versé les siens (a) à (d). Le statut et le bloc « Validation » ne changent pas.
 
+### Amendement 7 — la première image ne prépare plus le texte (2026-12-07)
+
+| | |
+|---|---|
+| **Écrit par** | l'implémenteur du lot `lot/E2-image-lente` (branche du même nom, partie de `develop` à `5c4dd5a6b`), le 2026-12-07, d'après l'écart ouvert (b) de `docs/plan/ETAT.md` : l'image la plus lente de l'auto-essai à 31 à 39 ms pour un temps d'image moyen de 8,4 ms |
+| **Nature** | **brouillon, à valider par le conducteur (DEC-233)** ; amendement de vitesse (DEC-080) : un fil de plus, à l'ouverture seulement (§5) ; aucun réglage neuf, aucune valeur neuve ; **aucune promesse n'est retirée** (DEC-264) ; aucun `unsafe`, aucune dépendance neuve ; une seule crate touchée, `t3dd_editor` |
+
+**La cause, mesurée.** L'image la plus lente de l'auto-essai est **sa première image**. Le compte « worst » de l'auto-essai prend le plus long temps de travail d'une image sur le fil principal, la première comprise. Les deux premiers essais du lot (journal `--events-log`, et une mesure provisoire du temps de chaque partie de l'image, retirée depuis) donnent, sur `develop` : première image **34,5 ms** et **34,7 ms**, toutes les autres images des premiers pas sous 16 ms. Elle se décompose ainsi (machine chargée, charge de 20 à 65) :
+
+- `Text::prepare`, appelée par `place` à la première image : **15,1 à 15,8 ms**. Le texte est fait pour la densité de la fenêtre. Pour chaque style, il met en ligne un échantillon et trace les signes de l'interface (`reset`). Cela n'arrive qu'une fois par densité, mais toujours dans une image.
+- La peinture de la couche, à froid : 16 ms, contre 10 ms la seconde fois à l'identique. L'écart vient des lignes des mots, mises en forme une première fois, et des pages de la couche prises au système une à une.
+- La première copie de la couche dans l'image : 4 à 7 ms, contre 1 ms ensuite, car les pages de l'image composée sont prises une à une. Viennent aussi la première vue (4 à 8 ms) et la présentation.
+
+Ni pipeline à compiler ni atlas de la carte : l'interface est composée par le processeur, et ses glyphes vivent dans un cache du processeur. Le changement de taille, l'ouverture de la fenêtre des réglages et le réveil de l'écran ne sont pas en cause dans les mesures faites : voir « Ce qui reste ».
+
+**L'étude (DEC-277 : le comportement d'Unreal et l'état de l'art, avant de choisir).**
+
+- *Unreal* (source lu, comportement seulement) charge ses polices à la demande. Dans l'éditeur, ce chargement est toujours synchrone : le chargement en tâche de fond n'est permis qu'hors de l'éditeur. Il est alors éteint par défaut, et un texte s'y mesure faux tant que sa police manque, puis l'interface est refaite. Les glyphes sont tracés à la demande pendant la peinture, sur le fil du jeu, dans des atlas vidés au-delà d'un nombre de pages : une saccade connue. La première image de son éditeur paie donc polices et glyphes sur son fil principal.
+- *Le lancement d'une application* : Apple conseille de sortir du fil principal tout travail du lancement qui n'est pas l'affichage (« Optimizing App Launch », WWDC 2019, https://developer.apple.com/videos/play/wwdc2019/423/). Android précharge les polices et les ressources avant le départ d'une application, dans son processus père (Zygote). Chromium préchauffe les polices sous Windows sur un fil à part.
+- *La mémoire touchée d'avance* : Linux prend les pages d'une projection au moment de la créer avec `MAP_POPULATE` (`mmap(2)`, https://man7.org/linux/man-pages/man2/mmap.2.html). Le même principe vaut pour un tampon écrit une fois hors du chemin chaud : la première image ne prend plus sa mémoire page à page.
+- *Le travail fait avant la première image* : Flutter préparait ses shaders avant la première image (« warm-up »). Impeller les compile tous à la construction, pour qu'aucune image n'en paie (https://docs.flutter.dev/perf/impeller).
+
+(Les adresses sont celles des pages de référence connues ; elles n'ont pas été rouvertes pendant le lot, l'implémenteur n'ayant pas d'accès au web.)
+
+**Le choix, qui fait mieux qu'Unreal.** Ce dont la première image a besoin est fait **sur un fil à soi, pendant l'ouverture**, et prêt avant la première image (`crates/t3dd_editor/src/opening.rs`) :
+
+1. Dès l'entrée dans l'ouverture (`App::start`), le fil `opening` lit les polices (`Text::load`). Il ne lui faut que les réglages du texte, déjà ouverts.
+2. Une fois la fenêtre faite, sa densité (`scale_factor × zoom`, le calcul même de `place`) et sa taille sont envoyées au fil par un canal. Le fil prépare alors le texte à cette densité (`Text::prepare`) et fait les deux images de la fenêtre : la couche et l'image composée, chacune à la capacité du plus grand écran, mises à la taille de la fenêtre et écrites une fois.
+3. Pendant ce temps, le fil principal ouvre l'appareil, la surface, le registre et la session, puis prend le tout (`join`) avant la première image. `place` trouve le texte prêt : `prepare` n'y coûte rien.
+4. Si le fil ne peut pas partir, le même travail se fait sur le fil principal, comme avant. Une ouverture qui échoue avant la fenêtre laisse le fil finir seul : le canal fermé, il rend « rien ». Un fil arrêté sans résultat est une erreur de l'ouverture, jamais une attente.
+
+Les deux bénéfices sur Unreal : rien de tout cela ne tombe dans une image, et chaque texte se mesure juste dès la première image, sans police qui manque ni interface refaite. Aucun verrou, et rien sur le chemin d'une image : le fil ne vit que pendant l'ouverture. Le journal (`--events-log`) écrit une ligne `opening:`, qui donne le temps de lecture des polices, le temps de préparation du reste et l'attente du fil principal.
+
+**La mesure, avant et après** (MacBook Pro M2 Max, macOS, Metal ; machine chargée par d'autres compilations, charge de 17 à 41 ; chiffres d'alerte, pas de référence ; `t3dd-editor --seconds 1 --events-log …`, lancés tour à tour, avant puis après ; « avant » est `5c4dd5a6b`, « après » la tête du lot) :
+
+| | Avant | Après |
+|---|---|---|
+| Temps de travail de la première image (14 lancements chacun) | 44,5 à 52,8 ms (médiane ≈ 48,5 ms) | 25,7 à 35,2 ms (médiane ≈ 30 ms) |
+| Ouverture jusqu'à la première image présentée (6 lancements chacun) | 216 à 335 ms (médiane ≈ 228 ms) | 172 à 230 ms (médiane ≈ 180 ms) |
+| Attente du fil principal pour le texte | — | 0 à 6 ms (polices lues en 43 à 65 ms, le reste fait en 22 à 31 ms, pendant l'ouverture) |
+
+L'auto-essai final (`--self-test`, tête du lot) **passe** : 327 étapes. Sa première image prend **15,6 ms**, contre 34,5 ms sur `develop` au premier essai du lot. Son « worst » en est **inexploitable** (6 626 ms) : la fenêtre était couverte presque tout du long (10 484 images composées, 486 présentées), la charge de la machine allait de 40 à 65, et des images de pur calcul y prennent des secondes, ce qui veut dire que le fil n'était pas servi. Le même effet a bloqué les deux premiers essais : au premier, une application en plein écran ; au second, la fenêtre sans images. **À remesurer** sur une machine calme, fenêtre devant.
+
+**Ce qui reste** (constaté, non corrigé ici) :
+
+- Le reste de la première image : la mise en forme des mots, à froid (environ 5 ms), et la première vue (bandes et profondeur prises une à une). La vue provisoire part au pas 10. Les mots suivront la couche repeinte par morceaux au pas 1.
+- Une image après un agrandissement à 2880×1800 : 11 à 16 ms aux deux premiers essais, 41 à 75 ms au troisième, sous charge. La couche y est repeinte entière, ce que le pas 1 (§14.2) corrige déjà. Une piste de plus, **hors de `t3dd_editor`**, donc non codée : `Canvas::resize` (`t3dd_controls`) remplit les pixels neufs avant que la peinture ne les réécrive tous, soit environ 20 Mo écrits deux fois en plein écran. Elle se propose au conducteur.
+
+**Essais.** `opening::tests` :
+
+- `the_opening_is_ready_for_the_density_and_the_size_of_the_window` : le texte est prêt à la densité donnée et les deux images sont à la taille de la fenêtre, sur le fil comme sans lui.
+- `the_text_made_on_its_thread_measures_as_the_one_made_here` : mêmes hauteurs de ligne et mêmes largeurs, sur le fil ou sur le fil principal.
+- `an_opening_left_before_its_window_ends_its_thread` : le canal fermé, le fil rend « rien » et finit.
+
+**Ce que l'amendement touche.** Le §5 gagne une ligne : « **Un fil prépare l'ouverture** (`opening`, `opening.rs`). Il lit les polices, prépare le texte à la densité de la fenêtre et fait la couche et l'image composée à sa taille, pendant que la fenêtre, l'appareil, la surface et la session s'ouvrent. Il est joint avant la première image et ne vit que pendant l'ouverture. Ce fil dédié, court, reste un fil : l'ordonnanceur n'existe pas encore à ce moment. » Le §3.8 se lit désormais : « le texte de la fenêtre principale est fait pour sa densité pendant l'ouverture, hors du fil principal ; une fenêtre détachée sur un écran d'une autre densité a son propre cache de texte, fait à la première image et oublié quand plus rien n'y dessine ». Le §9 ne change pas, faute de réglage neuf. L'écart (b) de `docs/plan/ETAT.md` (l'image la plus lente de l'auto-essai) se ferme pour sa cause trouvée, la première image. Il reste ouvert pour la remesure au calme.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
