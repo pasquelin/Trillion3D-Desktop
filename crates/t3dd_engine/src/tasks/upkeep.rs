@@ -830,6 +830,9 @@ pub(crate) fn apply_task_values(
                     pump.upkeep.topology_read = None;
                 }
             }
+            if changed {
+                pump.upkeep.topology = after.clone();
+            }
             (changed || report.topology_changed).then_some(after)
         }
         Err(refused) => {
@@ -843,6 +846,10 @@ pub(crate) fn apply_task_values(
                 let _moved = pump
                     .out
                     .move_topology(TopologyWait::Given, TopologyWait::Refused);
+            }
+            if changed {
+                // Taken all the same before the failure: the pump runs on it from now on.
+                pump.upkeep.topology = after.clone();
             }
             changed.then_some(after)
         }

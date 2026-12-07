@@ -64,10 +64,6 @@ impl ChunkShape {
 #[cfg(test)]
 pub(crate) static MEASURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Fixed (structure): the workers of the frame the scheduler calibrates its wake between: with
-/// fewer, no wake is calibrated, and the measure waits without being asked again.
-const CALIBRATING_WORKERS: u32 = 2;
-
 /// Fixed (structure): one place in the passage to the conductor; the last measure wins.
 const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -226,9 +222,7 @@ impl PropagationMeasure {
         if shared.due.load(Ordering::SeqCst) && !shared.in_flight.load(Ordering::SeqCst) {
             shared.due.store(false, Ordering::SeqCst);
             self.post(scheduler);
-            return shared.due.load(Ordering::SeqCst)
-                && scheduler.wake_cost().is_none()
-                && scheduler.worker_counts().frame >= CALIBRATING_WORKERS;
+            return shared.due.load(Ordering::SeqCst) && scheduler.wake_calibration_pending();
         }
         false
     }
@@ -238,20 +232,21 @@ impl PropagationMeasure {
         self.shared.out.pop()
     }
 
-    /// Posts the task of the measure on the workers of the frame, once the scheduler gives the
-    /// cost of a wake: before, none is posted — without a worker of the frame the conductor
-    /// would play it on its own thread, between two images, and with two of them or more the
-    /// calibration of the wake plays on the same two workers —, said once, and the measure stays
-    /// due: a later return of a lot of the main track posts it once the wake is calibrated. A
+    /// Posts the task of the measure on the workers of the frame. Not without a worker of the
+    /// frame — the conductor would play it on its own thread, between two images —, nor while
+    /// the scheduler calibrates its wake on two workers of the frame or more
+    /// (`Scheduler::wake_calibration_pending`), which would play on the same two workers: said
+    /// once, the measure stays due, posted at a later return of a lot of the main track. With one
+    /// worker of the frame, which no calibration of the wake comes to, it is posted at once. A
     /// post refused for a full shelf is said and due again, posted at a later return.
     fn post(&self, scheduler: &Scheduler) {
-        if scheduler.wake_cost().is_none() {
+        if scheduler.worker_counts().frame == 0 || scheduler.wake_calibration_pending() {
             self.shared.due.store(true, Ordering::SeqCst);
             if !self.shared.wait_said.swap(true, Ordering::SeqCst) {
                 t3dd_journal::journal!(
                     info,
                     "engine",
-                    "the costs of the propagation are not measured yet: the wake of the workers of the frame is not calibrated"
+                    "the costs of the propagation are not measured yet: no worker of the frame, or the wake of the workers of the frame not calibrated yet"
                 );
             }
             return;
