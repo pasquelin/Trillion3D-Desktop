@@ -37,7 +37,7 @@ use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
 use crate::engine_commands::{
-    PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PanicSource, stop_on_panic,
+    PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
 use crate::settings::FACADE_MODULE;
 
@@ -906,7 +906,7 @@ impl ServiceSource for FacadeServices {
 /// failed on a panic (`task.node_panicked`): a node of the template always, a system only under
 /// `task.panic.on_system = stop` (under `suspend`, a system that panics is suspended, and the
 /// run does not fail for it). `None` for any other end.
-fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; 4])> {
+fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; PANIC_WORDS])> {
     let RunOutcome::Failed { node, origin, code } = outcome else {
         return None;
     };
@@ -982,10 +982,6 @@ mod tests {
     const OTHER: TrackId = TrackId::from_raw(1);
     /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
     const PANICS_READ_AT_MOST: usize = 8;
-    /// Fixed (format): the first word of `engine.stopped_on_panic` for a node of the template.
-    const FROM_A_TEMPLATE_NODE: u64 = 0;
-    /// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
-    const FROM_A_SYSTEM: u64 = 1;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
     const WARM_RETURNS: u32 = 2;
 
@@ -1815,7 +1811,7 @@ mod tests {
         assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
         assert_eq!(
             told.iter().map(|words| words[0]).collect::<Vec<_>>(),
-            [FROM_A_TEMPLATE_NODE],
+            [crate::engine_commands::FROM_A_TEMPLATE_NODE],
             "told once, from a node of the template: {told:?}"
         );
     }
@@ -1842,7 +1838,7 @@ mod tests {
                 .map(|words| (words[0], words[3]))
                 .collect::<Vec<_>>(),
             [(
-                FROM_A_SYSTEM,
+                crate::engine_commands::FROM_A_SYSTEM,
                 crate::engine_commands::PANIC_OF_THE_APPLICATION
             )],
             "told once, from a system of the application: {told:?}"

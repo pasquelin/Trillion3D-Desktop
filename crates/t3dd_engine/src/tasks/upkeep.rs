@@ -50,7 +50,7 @@ pub(crate) enum TopologyWait {
 }
 
 impl TopologyWait {
-    /// Every state, in the order of its word.
+    /// Fixed (structure): every state, in the order of its word.
     const ALL: [Self; 6] = [
         Self::None,
         Self::Facts,

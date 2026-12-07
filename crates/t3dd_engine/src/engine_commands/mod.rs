@@ -144,13 +144,24 @@ pub(crate) enum PanicSource {
     Worker,
 }
 
+/// Fixed (format): the first word of `engine.stopped_on_panic` for a node of the template.
+pub(crate) const FROM_A_TEMPLATE_NODE: u64 = 0;
+/// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
+pub(crate) const FROM_A_SYSTEM: u64 = 1;
+/// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
+const FROM_A_WORKER: u64 = 2;
+
+/// Fixed (format): the words a source gives `engine.stopped_on_panic` after the first: what
+/// panicked, its place, the origin of the panic and the head of its message.
+pub(crate) const PANIC_WORDS: usize = 4;
+
 impl PanicSource {
     /// Its word in the event, and the name the journal gives it.
     const fn word_and_name(self) -> (u64, &'static str) {
         match self {
-            Self::TemplateNode => (0, "template_node"),
-            Self::System => (1, "system"),
-            Self::Worker => (2, "worker"),
+            Self::TemplateNode => (FROM_A_TEMPLATE_NODE, "template_node"),
+            Self::System => (FROM_A_SYSTEM, "system"),
+            Self::Worker => (FROM_A_WORKER, "worker"),
         }
     }
 }
@@ -165,7 +176,7 @@ pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 /// its name, no place, its origin, no message; for a worker, its family, its place, the origin
 /// and the head of the message), the journal told, then the stop asked with the cause
 /// `StoppedOnPanic`. After a panic only: it may allocate.
-pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; 4]) {
+pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; PANIC_WORDS]) {
     let Some(ask) = t3dd_command::published::<StopAsk>(commands) else {
         return;
     };
