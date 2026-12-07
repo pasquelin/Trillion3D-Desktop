@@ -2129,6 +2129,12 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
 }
 
+/// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
+/// it is not read or not a number.
+pub fn sysctl_number(key: &str) -> Option<u64> {
+    text("sysctl", &["-n", key]).ok()?.parse().ok()
+}
+
 /// [`text`], run in `folder`.
 pub fn text_in(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, &mut command_in(folder, program, args))

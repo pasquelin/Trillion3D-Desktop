@@ -1,7 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Lookup, Stop, setting_text, text, whole_setting, wholes_setting_in};
+use bench_runner::{Lookup, Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -230,10 +230,7 @@ pub fn available_parallelism() -> u64 {
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core
 /// or none read.
 fn performance_cores() -> Option<u64> {
-    text("sysctl", &["-n", "hw.perflevel0.logicalcpu"])
-        .ok()
-        .and_then(|t| t.parse().ok())
-        .filter(|&n| n >= 1)
+    bench_runner::sysctl_number("hw.perflevel0.logicalcpu").filter(|&n| n >= 1)
 }
 
 pub fn read(trial: bool) -> Result<Settings, Stop> {

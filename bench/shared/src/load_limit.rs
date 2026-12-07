@@ -149,11 +149,7 @@ mod platform {
     /// The levels the system gives; it gives no value for each core, so the closeness of a
     /// level is not read here.
     pub(super) fn core_levels(_same_level_percent: u64) -> CoreLevels {
-        let read = |key: &str| {
-            crate::text("sysctl", &["-n", key])
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-        };
+        let read = crate::sysctl_number;
         let logical_cores = read("hw.nperflevels")
             .map(|levels| {
                 (0..levels)

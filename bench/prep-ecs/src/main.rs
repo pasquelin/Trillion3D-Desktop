@@ -207,14 +207,10 @@ fn machine_fact(
         .ok_or_else(|| Stop::Usage(format!("{name}: cannot read it on this machine; set it")))
 }
 
-fn sysctl(key: &str) -> Option<u64> {
-    text("sysctl", &["-n", key]).ok()?.trim().parse().ok()
-}
-
 /// The L1 data cache of the fastest level of cores (DEC-105: read, never supposed).
 fn read_l1d() -> Option<u64> {
-    sysctl("hw.perflevel0.l1dcachesize")
-        .or_else(|| sysctl("hw.l1dcachesize"))
+    bench_runner::sysctl_number("hw.perflevel0.l1dcachesize")
+        .or_else(|| bench_runner::sysctl_number("hw.l1dcachesize"))
         .or_else(|| {
             let size =
                 std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cache/index0/size").ok()?;
@@ -228,11 +224,12 @@ fn read_l1d() -> Option<u64> {
 }
 
 fn read_page() -> Option<u64> {
-    sysctl("hw.pagesize").or_else(|| text("getconf", &["PAGESIZE"]).ok()?.trim().parse().ok())
+    bench_runner::sysctl_number("hw.pagesize")
+        .or_else(|| text("getconf", &["PAGESIZE"]).ok()?.trim().parse().ok())
 }
 
 fn read_fast_cores() -> Option<u64> {
-    sysctl("hw.perflevel0.physicalcpu").or_else(|| {
+    bench_runner::sysctl_number("hw.perflevel0.physicalcpu").or_else(|| {
         std::thread::available_parallelism()
             .ok()
             .map(|n| n.get() as u64)
@@ -529,11 +526,10 @@ fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
 /// the loads draw).
 fn shuffled<T>(mut list: Vec<T>, seed: u64) -> Vec<T> {
     let mut rng = SplitMix64::new(seed);
-    for k in (1..list.len()).rev() {
-        // The rank below `k + 1` by multiplication: no division.
-        let j = ((u128::from(rng.next_u64()) * (k as u128 + 1)) >> 64) as usize;
-        list.swap(k, j);
-    }
+    // The rank below `n` by multiplication: no division.
+    bench_runner::shuffle_by(&mut list, |n| {
+        ((u128::from(rng.next_u64()) * n as u128) >> 64) as usize
+    });
     list
 }
 
