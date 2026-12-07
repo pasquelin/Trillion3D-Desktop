@@ -186,6 +186,11 @@ Tracy lui-même a cette étiquette.
 - **Toutes les sortes de dépendances sont suivies** : normales, de script de build, de
   développement. Cargo accepte un cycle qui passe par une dépendance de développement ;
   l'outil le refuse.
+- **Une option `test-support` n'est allumée que par une déclaration de `[dev-dependencies]`** ;
+  elle est refusée quand une déclaration de `[dependencies]` ou une option d'une crate
+  l'allume, et quand elle-même allume une dépendance ou une option (elle s'écrit
+  `test-support = []`). Une dépendance d'essai d'une crate sur elle-même qui n'allume que
+  `test-support` n'est pas un cycle. (Amendement 33 points 9 à 13.)
 - **Le moteur ne dépend jamais de ce qui vit hors de `crates/`** (outillage, exemples,
   bancs). Ce qui vit hors de `crates/` n'a pas de couche et peut dépendre du moteur.
 - **Recherche des cycles itérative** : la profondeur du graphe ne borne pas la pile du

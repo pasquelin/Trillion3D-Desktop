@@ -93,6 +93,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 |--------|---------|
 | Le brief d'origine | `docs/00-brief.md` |
 | Où en est le projet | `docs/plan/ETAT.md` |
+| L'histoire close du projet | `docs/plan/ETAT-archive.md` (ne se lit qu'au besoin) |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
 | Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
 | Les décisions et les questions ouvertes | `docs/plan/decisions.md` |

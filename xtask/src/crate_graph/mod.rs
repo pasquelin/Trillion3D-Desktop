@@ -6,6 +6,8 @@
 //! - the features tied to some platforms (`platform_features`);
 //! - the dependencies refused or reserved, and the citation of each entry of
 //!   `[workspace.dependencies]` by a design (`dependencies`);
+//! - the option `test-support`, asked only by `[dev-dependencies]` and turning on nothing
+//!   (`test_support`);
 //! - what the graph of each game may hold (`games`);
 //! - the `paths` key of the configuration of Cargo (`cargo_paths`);
 //! - the stable compiler for the whole workspace (`toolchain`).
@@ -24,6 +26,7 @@ pub mod manifest;
 mod modules;
 pub mod platform_features;
 pub mod read;
+pub mod test_support;
 mod toolchain;
 mod violation;
 
@@ -95,11 +98,13 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
     let root = workspace.root.as_path();
     let declarations = Declarations::read(root)?;
     let mut violations = Vec::new();
-    let counts = layers::check(workspace, &declarations, &mut violations);
+    let self_tests = test_support::self_test_dependencies(packages);
+    let counts = layers::check(workspace, &declarations, &self_tests, &mut violations);
     let mut sections = Sections::new(root);
     modules::check(workspace, packages, &mut sections, &mut violations);
     platform_features::check(packages, &mut sections, &mut violations);
     dependencies::check_refused_and_reserved(packages, &mut violations);
+    test_support::check(packages, &mut violations);
     dependencies::check_citations(root, &mut violations)?;
     cargo_paths::check(root, &mut violations)?;
     toolchain::check(root, packages, &mut violations)?;

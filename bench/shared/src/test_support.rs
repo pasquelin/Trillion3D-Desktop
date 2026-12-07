@@ -1,5 +1,6 @@
-//! What the tests of the benches share, written once, with the option `test-support` (a bench
-//! asks it in its `[dev-dependencies]`: no build of a bench carries it): a level of CPU and the
+//! What the tests of the benches share, written once, behind two barriers: the option
+//! `test-support` (a bench asks it in its `[dev-dependencies]`: no build of a bench carries it)
+//! and the debug assertions, which no build of a measure has: a level of CPU and the
 //! description of a build made by hand, and the check that a bench pins the profile its
 //! manifest writes.
 

@@ -46,12 +46,12 @@ pub fn config_args(settings: &[&str]) -> Vec<String> {
 /// Fixed (structure): the fewest keys of a profile [`pinned_profile_mismatch`] checks: a table
 /// that writes fewer was not read as a profile; four is the least a release profile writes (opt-level, lto,
 /// codegen-units, panic), a shape of the manifest and not a threshold of a measure.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 const LEAST_CHECKED: usize = 4;
 
 /// The lines `key = value` of the table `header` (`[profile.release]`) of `manifest`, comments
 /// left out, the spaces around `=` too, whether written or not.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
     manifest
         .split(&format!("{header}\n"))
@@ -70,7 +70,7 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
 /// `None` when they do: every key the table writes pinned with its value
 /// (`profile.<profile>.<key>=<value>`), four keys at least. `strip` is passed over unless
 /// `pinned` pins it, since it changes no instruction.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -> Option<String> {
     let prefix = format!("profile.{profile}.");
     let pins = |key: &str| {

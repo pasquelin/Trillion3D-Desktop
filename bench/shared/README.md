@@ -75,8 +75,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
   `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
   construit le profil `game-release` (qui se déroule), garde le sien.
-- **Les aides des essais des bancs** (`src/test_support.rs`, option `test-support`, qu'un banc
-  demande dans ses `[dev-dependencies]` : aucun build d'un banc ne la porte) :
+- **Les aides des essais des bancs** (`src/test_support.rs`, derrière deux barrières : l'option
+  `test-support`, qu'un banc demande dans ses `[dev-dependencies]`, et les assertions de
+  débogage, qu'aucun build d'une mesure n'a) :
   `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
   à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins), que l'essai
