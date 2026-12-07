@@ -3,7 +3,6 @@
 //! service batch (S1, the boundary, S2, the close of the pass), a runner of jobs the tests step
 //! by hand. What the frame and the facade do, and nothing more.
 
-use core::any::{Any, TypeId};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +10,7 @@ use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, SessionSeed,
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::persist::StorageLock;
+use t3dd_command::test_support::{OneResource, ResourceList};
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
     CallSource, CallTicket, Capabilities, CommandSettingsChanged, CommandSettingsValues, Envelope,
@@ -18,13 +18,13 @@ use t3dd_command::{
     MAIN_TRACK, MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
     ShippedOutput, SpawnRefused, StorageBackend, StorageError, StorageOp, StoragePath,
     StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake, TrackCommands,
-    WorldAccess, WorldRead,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
+use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
@@ -77,14 +77,6 @@ pub struct CallSettings {
               sources = "project, platform, user, session", writer = player,
               selects = free("night"))]
     pub night: bool,
-}
-
-/// The name `name`, interned: the tier and the budget chosen when nothing chooses.
-fn interned(name: &str) -> NameId {
-    match t3dd_collections::intern(name) {
-        Ok(id) => id,
-        Err(error) => panic!("the name {name} interns: {error:?}"),
-    }
 }
 
 /// Whether a machine runs the profile `turbo`: with two units or more.
@@ -305,23 +297,15 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
     ..*LaneSettings::DECL
 };
 
-/// The key of the lane `text`.
-pub fn lane_key(text: &str) -> t3dd_base::NameKey {
-    match t3dd_base::NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// The keys of the lanes: `fast`, whose default the module `swift` gives, then `slow`, which
 /// takes the default of the declaration.
 pub fn lane_keys() -> [DeclaredKey; 2] {
     [
         DeclaredKey::with_default(
-            lane_key("fast"),
+            name_key("fast"),
             t3dd_settings::key_default!(SWIFT_MODULE, crate::host::FAST_LANE_WEIGHT),
         ),
-        DeclaredKey::plain(lane_key("slow")),
+        DeclaredKey::plain(name_key("slow")),
     ]
 }
 
@@ -484,80 +468,11 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// A world of the main track: what its boundary reads.
-pub struct MainWorld {
-    resources: Vec<Box<dyn Any + Send + Sync>>,
-}
-
-impl WorldRead for MainWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        for resource in &self.resources {
-            let any: &dyn Any = resource.as_ref();
-            if any.type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for MainWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        for resource in &mut self.resources {
-            let any: &mut dyn Any = resource.as_mut();
-            if (*any).type_id() == id {
-                f(any);
-                return true;
-            }
-        }
-        false
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+pub type MainWorld = ResourceList;
 
 /// What the service batch of the main track lends: the settings service, as the frame loop lends
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
-pub struct Lent {
-    service: SettingsService,
-}
-
-impl Lent {
-    /// The service, to read or write between two batches.
-    pub fn service(&mut self) -> &mut SettingsService {
-        &mut self.service
-    }
-}
-
-impl WorldRead for Lent {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<SettingsService>() {
-            return false;
-        }
-        f(&self.service);
-        true
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for Lent {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<SettingsService>() {
-            return false;
-        }
-        f(&mut self.service);
-        true
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+pub type Lent = OneResource<SettingsService>;
 
 /// The facts of the host of the tests.
 pub fn host_facts() -> HostFacts {
@@ -756,7 +671,7 @@ impl Host {
             commands,
             storage,
             jobs,
-            lent: Lent { service },
+            lent: OneResource(service),
             saves,
             main,
             world,
@@ -822,7 +737,7 @@ impl Host {
     /// One service batch of the main track: S1, the boundary of the main track, S2, the close
     /// of the pass; the envelopes answered kept.
     pub fn lot(&mut self) {
-        let service = self.lent.service();
+        let service = &mut self.lent.0;
         service.begin_lot(self.now, &self.commands);
         service.apply_waiting();
         service.start_due_saves(&self.commands, &mut self.saves, self.now);
@@ -854,7 +769,7 @@ impl Host {
             },
         );
         self.tick += 1;
-        let service = self.lent.service();
+        let service = &mut self.lent.0;
         if let Some(version) = service.close_pass(&self.commands) {
             service.give_back_version(version);
         }
@@ -973,16 +888,14 @@ impl Host {
     /// Writes `text` at `path`, as a person editing the file by hand.
     #[cfg(feature = "author-files")]
     pub fn put(&self, path: &StoragePath, text: &str) {
-        if let Err(error) = self.storage.write(path, text.as_bytes()) {
-            panic!("{} written: {error:?}", path.to_text());
-        }
+        t3dd_settings::test_support::put_text(&self.storage, path, text);
     }
 
     /// The world of the main track born in the registry of the settings: `name@0` names it.
     pub fn main_world_born(&mut self) {
         let _copies = self
             .lent
-            .service()
+            .0
             .registry_mut()
             .track_born(MAIN_TRACK, None, None);
     }

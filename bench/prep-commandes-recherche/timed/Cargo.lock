@@ -115,6 +115,7 @@ version = "0.0.0"
 name = "prep-commandes-recherche-timed"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "prep-commandes-probe",
  "prep-commandes-recherche-ranking",
  "serde_json",

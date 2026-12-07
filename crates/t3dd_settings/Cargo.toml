@@ -37,6 +37,11 @@ default = ["author-files"]
 # crate without it, which then reads only the cooked table and the file of the player:
 # `toml_edit` and the table of the machines are then not built.
 author-files = ["dep:toml_edit"]
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 # The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one
 # reader and the descriptors of the reflection, the engine's tables, interned names and
@@ -63,7 +68,16 @@ serde_json = { workspace = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed; without the default features, which would turn `author-files` back on
+# under `--no-default-features` and leave the code built without it untested.
+t3dd_settings = { path = ".", default-features = false, features = ["test-support"] }
+# The test aids of the journal: the sinks of a read (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
+# The test aids of the commands: the worlds of the tests (`test_support::{ResourceList,
+# OneResource}`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 # The tests of the schema (lot L4a, DEC-234): a validator of JSON Schema, to check that the
 # schema says what the validation does; and the level "texts" of the reflection, for the
 # descriptions the schema and the manual carry.

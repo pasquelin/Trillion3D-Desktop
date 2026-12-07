@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deprecated_command_says_what_replaces_it() -> Result<(), serde_json::Error> {
+    fn a_deprecated_command_says_what_replaces_it() {
         let command = json!({"name": "demo.total.get", "title": "demo.total.get",
                              "summary": "Add two numbers.", "effect": "observe", "undo": "none",
                              "deprecated": {"replaced_by": "demo.sum.get", "until": "P3"}});
@@ -456,18 +456,6 @@ mod tests {
             "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
              of P3.\n\nClass of effect: observe. Undo: none. For this connection: granted."
         );
-        // OpenAPI opens its description with the same head, and marks the operation.
-        let full = json!({"commands": [command]}).to_string();
-        let openapi: Value =
-            serde_json::from_slice(&t3dd_command::catalog_to_openapi(full.as_bytes())?)?;
-        let operation = &openapi["paths"]["/v1/commands/demo.total.get"]["post"];
-        assert_eq!(
-            operation["description"],
-            "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the \
-             end of P3."
-        );
-        assert_eq!(operation["deprecated"], true);
-        Ok(())
     }
 
     #[test]

@@ -10,7 +10,8 @@ use t3dd_tasks::{
     RunInput, RunTicket, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
 
-use crate::l4_common::{LIMIT, workers};
+use crate::l4_common::LIMIT;
+use crate::workers::workers;
 
 /// The module of the graphs of the tests.
 pub const MODULE: ModuleName = ModuleName("test");

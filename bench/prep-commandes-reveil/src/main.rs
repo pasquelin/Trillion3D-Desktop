@@ -402,9 +402,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -450,7 +448,7 @@ impl RunArgs<'_> {
                 ("rates", joined(self.rates)),
                 (
                     "wakes",
-                    common::share_of_run(self.wakes, self.runs, run).to_string(),
+                    bench_runner::share_of_run(self.wakes, self.runs, run).to_string(),
                 ),
                 ("warmup", p.warmup.to_string()),
                 // No load: no paced series (`-`, the empty list of the measured program).
@@ -468,7 +466,7 @@ impl RunArgs<'_> {
                 ("contention-threads", self.contention_threads.to_string()),
                 (
                     "contention-calls",
-                    common::share_of_run(self.contention_calls, self.runs, run).to_string(),
+                    bench_runner::share_of_run(self.contention_calls, self.runs, run).to_string(),
                 ),
                 ("contention-block", p.contention_block.to_string()),
                 ("poll-interval-us", p.poll_interval_us.to_string()),
@@ -558,10 +556,7 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
             self.builds.push(COUNTING.run(context, level)?);

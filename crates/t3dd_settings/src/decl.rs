@@ -427,6 +427,16 @@ pub struct SettingSetDecl {
 pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
 
 impl SettingSetDecl {
+    /// The address of this static declaration: what tells two sets apart, a set being
+    /// declared once, by one `static`. The only writing of that rule, which every table that
+    /// keeps or finds a set by an integer key uses (the registry, the published copies, the
+    /// copies of a world): two such tables always meet on the same key. Comparing two
+    /// references at once stays `core::ptr::eq`, which keeps nothing.
+    #[inline]
+    pub fn address(&'static self) -> usize {
+        core::ptr::from_ref(self).addr()
+    }
+
     /// The group of the setting at `field`.
     pub fn group_of(&self, field: FieldIndex) -> GroupName {
         self.settings
@@ -490,6 +500,12 @@ impl SettingRef {
     pub fn decl(&self) -> Option<&'static SettingDecl> {
         self.set.settings.get(self.field.index())
     }
+
+    /// The name of the setting, as a refusal or a message cites it; the domain of its set for a
+    /// field the set does not declare.
+    pub fn name(&self) -> &'static str {
+        self.decl().map_or(self.set.domain, |decl| decl.name)
+    }
 }
 
 /// The fields of one set that changed: one bit per field, made once at the size of the set
@@ -550,7 +566,45 @@ impl FieldBits {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_reflect::Reflect;
+
     use super::*;
+    use crate::Settings;
+
+    /// A set of one field.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "address.first", version = 1, default)]
+    #[settings(domain = "address", group = none)]
+    struct FirstSettings {
+        /// A count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        count: u32,
+    }
+
+    /// A second set of one field.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "address.second", version = 1, default)]
+    #[settings(domain = "address", group = none)]
+    struct SecondSettings {
+        /// A size.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        size: u32,
+    }
+
+    #[test]
+    fn a_set_is_told_apart_by_the_address_of_its_declaration() {
+        // The same declaration, reached by its type and by a value of the set, gives the
+        // same address, which is where the declaration lives; two declarations give two.
+        let first = FirstSettings::DECL.address();
+        let through_a_value = FirstSettings { count: 3 }.decl().address();
+        assert_eq!(first, through_a_value);
+        assert_eq!(first, core::ptr::from_ref(FirstSettings::DECL).addr());
+        assert_ne!(first, SecondSettings::DECL.address());
+    }
 
     #[test]
     fn sources_are_ordered_and_named() {

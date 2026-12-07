@@ -1,18 +1,17 @@
 //! What the tests of the files share: sets of settings of every admitted form, declared by the
 //! derivation, and a registry built on them.
 
-use t3dd_base::{
-    ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NameKey, Rate,
-};
-use t3dd_collections::{ContentHash, NameId, intern};
+use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
+use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
+use t3dd_settings::test_support::{atlas_edge_rule, interned, name_key, setting_key};
 use t3dd_settings::{
-    Address, DeclIndex, EntryValue, FactView, FileError, FileLayer, FileOrigin, KeyedSetting,
-    Lookup, ParsedSettingsFile, PreparedSource, RegistrySettings, SettingChoice, SettingKey,
-    SettingList, SettingValue, Settings, SettingsBuilder, SettingsRegistry, SourceEntry,
-    SourceSnapshot, ValueOrigin, prepare_source,
+    Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
+    ParsedSettingsFile, PreparedSource, RegistrySettings, SettingChoice, SettingList, SettingValue,
+    Settings, SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin,
+    prepare_source,
 };
 
 /// What a shadow looks like at its edge.
@@ -25,16 +24,6 @@ pub enum EdgeFilter {
     SoftFiltered,
     /// Edges that widen with the distance to the occluder.
     Contact,
-}
-
-/// The edge of the atlas: one pixel per mebibyte the process may use; 2048 when the machine
-/// does not say.
-fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
-    const MIB: u64 = 1 << 20;
-    SettingValue::Unsigned(
-        view.unsigned("memory.allowed_bytes")
-            .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
-    )
 }
 
 /// Shadow settings: every admitted form.
@@ -112,7 +101,7 @@ pub struct ShadowSettings {
 
 /// The profile of shadows chosen when nothing chooses.
 fn medium() -> NameId {
-    name("medium")
+    interned("medium")
 }
 
 /// The choices of profiles.
@@ -205,26 +194,13 @@ pub static DIRECTORY: &[KnownModule] = &[KnownModule {
 #[cfg(feature = "author-files")]
 pub const SCHEMA: &str = ".t3dd/schema/settings.schema.json";
 
-/// The interned name `text`.
-pub fn name(text: &str) -> NameId {
-    match intern(text) {
-        Ok(id) => id,
-        Err(error) => panic!("the name {text} interns: {error:?}"),
-    }
-}
-
-/// The key `text`.
-pub fn key(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// A builder of a development host with the three sets.
 pub fn builder() -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &[key("sun").into(), key("spot").into()]);
+    builder.declare_keys(
+        "light_kinds",
+        &[name_key("sun").into(), name_key("spot").into()],
+    );
     for (module, set) in [
         ("shadow", ShadowSettings::DECL),
         ("render", LevelSettings::DECL),
@@ -246,7 +222,10 @@ pub fn index() -> DeclIndex {
 /// knew.
 pub fn index_without_access() -> DeclIndex {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &[key("sun").into(), key("spot").into()]);
+    builder.declare_keys(
+        "light_kinds",
+        &[name_key("sun").into(), name_key("spot").into()],
+    );
     for (module, set) in [
         ("shadow", ShadowSettings::DECL),
         ("render", LevelSettings::DECL),
@@ -340,24 +319,16 @@ pub fn project(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
 #[cfg(feature = "author-files")]
 pub fn platform(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
     author(
-        FileLayer::Platform(key("small")),
+        FileLayer::Platform(name_key("small")),
         "settings/platforms/small.toml",
         text,
         index,
     )
 }
 
-/// The key of the setting `name`.
-pub fn setting(index: &DeclIndex, name: &str) -> SettingKey {
-    match index.lookup(name) {
-        Lookup::Found { key, .. } => key,
-        other => panic!("{name} is declared: {other:?}"),
-    }
-}
-
 /// The effective value of `name` at `address`.
 pub fn effective(registry: &SettingsRegistry, name: &str, address: Address) -> SettingValue {
-    let key = setting(registry.decl_index(), name);
+    let key = setting_key(registry.decl_index(), name);
     match registry.effective(key, address) {
         Some(value) => value.clone(),
         None => panic!("{name} has a value"),
@@ -397,7 +368,7 @@ pub fn snapshot(
     values: &[(&str, SettingValue)],
 ) -> SourceSnapshot {
     for (name, value) in values {
-        let key = setting(index, name);
+        let key = setting_key(index, name);
         snapshot.values.retain(|(held, _)| *held != key);
         snapshot.values.push((
             key,

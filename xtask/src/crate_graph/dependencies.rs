@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use conformity_check::layout::SECTION_HEADING;
+
 use crate::error::{Error, Result};
 use crate::workspace::MANIFEST as ROOT_MANIFEST;
 
@@ -36,9 +38,6 @@ const DESIGN_EXTENSION: &str = "md";
 
 /// The heading of the section of a design that lists its dependencies.
 const STACK_HEADING: &str = "## 10. Stack et dépendances";
-
-/// What starts a heading of the level of [`STACK_HEADING`], which ends that section.
-const SECTION_HEADING: &str = "## ";
 
 /// The line of the block « Validation » of a design that only the maintainer writes, once
 /// the design is validated: the one the conformity check reads too. The status in the table

@@ -16,7 +16,7 @@ use t3dd_reflect::Reflect;
 use crate::apply::deferred_world;
 use crate::script::Keys;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, key, layout,
+    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, layout, type_key,
 };
 
 /// An entity of the machine `owner`, predicted here or not, with aims.
@@ -40,7 +40,7 @@ fn owned(
     }
     let entity = world.create_now(&mut ReflectedValues(&values))?;
     if let Some(on) = predicted {
-        world.set_enabled_now(entity, key::<Predicted>(world)?, on)?;
+        world.set_enabled_now(entity, type_key::<Predicted>(world)?, on)?;
     }
     Ok(entity)
 }
@@ -83,7 +83,7 @@ fn remote_world_refuses_foreign_structure() -> Outcome {
         // Another machine's, not predicted here: refused in `remote`.
         let foreign = owned(&mut world, 2, None)?;
         let report = every_change(&mut world, writers[0], &keys, foreign, other)?;
-        let velocity = key::<Velocity>(&world)?;
+        let velocity = type_key::<Velocity>(&world)?;
         if mode == AuthorityCheck::Remote {
             // The insertion, the removal, the link, the reference and the destruction.
             assert_eq!(report.refused, 5);
@@ -131,7 +131,7 @@ fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
     world.set_authority_check(mode)?;
     let mine = owned(&mut world, 1, None)?;
     let foreign = owned(&mut world, 2, None)?;
-    let health = key::<crate::support::Health>(&world)?;
+    let health = type_key::<crate::support::Health>(&world)?;
     let remote = mode == AuthorityCheck::Remote;
     let apply = |world: &mut World,
                  f: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>)|
@@ -153,7 +153,7 @@ fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
     assert_eq!(report.refused, u32::from(remote));
     assert!(!world.has(mine, health)? && !world.has(foreign, health)?);
     // A foreign part of an entity of this machine: the cascade leaves it in `remote`.
-    world.relate_now(key::<PartOf>(&world)?, foreign, mine, &PartOf)?;
+    world.relate_now(type_key::<PartOf>(&world)?, foreign, mine, &PartOf)?;
     let report = apply(&mut world, &mut |deferred| deferred.destroy(mine))?;
     assert_eq!(report.refused, u32::from(remote));
     assert_eq!(world.contains(foreign), remote);
@@ -291,7 +291,7 @@ impl RemovedRowSink for Grave {
 fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let grave = Grave::default();
-    let position = key::<Position>(&world)?;
+    let position = type_key::<Position>(&world)?;
     world.set_removed_row_sink(position, Some(Box::new(grave.clone())))?;
     let made: Vec<EntityHandle> = (0..4_u16)
         .map(|at| world.create_now(&mut Bundle::at(f32::from(at))))
@@ -323,7 +323,7 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
         .collect::<Result<_, _>>()?;
     assert!(reused.contains(&index));
     // A store the plan replays at once takes no sink.
-    let stable = key::<t3dd_ecs::StableIdentity>(&world)?;
+    let stable = type_key::<t3dd_ecs::StableIdentity>(&world)?;
     assert_eq!(
         world
             .set_removed_row_sink(stable, Some(Box::new(Grave::default())))

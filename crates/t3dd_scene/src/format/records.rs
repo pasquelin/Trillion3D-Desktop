@@ -27,6 +27,7 @@ use t3dd_reflect::{
     UnknownFields, UnknownSink, ValueEvent, ValueKind, copy_value,
 };
 
+use crate::document::walk::holds_entities;
 use crate::format::codes;
 use crate::format::error::{ParseProblem, SceneError, SourceSpot};
 use crate::format::remarks::Remarks;
@@ -36,11 +37,13 @@ use crate::format::syntax::read::{
     COMPONENT_PATH_KEYS, Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
+use crate::format::syntax::value::{
+    NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, slice, to_u32,
+};
 use crate::format::syntax::{
     Blocks, DocumentClass, DocumentFormat, LoadMode, SourceTree, SyntaxEvent, cut_blocks,
 };
-use crate::format::translate::{EntityIds, Translator, holds_entities};
+use crate::format::translate::{EntityIds, Translator};
 use crate::migrate::{BlockValue, MigrationRegistry, ObjectValue, codes as migration_codes};
 
 /// What a reading needs from its host.
@@ -2362,11 +2365,6 @@ impl RecordReader {
         sink.end_object();
         Ok(())
     }
-}
-
-/// The records of `range` of `list`.
-fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
-    list.get(start as usize..end as usize).unwrap_or_default()
 }
 
 /// The text a place names.

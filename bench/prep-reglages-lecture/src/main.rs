@@ -21,11 +21,8 @@
 mod rules;
 mod settings;
 
-use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
-    output_of, text_in,
-};
-use serde_json::{Map, Value, json};
+use bench_runner::{Bench, Context, CpuLevel, Stop, TimedBuild, TimedProgram, VariantOutput};
+use serde_json::{Value, json};
 use settings::{Settings, Topology};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -62,12 +59,7 @@ static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-regla
 #[derive(Default)]
 struct PrepReading {
     settings: Option<Settings>,
-    environment: Map<String, Value>,
-    versions: Value,
-    toolchain: Value,
-    /// The CPU level of the machine, read in `build`.
-    cpu: Option<CpuLevel>,
-    compiled: Value,
+    built: TimedBuild,
 }
 
 fn main() -> ExitCode {
@@ -77,31 +69,17 @@ fn main() -> ExitCode {
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
 /// timed program.
 fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"),
-        "--config".to_owned(),
-        cpu.rustflags_config(),
-    ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args(cpu, &format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"))
 }
 
 /// The build for the host and at the level of `cpu`, as a line that runs again from the root
 /// of the repository.
 fn replay_build(cpu: &CpuLevel) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu))
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER).join("release").join(TIMED_PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER), TIMED_PROGRAM)
 }
 
 /// `count` logical processors in words, one said in the singular.
@@ -237,9 +215,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -310,87 +286,31 @@ impl Bench for PrepReading {
         // A cache line not read is refused here, before the lock and the build: nothing to wait
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.built.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
+        written["build_environment"] = json!(self.built.environment);
         self.settings = Some(s);
         Ok(written)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let timed = context.root.join(TIMED);
-        let metadata = text_in(
-            &timed,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value = serde_json::from_str(&metadata)
-            .map_err(|e| Stop::Failed(format!("cargo metadata: {e}")))?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
-        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
-        eprintln!(
-            "prep-reglages-lecture: building the timed program for {} at the CPU level of the \
-             machine, {}",
-            cpu.host, cpu.level
-        );
-        let output = Command::new("cargo")
-            .args(build_args(&cpu))
-            .current_dir(&timed)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = context.raw.join("build.log");
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build failed; its log: {}",
-                log.display()
-            )));
-        }
-        let described = output_of(
-            TIMED_PROGRAM,
-            Command::new(program(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled: Value = serde_json::from_str(&described)
-            .map_err(|e| Stop::Failed(format!("--describe: {e}")))?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
-        }
+        self.built.build_at_machine_level(
+            &TimedProgram {
+                bench: "prep-reglages-lecture",
+                folder: context.root.join(TIMED),
+                recorded_packages: &RECORDED_PACKAGES,
+                build_args,
+                program: (program(&context.root), TIMED_PROGRAM),
+            },
+            &context.raw,
+        )?;
         // A cache line wider than the alignment of the sources: refused here, before any measure,
         // as `prep-memoire` does (a line not read was refused with the settings).
         let machine_line = &self.read_settings()?.topology.cache_line;
-        lines_hold(machine_line, &compiled).map_err(Stop::Usage)?;
-        self.compiled = compiled;
-        self.cpu = Some(cpu);
-        Ok(())
+        lines_hold(machine_line, &self.built.compiled).map_err(Stop::Usage)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -401,6 +321,7 @@ impl Bench for PrepReading {
             .map(|&readers| self.run_readers(context, s, readers))
             .collect::<Result<Vec<_>, _>>()?;
         let cpu = self
+            .built
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
@@ -411,11 +332,11 @@ impl Bench for PrepReading {
             .last()
             .ok_or_else(|| Stop::Failed("no count of readers was launched".into()))?;
         Ok(json!({
-            "toolchain": self.toolchain,
-            "resolved_versions": self.versions,
-            "cpu_level": cpu.written_with_default_check(&self.compiled, CPU_READ_IN),
+            "toolchain": self.built.toolchain,
+            "resolved_versions": self.built.versions,
+            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
             "build": replay_build(cpu),
-            "compiled": self.compiled,
+            "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "readings": rules::read(&launches),
             "designed_not_measured": designed_not_measured(&cpu.arch, most_readers, &s.topology),
@@ -427,6 +348,7 @@ impl Bench for PrepReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::PINNED_RELEASE;
     use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
 
     #[test]

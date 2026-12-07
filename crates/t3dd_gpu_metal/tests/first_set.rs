@@ -105,17 +105,6 @@ const fn header(pass: u32) -> PassHeader<'static> {
     }
 }
 
-/// The first texel of `texture`.
-const fn corner(texture: TextureId) -> TextureRegion {
-    TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    }
-}
-
 /// What the cases share: the device, its ring of reading back, the objects to destroy.
 struct Bench {
     device: GpuDevice,
@@ -296,7 +285,7 @@ fn texture_cleared(bench: &mut Bench) -> Outcome {
     let cleared = bench.texture(TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE))?;
     bench.settle()?;
     let colors = [ColorAttachment {
-        target: corner(cleared),
+        target: TextureRegion::corner(cleared),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::Store,
     }];
@@ -323,7 +312,7 @@ fn texture_cleared(bench: &mut Bench) -> Outcome {
         .read_back(
             &bench.ring,
             ReadSource::Texture {
-                from: corner(cleared),
+                from: TextureRegion::corner(cleared),
                 extent: EXTENT,
                 format: TextureFormat::Rgba8Unorm,
             },

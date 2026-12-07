@@ -24,6 +24,7 @@ use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
+use crate::test_support::{close_step, system_by_hand};
 use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
@@ -290,13 +291,6 @@ pub(super) fn open_in_mode(
     Ok((step, step.start))
 }
 
-/// Closes the step `step`, run by the node of rank 0; whether it wrote.
-fn close(world: &mut World, step: VersionRange) -> bool {
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran)
-}
-
 #[test]
 fn node_borrow_released_at_finish() -> Result<(), EcsError> {
     // 64 chunks of rows at least: a page of 4 KiB holds 512 rows of 8 bytes.
@@ -319,7 +313,7 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
         task.run_blocks(0, block..block + 1)?;
     }
     assert_eq!(world_writes(&world) - before, 1);
-    close(&mut world, step);
+    close_step(&mut world, step);
     // No borrow is left after the node: the store taken in exclusive mode at once.
     drop(world.read_reflected(any, key)?);
     // One task of every chunk: once again.
@@ -328,7 +322,7 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
     let before = world_writes(&world);
     task.run_blocks(0, 0..plan.blocks)?;
     assert_eq!(world_writes(&world) - before, 1);
-    close(&mut world, step);
+    close_step(&mut world, step);
     drop(world.read_reflected(any, key)?);
     // Eight threads at once, a chunk per task: one write, the one that raised the version,
     // whatever the race.
@@ -350,7 +344,7 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
     });
     let written = world_writes(&world) - before;
     assert_eq!(written, 1, "{written} writes");
-    close(&mut world, step);
+    close_step(&mut world, step);
     drop(world.read_reflected(any, key)?);
     Ok(())
 }
@@ -384,7 +378,7 @@ fn a_borrow_refused_is_an_access_conflict_with_the_type() -> Result<(), EcsError
             other: "unit.position",
         }))
     );
-    close(&mut world, step);
+    close_step(&mut world, step);
     Ok(())
 }
 
@@ -425,7 +419,7 @@ fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
         let (step, version) = open(world)?;
         let blocks = task.plan_at(version).blocks;
         task.run_blocks(0, 0..blocks)?;
-        close(world, step);
+        close_step(world, step);
         Ok(blocks)
     };
     // On change: the first run, then nothing while nothing moves, then a run after a row.
@@ -483,7 +477,7 @@ fn system_node_allocates_nothing() -> Result<(), EcsError> {
         assert!(moved > 1 && spawned > 1, "{moved} {spawned}");
         assert_eq!(reacted, 1);
         assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
-        close(world, step);
+        close_step(world, step);
         // Each block of the spawner recorded one creation, applied here, out of the measure.
         assert_eq!(world.write_queued_now()?.created, spawned);
         Ok(allocations)
@@ -510,7 +504,7 @@ fn a_parameter_taken_whole_makes_one_task() -> Result<(), EcsError> {
     assert_eq!(react.plan_at(version).blocks, 1);
     react.run_blocks(0, 0..1)?;
     assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
-    close(&mut world, step);
+    close_step(&mut world, step);
     Ok(())
 }
 
@@ -522,7 +516,7 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let (step, version) = open(&mut world)?;
     assert_eq!(sleeper.plan_at(version).blocks, 1);
     sleeper.run_blocks(0, 0..1)?;
-    close(&mut world, step);
+    close_step(&mut world, step);
     let asked = sleeper.deadline();
     assert_eq!(asked, Some(track_tick(&world) + 2));
     // Systems run alone open steps of their own, which never move the step of the track.
@@ -532,7 +526,7 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     assert_eq!(sleeper.deadline(), asked);
     let (step, version) = open(&mut world)?;
     assert_eq!(sleeper.plan_at(version).blocks, 0);
-    close(&mut world, step);
+    close_step(&mut world, step);
     Ok(())
 }
 
@@ -548,7 +542,7 @@ fn failed_run_keeps_its_deadline() -> Result<(), EcsError> {
         if ran.is_err() {
             doze.abandon_writes()?;
         }
-        close(world, step);
+        close_step(world, step);
         Ok(blocks)
     };
     // Its first run asks for the next step.
@@ -569,7 +563,7 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
     let blocks = watch.plan_at(version).blocks;
     assert!(blocks > 0);
     watch.run_blocks(0, 0..blocks)?;
-    close(&mut world, step);
+    close_step(&mut world, step);
     // A place made: it runs in the next step, which is abandoned.
     world.create_now(&mut ReflectedValues(&[(
         Position::DECL,
@@ -587,7 +581,7 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
     // Its next plan takes back the state before the first: the place made is seen again.
     let (step, version) = open(&mut world)?;
     assert!(watch.plan_at(version).blocks > 0);
-    close(&mut world, step);
+    close_step(&mut world, step);
     Ok(())
 }
 
@@ -599,7 +593,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
     nap.run_blocks(0, 0..1)?;
-    close(&mut world, step);
+    close_step(&mut world, step);
     let asked = world.next_deadline(GraphSlot(0));
     assert_eq!(asked, Some(TickIndex(track_tick(&world) + 1)));
     // At that step it runs and fails, and the step is abandoned: the deadline it had is back
@@ -614,7 +608,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
     nap.run_blocks(0, 0..1)?;
-    close(&mut world, step);
+    close_step(&mut world, step);
     Ok(())
 }
 
@@ -643,7 +637,7 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
         let (step, version) = open(world)?;
         let blocks = stumble.plan_at(version).blocks;
         stumble.run_blocks(0, 0..blocks)?;
-        close(world, step);
+        close_step(world, step);
         world.write_queued_now()?;
         Ok(allocations)
     };
@@ -675,7 +669,7 @@ fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), E
             world.abandon_step();
         } else {
             ran?;
-            close(world, step);
+            close_step(world, step);
         }
         Ok(())
     };
@@ -684,7 +678,7 @@ fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), E
     world.add_event(key, &Ping { value: 1 })?;
     for _ in 0..2 {
         let (step, _) = open(&mut world)?;
-        close(&mut world, step);
+        close_step(&mut world, step);
     }
     // Behind, it takes its inbox and fails before it reads: its cursor never passes where it
     // is, and the run played again counts the loss.
@@ -926,11 +920,6 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
     Ok(())
 }
 
-/// Builds nothing: a declaration written by hand that is refused before it is built.
-fn never_built(_setup: &SystemSetup<'_>) -> Result<crate::stage::BuiltSystem, EcsError> {
-    Err(EcsError::Busy)
-}
-
 /// Runs nothing: the run of an exclusive system written by hand.
 fn idle(_world: &mut World) -> Result<(), EcsError> {
     Ok(())
@@ -943,24 +932,7 @@ const fn by_hand(
     family: Option<&'static str>,
     passes: Option<&'static str>,
 ) -> SystemDecl {
-    SystemDecl {
-        name: "unit.by_hand",
-        module: "unit",
-        build: never_built,
-        exclusive,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: crate::stage::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family,
-        touches: None,
-        destroys_with: None,
-        passes,
-    }
+    system_by_hand(("unit.by_hand", "unit"), exclusive, family, passes)
 }
 
 static EXCLUSIVE_IN_PASSES: SystemDecl = by_hand(true, None, Some("unit.passes"));
@@ -1030,6 +1002,6 @@ fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsEr
     let blocks = task.plan_at(version).blocks;
     assert!(blocks > 0);
     task.run_blocks(0, 0..blocks)?;
-    assert!(close(&mut world, step));
+    assert!(close_step(&mut world, step));
     Ok(())
 }

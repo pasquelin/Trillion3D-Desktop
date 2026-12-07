@@ -27,10 +27,14 @@
 //!   comparisons the demand's questions read, each verdict by the common noise rule of
 //!   `bench_runner` (`noise_gap`).
 
+#[path = "../kernels/src/bucket.rs"]
+mod bucket;
+
 use bench_runner::{
-    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, command_line, hide_personal, noise_gap,
+    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal, noise_gap,
     noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
 };
+use bucket::bucket_value;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -731,9 +735,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 }
 
@@ -1188,9 +1190,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     if !variant.feature.is_empty() {
         args.extend(["--features".to_owned(), variant.feature.to_owned()]);
     }
@@ -1199,15 +1199,14 @@ fn build_args(variant: &Variant) -> Vec<String> {
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
 fn replay_build(variant: &Variant) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant));
-    format!("(cd {KERNELS} && {})", command_line(&words))
+    bench_runner::replay_in(KERNELS, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release/prep-memoire-kernels")
+    bench_runner::released_program(
+        &root.join(BUILD_FOLDER).join(variant.name),
+        "prep-memoire-kernels",
+    )
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`): its
@@ -1263,24 +1262,6 @@ fn described_sizes(p: &Params) -> String {
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// The part `index` of `total` split over `parts`: the first parts take one more when it does
-/// not divide.
-fn split(total: u64, parts: u64, index: u64) -> u64 {
-    let parts = parts.max(1);
-    total / parts + u64::from(index < total % parts)
-}
-
-/// Shuffles `items` (Fisher and Yates) from `seed`, on the generator every bench shares: the
-/// same order of the launches for a seed on every machine.
-fn shuffle<T>(items: &mut [T], seed: u64) {
-    let mut rng = SplitMix64::new(seed);
-    for k in (1..items.len()).rev() {
-        // `k + 1` fits in a u64, and the draw is at most `k`: no loss either way.
-        let j = rng.below(k as u64 + 1) as usize;
-        items.swap(k, j);
-    }
 }
 
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
@@ -1339,7 +1320,7 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
     } else {
         plan_first_measure(p, run)
     };
-    shuffle(&mut out, p.whole("seed") ^ run.wrapping_mul(PASS_MIX));
+    SplitMix64::new(p.whole("seed") ^ run.wrapping_mul(PASS_MIX)).shuffle(&mut out);
     out
 }
 
@@ -1385,7 +1366,7 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             ));
         }
         let modes = p.modes_of(variant);
-        for i in 0..split(p.whole("a5_processes"), runs, run) {
+        for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
             for &mode in &modes {
                 let mut l = launch(
                     format!("a5-{mode}-{i}"),
@@ -1443,8 +1424,10 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
         }
         if p.runs(variant, "D1") {
             let total = p.whole("d1_monotony_processes");
-            let first: u64 = (0..run).map(|r| split(total, runs, r)).sum();
-            for i in 0..split(total, runs, run) {
+            let first: u64 = (0..run)
+                .map(|r| bench_runner::share_of_run(total, runs, r))
+                .sum();
+            for i in 0..bench_runner::share_of_run(total, runs, run) {
                 let mut l = launch(
                     format!("d1-monotony-{i}"),
                     vec!["D1-monotony"],
@@ -1456,7 +1439,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             }
         }
         if variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6")) {
-            for i in 0..split(p.whole("a5_processes"), runs, run) {
+            for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
                 if p.has("A5") {
                     for &mode in &p.a5_modes {
                         let mut l =
@@ -1470,7 +1453,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             }
         } else if p.runs(variant, "A6") {
             // A build without A5 (`count-cap`): A6 alone, in fresh processes.
-            for i in 0..split(p.whole("a5_processes"), runs, run) {
+            for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
                 out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
             }
         }
@@ -1483,7 +1466,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
 fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     let runs = p.whole("runs");
     let mut values = p.values.clone();
-    let share = |key: &str| split(p.whole(key), runs, run);
+    let share = |key: &str| bench_runner::share_of_run(p.whole(key), runs, run);
     values.insert("allocator".into(), json!(launch.variant.name));
     values.insert("parts".into(), json!(launch.parts));
     values.insert("samples".into(), json!(share("samples_total")));
@@ -1492,7 +1475,7 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     }
     values.insert(
         "d1_monotony_calls".into(),
-        json!(split(
+        json!(bench_runner::share_of_run(
             p.whole("d1_monotony_calls"),
             p.whole("d1_monotony_processes"),
             launch.monotony_process
@@ -2115,17 +2098,6 @@ impl Stats {
             "count": self.count,
             "failed_readings": self.failed,
         })
-    }
-}
-
-/// The value a bucket of a histogram stands for, from `lower` to `upper` (excluded): an exact
-/// bucket (one ns wide) is its own value; a wider one, its middle (as the loads read them,
-/// `kernels/src/harness.rs`).
-fn bucket_value(lower: u64, upper: u64) -> f64 {
-    if upper.saturating_sub(lower) == 1 {
-        lower as f64
-    } else {
-        (lower + upper) as f64 / 2.0
     }
 }
 
@@ -3561,7 +3533,7 @@ mod tests {
         // As many as this run's share of the processes of A5.
         assert_eq!(
             launches.len() as u64,
-            split(alone.whole("a5_processes"), alone.whole("runs"), 0)
+            bench_runner::share_of_run(alone.whole("a5_processes"), alone.whole("runs"), 0)
         );
         // Over all runs, every process of A5 once.
         let all: u64 = (0..alone.whole("runs"))
@@ -4509,13 +4481,18 @@ mod tests {
     #[test]
     fn the_launch_order_is_drawn_from_the_seed_and_samples_split() {
         let mut order: Vec<u32> = (0..8).collect();
-        shuffle(&mut order, 1);
+        SplitMix64::new(1).shuffle(&mut order);
         let mut again: Vec<u32> = (0..8).collect();
-        shuffle(&mut again, 1);
+        SplitMix64::new(1).shuffle(&mut again);
         assert_eq!(order, again);
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..8).collect::<Vec<_>>());
-        assert_eq!((0..3).map(|r| split(1000, 3, r)).sum::<u64>(), 1000);
+        assert_eq!(
+            (0..3)
+                .map(|r| bench_runner::share_of_run(1000, 3, r))
+                .sum::<u64>(),
+            1000
+        );
     }
 }

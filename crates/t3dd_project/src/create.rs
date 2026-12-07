@@ -359,15 +359,6 @@ mod lock_system {
                 Err(error) => Err(io_failed("read", lock_path, &error)),
             }
         }
-
-        /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
-        /// creation that opens it next meets a new file, never the lock that a passing copy
-        /// of this one, held by a child process started at that moment, may still keep.
-        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
-            // A lock file left behind is the worst that happens; the next creation takes it.
-            let _ = std::fs::remove_file(lock_path);
-            drop(lock);
-        }
     }
 
     /// A lock file on Windows: opened without letting it be removed, so that it is never
@@ -487,8 +478,18 @@ mod lock_system {
         ) -> Result<bool, EngineError> {
             Ok(true)
         }
+    }
 
-        /// Lets go of the lock file `lock` at `lock_path`, removed first.
+    /// What Unix and the systems with neither Unix files nor Windows ones share: how a lock file
+    /// is let go, written once for both.
+    #[cfg(not(windows))]
+    pub(super) mod not_on_windows {
+        use std::fs::File;
+        use std::path::Path;
+
+        /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
+        /// creation that opens it next meets a new file, never the lock that a passing copy of
+        /// this one, held by a child process started at that moment, may still keep.
         pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
             // A lock file left behind is the worst that happens; the next creation takes it.
             let _ = std::fs::remove_file(lock_path);
@@ -498,6 +499,8 @@ mod lock_system {
 
     #[cfg(not(any(unix, windows)))]
     pub(super) use elsewhere::*;
+    #[cfg(not(windows))]
+    pub(super) use not_on_windows::*;
     #[cfg(unix)]
     pub(super) use on_unix::*;
     #[cfg(windows)]
@@ -995,6 +998,7 @@ impl NewProject<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::NotingWriter;
 
     #[test]
     fn the_main_file_names_the_feature_of_development() {
@@ -1162,17 +1166,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_tries_of_the_setting_are_those_of_the_creation() -> Outcome {
-        /// Notes the files it is asked to write, and writes none.
-        #[derive(Default)]
-        struct Noting(Vec<PathBuf>);
-
-        impl ProjectWriter for Noting {
-            fn replace_file(&mut self, path: &Path, _bytes: &[u8]) -> Result<(), EngineError> {
-                self.0.push(path.to_path_buf());
-                Ok(())
-            }
-        }
-
         let catalog = crate::catalog::tests::sample();
         let tools = RustTools::default();
         let vcs = VcsSettings::default();
@@ -1205,7 +1198,7 @@ mod tests {
                 let _ = std::fs::remove_file(at);
                 Ok(opened)
             };
-            let mut writer = Noting::default();
+            let mut writer = NotingWriter::default();
             let refused = game
                 .create_opening(&vcs, &git, &mut writer, &mut open)
                 .err();

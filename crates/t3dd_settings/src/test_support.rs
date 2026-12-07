@@ -1,0 +1,131 @@
+//! What the tests of this crate and of the crates that declare settings share, and nothing the
+//! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
+//! crates): the origin of a file of the tests, a file that gives values, the effective common value
+//! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
+//! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
+//! of a person and a file written by hand.
+
+use t3dd_base::NameKey;
+use t3dd_collections::{ContentHash, NameId, intern};
+use t3dd_command::{MemoryStorage, StoragePath};
+
+use crate::{
+    Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
+    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingTarget, SettingValue,
+    SettingsEntry, SettingsRegistry, Source, UserProfileId, WriteRequest,
+};
+
+/// Fixed (format): the path of the project file of the tests.
+pub const PROJECT_FILE_PATH: &str = "settings/project.toml";
+
+/// The origin of the file `path` of `layer`, its content named by its path.
+pub fn file_origin(layer: FileLayer, path: &str) -> FileOrigin {
+    FileOrigin {
+        layer,
+        path: Box::from(path),
+        content: ContentHash::of(path.as_bytes()),
+    }
+}
+
+/// The file of `origin` giving `values`, each on its own line from the first, named through
+/// `index`.
+pub fn file_with_values(
+    index: &DeclIndex,
+    origin: FileOrigin,
+    values: &[(&str, SettingValue)],
+) -> ParsedSettingsFile {
+    let mut parsed = ParsedSettingsFile::new(origin);
+    for (line, (name, value)) in (1..).zip(values) {
+        parsed.push_value(
+            index,
+            name,
+            EntryValue::Value(value.clone()),
+            FilePosition { line, column: 1 },
+        );
+    }
+    parsed
+}
+
+/// The project file of the tests giving `values`, named through `index`.
+pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> ParsedSettingsFile {
+    file_with_values(
+        index,
+        file_origin(FileLayer::Project, PROJECT_FILE_PATH),
+        values,
+    )
+}
+
+/// The effective common value of `name` in `registry`; `None` when no setting has that name
+/// or it has no value.
+pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
+    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+        return None;
+    };
+    registry.effective(key, Address::Common).cloned()
+}
+
+/// The key `text`; panics when it is not one.
+pub fn name_key(text: &str) -> NameKey {
+    match NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+/// The profile of the person `name`; panics when `name` is not a key.
+pub fn user_profile(name: &str) -> UserProfileId {
+    UserProfileId(name_key(name))
+}
+
+/// Writes `text` at `path` of `storage`, as a person editing the file by hand; panics when the
+/// storage refuses.
+pub fn put_text(storage: &MemoryStorage, path: &StoragePath, text: &str) {
+    if let Err(error) = storage.write(path, text.as_bytes()) {
+        panic!("{} written: {error:?}", path.to_text());
+    }
+}
+
+/// The name `text`, interned; panics when it does not intern.
+pub fn interned(text: &str) -> NameId {
+    match intern(text) {
+        Ok(id) => id,
+        Err(error) => panic!("the name {text} interns: {error:?}"),
+    }
+}
+
+/// The key of the setting `name`, declared in `index`; panics when it is not declared.
+pub fn setting_key(index: &DeclIndex, name: &str) -> SettingKey {
+    match index.lookup(name) {
+        Lookup::Found { key, .. } => key,
+        other => panic!("{name} is declared: {other:?}"),
+    }
+}
+
+/// The edge of the shadow atlas of the test sets: one pixel per mebibyte the process may use,
+/// within 256 and 16 384; 2048 when the machine does not say.
+pub fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
+    const MIB: u64 = 1 << 20;
+    SettingValue::Unsigned(
+        view.unsigned("memory.allowed_bytes")
+            .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
+    )
+}
+
+/// The facts of a machine whose process may use `bytes`.
+pub fn memory_facts(bytes: u64) -> FactSet {
+    FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
+}
+
+/// A write of the session by constant: no name to read, no text.
+pub fn session_write(
+    reference: SettingRef,
+    address: Address,
+    value: SettingValue,
+) -> SettingsEntry {
+    SettingsEntry::Write(WriteRequest {
+        target: SettingTarget::Ref(reference, address),
+        value: EntryValue::Value(value),
+        source: Source::Session,
+        dry_run: false,
+    })
+}

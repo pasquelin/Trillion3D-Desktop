@@ -160,6 +160,7 @@ dependencies = [
 name = "prep-commandes-reveil-timed"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "mio",
  "prep-commandes-echo",
  "prep-commandes-probe",

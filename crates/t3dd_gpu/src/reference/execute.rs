@@ -72,8 +72,8 @@ use crate::retire::widen;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
-    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
-    PLACE_FIELDS, ReadKind, WordSink, header, read_header,
+    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, FILL_ALIGN, HandleKind, HandleWord, LoadAction,
+    Opcode, PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, read_header,
 };
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
@@ -82,8 +82,6 @@ use crate::watch::ReserveCount;
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
 /// Fixed (format): why the reference skips a render pass on a target of several samples.
 const SINGLE_SAMPLE: &str = "the reference executes single-sample targets";
-/// Fixed (format): the word a fill repeats is aligned on its bytes.
-const FILL_ALIGN: u64 = 4;
 /// Fixed (format): the most a channel of eight bits holds.
 const UNORM8_MAX: f32 = 255.0;
 /// Fixed (format): an indirect batch reads words: its count is one word of 32 bits, its
@@ -1389,20 +1387,6 @@ const OVERLAPPING: GpuError = GpuError::OutOfBounds {
     what: "a copy within one resource whose source and destination overlap",
 };
 
-/// Whether `extent` texels from the place `from` and from the place `to` of one texture share
-/// a texel: the same mip and layer, and rectangles that cross on both axes.
-fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
-    let [from_mip, from_layer, from_x, from_y] = from.map(u64::from);
-    let [to_mip, to_layer, to_x, to_y] = to.map(u64::from);
-    let [width, height] = extent.map(u64::from);
-    from_mip == to_mip
-        && from_layer == to_layer
-        && from_x < to_x + width
-        && to_x < from_x + width
-        && from_y < to_y + height
-        && to_y < from_y + height
-}
-
 /// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
 /// names one, has not `COPY_DESTINATION`: skipped, at fault.
 fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
@@ -1881,7 +1865,7 @@ impl ReferenceDevice {
                             }));
                         }
                         copy_usages(Some(&from_shape), Some(&to_shape))?;
-                        if source == target && overlap(from.place, to.place, extent) {
+                        if source == target && places_overlap(from.place, to.place, extent) {
                             return Err(faulty(OVERLAPPING));
                         }
                         sink.word(header(opcode, length));

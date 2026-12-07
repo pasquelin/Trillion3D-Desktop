@@ -92,13 +92,7 @@ impl fmt::Display for Address {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn key(text: &str) -> NameKey {
-        let Ok(key) = NameKey::new(text) else {
-            panic!("a valid key: {text}");
-        };
-        key
-    }
+    use crate::test_support::{name_key, user_profile};
 
     #[test]
     fn addresses_read_in_every_form() {
@@ -107,7 +101,7 @@ mod tests {
             split_address("frame.sim.rate_hz@preview"),
             Ok((
                 "frame.sim.rate_hz",
-                Address::Track(TrackName::Named(key("preview")))
+                Address::Track(TrackName::Named(name_key("preview")))
             ))
         );
         assert_eq!(
@@ -116,16 +110,16 @@ mod tests {
         );
         assert_eq!(
             split_address("frame.output.rate_hz@output:wall"),
-            Ok(("frame.output.rate_hz", Address::Output(key("wall"))))
+            Ok(("frame.output.rate_hz", Address::Output(name_key("wall"))))
         );
         assert_eq!(
             split_address("ui.text_scale@user:p2"),
-            Ok(("ui.text_scale", Address::User(UserProfileId(key("p2")))))
+            Ok(("ui.text_scale", Address::User(user_profile("p2"))))
         );
         assert_eq!(split_address("a.b@Bad"), Err(AddressInvalid));
         assert_eq!(split_address("a.b@output:"), Err(AddressInvalid));
         assert_eq!(split_address("a.b@+3"), Err(AddressInvalid));
-        let written = Address::Output(key("wall")).to_string();
+        let written = Address::Output(name_key("wall")).to_string();
         assert_eq!(written, "@output:wall");
     }
 }

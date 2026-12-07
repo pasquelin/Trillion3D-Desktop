@@ -6,6 +6,7 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, PropagationCosts};
+use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{Component, EcsError, EntityHandle, ReflectedValues, SameBits, World};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
@@ -117,7 +118,7 @@ pub fn read<T: Component + Copy>(
     world: &mut World,
     entity: EntityHandle,
 ) -> Result<Option<T>, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let key = type_key::<T>(world)?;
     if !world.has(entity, key)? {
         return Ok(None);
     }

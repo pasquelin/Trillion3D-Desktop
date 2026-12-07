@@ -40,6 +40,10 @@ forte = "=1.0.0-beta.2"
 bevy_tasks = { version = "=0.20.1", default-features = false, features = ["multi_threaded"] }
 st3 = "=0.4.1"
 
+# For the tests only: the aids the tests of the benches share (`bench_runner::test_support`).
+[dev-dependencies]
+bench-runner = { path = "../../shared", features = ["test-support"] }
+
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. The bench's command gives it
 # again by `--config`.

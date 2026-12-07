@@ -12,11 +12,10 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
-#[path = "common/files.rs"]
-mod files;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry};
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
@@ -32,7 +31,7 @@ use t3dd_scene::identity::{
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
-use files::MemoryFiles;
+use t3dd_scene::test_support::MemoryFiles;
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,
@@ -231,10 +230,6 @@ fn said(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<String> {
         .collect()
 }
 
-fn id(text: &str) -> Result<StableId, t3dd_base::BaseError> {
-    StableId::parse(text)
-}
-
 /// A scene of every kind of thing a document keeps: settings, comments on objects, keys and
 /// blocks, a block of an absent module, a field unknown to its type, a reference between
 /// objects, a track, metadata, a key of source, comments that end the file.
@@ -418,16 +413,9 @@ static GLOW_OF_NEW_DEFAULTS_TYPES: ComponentSet = ComponentSet {
     components: &[GlowOfNewDefaults::DECL],
 };
 
-/// The types of a build that declares `set` alone.
-fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(set);
-    registry.freeze()
-}
-
 #[test]
 fn default_change_does_not_change_documents() -> Outcome {
-    let before = types_of(&GLOW_TYPES)?;
+    let before = types_of(&[&GLOW_TYPES])?;
     let (mut document, mut ids) = drawn(31)?;
     // A glow added as the code of the day builds it, every field its default; an author's
     // choice equals them on two fields of three.
@@ -450,7 +438,7 @@ fn default_change_does_not_change_documents() -> Outcome {
     }
     // The code changes every default. The document reads what it wrote, not the new defaults,
     // with nothing filled; written again, it does not move by a byte.
-    let after = types_of(&GLOW_OF_NEW_DEFAULTS_TYPES)?;
+    let after = types_of(&[&GLOW_OF_NEW_DEFAULTS_TYPES])?;
     let (reopened, report) = open_with(&text, &after)?;
     assert!(report.filled.is_empty(), "{:?}", report.filled);
     let key = after
@@ -504,7 +492,7 @@ scale = [1.0, 1.0, 1.0]
     let (mut document, report) = open_with(text, &without)?;
     assert_eq!(report.remarks.of(format_codes::MODULE_MISSING).count(), 1);
     let smoke = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("smoke")?;
     let kept: Vec<(KeptReason, &str)> = document
         .kept_blocks(smoke)
@@ -513,7 +501,7 @@ scale = [1.0, 1.0, 1.0]
     assert_eq!(kept, vec![(KeptReason::ModuleAbsent, "effects.instance")]);
     // Another object edited, the document written: the kept block is the same, byte for byte.
     let crate_slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002b")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("crate")?;
     document.advance_revision();
     document.set_component(
@@ -611,7 +599,7 @@ spawn_step = 1200
     for round in 0..3 {
         let (mut document, _) = open_with(&current, &without)?;
         let smoke = document
-            .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+            .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
             .ok_or("smoke")?;
         document.set_name(smoke, Some(&format!("Smoke {round}")))?;
         current = written(&document)?;
@@ -621,7 +609,7 @@ spawn_step = 1200
     let (document, report) = open(&current)?;
     assert_eq!(report.kept, 0);
     let smoke = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("smoke")?;
     assert_eq!(document.name(smoke), Some("Smoke 2"));
     let types = types(true)?;
@@ -653,7 +641,7 @@ fn unknown_field_round_trips() -> Outcome {
         vec!["color", "size"]
     );
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
     let types = types(true)?;
     let key = types.key_of::<Crate>().ok_or("the key of a crate")?;
@@ -693,9 +681,9 @@ fn unknown_field_round_trips() -> Outcome {
 fn derived_ids_same_on_all_machines() -> Outcome {
     // Values computed once and frozen: a change of the derivation changes every identity
     // already projected, on every machine.
-    let instance = id("1f2c4a1b7e3d5f60-000000000000002b")?;
-    let nested = id("291f00000000beef-0000000000000001")?;
-    let origin = id("291f00000000beef-0000000000000003")?;
+    let instance = StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?;
+    let nested = StableId::parse("291f00000000beef-0000000000000001")?;
+    let origin = StableId::parse("291f00000000beef-0000000000000003")?;
     assert_eq!(
         derived_id(&[instance], origin).to_string(),
         "ff8e9a8ea8ec64ac-dda2e42706cf7afb"
@@ -798,7 +786,7 @@ target = "1f2c4a1b7e3d5f60-00000000000000fe"
         "the field, the type and the identity named"
     );
     let first = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("first")?;
     assert_eq!(
         document.name(first),
@@ -813,12 +801,12 @@ target = "1f2c4a1b7e3d5f60-00000000000000fe"
         Err(codes::READ_ONLY)
     );
     let orphan = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002b")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("orphan")?;
     assert_eq!(document.parent(orphan), None, "projected at the root");
     assert_eq!(
         document.written_parent(orphan),
-        Some(id("1f2c4a1b7e3d5f60-00000000000000ff")?)
+        Some(StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?)
     );
     // Everything written back as read.
     assert_eq!(written(&document)?, text);
@@ -1030,7 +1018,7 @@ fn asset_ref_round_trips() -> Outcome {
     assert_eq!(written(&document)?, text);
     let types = types(true)?;
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
     let asset = AssetId::from_bits(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
     document.set_component(
@@ -1051,7 +1039,7 @@ fn asset_ref_round_trips() -> Outcome {
         .key_of::<EffectInstance>()
         .ok_or("the key of an effect")?;
     let read_back = again
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .and_then(|slot| again.component(slot, key))
         .and_then(|value| value_as::<EffectInstance>(value))
         .ok_or("the effect read back")?;
@@ -1076,7 +1064,7 @@ fn asset_path_refused() -> Outcome {
         "the field and its line"
     );
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
     let kept: Vec<KeptReason> = document
         .kept_blocks(slot)
@@ -1098,7 +1086,10 @@ fn source_key_found() -> Outcome {
         .find_source_key("2O2Fr$t4X7Zf8NOew3FLOH")
         .map(|slot| document.id(slot))
         .collect();
-    assert_eq!(found, vec![Some(id("1f2c4a1b7e3d5f60-000000000000002a")?)]);
+    assert_eq!(
+        found,
+        vec![Some(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)]
+    );
     assert_eq!(
         said(&report, format_codes::VALUE_INVALID),
         vec!["source_key"]
@@ -1179,7 +1170,7 @@ fn ui_screen_literal_text_refused() -> Outcome {
     let (document, report) = open(&screen("menu.start"))?;
     assert!(report.remarks.list().is_empty());
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the label")?;
     let types = types(true)?;
     let key = types.key_of::<Label>().ok_or("the key of a label")?;
@@ -1194,7 +1185,7 @@ fn ui_screen_literal_text_refused() -> Outcome {
         .collect();
     assert_eq!(refused, vec![("text".to_owned(), 10)]);
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the label")?;
     assert!(document.component(slot, key).is_none());
     assert_eq!(written(&document)?, literal);
@@ -1268,8 +1259,9 @@ fn the_index_finds_documents_by_identity() -> Outcome {
         report.unreadable,
         vec!["scenes/broken.scene.toml".to_owned()]
     );
-    let key =
-        |text: &str| -> Result<DocumentKey, t3dd_base::BaseError> { Ok(DocumentKey(id(text)?)) };
+    let key = |text: &str| -> Result<DocumentKey, t3dd_base::BaseError> {
+        Ok(DocumentKey(StableId::parse(text)?))
+    };
     assert_eq!(
         index.path_of(key(two)?),
         Some("scenes/city.scene/scene.toml")
@@ -1368,7 +1360,7 @@ fn a_copy_holding_an_identity_twice_is_refused() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Top\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n";
     let (mut document, _) = open(text)?;
     let top = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("top")?;
     let mut ids = IdSource::new(SessionSeed(22), 1)?;
     let mut copies = Vec::new();
@@ -1454,7 +1446,7 @@ fn a_corrected_invalid_value_does_not_come_back() -> Outcome {
     );
     let (mut document, _) = open(&text)?;
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
     assert_eq!(document.kept_blocks(slot).count(), 1);
     document.set_component(
@@ -1473,7 +1465,7 @@ fn a_corrected_invalid_value_does_not_come_back() -> Outcome {
     let (again, report) = open(&corrected)?;
     assert_eq!(report.kept, 0);
     let slot = again
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("read back")?;
     assert_eq!(again.kept_blocks(slot).count(), 0);
     Ok(())
@@ -1489,7 +1481,7 @@ fn a_replaced_value_drops_the_unknown_fields_inside_it() -> Outcome {
     let (mut document, _) = open(&text)?;
     assert_eq!(written(&document)?, text, "put back in its place");
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the rack")?;
     document.set_component(
         slot,
@@ -1536,7 +1528,7 @@ fn a_copy_has_no_key_of_source() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nname = \"Imported\"\nsource_key = \"2O2Fr$t4X7Zf8NOew3FLOH\"\n";
     let (mut document, _) = open(text)?;
     let source = document
-        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("source")?;
     let mut ids = IdSource::new(SessionSeed(25), 1)?;
     let mut copies = Vec::new();
@@ -1559,13 +1551,13 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Twin\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Twin again\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Child\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"Free\"\n";
     let (mut document, _) = open(text)?;
     let twin = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("twin")?;
     let child = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000002")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?)
         .ok_or("child")?;
     let free = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000003")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000003")?)
         .ok_or("free")?;
     let read_only = Err(codes::READ_ONLY);
     assert_eq!(
@@ -1582,7 +1574,7 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
         read_only,
         "moved out of a read-only object"
     );
-    let new = id("1f2c4a1b7e3d5f60-0000000000000009")?;
+    let new = StableId::parse("1f2c4a1b7e3d5f60-0000000000000009")?;
     assert_eq!(
         document
             .insert_object(new, Some(twin), None, None, "a0")
@@ -1657,7 +1649,7 @@ fn a_link_between_twin_files_follows_its_hint() -> Outcome {
     ]);
     let mut index = DocumentIndex::new();
     index.build(&["scenes"], &mut files);
-    let key = DocumentKey(id(key)?);
+    let key = DocumentKey(StableId::parse(key)?);
     assert_eq!(
         index.resolve(key, Some("scenes/level.scene.toml"), &mut files)?,
         "scenes/level.scene.toml"
@@ -1711,7 +1703,7 @@ fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"First\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Second\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"Third\"\n";
     let (mut document, _) = open(text)?;
     let first = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("first")?;
     let mut order = String::new();
     assert_eq!(
@@ -1725,7 +1717,7 @@ fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
     renewed.sort_unstable();
     let former = |rank: u64| -> Result<(Option<StableId>, String), t3dd_base::BaseError> {
         Ok((
-            Some(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?),
+            Some(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?),
             String::new(),
         ))
     };
@@ -1734,7 +1726,7 @@ fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
         vec![former(1)?, former(2)?, former(3)?],
         "no key before"
     );
-    let new = id("1f2c4a1b7e3d5f60-00000000000000ff")?;
+    let new = StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?;
     put(&mut document, new, None, Some("Inserted"), &order)?;
     let (again, _) = open(&written(&document)?)?;
     let text = written(&again)?;
@@ -1754,7 +1746,7 @@ fn an_empty_name_is_a_path_by_identity() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"\"\n";
     let (document, _) = open(text)?;
     let slot = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("the object")?;
     let mut path = String::new();
     document.write_path(slot, &mut path);
@@ -1777,13 +1769,13 @@ fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
     let (mut document, report) = open(text)?;
     assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["order"]);
     let odd = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("odd")?;
     let mut order = String::new();
     document.order_key_for(None, Some(odd), &mut order)?;
     put(
         &mut document,
-        id("1f2c4a1b7e3d5f60-0000000000000002")?,
+        StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?,
         None,
         Some("Next"),
         &order,
@@ -1836,8 +1828,20 @@ fn the_next_key_without_its_last_character_lies_between() -> Outcome {
 fn siblings_of_one_key_are_written_by_identity_whatever_their_order() -> Outcome {
     let make = |first: &str, second: &str| -> Result<String, Box<dyn std::error::Error>> {
         let (mut document, _) = drawn(28)?;
-        put(&mut document, id(first)?, None, Some(first), "a0")?;
-        put(&mut document, id(second)?, None, Some(second), "a0")?;
+        put(
+            &mut document,
+            StableId::parse(first)?,
+            None,
+            Some(first),
+            "a0",
+        )?;
+        put(
+            &mut document,
+            StableId::parse(second)?,
+            None,
+            Some(second),
+            "a0",
+        )?;
         written(&document)
     };
     let low = "1f2c4a1b7e3d5f60-0000000000000001";
@@ -1881,7 +1885,7 @@ fn inserted_after(
     assert_ne!(placement, OrderPlacement::Tied, "a key found");
     put(
         &mut document,
-        id("1f2c4a1b7e3d5f60-00000000000000ff")?,
+        StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?,
         None,
         Some("New"),
         &order,
@@ -2021,14 +2025,14 @@ fn keys_made_after_a_key_outside_the_digits_are_of_the_digits() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"a_1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"b\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"C\"\norder = \"b\"\n";
     let (mut document, _) = open(text)?;
     let slot = |document: &Document, rank: u64| -> Result<ObjectSlot, Box<dyn std::error::Error>> {
-        let found = document.find(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
+        let found = document.find(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
         Ok(found.ok_or("an object")?)
     };
     let (a, b) = (slot(&document, 1)?, slot(&document, 2)?);
     // A probe under another parent takes each key made: `set_order` refuses any other.
     let probe = put(
         &mut document,
-        id("1f2c4a1b7e3d5f60-00000000000000ee")?,
+        StableId::parse("1f2c4a1b7e3d5f60-00000000000000ee")?,
         Some(b),
         None,
         "",
@@ -2057,10 +2061,10 @@ fn no_key_is_renewed_under_a_parent_read_only() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Parent\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Twin\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"One\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Two\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\n";
     let (mut document, _) = open(text)?;
     let parent = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000007")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000007")?)
         .ok_or("the parent")?;
     let one = document
-        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("the first child")?;
     let before = written(&document)?;
     let mut order = String::new();
@@ -2141,7 +2145,7 @@ fn after_of(document: &Document, removed: &Removed) -> Option<ObjectSlot> {
 
 /// The slot of the object of identity `rank` (`1f2c4a1b7e3d5f60-<rank>`) of `document`.
 fn object(document: &Document, rank: u64) -> Result<ObjectSlot, Box<dyn std::error::Error>> {
-    let found = document.find(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
+    let found = document.find(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
     Ok(found.ok_or("an object")?)
 }
 
@@ -2249,7 +2253,7 @@ fn removing_then_restoring_gives_the_same_bytes() -> Outcome {
         let restored = document.restore_subtree(&removed, after, &types)?;
         assert_eq!(
             document.id(restored),
-            Some(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?)
+            Some(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?)
         );
         assert_eq!(written(&document)?, before, "{rank:x} given back");
     }
@@ -2275,9 +2279,9 @@ fn a_removal_lists_the_references_it_leaves_dangling() -> Outcome {
     assert_eq!(
         dangling,
         vec![(
-            id("1f2c4a1b7e3d5f60-000000000000002a")?,
+            StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?,
             "test.crate.target".to_owned(),
-            id("1f2c4a1b7e3d5f60-000000000000002b")?
+            StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?
         )]
     );
     Ok(())
@@ -2559,7 +2563,7 @@ fn inserted_with_renewal(
         .map(|(slot, key)| (slot, key.to_owned()))
         .collect();
     let inserted = document.insert_object(
-        id("1f2c4a1b7e3d5f60-00000000000000ff")?,
+        StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?,
         None,
         Some(after),
         Some("Inserted"),
@@ -2715,7 +2719,7 @@ fn a_component_removed_takes_its_unknown_fields_and_comments_and_gives_them_back
     // The undo: the value of before — its reference taken again, the numbers of the document
     // change at a compaction — then what went with it.
     let old = Crate {
-        target: Some(document.reference_to(id("1f2c4a1b7e3d5f60-000000000000002b")?)),
+        target: Some(document.reference_to(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)),
         ..old
     };
     document.set_component(slot, &types, &old, &mut Replaced::default())?;

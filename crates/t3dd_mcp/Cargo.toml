@@ -57,6 +57,8 @@ rmcp = ["dep:rmcp", "dep:tokio"]
 [dev-dependencies]
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
+# The test aids of the commands: a world of the tests (`test_support::ResourceList`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_math = { path = "../t3dd_math" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 

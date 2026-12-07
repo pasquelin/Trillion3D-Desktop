@@ -23,29 +23,8 @@ use bench_runner::{ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
-/// The arguments, each with its value (`--describe` has none).
-fn arguments() -> Result<Vec<(String, String)>, String> {
-    let mut args = std::env::args().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => given.push((arg, String::new())),
-            "--part" | "--params" => {
-                let value = args.next().ok_or(format!("{arg} needs a value"))?;
-                given.push((arg, value));
-            }
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
-        }
-    }
-    Ok(given)
-}
-
 fn run() -> Result<(), String> {
-    let given = arguments()?;
+    let given = bench_runner::timed_arguments(std::env::args(), &["--part", "--params"])?;
     if given.iter().any(|(k, _)| k == "--describe") {
         println!("{}", build_description());
         return Ok(());

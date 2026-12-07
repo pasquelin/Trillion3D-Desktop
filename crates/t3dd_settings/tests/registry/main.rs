@@ -15,9 +15,8 @@ mod types;
 mod writes;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
-use t3dd_collections::ContentHash;
 use t3dd_settings::{
-    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FileOrigin, FilePosition,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition,
     ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget,
     SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
     Source, SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
@@ -29,7 +28,7 @@ pub fn builder(profile: HostProfile) -> SettingsBuilder {
     builder.declare_keys(
         kit::KIT_CHANNELS,
         &kit::KIT_KEYS
-            .map(sets::key)
+            .map(name_key)
             .map(t3dd_settings::DeclaredKey::from),
     );
     for (module, set) in sets::ALL_SETS {
@@ -81,10 +80,7 @@ pub fn names() -> DeclIndex {
 
 /// The key of `name`.
 pub fn key(names: &impl Names, name: &str) -> SettingKey {
-    match names.names().lookup(name) {
-        t3dd_settings::Lookup::Found { key, .. } => key,
-        other => panic!("{name} is declared: {other:?}"),
-    }
+    setting_key(names.names(), name)
 }
 
 /// Every effective value of `registry` at `address`, by key.
@@ -98,14 +94,8 @@ pub fn all_values(
         .collect()
 }
 
-/// Where a file comes from.
-pub fn origin(layer: FileLayer, path: &str) -> FileOrigin {
-    FileOrigin {
-        layer,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    }
-}
+pub use t3dd_settings::test_support::file_origin;
+use t3dd_settings::test_support::{common_value, file_with_values, name_key, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(
@@ -114,16 +104,7 @@ pub fn file(
     path: &str,
     values: &[(&str, SettingValue)],
 ) -> ParsedSettingsFile {
-    let mut parsed = ParsedSettingsFile::new(origin(layer, path));
-    for (line, (name, value)) in values.iter().enumerate() {
-        parsed.push_value(
-            registry_index,
-            name,
-            EntryValue::Value(value.clone()),
-            position(line),
-        );
-    }
-    parsed
+    file_with_values(registry_index, file_origin(layer, path), values)
 }
 
 /// The position of line `line`, from 0.
@@ -166,7 +147,7 @@ pub fn file_at(
     (layer, path): (FileLayer, &str),
     lines: &[(&str, SettingValue, u32, u32)],
 ) -> ParsedSettingsFile {
-    let mut parsed = ParsedSettingsFile::new(origin(layer, path));
+    let mut parsed = ParsedSettingsFile::new(file_origin(layer, path));
     for (name, value, line, column) in lines {
         parsed.push_value(
             registry_index,
@@ -338,16 +319,12 @@ pub fn write(
 
 /// The effective common value of `name`.
 pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    registry
-        .effective(key(registry, name), t3dd_settings::Address::Common)
-        .cloned()
-        .unwrap_or_else(|| panic!("{name} has a value"))
+    common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
 }
 
 /// The value of `name` in the world `world`.
 pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
-    let address =
-        t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(crate::sets::key(world)));
+    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key(world)));
     registry
         .effective(key(registry, name), address)
         .cloned()

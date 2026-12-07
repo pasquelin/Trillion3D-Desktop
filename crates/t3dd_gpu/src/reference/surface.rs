@@ -25,7 +25,8 @@ use crate::backend::surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
     DisplayLinkSink, FinalPath, HdrMetadata, LinkUpdate, OutputLastWrite, PresentMode,
     PresentedKind, PresentedTime, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
-    SurfaceFormat, SurfaceMaking, SurfaceTarget, TargetTime, WindowKind,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget, TargetTime, WindowKind, presented_history,
+    presented_window, push_presented_time,
 };
 use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
@@ -72,9 +73,6 @@ const TAKEN: u8 = 1;
 const HELD: u8 = 2;
 /// Fixed (format): an image whose present is in a batch not submitted yet.
 const IN_BATCH: u8 = 3;
-/// Fixed (structure): the history of the times is reserved at this many times its window, and
-/// slid back once full.
-const HISTORY_SPAN: usize = 2;
 /// Fixed (structure): the steps of a present on `copy`: the two cuts of the entry of the
 /// output, the copy, the two cuts of its return.
 pub(crate) const COPY_STEPS: usize = 5;
@@ -392,7 +390,7 @@ impl ReferenceDevice {
             extent: desc.extent,
             cases,
             images: cases,
-            history: Vec::with_capacity(history_images.saturating_mul(HISTORY_SPAN)),
+            history: presented_history(history_images),
             history_images,
             counters: SurfaceCounters::default(),
             reserves: making.present_reserves,
@@ -406,17 +404,9 @@ impl ReferenceSurface {
         let lost = self.chain.times_lost.swap(0, Ordering::Relaxed);
         self.counters.overwritten_times += lost;
         while let Some(time) = self.chain.times.pop() {
-            if self.history.len() >= self.history_images.saturating_mul(HISTORY_SPAN) {
-                // Full: the window of the last ones moved to the front, in place.
-                let keep = self.history_images.saturating_sub(1);
-                let from = self.history.len() - keep;
-                self.history.copy_within(from.., 0);
-                self.history.truncate(keep);
-            }
-            if self.history.len() >= self.history_images {
+            if push_presented_time(&mut self.history, self.history_images, time) {
                 self.counters.overwritten_times += 1;
             }
-            self.history.push(time);
             self.counters.estimated_times += 1;
         }
     }
@@ -613,8 +603,7 @@ impl SurfaceBackend for ReferenceSurface {
     }
 
     fn presented_times(&self) -> &[PresentedTime] {
-        let from = self.history.len().saturating_sub(self.history_images);
-        self.history.get(from..).unwrap_or(&[])
+        presented_window(&self.history, self.history_images)
     }
 
     fn counters(&self) -> SurfaceCounters {

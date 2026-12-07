@@ -770,10 +770,7 @@ impl Bench for PrepCommandesRecherche {
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         self.toolchain = common::toolchain(&context.root)?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())
     }
@@ -802,7 +799,7 @@ impl Bench for PrepCommandesRecherche {
             &TIMED.program_path(&context.root),
             p.runs,
             &|run, output| {
-                let share = common::share_of_run(p.passes, p.runs, run);
+                let share = bench_runner::share_of_run(p.passes, p.runs, run);
                 [
                     "run",
                     "--workload",

@@ -474,7 +474,7 @@ fn a_background_between_plan_and_send_pays_the_cut_owed() {
 }
 
 /// Gives the token of `queue` back, and drains what it held.
-fn give_back(device: &GpuDevice, queue: NativeQueue) {
+pub(crate) fn give_back(device: &GpuDevice, queue: NativeQueue) {
     reference(device).hold_token(queue, false);
     device.reread_after_token(queue);
 }

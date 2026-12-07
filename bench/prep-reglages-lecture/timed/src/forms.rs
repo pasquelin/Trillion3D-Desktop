@@ -190,7 +190,7 @@ impl Sources {
 fn timed(run: impl FnOnce()) -> u64 {
     let start = Instant::now();
     run();
-    crate::nanos(start.elapsed())
+    bench_runner::whole_nanos(start.elapsed())
 }
 
 /// R0: the value in a register for the whole loop.

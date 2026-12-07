@@ -1,9 +1,11 @@
-//! What the tests of the benches share, written once, with the option `test-support` (a bench
-//! asks it in its `[dev-dependencies]`: no build of a bench carries it): a level of CPU and the
+//! What the tests of the benches share, written once, behind two barriers: the option
+//! `test-support` (a bench asks it in its `[dev-dependencies]`: no build of a bench carries it)
+//! and the debug assertions, which no build of a measure has: a level of CPU and the
 //! description of a build made by hand, and the check that a bench pins the profile its
 //! manifest writes.
 
 use crate::CpuLevel;
+use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
 use serde_json::{Map, Value, json};
 
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
@@ -11,7 +13,7 @@ pub use crate::profile::{pinned_profile_mismatch, profile_table};
 /// A level `level` of `arch` on `host`, its name and `native` with the same `features` (no
 /// gap), the compiler's default with none.
 pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
-    let features: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
+    let features = owned(features);
     CpuLevel {
         version: String::new(),
         host: host.to_owned(),
@@ -30,5 +32,10 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
         .iter()
         .map(|n| ((*n).to_owned(), json!(on.contains(n))))
         .collect();
-    json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
+    json!({ DESCRIBED_ARCH: arch, DESCRIBED_FEATURES: features, DESCRIBED_DEBUG_ASSERTIONS: debug })
+}
+
+/// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
+pub fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|text| (*text).to_owned()).collect()
 }

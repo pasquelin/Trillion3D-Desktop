@@ -8,12 +8,13 @@
 mod l4_common;
 mod poll;
 mod thread_bodies;
+mod workers;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use t3dd_base::{HasErrorCode, ModuleName, Nanos};
 use t3dd_tasks::{
     Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
@@ -22,6 +23,7 @@ use t3dd_tasks::{
     TaskOpener, TaskOwner, TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
 use thread_bodies::{ended, spec, until_asked, until_released};
+use workers::workers;
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
 const FAR_AHEAD_NS: u64 = 3_600_000_000_000;

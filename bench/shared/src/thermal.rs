@@ -340,16 +340,7 @@ mod sysfs {
         /// A folder of devices made by hand under the system's temporary folder, for one
         /// test: each file of `files` written in it, its path relative to it.
         fn devices(test: &str, files: &[(&str, &str)]) -> PathBuf {
-            let root = crate::tests::scratch(&format!("thermal-{test}"));
-            for (path, text) in files {
-                let file = root.join(path);
-                let written = file
-                    .parent()
-                    .map_or(Ok(()), fs::create_dir_all)
-                    .and_then(|()| fs::write(&file, text));
-                assert!(written.is_ok(), "{written:?}");
-            }
-            root
+            crate::tests::scratch_with(&format!("thermal-{test}"), files)
         }
 
         /// Reads the pressure under a folder of devices made of `files`, then removes it.

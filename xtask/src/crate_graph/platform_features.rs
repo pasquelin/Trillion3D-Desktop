@@ -65,8 +65,10 @@ const DEFAULT_FEATURE: &str = "default";
 /// What turns on a dependency rather than a feature, in the list of a feature.
 pub const DEPENDENCY_PREFIX: &str = "dep:";
 
-/// What separates a dependency from one of its features, in the list of a feature.
-const DEPENDENCY_FEATURE_SEPARATOR: char = '/';
+/// What separates a dependency from one of its features, in the list of a feature:
+/// `dep/feature`, and `dep?/feature`, which turns it on only when something else turns the
+/// dependency on.
+pub const DEPENDENCY_FEATURE_SEPARATOR: char = '/';
 
 /// What marks, after the name of a dependency, a feature turned on only if the dependency
 /// is.

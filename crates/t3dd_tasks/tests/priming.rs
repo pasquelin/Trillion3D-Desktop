@@ -9,6 +9,7 @@ mod l5_common;
 mod l5_events;
 mod l5_topics;
 mod poll;
+mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +29,7 @@ use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
 use l5_topics::topics;
+use workers::workers;
 
 t3dd_base::error_code!(
     /// The fault the failing priming task of the tests gives.
@@ -140,15 +142,6 @@ fn enlist(scheduler: &Scheduler, kind: &'static PrimingKind, tag: u64) -> Primin
     scheduler
         .enlist_priming(spec(kind, tag))
         .unwrap_or_else(|error| panic!("enlisted: {error}"))
-}
-
-/// A quiet scheduler of `frame` workers of frame and `service` of service.
-fn workers(frame: u32, service: u32) -> SchedulerConfig {
-    SchedulerConfig {
-        frame_workers: Count::Set(frame),
-        service_workers: Count::Set(service),
-        ..quiet()
-    }
 }
 
 /// Waits until every worker of `scheduler` sleeps.

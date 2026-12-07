@@ -15,10 +15,10 @@ use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
-    GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind,
-    NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind, ReadRingId,
-    ReserveCount, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, Technique,
-    TextureFormat, TextureUsage, WaitOutcome, read_cuts,
+    FILL_ALIGN, GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction,
+    MemoryKind, NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind,
+    ReadRingId, ReserveCount, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut,
+    Technique, TextureFormat, TextureUsage, WaitOutcome, places_overlap, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -458,19 +458,6 @@ fn holds_no_texel(extent: [u32; EXTENT_AXES]) -> bool {
     extent.contains(&0)
 }
 
-/// Whether `extent` texels from `from` and from `to`, two places of one texture, share a texel.
-fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
-    let [from_level, from_layer, from_x, from_y] = from.map(u64::from);
-    let [to_level, to_layer, to_x, to_y] = to.map(u64::from);
-    let [width, height] = extent.map(u64::from);
-    from_level == to_level
-        && from_layer == to_layer
-        && from_x < to_x + width
-        && to_x < from_x + width
-        && from_y < to_y + height
-        && to_y < from_y + height
-}
-
 /// The origin of a place on its one level and its one layer.
 const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
     [place[2], place[3]]
@@ -486,10 +473,6 @@ fn count_skip(report: &mut EncodeReport, (reason, error): Skip) {
     }
     report.first_skip.get_or_insert(error);
 }
-
-/// Fixed (standard): a fill of Metal starts and ends on a word of four bytes (macOS; `docs/
-/// design/gpu.md` amendment 10 line 206), as the reference asks of every fill.
-const FILL_ALIGN: u64 = 4;
 
 /// The skip of a command whose words do not hold its format.
 const OUTSIDE: Skip = (
@@ -916,7 +899,7 @@ impl MetalDevice {
             return Err(misuse(NO_COPY_SOURCE));
         }
         copy_into(destination)?;
-        if source.slot == destination.slot && overlap(from_place, to_place, extent) {
+        if source.slot == destination.slot && places_overlap(from_place, to_place, extent) {
             return Err(OVERLAPPING);
         }
         if source.format == TextureFormat::Depth32Float {

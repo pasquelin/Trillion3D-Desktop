@@ -27,12 +27,12 @@
 //! the whole process in each frame kept. The series run in an order drawn from the seed.
 
 use crate::args::Args;
-use crate::order;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::pools;
 use crate::queues::Got;
 use crate::stats::{allocations, clock_gaps, clock_summary, summary, to_u64};
+use bench_runner::SplitMix64;
 use serde_json::{Value, json};
 use std::hint::{black_box, spin_loop};
 use std::sync::Barrier;
@@ -855,7 +855,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             }
         }
     }
-    order::shuffle(&mut series, seed);
+    SplitMix64::new(seed).shuffle(&mut series);
     let mut ran = Vec::with_capacity(series.len());
     let mut results = Vec::with_capacity(series.len());
     for one in series {

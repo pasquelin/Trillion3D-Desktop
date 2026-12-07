@@ -2,9 +2,8 @@
 //! reading gives, and the reading itself.
 
 use t3dd_base::{AssetId, FieldPath, RawHandle, StableId};
-use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry,
-};
+use t3dd_ecs::test_support::types_of;
+use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
 use t3dd_math::WorldPosition;
 use t3dd_reflect::{FieldDesc, Reflect, copy_value, value_as};
 use t3dd_scene::format::{
@@ -173,10 +172,7 @@ static EFFECT_TYPES: ComponentSet = ComponentSet {
 
 /// The component types of the build of the tests, frozen.
 pub fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.declare(&EFFECT_TYPES);
-    registry.freeze()
+    types_of(&[&TEST_TYPES, &EFFECT_TYPES])
 }
 
 /// Version 2 to 3 of a lamp: a ratio of 100 W becomes watts.

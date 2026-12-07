@@ -1767,15 +1767,7 @@ mod tests {
     use super::*;
     use crate::document::{DocumentLimits, DocumentRead};
     use crate::identity::derived_id;
-
-    /// The documents of a test, open.
-    struct Shelf(Vec<Document>);
-
-    impl CompositionSources for Shelf {
-        fn document(&self, key: DocumentKey) -> Option<&Document> {
-            self.0.iter().find(|document| document.key() == Some(key))
-        }
-    }
+    use crate::test_support::Shelf;
 
     fn open(
         text: &str,

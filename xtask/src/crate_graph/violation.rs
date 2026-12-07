@@ -12,6 +12,7 @@ use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
+use super::test_support::TEST_SUPPORT;
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";
@@ -311,6 +312,29 @@ pub enum Violation {
         /// The line, counted from one.
         line: usize,
     },
+    /// A declaration that is not of `[dev-dependencies]` turns on the option `test-support` of
+    /// its dependency.
+    TestSupportOutsideTests {
+        /// The member that declares the dependency.
+        from: String,
+        /// The dependency whose option it turns on.
+        to: String,
+    },
+    /// A feature of a member turns on an option `test-support`: of a dependency
+    /// (`dep/test-support`, `dep?/test-support`), or its own (`test-support`).
+    TestSupportByFeature {
+        /// The member.
+        package: String,
+        /// Its feature that turns the option on.
+        feature: String,
+    },
+    /// The option `test-support` of a member turns on a dependency or a feature.
+    TestSupportTurnsOn {
+        /// The member.
+        package: String,
+        /// What the option turns on, as written.
+        turned_on: Vec<String>,
+    },
 }
 
 impl Violation {
@@ -355,6 +379,9 @@ impl Violation {
             Self::CargoPathsOverride { .. } => "cargo-paths-override",
             Self::SecondToolchainFile { .. } => "second-toolchain-file",
             Self::UnstableFeatureAttribute { .. } => "unstable-feature-attribute",
+            Self::TestSupportOutsideTests { .. } => "test-support-outside-tests",
+            Self::TestSupportByFeature { .. } => "test-support-by-feature",
+            Self::TestSupportTurnsOn { .. } => "test-support-turns-on",
         }
     }
 
@@ -562,6 +589,19 @@ impl Violation {
                 ("crate", text(name)),
                 ("file", text(file)),
                 ("line", document::count(*line)),
+            ],
+            Self::TestSupportOutsideTests { from, to } => {
+                vec![("crate", text(from)), ("dependency", text(to))]
+            }
+            Self::TestSupportByFeature { package, feature } => {
+                vec![("crate", text(package)), ("feature", text(feature))]
+            }
+            Self::TestSupportTurnsOn { package, turned_on } => vec![
+                ("crate", text(package)),
+                (
+                    "turned_on",
+                    document::strings(turned_on.iter().map(String::as_str)),
+                ),
             ],
         };
         document::object(fields)
@@ -847,6 +887,28 @@ impl fmt::Display for Violation {
                 formatter,
                 "{file}:{line}: `{name}` turns on a feature of a nightly compiler: the \
                  workspace builds with the stable one"
+            ),
+            Self::TestSupportOutsideTests { from, to } => write!(
+                formatter,
+                "`{from}` turns on `{TEST_SUPPORT}` of `{to}` outside `[dev-dependencies]`: \
+                 only a declaration of `[dev-dependencies]` asks the option, so that no build \
+                 shipped holds the aids of the tests"
+            ),
+            Self::TestSupportByFeature { package, feature } => write!(
+                formatter,
+                "the feature `{feature}` of `{package}` turns on an option `{TEST_SUPPORT}`: \
+                 only a declaration of `[dev-dependencies]` asks it, never a feature, \
+                 `default` among them"
+            ),
+            Self::TestSupportTurnsOn { package, turned_on } => write!(
+                formatter,
+                "the option `{TEST_SUPPORT}` of `{package}` turns on {}: it is declared \
+                 `{TEST_SUPPORT} = []` and turns on nothing",
+                turned_on
+                    .iter()
+                    .map(|entry| format!("`{entry}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }

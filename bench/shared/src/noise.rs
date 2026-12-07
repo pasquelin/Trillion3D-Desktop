@@ -68,6 +68,10 @@ pub const IN_THE_NOISE: &str = "in the noise";
 /// writes it.
 pub const BELOW_THE_CLOCK: &str = "below the clock's resolution";
 
+/// The words of the rule when one of its figures is not a number or is infinite (a series with
+/// no value): no gap is told, the comparison is not measured.
+pub const GAP_NOT_MEASURED: &str = "not measured";
+
 /// The threshold of the rule between two values of interquartile ranges `iqr_a` and `iqr_b`:
 /// [`noise_iqrs`] times the larger. A gap at or under it is in the noise; a result publishes it
 /// beside a verdict.
@@ -120,6 +124,9 @@ pub enum Gap {
     FirstLower,
     /// The second is lower, beyond the noise.
     SecondLower,
+    /// A median, a mean or a range not a number or infinite (a series with no value): nothing
+    /// is told, the comparison is not measured.
+    NotMeasured,
 }
 
 impl Gap {
@@ -131,6 +138,7 @@ impl Gap {
             Gap::InTheNoise => IN_THE_NOISE,
             Gap::FirstLower => first_lower,
             Gap::SecondLower => second_lower,
+            Gap::NotMeasured => GAP_NOT_MEASURED,
         }
     }
 }
@@ -148,10 +156,14 @@ pub fn noise_gap_of_means(first: (f64, f64), second: (f64, f64)) -> Gap {
     rule(first, second, None)
 }
 
-/// The one definition of the rule: below the clock when both ranges are zero and the gap is
-/// under `clock_gap`, when there is one; then in the noise, or the lower value.
+/// The one definition of the rule: not measured when a figure is not finite; below the clock
+/// when both ranges are zero and the gap is under `clock_gap`, when there is one; then in the
+/// noise, or the lower value.
 fn rule(first: (f64, f64), second: (f64, f64), clock_gap: Option<f64>) -> Gap {
     let ((a, iqr_a), (b, iqr_b)) = (first, second);
+    if ![a, iqr_a, b, iqr_b].iter().all(|figure| figure.is_finite()) {
+        return Gap::NotMeasured;
+    }
     let gap = (a - b).abs();
     if iqr_a == 0.0 && iqr_b == 0.0 && clock_gap.is_some_and(|g| gap < g) {
         Gap::BelowTheClock
@@ -167,6 +179,30 @@ fn rule(first: (f64, f64), second: (f64, f64), clock_gap: Option<f64>) -> Gap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A figure that is not a number (an empty series) or infinite tells no gap: not measured,
+    /// never a lower value, whichever side it is on.
+    #[test]
+    fn a_figure_not_finite_is_not_measured() {
+        for (first, second) in [
+            ((f64::NAN, 1.0), (10.0, 1.0)),
+            ((10.0, 1.0), (f64::NAN, 1.0)),
+            ((10.0, f64::NAN), (12.0, 1.0)),
+            ((10.0, 1.0), (f64::INFINITY, 1.0)),
+        ] {
+            let tick = Some(1.0);
+            assert_eq!(
+                noise_gap(first, second, tick),
+                Gap::NotMeasured,
+                "{first:?} {second:?}"
+            );
+            assert_eq!(
+                noise_gap_of_means(first, second).words("first", "second"),
+                GAP_NOT_MEASURED,
+                "{first:?} {second:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_rule_reads_the_threshold_and_never_under_one_tick() {

@@ -375,19 +375,7 @@ mod tests {
     use super::*;
     use crate::programs::RustTools;
     use crate::settings::{PresenceSettings, ProjectSettings};
-
-    /// A reader of bytes that notes the largest read asked of it.
-    struct Noting<'b> {
-        bytes: &'b [u8],
-        largest: usize,
-    }
-
-    impl Read for Noting<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.largest = self.largest.max(buf.len());
-            self.bytes.read(buf)
-        }
-    }
+    use crate::test_support::NotingReader;
 
     #[test]
     fn the_blocks_of_the_setting_are_those_check_presence_reads() -> Result<(), EngineError> {
@@ -411,7 +399,7 @@ mod tests {
                 "aarch64-apple-darwin",
                 &settings,
             )?;
-            let mut reader = Noting {
+            let mut reader = NotingReader {
                 bytes: &binary,
                 largest: 0,
             };

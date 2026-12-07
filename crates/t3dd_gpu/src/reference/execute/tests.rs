@@ -4,9 +4,10 @@ use super::*;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativePlacement, ObjectBackend, RegionOutcome};
 use crate::binding::{ViewDesc, ViewResource};
+use crate::conformance::whole;
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
-use crate::encode::tests::{Images, at_the_case_floor};
+use crate::encode::tests::{Images, at_the_case_floor, kept_back, lend_all};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -65,15 +66,6 @@ fn content(device: &GpuDevice, buffer: BufferId) -> Vec<u8> {
 /// The content of `texture` on `device`.
 fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
     content_of(device, HandleWord::of(HandleKind::Texture, texture.raw()))
-}
-
-/// The whole of `buffer`, `bytes` long.
-fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
-    BufferRange {
-        buffer: BufferRef::Buffer(buffer),
-        offset: 0,
-        bytes,
-    }
 }
 
 /// A tape of a pass of copies on `device`, what `record` writes.
@@ -1287,28 +1279,6 @@ fn a_stale_kept_form_goes_through_retirement() {
     stale_at_the_plan_in_an_image();
 }
 
-/// Lends `tapes` to `device` for its next image, in their order.
-fn lend_image(device: &GpuDevice, tapes: Vec<ImageTape>) {
-    let mut lent = device.new_image_tapes();
-    for tape in tapes {
-        assert!(lent.push(tape).is_ok());
-    }
-    assert!(device.lend_image_tapes(lent).is_ok());
-}
-
-/// Takes the tapes of the last image of `device` back: its kept tape.
-fn kept_given_back(device: &GpuDevice) -> KeptTape {
-    device
-        .take_back_image_tapes()
-        .and_then(|mut tapes| {
-            tapes.drain().find_map(|tape| match tape {
-                ImageTape::Kept(kept) => Some(kept),
-                ImageTape::Recorded(_) => None,
-            })
-        })
-        .unwrap_or_else(|| panic!("the kept tape given back"))
-}
-
 /// The end of `a_stale_kept_form_goes_through_retirement`, in an image: a form found stale at
 /// the plan has its tape encoded at its place, and is given back after the value of its last
 /// resubmission.
@@ -1340,15 +1310,15 @@ fn stale_at_the_plan_in_an_image() {
     device.serve_kept_forms();
     assert!(kept.form_guard().is_some(), "its form made");
     reference.hold_queue(MAIN, true);
-    lend_image(&device, vec![fill(x, 1), ImageTape::Kept(kept), fill(x, 2)]);
+    lend_all(&device, vec![fill(x, 1), ImageTape::Kept(kept), fill(x, 2)]);
     images.run();
     assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
     assert!(every_word_is(&content(&device, y), 1_u32.to_le_bytes()));
     let last = device.last_submitted(MAIN);
     // Z destroyed: the next plan finds the form stale, its tape encoded at its place.
-    let kept = kept_given_back(&device);
+    let kept = kept_back(&device);
     assert!(device.destroy(DeviceObject::Buffer(z)).is_ok());
-    lend_image(
+    lend_all(
         &device,
         vec![fill(y, 0), fill(x, 1), ImageTape::Kept(kept), fill(x, 2)],
     );
@@ -1363,7 +1333,7 @@ fn stale_at_the_plan_in_an_image() {
         every_word_is(&content(&device, y), 1_u32.to_le_bytes()),
         "the tape ran at its place"
     );
-    let kept = kept_given_back(&device);
+    let kept = kept_back(&device);
     // The form in retreat until its queue reached the value of its last resubmission.
     device.serve_kept_forms();
     assert_eq!(device.kept_forms_in_retreat(), 1, "not before its value");

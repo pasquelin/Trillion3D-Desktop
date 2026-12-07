@@ -7,14 +7,16 @@
 
 mod l4_common;
 mod poll;
+mod workers;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Mutex, PoisonError};
 
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::{Counter, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec};
+use workers::workers;
 
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;

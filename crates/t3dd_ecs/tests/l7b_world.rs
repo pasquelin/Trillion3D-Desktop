@@ -16,9 +16,6 @@ mod machine;
 mod page_rules;
 #[path = "common/read_value.rs"]
 mod read_value;
-#[path = "common/type_key.rs"]
-mod type_key;
-
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -32,6 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
     GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
@@ -43,7 +41,7 @@ use t3dd_tasks::NodeRank;
 use crate::changed_rows::changed;
 use crate::page_rules::page_rules;
 use crate::read_value::read;
-use crate::type_key::key;
+use t3dd_ecs::test_support::{system_by_hand, type_key};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -194,9 +192,7 @@ static HOLD: ComponentSet = component_set!(
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&HOLD);
-    registry.freeze()
+    types_of(&[&HOLD])
 }
 
 /// What an observer saw of one record: what was done, to which type, and to whom.
@@ -275,7 +271,7 @@ fn a_replacement_now_records_replace_when_its_bits_change() -> Outcome {
     world.insert_now(entity, Anchor(2))?;
     world.insert_now(entity, KeyedAnchor(2))?;
     world.insert_now(entity, Plain(2))?;
-    let anchor = key::<Anchor>(&world)?;
+    let anchor = type_key::<Anchor>(&world)?;
     world.insert_reflected(entity, anchor, &Anchor(3))?;
     assert_eq!(
         taken(&seen),
@@ -290,7 +286,7 @@ fn a_replacement_now_records_replace_when_its_bits_change() -> Outcome {
     assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
     // By the reflection: the same bits record nothing; a keyed type records its replacement.
     world.insert_reflected(entity, anchor, &Anchor(3))?;
-    world.insert_reflected(entity, key::<KeyedAnchor>(&world)?, &KeyedAnchor(8))?;
+    world.insert_reflected(entity, type_key::<KeyedAnchor>(&world)?, &KeyedAnchor(8))?;
     assert_eq!(
         taken(&seen),
         vec![(StructureKind::Replace, Some("hold.keyed_anchor"), entity)]
@@ -452,7 +448,7 @@ fn an_observer_that_asks_receives_every_move() -> Outcome {
         every_move_given(&world, &made, &places(&world, &made), &moved, "made"),
         0
     );
-    let plain = key::<Plain>(&world)?;
+    let plain = type_key::<Plain>(&world)?;
     let mut seen = 0;
     // At once: a value replaced in place moves nobody; an addition moves the entity and the
     // last of its group into its row; a change of group alone (no record) moves it too; a
@@ -565,7 +561,7 @@ fn leashed_now(world: &mut World) -> Result<EntityHandle, EcsError> {
 
 /// Whether `entity` has the type `T`.
 fn has<T: Component>(world: &World, entity: EntityHandle) -> Result<bool, EcsError> {
-    world.has(entity, key::<T>(world)?)
+    world.has(entity, type_key::<T>(world)?)
 }
 
 #[test]
@@ -608,8 +604,8 @@ fn a_birth_gets_its_companion() -> Outcome {
 #[test]
 fn companion_costs_no_second_move() -> Outcome {
     let (mut world, seen, moved, writer) = moving_world()?;
-    let spot = key::<Spot>(&world)?;
-    let mark = key::<Mark>(&world)?;
+    let spot = type_key::<Spot>(&world)?;
+    let mark = type_key::<Mark>(&world)?;
     let mut bare = Vec::new();
     for at in 0..4 {
         bare.push(world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(at))]))?);
@@ -794,8 +790,8 @@ fn several_types_now_in_one_move() -> Outcome {
 #[test]
 fn several_types_keep_a_toggle_off() -> Outcome {
     let (mut world, _, _) = world()?;
-    let lamp = key::<Lamp>(&world)?;
-    let flag = key::<Flag>(&world)?;
+    let lamp = type_key::<Lamp>(&world)?;
+    let flag = type_key::<Flag>(&world)?;
     // A lamp switched off, then given again with a type it lacks, first or second: the move
     // keeps its switch off. A flag switched on keeps it on the same way.
     let orders: [&[(&t3dd_ecs::ComponentDecl, &dyn Reflect)]; 2] = [
@@ -825,9 +821,9 @@ fn several_types_keep_a_toggle_off() -> Outcome {
 fn a_change_of_group_keeps_switches_and_marks() -> Outcome {
     let (mut world, _, writer) = world()?;
     let [lamp, plain, shelf] = [
-        key::<Lamp>(&world)?,
-        key::<Plain>(&world)?,
-        key::<Shelf>(&world)?,
+        type_key::<Lamp>(&world)?,
+        type_key::<Plain>(&world)?,
+        type_key::<Shelf>(&world)?,
     ];
     let grouped = world.create_now(&mut ReflectedValues(&[
         (Band::DECL, &Band(1)),
@@ -924,13 +920,13 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     let moves = Arc::new(AtomicUsize::new(0));
     let (mut world, writer) = world_with(&types()?, Box::new(CountedMoves(Arc::clone(&moves))))?;
     let [spot, mark, plain, lamp, shelf, leash, keyed_leash] = [
-        key::<Spot>(&world)?,
-        key::<Mark>(&world)?,
-        key::<Plain>(&world)?,
-        key::<Lamp>(&world)?,
-        key::<Shelf>(&world)?,
-        key::<Leash>(&world)?,
-        key::<KeyedLeash>(&world)?,
+        type_key::<Spot>(&world)?,
+        type_key::<Mark>(&world)?,
+        type_key::<Plain>(&world)?,
+        type_key::<Lamp>(&world)?,
+        type_key::<Shelf>(&world)?,
+        type_key::<Leash>(&world)?,
+        type_key::<KeyedLeash>(&world)?,
     ];
     let base: Vec<EntityHandle> = (0..40)
         .map(|at| {
@@ -1057,7 +1053,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
     ]))?;
     let archetype = world.place(entity)?.archetype;
     let block = world.place(entity)?.block;
-    let plain = key::<Plain>(&world)?;
+    let plain = type_key::<Plain>(&world)?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let plain_store = share.read_store(plain)?;
@@ -1090,7 +1086,7 @@ fn in_a_node(world: &mut World) -> Result<(), EcsError> {
 #[test]
 fn toggle_through_tracked_mut_marks_once() -> Outcome {
     let (mut world, _, _) = world()?;
-    let lamp = key::<Lamp>(&world)?;
+    let lamp = type_key::<Lamp>(&world)?;
     let mut lit = Vec::new();
     for at in 0..4 {
         lit.push(world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))]))?);
@@ -1142,8 +1138,8 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
 #[test]
 fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     let (mut world, seen, writer) = world()?;
-    let lamp = key::<Lamp>(&world)?;
-    let flag = key::<Flag>(&world)?;
+    let lamp = type_key::<Lamp>(&world)?;
+    let flag = type_key::<Flag>(&world)?;
     // Born at once, in a creation, by an addition and by an addition of several types; then
     // by the writer, by an addition and in a creation (the last row).
     let made = world.create_now(&mut ReflectedValues(&[
@@ -1194,35 +1190,13 @@ fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
 #[t3dd_ecs::system(module = "hold")]
 fn gather(_query: t3dd_ecs::Query<'_, &Plain>) {}
 
-/// The build of a declaration written by hand that is refused before it is built.
-fn never_built(_setup: &t3dd_ecs::SystemSetup<'_>) -> Result<t3dd_ecs::BuiltSystem, EcsError> {
-    Err(EcsError::Busy)
-}
-
 /// A declaration written by hand, in the passes of `passes`, exclusive or in a family.
 const fn by_hand(
     passes: &'static str,
     exclusive: bool,
     family: Option<&'static str>,
 ) -> t3dd_ecs::SystemDecl {
-    t3dd_ecs::SystemDecl {
-        name: "hold.by_hand",
-        module: "hold",
-        build: never_built,
-        exclusive,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: t3dd_ecs::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family,
-        touches: None,
-        destroys_with: None,
-        passes: Some(passes),
-    }
+    system_by_hand(("hold.by_hand", "hold"), exclusive, family, Some(passes))
 }
 
 static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, None);
@@ -1302,8 +1276,8 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
 fn a_reference_written_by_key_records_replace() -> Outcome {
     let (mut world, seen, writer) = world()?;
     let leashed = leashed_now(&mut world)?;
-    let leash = key::<Leash>(&world)?;
-    let keyed_leash = key::<KeyedLeash>(&world)?;
+    let leash = type_key::<Leash>(&world)?;
+    let keyed_leash = type_key::<KeyedLeash>(&world)?;
     let to = path_of(&[0])?;
     taken(&seen);
     // An entity made in the block, and a reference to it written by key into each leash: an
@@ -1347,7 +1321,7 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
 fn a_reference_left_by_key_is_refused() -> Outcome {
     let (mut world, seen, writer) = world()?;
     let tethered = world.create_now(&mut ReflectedValues(&[(Tether::DECL, &Tether::default())]))?;
-    let tether = key::<Tether>(&world)?;
+    let tether = type_key::<Tether>(&world)?;
     // The field of the hook, in the optional value: a path the type leads to an entity by.
     let to = path_of(&[0, 0])?;
     taken(&seen);
@@ -1377,9 +1351,9 @@ fn spot_batch(
     says_mark: bool,
 ) -> Result<t3dd_ecs::CreationBatch, EcsError> {
     let [spot, mark, plain] = [
-        key::<Spot>(world)?,
-        key::<Mark>(world)?,
-        key::<Plain>(world)?,
+        type_key::<Spot>(world)?,
+        type_key::<Mark>(world)?,
+        type_key::<Plain>(world)?,
     ];
     let both = [spot, mark];
     let said = if says_mark { &both[..] } else { &both[..1] };
@@ -1428,13 +1402,13 @@ const BATCH_ROWS: u32 = 2_048;
 #[test]
 fn a_batch_birth_gets_its_companion() -> Outcome {
     let (mut world, seen, _) = world()?;
-    let spot = key::<Spot>(&world)?;
+    let spot = type_key::<Spot>(&world)?;
     let reference = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0))]))?;
     let placed = world.place(reference)?.archetype;
     world.destroy_now(reference)?;
     // The rows reserved where they land, with the companion for the spots: the batch takes
     // no chunk more.
-    let plain = key::<Plain>(&world)?;
+    let plain = type_key::<Plain>(&world)?;
     // Rows over many chunks: a reserve made for another archetype would leave them to take.
     let rows = BATCH_ROWS;
     world.reserve_rows(&[spot], rows, None)?;
@@ -1492,7 +1466,7 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
     rules.world_batch_rows_per_step = rows;
     rules.world_batch_bytes_per_step = spot_bytes * u64::from(rows);
     let mut world = World::new(&types()?, &rules)?;
-    let spot = key::<Spot>(&world)?;
+    let spot = type_key::<Spot>(&world)?;
     let mut batch = t3dd_ecs::CreationBatch::new(world.types());
     let spots = batch.section(&[spot])?;
     for at in 0..rows {

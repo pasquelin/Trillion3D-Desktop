@@ -11,8 +11,8 @@ use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, Holds, Outcome, Position, STRIDE, changed, executed, in_node, nodes, share_of, step,
-    world,
+    Bundle, Holds, Outcome, Position, STRIDE, changed, executed, in_node, nodes, share_of,
+    step_versions, world,
 };
 
 #[test]
@@ -93,7 +93,7 @@ fn versions_never_go_back() -> Outcome {
     assert_eq!(world.version(), WorldVersion(0));
     // A step holds one version at least, after the boundary.
     assert_eq!(
-        world.open_step(step(10, 0), crate::track::next(&world)),
+        world.open_step(step_versions(10, 0), crate::track::next(&world)),
         Err(EcsError::VersionOutOfStep)
     );
     assert_eq!(

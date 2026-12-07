@@ -807,7 +807,7 @@ fn set_is_read_back_and_listed() -> Outcome {
 #[test]
 fn describe_reads_the_schema_of_each_setting() -> Outcome {
     let mut host = Host::new(Start::default());
-    let catalog = t3dd_settings::commands::SettingsCatalog::freeze(host.lent.service().registry());
+    let catalog = t3dd_settings::commands::SettingsCatalog::freeze(host.lent.0.registry());
     let full: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
     for name in [
         "calls.count",

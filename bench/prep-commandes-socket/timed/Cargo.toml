@@ -18,6 +18,9 @@ publish = false
 # The three forms, and the answer to a message of length 0 (the server's resources).
 prep-commandes-echo = { path = "../../prep-commandes-common/echo" }
 prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# A duration in whole nanoseconds (`whole_nanos`). Already in the graph through
+# `prep-commandes-probe`: it adds no crate and changes no option.
+bench-runner = { path = "../../shared" }
 # The relay of the `t3dd` tool (two hops instead of one), under `tokio`, as the tool is.
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 serde_json = "=1.0.154"

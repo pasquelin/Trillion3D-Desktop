@@ -1245,7 +1245,7 @@ impl World {
             next += 1;
             for &relation in live_destroying.iter() {
                 #[cfg(test)]
-                destroy_counts::add_cascade_link();
+                crate::thread_counts::add(&destroy_counts::CASCADE_LINKS_ASKED);
                 cells
                     .pairs(relation)?
                     .shared()?
@@ -1877,29 +1877,9 @@ pub(crate) mod destroy_counts {
 
     thread_local! {
         /// The keyed stores and stores of links asked about an entity that leaves.
-        static STORES_ASKED: Cell<u64> = const { Cell::new(0) };
+        pub(crate) static STORES_ASKED: Cell<u64> = const { Cell::new(0) };
         /// The types of link asked about an entity of a cascade to find the cascade.
-        static CASCADE_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
-    }
-
-    /// One more store asked.
-    pub(super) fn add() {
-        STORES_ASKED.with(|count| count.set(count.get().saturating_add(1)));
-    }
-
-    /// The count of stores asked, set back to zero.
-    pub(crate) fn take() -> u64 {
-        STORES_ASKED.with(|count| count.replace(0))
-    }
-
-    /// One more type of link asked to find a cascade.
-    pub(super) fn add_cascade_link() {
-        CASCADE_LINKS_ASKED.with(|count| count.set(count.get().saturating_add(1)));
-    }
-
-    /// The count of types of link asked to find a cascade, set back to zero.
-    pub(super) fn take_cascade_links() -> u64 {
-        CASCADE_LINKS_ASKED.with(|count| count.replace(0))
+        pub(super) static CASCADE_LINKS_ASKED: Cell<u64> = const { Cell::new(0) };
     }
 }
 
@@ -1933,7 +1913,7 @@ fn destroy_one(
     for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
         #[cfg(test)]
-        destroy_counts::add();
+        crate::thread_counts::add(&destroy_counts::STORES_ASKED);
         if !cell.shared()?.has_targets(entity) {
             continue;
         }
@@ -1953,7 +1933,7 @@ fn destroy_one(
     for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
         #[cfg(test)]
-        destroy_counts::add();
+        crate::thread_counts::add(&destroy_counts::STORES_ASKED);
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
@@ -1980,7 +1960,7 @@ fn destroy_one(
     for &key in asked.keyed {
         let cell = cells.keyed(key)?;
         #[cfg(test)]
-        destroy_counts::add();
+        crate::thread_counts::add(&destroy_counts::STORES_ASKED);
         {
             let store = cell.shared()?;
             if store.len() == 0 || store.value(entity).is_none() {
@@ -2018,7 +1998,7 @@ fn destroy_one(
 }
 
 /// The index of `entity`, as a rank of a set of bits.
-fn index_of(entity: EntityHandle) -> usize {
+pub(crate) fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
@@ -4199,14 +4179,18 @@ mod tests {
             if filled {
                 world.insert_now(besides, Memo(1))?;
             }
-            super::destroy_counts::take();
+            crate::thread_counts::take(&super::destroy_counts::STORES_ASKED);
             if let Some(&root) = cascade.first() {
                 world.destroy_now(root)?;
             }
             // The links of holding, asked twice about each entity (as a source, as a
             // target); the memos once, when they hold something; the ties never.
             let asked = if filled { 3 } else { 2 } * u64::from(count);
-            assert_eq!(super::destroy_counts::take(), asked, "filled {filled}");
+            assert_eq!(
+                crate::thread_counts::take(&super::destroy_counts::STORES_ASKED),
+                asked,
+                "filled {filled}"
+            );
             for &entity in &cascade {
                 assert!(world.cells.entities()?.locate(entity).is_err());
             }
@@ -4285,11 +4269,11 @@ mod tests {
         let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
         let count = 8_u32;
         let root = knot(&mut world, count, false)?;
-        super::destroy_counts::take_cascade_links();
+        crate::thread_counts::take(&super::destroy_counts::CASCADE_LINKS_ASKED);
         world.destroy_now(root)?;
         // The links of holding, asked once about each entity of the cascade; the ties never.
         assert_eq!(
-            super::destroy_counts::take_cascade_links(),
+            crate::thread_counts::take(&super::destroy_counts::CASCADE_LINKS_ASKED),
             u64::from(count)
         );
         assert!(world.cells.entities()?.locate(root).is_err());

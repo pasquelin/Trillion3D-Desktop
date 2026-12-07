@@ -188,11 +188,7 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
     assert_eq!(get.result_as::<GetResult>().ok_or("a state")?, &before);
     assert!(matches!(
-        host.lent
-            .service()
-            .registry()
-            .facts()
-            .get("cpu.allowed_units"),
+        host.lent.0.registry().facts().get("cpu.allowed_units"),
         FactValue::Absent
     ));
     Ok(())
@@ -255,7 +251,7 @@ fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
 
 /// The value of the fact `name` the registry runs.
 fn fact(host: &mut Host, name: &str) -> FactValue {
-    host.lent.service().registry().facts().get(name).clone()
+    host.lent.0.registry().facts().get(name).clone()
 }
 
 #[test]
@@ -298,12 +294,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
     // Meanwhile the provider pushes the value of the machine: the simulation stays.
     let pushed = FactSet::new().with("cpu.allowed_units", FactValue::Unsigned(12));
-    if host
-        .lent
-        .service()
-        .push(SettingsEntry::Facts(pushed))
-        .is_err()
-    {
+    if host.lent.0.push(SettingsEntry::Facts(pushed)).is_err() {
         return Err("the facts are taken".into());
     }
     host.settle();
@@ -320,12 +311,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     let clear = host.run("setting.fact.clear", "{}");
     assert_eq!(clear.status, Status::Done, "{clear:?}");
     // Units given back wait `setting.fact_settle_ms` before they apply.
-    let settle_ms = host
-        .lent
-        .service()
-        .registry()
-        .registry_settings()
-        .fact_settle_ms;
+    let settle_ms = host.lent.0.registry().registry_settings().fact_settle_ms;
     host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * NS_PER_MS + 1);
     host.settle();
     assert_eq!(
@@ -348,7 +334,7 @@ fn an_unknown_fact_is_not_kept_simulated() -> Outcome {
     let result = simulate.result_as::<FactsResult>().ok_or("the facts")?;
     assert_eq!(result.unknown, ["nope"], "{result:?}");
     assert_eq!(simulate.status, Status::Unchanged, "{simulate:?}");
-    assert!(host.lent.service().simulated_facts().is_empty());
+    assert!(host.lent.0.simulated_facts().is_empty());
     Ok(())
 }
 
@@ -561,9 +547,9 @@ fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "4");
     assert!(
-        host.lent.service().user_saves().is_empty(),
+        host.lent.0.user_saves().is_empty(),
         "{:?}",
-        host.lent.service().user_saves()
+        host.lent.0.user_saves()
     );
     Ok(())
 }
@@ -656,7 +642,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
     // The most recent change wins: nothing is dropped, the write stays due.
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "7");
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert!(!host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -678,7 +664,7 @@ fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
             b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5}}",
         )
         .map_err(|_| "the file is written")?;
-    assert!(host.lent.service().user_saves().is_empty());
+    assert!(host.lent.0.user_saves().is_empty());
     Ok(host)
 }
 
@@ -709,7 +695,7 @@ fn a_change_made_while_a_player_file_with_nothing_due_is_read_stays() -> Outcome
     // The most recent change wins: the file is not taken in.
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "6");
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert!(!host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -734,7 +720,7 @@ fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Out
     );
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "6");
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert!(!host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -769,7 +755,7 @@ fn a_migration_dropped_for_a_change_during_it_says_it_once() -> Outcome {
     assert_eq!(report.file.changed, 0, "{report:?}");
     assert_eq!(value(&mut host, "calls.quality")?, "3");
     assert_eq!(value(&mut host, "calls.detail")?, "6");
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert!(!host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -844,7 +830,7 @@ fn a_listed_fact_reads_back() -> Outcome {
         .map(|row| format!("--fact={}={}", row.name, row.value))
         .collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let registry = host.lent.service().registry();
+    let registry = host.lent.0.registry();
     let read = t3dd_settings::file::read_command_line(
         &arguments,
         registry.decl_index(),

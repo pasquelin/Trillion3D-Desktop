@@ -5409,10 +5409,7 @@ mod tests {
         let Ok((mut registry, _)) = start.freeze() else {
             panic!("the registry freezes");
         };
-        let Ok(name) = NameKey::new("player") else {
-            panic!("a name");
-        };
-        let id = UserProfileId(name);
+        let id = crate::test_support::user_profile("player");
         let path = "user:profiles/player.json";
         let mut parsed = ParsedSettingsFile::new(FileOrigin {
             layer: FileLayer::UserProfile(id),

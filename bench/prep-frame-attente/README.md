@@ -324,7 +324,9 @@ ramène le temps à 152 octets.
     défaut, et le résultat ne prouve pas que le niveau a agi (sur un M1, par exemple, `native`
     vaut le défaut) ; le lancement continue, et une ligne le dit sur la sortie d'erreur (« the
     check cannot tell native (the level … plus its gap) from the default: no reported feature
-    differs »).
+    differs »). Depuis le 2026-12-07, ce que le programme dit avoir reçu (`--describe`,
+    `result.compiled`) porte aussi sa stratégie de panique (`panic`) : un champ de plus, rien
+    de mesuré ne change.
 
   L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
   commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
@@ -755,7 +757,7 @@ réglage du système n'est à changer.
 | `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
 | `ns_per_pass` (D) | ns | médiane, quartiles, écart interquartile du temps d'une passe |
 | `passes_per_sample`, `pace_batch_ns`, `pace_under_least_batch` (D) | nombre, ns, oui/non | un par tour : passes d'un échantillon ; durée du lot d'échauffement qui en a fixé le rythme ; oui quand aucun des derniers lots comparés n'a duré `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (le repli) |
-| `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane |
+| `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane ; `null` (non mesuré) quand la médiane ne l'est pas, jamais 0 |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
 ## Comparaison avec Unreal

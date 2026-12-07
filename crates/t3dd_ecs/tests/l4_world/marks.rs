@@ -10,7 +10,7 @@ use t3dd_ecs::{EcsError, EntityHandle, World};
 
 use crate::support::{
     Bundle, Heading, Holds, Mood, Moving, Outcome, Position, Velocity, changed, executed, in_node,
-    nodes, step, world,
+    nodes, step_versions, world,
 };
 
 /// A world of `count` entities with a position and a velocity, those of an even rank moving
@@ -336,7 +336,7 @@ fn type_versions_follow_the_structure() -> Outcome {
     let holder = world.create_now(&mut Bundle::at(0.0))?;
     let target = world.create_now(&mut Bundle::at(1.0))?;
     // A step of ten nodes: one change per node.
-    world.open_step(step(10, 10), crate::track::next(&world))?;
+    world.open_step(step_versions(10, 10), crate::track::next(&world))?;
     let at = |world: &mut World, node: u64| world.enter_node(WorldVersion(10 + node));
     at(&mut world, 1)?;
     world.insert_now(holder, Velocity::default())?;

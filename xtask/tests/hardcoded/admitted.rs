@@ -152,6 +152,23 @@ fn only_in_tests_twice() -> u32 {
     18
 }
 
+// The aids of the tests a crate shares with other crates: two barriers, in either order.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+fn an_aid_of_the_tests_of_other_crates() -> u32 {
+    19
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+fn an_aid_with_its_barriers_the_other_way() -> u32 {
+    20
+}
+
+// The form of the exceptions the rule names, one barrier.
+#[cfg(any(test, feature = "test-support"))]
+fn an_aid_of_a_named_exception() -> u32 {
+    21
+}
+
 /// Fixed (format): the kinds of a value, numbered as the format writes them; a variant
 /// inserted never moves the others (reglages.md, amendment 19, point 31).
 #[repr(u8)]

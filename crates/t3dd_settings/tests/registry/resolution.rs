@@ -3,17 +3,17 @@
 
 use t3dd_base::HostProfile;
 use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, ConditionTest, DeclIndex, EntryValue, FactSet, FactValue,
+    Address, ClearRequest, ClearWhat, ConditionTest, DeclIndex, EntryValue, FactValue,
     FileCondition, FileLayer, FileLimit, Note, ParsedSettingsFile, Position, ProfileDef,
     ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsRegistry,
     Source, codes,
 };
 
-use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, key, names, origin, position, prepared, run, swap_in, value,
+    builder, entry, file, file_origin, freeze, key, names, position, prepared, run, swap_in, value,
     write, write_in,
 };
+use t3dd_settings::test_support::{interned, memory_facts, name_key};
 
 /// A profile of `selector`.
 fn profile(
@@ -40,7 +40,7 @@ fn profile(
 /// The three profiles of the shadow budget, in a file of the engine.
 fn shadow_profiles(registry: &DeclIndex) -> ParsedSettingsFile {
     let mut parsed =
-        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
+        ParsedSettingsFile::new(file_origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
     parsed.profiles = vec![
         profile(
             registry,
@@ -71,14 +71,14 @@ fn shadow_profiles(registry: &DeclIndex) -> ParsedSettingsFile {
             "render.level",
             "low",
             None,
-            &[("render.shadow_budget", SettingValue::Name(name("low")))],
+            &[("render.shadow_budget", SettingValue::Name(interned("low")))],
         ),
         profile(
             registry,
             "render.level",
             "high",
             None,
-            &[("render.shadow_budget", SettingValue::Name(name("high")))],
+            &[("render.shadow_budget", SettingValue::Name(interned("high")))],
         ),
     ];
     parsed
@@ -317,7 +317,7 @@ fn platform_order_is_written_order() {
     let probe = names();
     let make = |order: [&str; 2]| {
         let mut project =
-            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
         project.platform_order = Some(order.iter().map(|platform| name_key(platform)).collect());
         let mut second = builder(HostProfile::Development);
         second.add_source_file(project);
@@ -348,7 +348,8 @@ fn platform_order_is_written_order() {
 #[test]
 fn a_platform_applies_when_its_conditions_hold() {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    let mut project =
+        ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("small")]);
     let mut small = file(
         &probe,
@@ -368,7 +369,7 @@ fn a_platform_applies_when_its_conditions_hold() {
         let mut second = builder(HostProfile::Development);
         second.add_source_file(project.clone());
         second.add_source_file(small.clone());
-        second.add_facts(FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes)));
+        second.add_facts(memory_facts(bytes));
         freeze(second)
     };
     assert_eq!(
@@ -386,7 +387,8 @@ fn name_only_platform_reported() {
     // A platform whose conditions only name a machine (its model) is said at the freeze, by
     // its name; one that describes the machine (its memory) is not.
     let probe = names();
-    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    let mut project =
+        ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("named"), name_key("described")]);
     let platform = |name: &str, fact: &str, test: ConditionTest| {
         let mut parsed = file(
@@ -437,7 +439,7 @@ fn profiles_follow_their_selectors() {
     // whose parent `mid` gives the softness.
     assert_eq!(
         value(&registry, "render.shadow_budget"),
-        SettingValue::Name(name("high"))
+        SettingValue::Name(interned("high"))
     );
     assert_eq!(
         value(&registry, "shadow.cascades"),
@@ -452,13 +454,13 @@ fn profiles_follow_their_selectors() {
         write(
             &mut registry,
             "render.level",
-            SettingValue::Name(name("low"))
+            SettingValue::Name(interned("low"))
         )
         .is_ok()
     );
     assert_eq!(
         value(&registry, "render.shadow_budget"),
-        SettingValue::Name(name("low"))
+        SettingValue::Name(interned("low"))
     );
     assert_eq!(
         value(&registry, "shadow.softness"),
@@ -473,7 +475,7 @@ fn profiles_follow_their_selectors() {
         write(
             &mut registry,
             "render.shadow_budget",
-            SettingValue::Name(name("mid"))
+            SettingValue::Name(interned("mid"))
         )
         .is_ok()
     );
@@ -489,7 +491,7 @@ fn profiles_follow_their_selectors() {
     let refused = write(
         &mut registry,
         "render.shadow_budget",
-        SettingValue::Name(name("ultra")),
+        SettingValue::Name(interned("ultra")),
     );
     assert!(
         matches!(refused, Err(t3dd_settings::Refusal::ProfileUnknown)),
@@ -506,7 +508,7 @@ fn selecting_level_keeps_direct_values() {
             "settings/project.toml",
             &[
                 ("shadow.softness", SettingValue::Float(0.25)),
-                ("render.shadow_budget", SettingValue::Name(name("low"))),
+                ("render.shadow_budget", SettingValue::Name(interned("low"))),
             ],
         )]
     });
@@ -530,7 +532,7 @@ fn selecting_level_keeps_direct_values() {
     let user = write_in(
         Source::User,
         "render.shadow_budget",
-        EntryValue::Value(SettingValue::Name(name("low"))),
+        EntryValue::Value(SettingValue::Name(interned("low"))),
     );
     run(&mut registry, vec![user], 0);
     assert_eq!(
@@ -561,7 +563,7 @@ fn selecting_level_keeps_direct_values() {
 #[test]
 fn profile_writes_outside_group_refused() {
     let (registry, notes) = with_profiles(|probe| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/wrong.toml",
         ));
@@ -588,7 +590,7 @@ fn profile_writes_outside_group_refused() {
         write(
             &mut registry,
             "render.shadow_budget",
-            SettingValue::Name(name("wide"))
+            SettingValue::Name(interned("wide"))
         )
         .is_ok()
     );
@@ -605,7 +607,7 @@ fn profile_writes_outside_group_refused() {
 #[test]
 fn profile_cycle_refused() {
     let (_, notes) = with_profiles(|probe| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/cycle.toml",
         ));
@@ -624,7 +626,7 @@ fn profile_cycle_refused() {
 #[test]
 fn profile_unknown_parent_refused() {
     let (_, notes) = with_profiles(|probe| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/orphan.toml",
         ));
@@ -646,7 +648,7 @@ fn profile_unknown_parent_refused() {
 #[test]
 fn profile_too_deep_refused() {
     let (_, notes) = with_profiles(|probe| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/deep.toml",
         ));
@@ -677,7 +679,7 @@ fn profile_too_deep_refused() {
 #[test]
 fn project_profile_replaces_the_engine_one() {
     let (registry, notes) = with_profiles(|probe| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/shadow.toml",
         ));
@@ -705,7 +707,7 @@ fn project_profile_replaces_the_engine_one() {
 #[test]
 fn profile_overlap_refused_unless_ordered() {
     let free = |probe: &DeclIndex, after: bool| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/free.toml",
         ));
@@ -769,7 +771,8 @@ fn limited_with(
     more: impl FnOnce(&DeclIndex, &mut SettingsBuilder),
 ) -> (SettingsRegistry, Vec<Note>) {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    let mut project =
+        ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("handheld")]);
     if policy_refuse {
         project.values.push(entry(
@@ -779,7 +782,7 @@ fn limited_with(
             0,
         ));
     }
-    let mut platform = ParsedSettingsFile::new(origin(
+    let mut platform = ParsedSettingsFile::new(file_origin(
         FileLayer::Platform(name_key("handheld")),
         "settings/platforms/handheld.toml",
     ));
@@ -947,7 +950,7 @@ fn profile_value_refused_by_its_set_check() {
     // refusal, which names the selector, its profile, the settings in cause and why; the
     // selector stays off, and the value stays in its profile.
     let probe = names();
-    let mut parsed = ParsedSettingsFile::new(origin(
+    let mut parsed = ParsedSettingsFile::new(file_origin(
         FileLayer::ProjectProfiles,
         "settings/profiles/bench.toml",
     ));
@@ -1069,7 +1072,7 @@ fn command_line_beats_reloaded_file() {
 
 /// A file of the project with the free profile `bench`, which asks 8 cascades.
 fn bench_profile(probe: &DeclIndex) -> ParsedSettingsFile {
-    let mut parsed = ParsedSettingsFile::new(origin(
+    let mut parsed = ParsedSettingsFile::new(file_origin(
         FileLayer::ProjectProfiles,
         "settings/profiles/bench.toml",
     ));
@@ -1092,7 +1095,7 @@ fn a_free_profile_refused_lets_the_group_profile_give() {
         &mut registry,
         vec![
             crate::set("render.bench", SettingValue::Bool(true)),
-            crate::set("render.shadow_budget", SettingValue::Name(name("low"))),
+            crate::set("render.shadow_budget", SettingValue::Name(interned("low"))),
         ],
         0,
     );
@@ -1269,7 +1272,7 @@ fn the_depth_of_profiles_given_at_each_compilation_applies() {
     let mut compiler = registry.profile_compiler();
     // A chain of three profiles: within the depth of 8, beyond a depth of 1.
     let chain = |depth_one: bool| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/chain.toml",
         ));
@@ -1357,7 +1360,7 @@ fn limits_that_only_moved_resolve_nothing_again() {
     let (mut registry, _) = limited_with(false, |_, _| {});
     let probe = names();
     let platform = |shift: u32| {
-        let mut parsed = ParsedSettingsFile::new(origin(
+        let mut parsed = ParsedSettingsFile::new(file_origin(
             FileLayer::Platform(name_key("handheld")),
             "settings/platforms/handheld.toml",
         ));
@@ -1406,9 +1409,10 @@ fn limits_that_only_moved_resolve_nothing_again() {
 #[test]
 fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    let mut project =
+        ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("handheld")]);
-    let mut platform = ParsedSettingsFile::new(origin(
+    let mut platform = ParsedSettingsFile::new(file_origin(
         FileLayer::Platform(name_key("handheld")),
         "settings/platforms/handheld.toml",
     ));

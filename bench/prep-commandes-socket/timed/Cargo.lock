@@ -159,6 +159,7 @@ dependencies = [
 name = "prep-commandes-socket-timed"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "prep-commandes-echo",
  "prep-commandes-probe",
  "serde_json",

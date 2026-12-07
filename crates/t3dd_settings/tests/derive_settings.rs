@@ -8,11 +8,11 @@ use derive_common::{registry_with_file, value};
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
+use t3dd_settings::test_support::{atlas_edge_rule, memory_facts, name_key};
 use t3dd_settings::{
-    BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FactValue, FactView, FieldIndex,
-    GroupName, KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList,
-    SettingSetValue, SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
-    Source, Writer,
+    BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
+    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList, SettingSetValue,
+    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
 };
 
 /// What a shadow looks like at its edge.
@@ -25,16 +25,6 @@ pub enum EdgeFilter {
     SoftFiltered,
     /// Edges that widen with the distance to the occluder.
     Contact,
-}
-
-/// The edge of the atlas: one pixel per mebibyte the process may use; 2048 when the machine
-/// does not say.
-fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
-    const MIB: u64 = 1 << 20;
-    SettingValue::Unsigned(
-        view.unsigned("memory.allowed_bytes")
-            .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
-    )
 }
 
 /// Shadow settings, every form a declaration takes.
@@ -113,10 +103,7 @@ pub struct ShadowSettings {
 
 /// The keys of `light_kinds`.
 fn light_kinds() -> [NameKey; 2] {
-    ["sun", "spot"].map(|text| match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    })
+    ["sun", "spot"].map(name_key)
 }
 
 /// A registry of `profile` with the shadow settings, and `facts`.
@@ -417,7 +404,7 @@ fn default_exists_once() {
         SettingValue::Unsigned(2)
     );
     // The registry resolves to it, per host, and the rule follows the facts.
-    let facts = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(4_096 << 20));
+    let facts = memory_facts(4_096 << 20);
     let development_registry = registry(HostProfile::Development, facts);
     assert_eq!(
         value(&development_registry, "shadow.cascades"),
@@ -568,10 +555,7 @@ pub struct JournalSettings {
 
 #[test]
 fn set_of_one_setting_per_key_derives() {
-    let channels = ["render", "audio"].map(|text| match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    });
+    let channels = ["render", "audio"].map(name_key);
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.declare_keys(
         "journal_channels",

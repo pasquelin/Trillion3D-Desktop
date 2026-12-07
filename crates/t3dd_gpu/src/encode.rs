@@ -2012,7 +2012,6 @@ pub(crate) mod tests {
     use crate::model::handles::BufferId;
     use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
-    use crate::settings::memory::setting_key;
     use crate::settings::surface::SURFACE_MAX_LOWEST;
     use crate::settings::tape::{
         GpuPoolSettings, POOL_BACKGROUND_LOWEST, POOL_GROWTH_LOWEST, POOL_SPARE_LOWEST,
@@ -2025,7 +2024,7 @@ pub(crate) mod tests {
         GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig,
         VersionBase,
     };
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+    use t3dd_topology::CpuTopology;
 
     use crate::submit::SubmitTask;
 
@@ -2053,12 +2052,7 @@ pub(crate) mod tests {
         /// The graph of the images of `device`, on `frame` workers of frame, its submission
         /// node when `submits`.
         fn of(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> Self {
-            let description = TopologyDescription::of_levels(
-                vec![LevelDescription::cores("Performance", 4)],
-                128,
-                16_384,
-            );
-            let topology = CpuTopology::from_description(&description)
+            let topology = CpuTopology::given_one_level(4)
                 .unwrap_or_else(|error| panic!("a topology: {error}"));
             let config = SchedulerConfig {
                 frame_workers: Count::Set(frame),
@@ -2270,7 +2264,7 @@ pub(crate) mod tests {
         pools.image_cases = image_cases;
         options.surfaces.surface.max = SURFACE_MAX_LOWEST;
         options.tapes.pools.max_per_queue = 1;
-        let max_per_queue = setting_key(GpuPoolSettings::MAX_PER_QUEUE);
+        let max_per_queue = GpuPoolSettings::MAX_PER_QUEUE.name();
         match options.image_case_bound() {
             Err(GpuError::SettingOutOfRange { key, lowest, .. }) if key == max_per_queue => {
                 options.tapes.pools.max_per_queue = u32::try_from(lowest).unwrap_or(u32::MAX);
@@ -3840,4 +3834,4 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod owed_tests;
+pub(crate) mod owed_tests;

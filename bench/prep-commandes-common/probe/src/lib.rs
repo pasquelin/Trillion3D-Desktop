@@ -5,6 +5,7 @@
 //!
 //! Nothing here is timed: every helper runs before or after a timed region.
 
+use bench_runner::busy_round;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -12,12 +13,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-/// A duration in nanoseconds, saturated (no run lasts 584 years).
-pub fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-}
+use std::time::Instant;
 
 /// The command line of a measured program: a mode, then `--name value` pairs.
 pub struct Args {
@@ -262,20 +258,11 @@ impl Load {
     }
 }
 
-/// One round of arithmetic: a linear congruential step and a shift mix (Knuth's MMIX
-/// constants), so that the compiler can neither fold nor vectorise the chain.
-fn round(x: u64) -> u64 {
-    let x = x
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    x ^ (x >> 29)
-}
-
 fn compute_until(stop: &AtomicBool, seed: u64) -> u64 {
     let mut x = seed;
     while !stop.load(Ordering::Relaxed) {
         for _ in 0..ROUNDS_PER_LOOK {
-            x = round(x);
+            x = busy_round(x);
         }
         x = black_box(x);
     }
@@ -387,7 +374,7 @@ pub fn clock_read_ns(tries: u32) -> u64 {
     let mut samples: Vec<u64> = (0..tries)
         .map(|_| {
             let a = Instant::now();
-            nanos(black_box(Instant::now()) - a)
+            bench_runner::whole_nanos(black_box(Instant::now()) - a)
         })
         .collect();
     samples.sort_unstable();

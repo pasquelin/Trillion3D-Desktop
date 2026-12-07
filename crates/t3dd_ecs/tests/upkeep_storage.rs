@@ -10,9 +10,10 @@ mod machine;
 #[path = "common/page_rules.rs"]
 mod page_rules;
 
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, ReflectedValues,
-    RekeyRefusal, TypeRegistry, World, component_set, trim_nodes,
+    RekeyRefusal, World, component_set, trim_nodes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{FrameTask, NodeKind, PlanInput};
@@ -29,9 +30,7 @@ static UPKEEP: ComponentSet = component_set!(upkeep: Sand);
 
 /// The types of the trial, frozen anew at each call: a freeze of its own each time.
 fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&UPKEEP);
-    registry.freeze()
+    types_of(&[&UPKEEP])
 }
 
 /// A world of the types of the trial, of chunks of a page of the machine, from one row.

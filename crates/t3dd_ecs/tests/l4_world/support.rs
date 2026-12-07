@@ -8,10 +8,11 @@ pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits,
-    Storage, StorageShare, Tracking, TypeRegistry, World,
+    Storage, StorageShare, Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -183,10 +184,7 @@ gauges!(
 
 /// The frozen types of the modules `move` and `gauge`.
 pub fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&MOVE_TYPES);
-    registry.declare(&GAUGE_TYPES);
-    registry.freeze()
+    types_of(&[&MOVE_TYPES, &GAUGE_TYPES])
 }
 
 /// A share of the storage of `world`, its binding given back at once: the share stays, as a
@@ -289,18 +287,12 @@ pub const NODES: u32 = 4;
 /// of the boundary between the two, which no step holds.
 pub const STRIDE: u64 = NODES as u64 + 1;
 
-/// The versions of the step of base `base` and `nodes` nodes.
-pub fn step(base: u64, nodes: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + nodes),
-    }
-}
+pub use t3dd_ecs::test_support::step_versions;
 
 /// The versions of the step of base `base` and `NODES` nodes: every step of these tests but
 /// those that need another count.
 pub fn nodes(base: u64) -> VersionRange {
-    step(base, u64::from(NODES))
+    step_versions(base, u64::from(NODES))
 }
 
 /// Opens the step of base `base` and `NODES` nodes, then enters its node of rank `rank`.

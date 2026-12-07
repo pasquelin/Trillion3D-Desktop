@@ -202,20 +202,17 @@ impl SceneDocumentSettings {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, StableId};
-    use t3dd_collections::ContentHash;
-    use t3dd_settings::{
-        Address, EntryValue, FileLayer, FileOrigin, FilePosition, Lookup, ParsedSettingsFile,
-        SettingValue, SettingsBuilder, SettingsError, SettingsRegistry,
-    };
-
     use t3dd_reflect::{NumericRange, Reflected, TypeDesc};
+    use t3dd_settings::test_support::{common_value as value, project_file};
+    use t3dd_settings::{SettingValue, SettingsBuilder, SettingsError, SettingsRegistry};
 
     use super::*;
     use crate::compose::{CatalogLimits, ComposeError, DocumentCatalog, ResolveLimits};
     use crate::diff::{DiffWindow, SceneDiff};
     use crate::document::{DocumentKey, DocumentLimits};
     use crate::format::syntax::{SourceTree, SyntaxReader};
-    use crate::index::{DocumentFiles, DocumentIndex};
+    use crate::index::DocumentIndex;
+    use crate::test_support::MemoryFiles;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -225,30 +222,9 @@ mod tests {
         for set in SceneDocumentSettings::SETS {
             builder.add_set(ModuleName("scene"), set)?;
         }
-        let path = "settings/project.toml";
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from(path),
-            content: ContentHash::of(path.as_bytes()),
-        });
-        for (line, (name, value)) in (1..).zip(values) {
-            parsed.push_value(
-                builder.decl_index(),
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
+        let parsed = project_file(builder.decl_index(), values);
         builder.add_source_file(parsed);
         builder.freeze().map(|(registry, _)| registry)
-    }
-
-    /// The effective common value of `name`.
-    fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
-        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            return None;
-        };
-        registry.effective(key, Address::Common).cloned()
     }
 
     #[test]
@@ -431,36 +407,9 @@ mod tests {
         Ok(())
     }
 
-    /// The files of a project: each path with its text.
-    struct Files(Vec<(&'static str, &'static str)>);
-
-    impl DocumentFiles for Files {
-        fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
-            for (path, _) in &self.0 {
-                if path
-                    .strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with('/'))
-                {
-                    found(path);
-                }
-            }
-        }
-
-        fn read_head(&mut self, path: &str, out: &mut String) -> bool {
-            out.clear();
-            match self.0.iter().find(|(held, _)| *held == path) {
-                Some((_, text)) => {
-                    out.push_str(text);
-                    true
-                }
-                None => false,
-            }
-        }
-    }
-
     #[test]
     fn the_index_lists_the_roots_of_its_setting() {
-        let mut files = Files(vec![
+        let mut files = MemoryFiles::new(&[
             (
                 "scenes/a.scene.toml",
                 "format = \"t3dd.scene.v1\"\nid = \"0000000000000002-0000000000000001\"\n",

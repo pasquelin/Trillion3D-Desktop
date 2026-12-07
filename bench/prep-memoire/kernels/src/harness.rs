@@ -3,6 +3,7 @@
 //! single timings. The pseudo-random draws come from `bench_runner::SplitMix64`, the generator
 //! every bench shares.
 
+use crate::bucket::bucket_value;
 use bench_runner::SplitMix64;
 use serde_json::{Map, Value, json};
 use std::fmt::Write;
@@ -450,26 +451,9 @@ impl Default for Histogram {
     }
 }
 
-/// The value a bucket of a histogram stands for, from `lower` to `upper` (excluded): an exact
-/// bucket (one ns wide) is its own value; a wider one, its middle. The command reads the
-/// buckets of the output the same way.
-pub fn bucket_value(lower: u64, upper: u64) -> f64 {
-    if upper.saturating_sub(lower) == 1 {
-        lower as f64
-    } else {
-        (lower + upper) as f64 / 2.0
-    }
-}
-
 /// The low byte of `i` (`i` modulo 256), the value a load writes into a block it touches.
 pub fn low_byte(i: usize) -> u8 {
     i.to_le_bytes()[0]
-}
-
-/// A duration in whole nanoseconds, for a histogram; held at `u64::MAX` beyond it (some 584
-/// years).
-pub fn whole_nanos(d: Duration) -> u64 {
-    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Mebibytes, for the readings of memory.

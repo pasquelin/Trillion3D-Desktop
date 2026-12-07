@@ -41,8 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Stop, command_line, git, noise_gap, noise_rule_text,
-    noise_threshold, output_of, quantile, setting_text, text_in, whole_setting,
+    Bench, Context, PINNED_RELEASE, Stop, git, noise_gap, noise_rule_text, noise_threshold,
+    output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -191,9 +191,7 @@ fn main() -> ExitCode {
 
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -336,9 +334,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?,
     })
@@ -386,9 +382,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
             variant.cpu
         ),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -397,15 +391,14 @@ fn build_args(variant: &Variant) -> Vec<String> {
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
 fn replay_build(variant: &Variant) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(variant));
-    format!("(cd {KERNELS} && {})", command_line(&words))
+    bench_runner::replay_in(KERNELS, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release/prep-maths-kernels")
+    bench_runner::released_program(
+        &root.join(BUILD_FOLDER).join(variant.name),
+        "prep-maths-kernels",
+    )
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
@@ -417,18 +410,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && features["i8mm"] == json!(m2)
         && compiled["glam_scalar_math"] == json!(!variant.features.is_empty())
         && compiled["debug_assertions"] == json!(false)
-}
-
-/// The order of the variants in run `run`: A, B, C, then B, C, A… so that no variant always
-/// follows the same one.
-fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
-    (0..count).map(move |k| (k + run) % count)
-}
-
-/// The samples of a run of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs + u64::from(run < total % runs)
 }
 
 impl Bench for PrepMaths {
@@ -498,14 +479,6 @@ impl Bench for PrepMaths {
         std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
             .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?;
 
-        let metadata = text_in(
-            &kernels,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "glam",
             "wide",
@@ -514,15 +487,7 @@ impl Bench for PrepMaths {
             "libm",
             "serde_json",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&kernels, &wanted)?);
         self.toolchain = json!({
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
@@ -577,8 +542,8 @@ impl Bench for PrepMaths {
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
-            let samples = samples_of_run(p.samples, p.runs, run);
-            for k in variant_order(p.variants.len(), run as usize) {
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
+            for k in bench_runner::variant_order(p.variants.len(), run as usize) {
                 let variant = p.variants[k];
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let mut command = Command::new(program(&context.root, variant));
@@ -1065,12 +1030,15 @@ mod tests {
 
     #[test]
     fn the_variants_take_turns() {
-        let order = |run| variant_order(3, run).collect::<Vec<_>>();
+        let order = |run| bench_runner::variant_order(3, run).collect::<Vec<_>>();
         assert_eq!(order(0), vec![0, 1, 2]);
         assert_eq!(order(1), vec![1, 2, 0]);
         assert_eq!(order(2), vec![2, 0, 1]);
         assert_eq!(order(3), vec![0, 1, 2]);
-        assert_eq!(variant_order(1, 5).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(
+            bench_runner::variant_order(1, 5).collect::<Vec<_>>(),
+            vec![0]
+        );
     }
 
     #[test]
@@ -1221,9 +1189,16 @@ mod tests {
 
     #[test]
     fn samples_are_split_over_the_runs() {
-        assert_eq!((0..3).map(|r| samples_of_run(21, 3, r)).sum::<u64>(), 21);
         assert_eq!(
-            (0..4).map(|r| samples_of_run(21, 4, r)).collect::<Vec<_>>(),
+            (0..3)
+                .map(|r| bench_runner::share_of_run(21, 3, r))
+                .sum::<u64>(),
+            21
+        );
+        assert_eq!(
+            (0..4)
+                .map(|r| bench_runner::share_of_run(21, 4, r))
+                .collect::<Vec<_>>(),
             vec![6, 5, 5, 5]
         );
     }

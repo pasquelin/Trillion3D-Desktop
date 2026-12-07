@@ -56,7 +56,7 @@ pub fn math_source(root: &Path) -> PathBuf {
 }
 
 /// The extension of a file of Rust source.
-pub const RUST_EXTENSION: &str = "rs";
+pub use conformity_check::layout::RUST_EXTENSION;
 
 /// The condition of the attribute `cfg` that keeps an item for the tests only.
 const TEST_CONFIGURATION: &str = "test";

@@ -28,8 +28,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
-    output_of, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on, machine_cpu,
+    output_of, recorded_versions, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -157,28 +157,24 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),
         None => args.extend(["--config".to_owned(), cpu.rustflags_config()]),
     }
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     args
 }
 
 /// A build, as a line that runs again from the root of the repository.
 fn replay_build(cpu: &CpuLevel, wasm: Option<&str>) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu, wasm));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu, wasm))
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER).join("release").join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER), PROGRAM)
 }
 
 fn wasm_program(root: &Path, target: &str) -> PathBuf {
-    root.join(WASM_BUILD_FOLDER)
-        .join(target)
-        .join("release")
-        .join(format!("{PROGRAM}.wasm"))
+    bench_runner::released_program(
+        &root.join(WASM_BUILD_FOLDER).join(target),
+        &format!("{PROGRAM}.wasm"),
+    )
 }
 
 /// A program named by the runner setting, found as the system would: a path as given, otherwise
@@ -229,11 +225,6 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
     missing
 }
 
-/// A failure on the file `path`, said with the file and its cause.
-fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
-}
-
 /// Runs `command`, its output in the raw folder under `name`; the build's log on failure.
 fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(), Stop> {
     let output = command
@@ -274,9 +265,7 @@ fn period_ns(rate: &str) -> f64 {
 
 impl PrepPistes {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     fn cpu(&self) -> Result<&CpuLevel, Stop> {
@@ -364,9 +353,7 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&s.variant_parts());
@@ -381,27 +368,7 @@ impl Bench for PrepPistes {
         // nothing.
         self.traits = machine::traits();
         let timed = context.root.join(TIMED);
-        let metadata = text_in(
-            &timed,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value = serde_json::from_str(&metadata)
-            .map_err(|e| Stop::Failed(format!("cargo metadata: {e}")))?;
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["name"]
-                    .as_str()
-                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
-            })
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_key(|v| v.to_string());
-        self.versions = json!(versions);
+        self.versions = json!(recorded_versions(&timed, &RECORDED_PACKAGES)?);
         let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
         self.toolchain = json!({
             "rustc": cpu.version,

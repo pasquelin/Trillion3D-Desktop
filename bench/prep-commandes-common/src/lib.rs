@@ -166,11 +166,7 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment_or_stop(
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-        "the builds behind the bench's level and profile",
-    )
+    bench_runner::rust_build_environment_or_stop("the builds behind the bench's level and profile")
 }
 
 /// One release build of a measured program.
@@ -203,9 +199,7 @@ impl Build {
         .map(str::to_owned)
         .into();
         args.push(level.cpu.rustflags_config());
-        for setting in PINNED_RELEASE {
-            args.extend(["--config".to_owned(), setting.to_owned()]);
-        }
+        args.extend(bench_runner::config_args(&PINNED_RELEASE));
         if !self.features.is_empty() {
             args.extend(["--features".to_owned(), self.features.to_owned()]);
         }
@@ -221,7 +215,7 @@ impl Build {
 
     /// The program this build makes.
     pub fn program_path(&self, root: &Path) -> PathBuf {
-        root.join(self.folder).join("release").join(self.program)
+        bench_runner::released_program(&root.join(self.folder), self.program)
     }
 
     /// Whether this build counts the allocations: its features name `count-allocations`.
@@ -577,12 +571,6 @@ pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
     &series_of(series, id)["metrics"][metric]
 }
 
-/// The share of run `run` of `total` split over `runs`: the first runs take one more when it
-/// does not divide.
-pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
-    total / runs.max(1) + u64::from(run < total % runs.max(1))
-}
-
 /// The series of several runs merged by their identifier: samples put end to end, counters
 /// summed, the description of the first run kept, the number of runs counted. When a run
 /// describes a series otherwise than the first (its `info`: the classes a run applied, say), the
@@ -866,7 +854,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{self, cpu_level};
+    use bench_runner::test_support::{self, cpu_level, owned};
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
@@ -911,11 +899,6 @@ mod tests {
     }
 
     #[test]
-    fn shares_add_up() {
-        assert_eq!((0..3).map(|r| share_of_run(10, 3, r)).sum::<u64>(), 10);
-    }
-
-    #[test]
     fn the_noise_rule_reads_the_common_threshold() {
         let s = |p50: f64, iqr: f64| json!({ "p50": p50, "iqr": iqr });
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
@@ -924,11 +907,6 @@ mod tests {
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
         // The rule as the result writes it: the common words, then where the step is read.
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
-    }
-
-    /// The names `list`, owned.
-    fn owned(list: &[&str]) -> Vec<String> {
-        list.iter().map(|f| (*f).to_owned()).collect()
     }
 
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.

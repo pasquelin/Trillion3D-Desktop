@@ -40,6 +40,27 @@ pub const CHANNELS: usize = 4;
 pub const PLACE_FIELDS: usize = 4;
 /// Fixed (format): the axes of a count of groups.
 pub const GROUP_AXES: usize = 3;
+/// Fixed (format): a fill starts and ends on a word of four bytes, the word it repeats, on every
+/// realization (Metal asks it under macOS: `docs/design/gpu.md` amendment 10 line 206).
+pub const FILL_ALIGN: u64 = 4;
+
+/// Whether `extent` texels from the place `from` and from the place `to` of one texture share a
+/// texel: the same level and layer, and rectangles that cross on both axes.
+pub fn places_overlap(
+    from: [u32; PLACE_FIELDS],
+    to: [u32; PLACE_FIELDS],
+    extent: [u32; EXTENT_AXES],
+) -> bool {
+    let [from_level, from_layer, from_x, from_y] = from.map(u64::from);
+    let [to_level, to_layer, to_x, to_y] = to.map(u64::from);
+    let [width, height] = extent.map(u64::from);
+    from_level == to_level
+        && from_layer == to_layer
+        && from_x < to_x + width
+        && to_x < from_x + width
+        && from_y < to_y + height
+        && to_y < from_y + height
+}
 
 /// The codes of operation of a tape, every one the model has.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

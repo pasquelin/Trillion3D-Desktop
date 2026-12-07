@@ -96,15 +96,24 @@ impl<'a> CatalogCommand<'a> {
         }
     }
 
-    /// Writes the head of the description of its tool, the same on every surface: its summary
-    /// and its details, each not empty followed by a blank line, then, for a former name, what
-    /// replaces it and when the name goes. Each surface writes the rest.
+    /// Writes the head of the description of its tool, the same on every surface: its summary,
+    /// not empty, followed by a blank line, then the rest of the head
+    /// (`write_description_details`). Each surface writes the rest.
     pub fn write_description_head(&self, out: &mut String) {
-        for text in [self.summary, self.details].into_iter().flatten() {
-            if !text.is_empty() {
-                out.push_str(text);
-                out.push_str("\n\n");
-            }
+        if let Some(summary) = self.summary.filter(|summary| !summary.is_empty()) {
+            out.push_str(summary);
+            out.push_str("\n\n");
+        }
+        self.write_description_details(out);
+    }
+
+    /// Writes the head of the description without its summary, for a surface that gives the
+    /// summary in a field of its own (OpenAPI): its details, not empty, followed by a blank
+    /// line, then, for a former name, what replaces it and when the name goes.
+    pub fn write_description_details(&self, out: &mut String) {
+        if let Some(details) = self.details.filter(|details| !details.is_empty()) {
+            out.push_str(details);
+            out.push_str("\n\n");
         }
         if let Some(deprecated) = self.deprecated {
             out.push_str("Deprecated: call ");
@@ -156,6 +165,9 @@ const DEPRECATED_KEY: &str = "deprecated";
 const REPLACED_BY_KEY: &str = "replaced_by";
 const UNTIL_KEY: &str = "until";
 
+/// The key of the list of the commands in a catalogue, written and read here.
+const COMMANDS_KEY: &str = "commands";
+
 /// The key of the hints of MCP in an entry of the catalogue.
 const HINTS_KEY: &str = "hints";
 
@@ -170,7 +182,7 @@ pub fn take_catalog_hints(command: &mut Value) -> Map<String, Value> {
 
 /// The list of the commands of a full catalogue, moved out of it: `None` when it holds none.
 pub fn take_catalog_commands(catalog: &mut Value) -> Option<Vec<Value>> {
-    match catalog.get_mut("commands").map(Value::take) {
+    match catalog.get_mut(COMMANDS_KEY).map(Value::take) {
         Some(Value::Array(commands)) => Some(commands),
         _ => None,
     }
@@ -327,7 +339,7 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         "format": CATALOG_FORMAT,
         "api_level": API_LEVEL,
         "modules": modules,
-        "commands": textless,
+        (COMMANDS_KEY): textless,
     });
     let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
     let full = json!({
@@ -336,14 +348,14 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         "fingerprint": fingerprint.to_string(),
         "texts": if texts { "present" } else { "absent" },
         "modules": modules,
-        "commands": commands,
+        (COMMANDS_KEY): commands,
     });
     let index = json!({
         "format": CATALOG_FORMAT,
         "api_level": API_LEVEL,
         "fingerprint": fingerprint.to_string(),
         "texts": if texts { "present" } else { "absent" },
-        "commands": index,
+        (COMMANDS_KEY): index,
     });
     Catalog {
         index: serde_json::to_vec(&index).unwrap_or_default(),
@@ -372,14 +384,15 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
         if let Some(summary) = entry.summary {
             operation.insert("summary".to_owned(), Value::from(summary));
         }
+        // The rest of the head the other surfaces give, the summary given once, above: the
+        // details, and what replaces a former name.
+        let mut description = String::new();
+        entry.write_description_details(&mut description);
+        let description = description.trim_end();
+        if !description.is_empty() {
+            operation.insert("description".to_owned(), Value::from(description));
+        }
         if entry.deprecated.is_some() {
-            // A former name says what replaces it, in the words of the other surfaces.
-            let mut description = String::new();
-            entry.write_description_head(&mut description);
-            operation.insert(
-                "description".to_owned(),
-                Value::from(description.trim_end()),
-            );
             operation.insert("deprecated".to_owned(), Value::from(true));
         }
         operation.insert(

@@ -5,6 +5,7 @@
 use t3dd_base::Nanos;
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
+use t3dd_journal::test_support::Messages;
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
@@ -18,7 +19,7 @@ fn player_file() -> Result<StoragePath, Box<dyn std::error::Error>> {
 fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
     let set = host
         .lent
-        .service()
+        .0
         .registry()
         .current(t3dd_settings::commands::FileSettings::DECL, None)
         .ok_or("the settings of the files")?;
@@ -56,7 +57,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
     assert_eq!(host.spawned("setting.user.save"), 1);
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 3"), "{text}");
-    assert!(host.lent.service().user_saves().is_empty(), "nothing waits");
+    assert!(host.lent.0.user_saves().is_empty(), "nothing waits");
     Ok(())
 }
 
@@ -75,7 +76,7 @@ fn replayed_user_writes_write_no_file() -> Outcome {
     host.settle();
     assert_eq!(host.answer(write).status, Status::Done);
     // The value is posed; no file of the player is marked to write.
-    assert!(host.lent.service().user_saves().is_empty());
+    assert!(host.lent.0.user_saves().is_empty());
     // A write of the file asked by a replayed call answers « not written », without a job.
     let save = queued(host.call_from(&mut replay, "setting.user.save", "{}"));
     host.settle();
@@ -87,7 +88,7 @@ fn replayed_user_writes_write_no_file() -> Outcome {
     // A live write during the replay is saved as ever.
     let live = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
     assert_eq!(live.status, Status::Done);
-    assert_eq!(host.lent.service().user_saves().len(), 1);
+    assert_eq!(host.lent.0.user_saves().len(), 1);
     Ok(())
 }
 
@@ -119,7 +120,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
         seq: 1,
     };
     let commands = &host.commands;
-    let service = host.lent.service();
+    let service = &mut host.lent.0;
     let mut counts = Vec::new();
     for round in 0..8_u64 {
         let (first, second) = (user_write(round), user_write(round + 50));
@@ -229,7 +230,7 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{platform}"}}"#),
     );
     assert_eq!(set.status, Status::Unchanged, "{set:?}");
-    let saves = host.lent.service().user_saves();
+    let saves = host.lent.0.user_saves();
     assert!(
         !saves.is_empty() && saves.iter().all(|save| save.profile.is_some()),
         "{saves:?}"
@@ -256,7 +257,7 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
     );
     assert_eq!(host.answer(again).status, Status::Done);
     assert_eq!(guest_follows(&mut host)?, second);
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert!(!host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -298,7 +299,7 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
     );
     assert_eq!(guest_follows(&mut host)?, held);
     // The change dropped, its write is forgotten.
-    assert!(host.lent.service().user_saves().is_empty());
+    assert!(host.lent.0.user_saves().is_empty());
     Ok(())
 }
 
@@ -433,7 +434,7 @@ fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
         Some(t3dd_settings::codes::SOURCE_NOT_ALLOWED),
         "{save:?}"
     );
-    assert!(host.lent.service().user_saves().is_empty());
+    assert!(host.lent.0.user_saves().is_empty());
     let count = host.run("setting.get", r#"{"names":["calls.count"]}"#);
     let count = count
         .result_as::<t3dd_settings::commands::forms::GetResult>()
@@ -475,12 +476,12 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     let before = t3dd_journal::newest_sequence();
     host.now = Nanos(host.now.0 + delay);
     host.settle();
-    let [save] = *host.lent.service().user_saves() else {
+    let [save] = *host.lent.0.user_saves() else {
         return Err("one file".into());
     };
     assert!(!save.writing);
     assert_eq!(save.due, Nanos(u64::MAX));
-    assert!(host.lent.service().next_due().is_none());
+    assert!(host.lent.0.next_due().is_none());
     // The journal says the stop, and why, once: a second change stops again without a word.
     let stopped = "the files of the player are not written, and not tried again until they \
                    change: the place of the files of the player is not published";
@@ -509,7 +510,7 @@ fn said_after(before: u64, text: &str) -> usize {
     let mut count = 0;
     for _ in 0..JOURNAL_TRIES {
         t3dd_journal::drain();
-        let mut said = Said(Vec::new());
+        let mut said = Messages::default();
         t3dd_journal::read_after(before, &filter, &mut said);
         count = said.0.iter().filter(|message| *message == text).count();
         if count > 0 {
@@ -525,19 +526,6 @@ const JOURNAL_TRIES: u32 = 200;
 
 /// How long it waits between two.
 const JOURNAL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
-
-/// The messages of the records a read of the journal gives.
-struct Said(Vec<String>);
-
-impl t3dd_journal::JournalSink for Said {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() {
-            self.0.push(message);
-        }
-    }
-    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-}
 
 #[test]
 fn a_clear_of_all_with_an_unknown_name_clears_nothing() -> Outcome {

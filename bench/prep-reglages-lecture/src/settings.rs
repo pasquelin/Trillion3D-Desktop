@@ -1,7 +1,9 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Lookup, Stop, setting_text, whole_setting};
+use bench_runner::{
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Lookup, Stop, setting_text, whole_setting,
+};
 use serde_json::{Value, json};
 
 /// The forms of the read, in the order of the demand
@@ -77,30 +79,6 @@ pub struct Topology {
     pub page: Result<u64, String>,
 }
 
-/// How the cache line is read on macOS: by the bench itself, `gdt-cpus` writing 64 for every
-/// cache when that reading fails (`platform/macos/cpu.rs`, `unwrap_or(64)`), a guess this bench
-/// does not take.
-const CACHE_LINE_ON_MACOS: &str = "sysctl -n hw.cachelinesize, read by the bench (gdt-cpus \
-     writes 64 when that reading fails: not taken)";
-/// How the cache line is read elsewhere: by `gdt-cpus`, the widest line of its caches. On Linux,
-/// `coherency_line_size` of each cache in sysfs, 0 when it cannot be read, taken here as no line
-/// read; on Windows, the `LineSize` the system gives for each cache.
-const CACHE_LINE_ELSEWHERE: &str = "gdt-cpus: the widest line of its caches (Linux: \
-     coherency_line_size in sysfs, 0 when unreadable, taken as unread; Windows: LineSize of the \
-     system)";
-
-/// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none: a reading that
-/// failed, a text that is no whole number, or zero.
-fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
-    let text = text.map_err(|e| format!("sysctl hw.cachelinesize: {e}"))?;
-    match text.trim().parse::<u64>() {
-        Ok(line) if line > 0 => Ok(line),
-        _ => Err(format!(
-            "sysctl hw.cachelinesize gave '{text}', not a line in bytes"
-        )),
-    }
-}
-
 /// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
 /// reads the levels of the cores and their caches on macOS, Linux and Windows and counts every
 /// core as of the fastest kind on a machine of one kind; if it cannot, every logical processor,
@@ -123,7 +101,7 @@ pub fn topology() -> Topology {
     };
     let read_line = |from_gdt: Result<u64, String>| {
         if on_macos {
-            line_from_sysctl(bench_runner::text("sysctl", &["-n", "hw.cachelinesize"]))
+            bench_runner::cache_line_by_sysctl()
         } else {
             from_gdt
         }
@@ -476,10 +454,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn texts(list: &[&str]) -> Vec<String> {
-        list.iter().map(|p| (*p).to_owned()).collect()
-    }
+    use bench_runner::test_support::owned;
 
     #[test]
     fn the_readers_are_one_half_and_all_of_the_fastest_level() {
@@ -532,20 +507,6 @@ mod tests {
         assert!(widest_line(&[]).is_err());
     }
 
-    /// The line read by `sysctl` on macOS: a whole number of bytes; a failed reading, a text
-    /// that is no number, or zero is a line not read, never a guess.
-    #[test]
-    fn the_line_of_sysctl_is_read_or_said_unread() {
-        assert_eq!(line_from_sysctl(Ok("128\n".to_owned())), Ok(128));
-        assert!(
-            line_from_sysctl(Err("no such control".to_owned()))
-                .err()
-                .is_some_and(|why| why.contains("no such control"))
-        );
-        assert!(line_from_sysctl(Ok("0".to_owned())).is_err());
-        assert!(line_from_sysctl(Ok("lines".to_owned())).is_err());
-    }
-
     /// On macOS the line is read by the bench, never taken from `gdt-cpus`, which guesses 64
     /// when it cannot read it; on this machine, a line is read.
     #[test]
@@ -585,7 +546,7 @@ mod tests {
         let named = |forms: &[&str], writers: &[&str], readers: Option<&[u64]>| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-reglages-lecture.json",
-                &variant_parts(&texts(forms), &texts(writers), readers, &[]),
+                &variant_parts(&owned(forms), &owned(writers), readers, &[]),
             )
         };
         assert_eq!(
@@ -603,7 +564,7 @@ mod tests {
         // A setting of the measure off its default names the result; at its default, not.
         let measure = [("column", 100_000, 1_000_000), ("passes", 100, 100)];
         assert_eq!(
-            variant_parts(&texts(&FORMS), &texts(&WRITERS), None, &measure),
+            variant_parts(&owned(&FORMS), &owned(&WRITERS), None, &measure),
             ["column-100000"]
         );
     }

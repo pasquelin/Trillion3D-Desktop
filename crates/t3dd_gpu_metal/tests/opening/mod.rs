@@ -2,8 +2,12 @@
 //! the criterion in four series): the opening and the closing of the layer's device under Metal
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
-//! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says its time on its
-//! output.
+//! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says on its output its
+//! time, and the time the places of the boundary's table of the native objects took inside it to
+//! be written and closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure`
+//! of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306),
+//! measured in the opening it is counted against, and bounded to the one part of the table that
+//! follows the capacity and is written; the rest of the table is not excused.
 
 use core::time::Duration;
 use std::process::Command;
@@ -20,6 +24,25 @@ pub const OPENINGS: usize = 20;
 const CHILD: &str = "T3DD_OPENING_SERIES";
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
+/// What the child writes before the time of the boundary's table inside it, in nanoseconds.
+const TABLE_SAID: &str = "boundary-table-ns ";
+
+/// One opening and closing, timed in a fresh process.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    /// The opening and the closing.
+    pub whole: Duration,
+    /// The writing and the closing of the places of the boundary's table of the native objects
+    /// inside them.
+    pub table: Duration,
+}
+
+impl Opening {
+    /// The opening and the closing, less the places of the boundary's table.
+    pub fn less_table(self) -> Duration {
+        self.whole.saturating_sub(self.table)
+    }
+}
 /// What the child writes on a machine without an adapter at the floor.
 const SKIPPED: &str = "opening-skipped";
 
@@ -97,7 +120,8 @@ pub fn timed_opening(
     began.elapsed()
 }
 
-/// When this run is a child: opens and closes once, says the time, and gives true.
+/// When this run is a child: opens and closes once, says the time and the time of the places of
+/// the boundary's table inside it, and gives true.
 pub fn child_opening() -> bool {
     let Ok(name) = std::env::var(CHILD) else {
         return false;
@@ -105,8 +129,11 @@ pub fn child_opening() -> bool {
     let series = Series::named(&name).unwrap_or_else(|| panic!("no series named {name:?}"));
     match metal_system() {
         Some((mut system, adapter)) => {
+            // The count set back to zero: the process made no table before this opening.
+            let _ = t3dd_metal_bridge::take_table_time();
             let time = timed_opening(&mut system, adapter, &series.options());
-            println!("{SAID}{}", time.as_nanos());
+            let table = t3dd_metal_bridge::take_table_time();
+            println!("{SAID}{} {TABLE_SAID}{}", time.as_nanos(), table.as_nanos());
         }
         None => println!("{SKIPPED}"),
     }
@@ -114,11 +141,11 @@ pub fn child_opening() -> bool {
 }
 
 /// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
-/// the test `test`. `None` on a machine without an adapter at the floor.
-pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
+/// the test `test`, [`OPENINGS`] times. `None` on a machine without an adapter at the floor.
+pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Opening>> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
-    let mut times = Vec::with_capacity(OPENINGS);
+    let mut openings = Vec::with_capacity(OPENINGS);
     for _ in 0..OPENINGS {
         let output = Command::new(&binary)
             .args([
@@ -140,14 +167,19 @@ pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
         if said.contains(SKIPPED) {
             return None;
         }
-        let nanos = said
-            .lines()
-            .find_map(|line| line.split_once(SAID))
-            .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
-            .unwrap_or_else(|| panic!("the child says its time: {said}"));
-        times.push(Duration::from_nanos(nanos));
+        let read = |what: &str| {
+            said.lines()
+                .find_map(|line| line.split_once(what))
+                .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
+                .map(Duration::from_nanos)
+                .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
+        };
+        openings.push(Opening {
+            whole: read(SAID),
+            table: read(TABLE_SAID),
+        });
     }
-    Some(times)
+    Some(openings)
 }
 
 /// The median and the interquartile range of `times`.
@@ -156,4 +188,10 @@ pub fn spread(times: &mut [Duration]) -> (Duration, Duration) {
     let last = times.len().saturating_sub(1);
     let quartile = |part: usize| times[last * part / 4];
     (quartile(2), quartile(3).saturating_sub(quartile(1)))
+}
+
+/// The median and the interquartile range of one part of each opening of `series`.
+pub fn spread_of(series: &[Opening], part: fn(Opening) -> Duration) -> (Duration, Duration) {
+    let mut times: Vec<Duration> = series.iter().copied().map(part).collect();
+    spread(&mut times)
 }

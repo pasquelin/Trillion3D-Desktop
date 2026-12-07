@@ -22,8 +22,8 @@ use crate::support::{
     FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Outcome, Pong,
     REVERSED, SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED,
-    Seen, Sight, Speed, Spot, edges_followed, key, log_after, member, next_boundary, peopled,
-    rows_of, sight, step_after, types, world,
+    Seen, Sight, Speed, Spot, edges_followed, log_after, member, next_boundary, peopled, rows_of,
+    sight, step_after, type_key, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -87,7 +87,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     // An observer that keeps the key of the anchor, and the reader of the pongs held by hand:
     // neither is told of new keys a refusal does not give.
     let records = Arc::new(Mutex::new(Vec::new()));
-    let anchor = Arc::new(Mutex::new(Some(key::<Anchor>(&world)?)));
+    let anchor = Arc::new(Mutex::new(Some(type_key::<Anchor>(&world)?)));
     world.add_structure_observer(Box::new(Keeper {
         records: Arc::clone(&records),
         anchor: Arc::clone(&anchor),
@@ -172,7 +172,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     // What the view of the world does not read, as it was: the observer told nothing, the
     // anchor replayed at once by an application (one record of its replacement), a birth given
     // its companion, the reader held by hand reading through its identifier.
-    let anchor_key = key::<Anchor>(&world)?;
+    let anchor_key = type_key::<Anchor>(&world)?;
     assert_eq!(
         *anchor.lock().unwrap_or_else(PoisonError::into_inner),
         Some(anchor_key)
@@ -475,7 +475,7 @@ fn old_types_refused_after_rekey() -> Outcome {
     let mut world = world()?;
     world.create_now(&mut member(0))?;
     let old = world.types().clone();
-    let speed = key::<Speed>(&world)?;
+    let speed = type_key::<Speed>(&world)?;
     // What a host built for the types before: systems and their graph, a query, a batch.
     let nudge = NUDGE.build_for(&SystemSetup::new(world.id(), &old, NodeRank(1)))?;
     let survey = SURVEY.build_for(&SystemSetup::new(world.id(), &old, NodeRank(2)))?;
@@ -561,7 +561,7 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
     let mut rules = crate::page_rules::page_rules();
     rules.world_batch_rows_per_step = 1;
     let mut world = World::new(&types(&IN_ORDER)?, &rules)?;
-    let speed = key::<Speed>(&world)?;
+    let speed = type_key::<Speed>(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[speed])?;
     for x in [1.0, 2.0] {
@@ -570,7 +570,7 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
     batch.group(&[(section, 0, 1)])?;
     batch.group(&[(section, 1, 1)])?;
     // Its rows reference each other: a handle is reserved for each at its first application.
-    let leads = key::<crate::support::Leads>(&world)?;
+    let leads = type_key::<crate::support::Leads>(&world)?;
     batch.link(leads, (section, 0), (section, 1), &crate::support::Leads)?;
     let first = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
     assert_eq!((first.groups_applied, first.groups_left), (1, 1));
@@ -609,7 +609,7 @@ fn speeds(world: &mut World) -> Result<Vec<f32>, EcsError> {
 #[test]
 fn a_done_batch_gives_an_empty_progress_after_rekey() -> Outcome {
     let mut world = world()?;
-    let speed = key::<Speed>(&world)?;
+    let speed = type_key::<Speed>(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[speed])?;
     batch
@@ -659,7 +659,7 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
     let mut world = test_world()?;
     let one = world.create_now(&mut member(0))?;
     let speed_of = |world: &World| -> Result<Option<Speed>, EcsError> {
-        let value = world.read_reflected(one, key::<Speed>(world)?)?;
+        let value = world.read_reflected(one, type_key::<Speed>(world)?)?;
         Ok(t3dd_reflect::value_as::<Speed>(&*value).copied())
     };
     // New keys given to the world itself, before any system ran: the first run builds its
@@ -760,8 +760,8 @@ fn refused_rekeys_keep_the_edges_of_the_archetypes() -> Outcome {
 #[test]
 fn a_batch_cancelled_before_its_first_application_stays_done() -> Outcome {
     let mut world = world()?;
-    let speed = key::<Speed>(&world)?;
-    let leads = key::<crate::support::Leads>(&world)?;
+    let speed = type_key::<Speed>(&world)?;
+    let leads = type_key::<crate::support::Leads>(&world)?;
     // A batch whose rows reference each other, cancelled before any application.
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[speed])?;

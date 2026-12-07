@@ -11,6 +11,7 @@ use t3dd_settings::{
 };
 
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
+use t3dd_settings::test_support::name_key;
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -759,13 +760,13 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         let parity = step % 2 == 0;
         // Off the frame: the file of profiles read, compared to what is held, its shape
         // compiled.
-        let mut profiles = ParsedSettingsFile::new(crate::origin(
+        let mut profiles = ParsedSettingsFile::new(crate::file_origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/demo.toml",
         ));
         profiles.profiles = vec![ProfileDef {
             selector: demo,
-            name: crate::sets::key("demo"),
+            name: name_key("demo"),
             extends: None,
             after: Vec::new(),
             values: vec![FileEntry {
@@ -809,8 +810,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             step,
             set(
                 "frame.color_space",
-                ColorSpace::Named(crate::sets::key(if parity { "studio" } else { "stage" }))
-                    .to_value(),
+                ColorSpace::Named(name_key(if parity { "studio" } else { "stage" })).to_value(),
             ),
         );
         // Refused: past the length of the label.
@@ -875,7 +875,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     assert_eq!(value(&registry, "kit.note"), SettingValue::Empty);
     assert_eq!(
         value(&registry, "frame.color_space"),
-        ColorSpace::Named(crate::sets::key("stage")).to_value()
+        ColorSpace::Named(name_key("stage")).to_value()
     );
     // The last shape swapped in is the one the registry resolves with.
     assert!(write(&mut registry, "render.demo", SettingValue::Bool(true)).is_ok());
