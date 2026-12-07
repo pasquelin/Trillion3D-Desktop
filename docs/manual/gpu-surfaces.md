@@ -73,7 +73,8 @@ none. Every option of the example is in [Reading the graphics card back](gpu-rea
 
 Acquiring, waiting for a frame latency and presenting are refused on a thread that makes an
 image (`gpu.wait_in_frame`, `gpu.background_in_frame`): a surface lives on the thread of
-presentation.
+presentation. Acquiring and waiting for a frame latency are refused on the conductor's thread
+too, whatever task it plays: no blocking wait is ever granted there.
 
 The times of presentation are brought to the monotonic clock of the engine. Where the API gives
 no time, the time of the submission is reported, said `estimated`, never the time aimed at.

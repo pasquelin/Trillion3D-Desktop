@@ -252,15 +252,16 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const NEAR_NS: u64 = 20_000_000;
 
-    /// A park made over the handle of a futex wait loses no wake and sees none twice: a wake
-    /// left in the futex word alone — its flag taken by the futex wait before its count moved —
-    /// ends the first wait of the park at once (a wake lost there would hold the conductor to
-    /// its deadline, or for ever without one); the wake the futex wait took ends no more than
-    /// that first wait, which costs one empty cycle at the change of method only; the second
-    /// wait of the park waits to its deadline; a wake given after the change ends the park.
+    /// A park, or another futex wait, made over the handle of a futex wait loses no wake and sees
+    /// none twice: a wake left in the futex word alone — its flag taken by the futex wait before
+    /// its count moved — ends the first wait of the new one at once (a wake lost there would hold
+    /// the conductor to its deadline, or for ever without one; a futex wait made anew would read
+    /// it as seen); the wake the futex wait took ends no more than that first wait, which costs
+    /// one empty cycle at the change of wait only; the second wait waits to its deadline; a wake
+    /// given after the change ends the new wait.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn a_wake_left_in_the_futex_word_ends_the_park_after_it() -> crate::step::tests::Outcome {
+    fn a_wake_left_in_the_futex_word_ends_the_wait_after_it() -> crate::step::tests::Outcome {
         let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
         let clock = scheduler.clock();
         let helpers = FrameWaitHelperSettings::default();
@@ -268,37 +269,39 @@ mod tests {
             method: WaitMethod::FutexDeadline,
             ..FrameWaitSettings::default()
         };
-        let mut first = futex.make_waiter(&helpers, &scheduler)?;
-        let given = first.wake_handle();
-        given.wake();
-        assert!(
-            woken_soon(&mut *first, clock),
-            "the futex wait takes the wake"
-        );
-        // A wake whose flag the last return of the futex wait took before its count moved: in
-        // the word alone.
-        given.futex_word().wake();
-        let mut next = FrameWaitSettings::default().make_waiter_over(
-            &helpers,
-            &scheduler,
-            first.wake_handle(),
-        )?;
-        drop(first);
-        assert!(
-            woken_soon(&mut *next, clock),
-            "the wake left in the futex word was lost by the park"
-        );
-        let deadline = Nanos(clock.now().0.saturating_add(NEAR_NS));
-        assert_eq!(
-            next.wait_until(Some(deadline)),
-            WakeCause::Deadline,
-            "the park returned twice for wakes the futex wait took"
-        );
-        given.wake();
-        assert!(
-            woken_soon(&mut *next, clock),
-            "a wake after the change ends the park"
-        );
+        for method in [WaitMethod::Park, WaitMethod::FutexDeadline] {
+            let mut first = futex.make_waiter(&helpers, &scheduler)?;
+            let given = first.wake_handle();
+            given.wake();
+            assert!(
+                woken_soon(&mut *first, clock),
+                "{method:?}: the futex wait takes the wake"
+            );
+            // A wake whose flag the last return of the futex wait took before its count moved:
+            // in the word alone.
+            given.futex_word().wake();
+            let settings = FrameWaitSettings {
+                method,
+                ..FrameWaitSettings::default()
+            };
+            let mut next = settings.make_waiter_over(&helpers, &scheduler, first.wake_handle())?;
+            drop(first);
+            assert!(
+                woken_soon(&mut *next, clock),
+                "{method:?}: the wake left in the futex word was lost"
+            );
+            let deadline = Nanos(clock.now().0.saturating_add(NEAR_NS));
+            assert_eq!(
+                next.wait_until(Some(deadline)),
+                WakeCause::Deadline,
+                "{method:?}: the wait returned twice for wakes the futex wait took"
+            );
+            given.wake();
+            assert!(
+                woken_soon(&mut *next, clock),
+                "{method:?}: a wake after the change ends the wait"
+            );
+        }
         Ok(())
     }
 

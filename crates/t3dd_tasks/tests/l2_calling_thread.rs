@@ -15,6 +15,7 @@ use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread,
+    on_conductor_thread,
 };
 
 /// The time a turn of `pump` may take.
@@ -35,14 +36,16 @@ static READ_BOUND: TaskKind = TaskKind {
     run: read_bound,
 };
 
-/// What the tasks the conductor's player plays read, by the band their payload names: a list of
-/// their own, so that a test beside it never mixes its readings in.
-static PLAYED_READINGS: Mutex<Vec<(u64, CallingThread)>> = Mutex::new(Vec::new());
+/// What the tasks the conductor's player plays read, by the band their payload names, with
+/// whether they read the conductor's thread: a list of their own, so that a test beside it never
+/// mixes its readings in.
+static PLAYED_READINGS: Mutex<Vec<(u64, CallingThread, bool)>> = Mutex::new(Vec::new());
 
 fn read_played(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     let reading = calling_thread();
+    let on_conductor = on_conductor_thread();
     if let Ok(mut readings) = PLAYED_READINGS.lock() {
-        readings.push((payload.0[0], reading));
+        readings.push((payload.0[0], reading, on_conductor));
     }
 }
 
@@ -103,6 +106,7 @@ fn the_conductor_reads_as_the_conductor() {
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         assert_eq!(calling_thread(), CallingThread::Conductor);
         assert!(calling_thread().holds_an_image());
+        assert!(on_conductor_thread());
         let participant = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         assert_eq!(
@@ -115,6 +119,10 @@ fn the_conductor_reads_as_the_conductor() {
             calling_thread(),
             CallingThread::Other,
             "a participant alone reads as the conductor"
+        );
+        assert!(
+            !on_conductor_thread(),
+            "a participant alone reads as the conductor's thread"
         );
         drop(participant);
         assert_eq!(calling_thread(), CallingThread::Other);
@@ -215,13 +223,14 @@ fn a_task_of_service_the_conductor_plays_reads_as_service() {
             readings.len() >= 3
         });
         assert!(came, "the bound tasks did not run");
-        readings.sort_by_key(|(band, _)| *band);
+        readings.sort_by_key(|(band, _, _)| *band);
+        // Whatever it plays, the thread reads as the conductor's to a blocking wait.
         let mut expected = [
-            (payload_of(Band::Frame).0[0], CallingThread::Conductor),
-            (payload_of(Band::Service).0[0], CallingThread::Other),
-            (payload_of(Band::Deferred).0[0], CallingThread::Other),
+            (payload_of(Band::Frame).0[0], CallingThread::Conductor, true),
+            (payload_of(Band::Service).0[0], CallingThread::Other, true),
+            (payload_of(Band::Deferred).0[0], CallingThread::Other, true),
         ];
-        expected.sort_by_key(|(band, _)| *band);
+        expected.sort_by_key(|(band, _, _)| *band);
         assert_eq!(readings, expected);
         assert_eq!(
             calling_thread(),
@@ -240,6 +249,10 @@ fn other_threads_read_as_other() {
         let mut readings = Vec::new();
         // The thread of the test, not attached.
         readings.push(("the test", calling_thread()));
+        assert!(
+            !on_conductor_thread(),
+            "the thread of the test is no conductor"
+        );
         // A dedicated thread.
         let (sender, receiver) = mpsc::channel();
         let dedicated = scheduler.spawn_dedicated(
@@ -264,6 +277,7 @@ fn other_threads_read_as_other() {
         // The main thread attached, outside a task.
         let main = scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         readings.push(("an attached main", calling_thread()));
+        assert!(!on_conductor_thread(), "an attached main is no conductor");
         drop(main);
         for (on, reading) in readings {
             assert_eq!(reading, CallingThread::Other, "on {on}");

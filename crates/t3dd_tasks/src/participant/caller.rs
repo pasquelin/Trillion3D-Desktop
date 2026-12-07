@@ -31,7 +31,8 @@ pub enum CallingThread {
     FrameWorker,
     /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`),
     /// but while it plays a task of service as its player, without a task of the image inside
-    /// it (`frame.md` amendment 34): that reads `Other`, as a worker of service does.
+    /// it (`frame.md` amendment 34): that reads `Other`, as a worker of service does, while
+    /// `on_conductor_thread` still reads it, which refuses it a blocking wait.
     Conductor,
     /// A thread that runs now a task of a band of the image (`Band::Urgent`, `Band::Frame`)
     /// without being a frame worker: a worker of service that helps the frame, an attached
@@ -126,6 +127,27 @@ pub fn calling_thread() -> CallingThread {
             }
         })
         .unwrap_or(CallingThread::Other)
+}
+
+/// Whether the calling thread holds a live attachment of role `Conductor`, whatever it plays
+/// now (`frame.md` amendment 34): what refuses a blocking wait on the conductor's thread even
+/// while it plays a task of service, which `calling_thread` reads `Other` so that a submission
+/// passes. A worker is never attached. Reads only: the plain mark of a worker, the plain count
+/// of the attachments the thread ever made, and for a thread that attached, one borrow of its
+/// attachments; no write, no lock, no allocation, no destructor registered by reading.
+pub fn on_conductor_thread() -> bool {
+    if WORKER.try_with(Cell::get).unwrap_or(WorkerMark::None) != WorkerMark::None
+        || ATTACHMENT_NAMES.try_with(Cell::get).unwrap_or(0) == 0
+    {
+        return false;
+    }
+    ATTACHMENTS
+        .try_with(|attachments| {
+            attachments
+                .try_borrow()
+                .is_ok_and(|attachments| attachments.iter().any(|at| at.conductor))
+        })
+        .unwrap_or(false)
 }
 
 /// Whether the participant of `place` runs a task of a band of the image (`running_band`).

@@ -225,10 +225,19 @@ impl Engine {
         };
         // Without a worker of the service, the tasks the facade posted — the pump of the
         // scheduler, an application of `task.*` — are played on this thread first: the stop that
-        // follows awaits them, and no other thread would play them. Refused, nothing plays them:
-        // the stop does not await them.
+        // follows awaits them, and no other thread would play them. Refused, or ended by a stop
+        // of the conductor asked meanwhile, tasks are left that nothing plays: the stop does not
+        // await them.
         let played = match conductor.play_service_left(&scheduler) {
-            Ok(()) => true,
+            Ok(true) => true,
+            Ok(false) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the stop of the conductor ended the play of the tasks of the service left before the stop"
+                );
+                false
+            }
             Err(refused) => {
                 t3dd_journal::journal!(
                     warn,

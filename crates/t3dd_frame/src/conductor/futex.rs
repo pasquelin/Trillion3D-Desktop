@@ -71,7 +71,9 @@ impl FutexDeadlineWaiter {
         // (`WakeTarget::wake_now`). Then the count read, then the flag taken: a wake whose count
         // came before the read set the flag before it, so that the swap sees it; one whose
         // count came after moves the word past `seen`. Either way the first wait returns at
-        // once.
+        // once. Over a futex wait, a wake whose flag that wait took but whose count it had not
+        // read yet would read here as seen: the method word raises the flag for it
+        // (`sleeps_on_futex`, which raises it whenever the method was futex).
         handle.sleeps_on_futex(true);
         let mut seen = word.wakes.load(Ordering::SeqCst);
         if handle.woken().swap(false, Ordering::SeqCst) {

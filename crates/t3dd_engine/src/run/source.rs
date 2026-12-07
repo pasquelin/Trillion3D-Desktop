@@ -215,7 +215,7 @@ impl TaskApplying {
             return false;
         }
         if !board.take(ModuleDemand::TASK_VALUES) {
-            self.state.store(IDLE, Ordering::SeqCst);
+            self.release();
             return false;
         }
         true
@@ -228,9 +228,18 @@ impl TaskApplying {
             .is_ok()
     }
 
-    /// Gives the state back: at rest, then the thread of the stop woken when it waits.
+    /// Puts the state held back at rest, unless the stop took it meanwhile (`stop_unplayed`),
+    /// which it keeps: nothing takes it again.
+    fn release(&self) {
+        let _kept = self
+            .state
+            .compare_exchange(RUNNING, IDLE, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// Gives the state back: at rest, unless the stop took it, then the thread of the stop woken
+    /// when it waits.
     fn give_back(&self) {
-        self.state.store(IDLE, Ordering::SeqCst);
+        self.release();
         if self.stop_waits.load(Ordering::SeqCst)
             && let Some(stopper) = self.stopper.get()
         {
@@ -1974,6 +1983,20 @@ mod tests {
             "the pump and the application taken as posted"
         );
         assert!(!left, "the flag of the pump is lowered for the next host");
+    }
+
+    /// A job that gives the state back after a stop took it from the job never puts it back at
+    /// rest: nothing takes it again, nothing applies after the stop.
+    #[test]
+    fn a_state_given_back_after_the_stop_stays_stopped() {
+        let applying = super::TaskApplying::new();
+        assert!(applying.take_state(), "the state taken from rest");
+        assert!(applying.stop_unplayed(), "the stop took it from the job");
+        applying.give_back();
+        assert!(
+            !applying.take_state(),
+            "the state given back after the stop was taken again"
+        );
     }
 
     /// The return of a lot of the main track that posts the pump of the scheduler allocates

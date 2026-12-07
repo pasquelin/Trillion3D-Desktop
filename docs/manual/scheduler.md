@@ -111,7 +111,9 @@ To know whether the current thread is working for an image, call `calling_thread
 a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
 frame bands running on any other thread, or another thread (dedicated threads, your own
 threads, the main thread outside such a task); it only reads, on any thread, and no task
-pays anything for it.
+pays anything for it. A task of service the conductor plays itself, when the service has no
+worker, reads as another thread, as on a worker of service; `on_conductor_thread` still tells
+the conductor's thread, whatever it plays, so that a blocking wait is refused there.
 
 Stopping or starting a scheduler from inside a task, or on one of its workers, never waits
 either. A stop asked there returns at once: it writes the stop, wakes every worker and drops
@@ -223,7 +225,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 
 | Setting | Default | When to change it |
 |---------|---------|-------------------|
-| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places, by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two |
+| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
 | `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later —: a change takes effect when the host starts again |

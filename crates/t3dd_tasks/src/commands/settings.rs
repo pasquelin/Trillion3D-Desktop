@@ -1402,8 +1402,8 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the attached threads and the place of the timekeeper. What names a place in a
-/// word holds it.
+/// past them, the attached threads and the two places kept (`KEPT_PLACES`): that of the
+/// conductor's player and that of the timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
