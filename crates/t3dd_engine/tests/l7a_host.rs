@@ -5,6 +5,7 @@
 //! the person running the tests is read or written. The hosts share the globals of the foundation:
 //! the tests run one at a time, and never two hosts live together.
 
+mod calls;
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
+use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
@@ -28,6 +29,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
+use self::calls::{envelope_json, person};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
@@ -43,13 +45,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// A source of calls of a person at the interface.
-fn person() -> CallSource {
-    let mut source = CallSource::interface(u32::MAX);
-    source.set_grants(Grants::interface().grant_all());
-    source
 }
 
 /// Calls `name` with `args` on `host` as a person, running lots until it is answered.
@@ -73,16 +68,9 @@ fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
     }
 }
 
-/// The envelope `envelope`, as JSON.
+/// The envelope `envelope` of `host`, as JSON.
 fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => panic!("the envelope is JSON: {error}"),
-    }
+    envelope_json(host.commands(), envelope)
 }
 
 /// The value of `name` as `setting.get` answers it, and its position.

@@ -10,25 +10,21 @@
 )]
 mod common;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+mod calls;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
+use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 
+use self::calls::{envelope_json, person};
 use self::common::{Project, alone};
-
-/// A source of calls of a person at the interface.
-fn person() -> CallSource {
-    let mut source = CallSource::interface(u32::MAX);
-    source.set_grants(Grants::interface().grant_all());
-    source
-}
 
 /// The registry of a host started on a folder of the project named by the test says that name,
 /// and `session.info`, called through it, says it too.
@@ -38,21 +34,8 @@ fn the_registry_names_the_project_of_the_host() {
     let project = Project::named("the-named-game", None);
     let host = project.launch(&[], &[]);
     assert_eq!(host.commands().project(), "the-named-game");
-    let envelope = match host
-        .commands()
-        .call(&mut person(), CallRequest::json("session.info", "{}"))
-    {
-        CallTicket::Ready(envelope) => envelope,
-        CallTicket::Queued(_) => panic!("session.info answers at once"),
-    };
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => panic!("the envelope is JSON: {error}"),
-    };
+    let value = answer(host.commands(), "session.info", "{}")
+        .unwrap_or_else(|| panic!("session.info answers at once"));
     assert_eq!(value["result"]["project"], "the-named-game", "{value}");
 }
 
@@ -223,16 +206,26 @@ static WATCHED: [&PresentModule; 1] = [&WATCHER];
 /// The directory of the engine of the tests: no module beyond those present.
 static DIRECTORY: [KnownModule; 0] = [];
 
-/// An engine of `project`, its arguments then `more`, the watcher present: started, with the
-/// registry of commands lent to its preparation and the count of its declarations.
-fn watched(project: &Project, more: &[&str]) -> (t3dd_engine::Engine, Arc<Registry>, u32) {
-    DECLARED.store(0, Ordering::Relaxed);
-    let engine = started(builder(project, more).modules(&WATCHED, &DIRECTORY, BuildMark("")));
+/// The engine `builder` starts with the modules `present` of the tests, and the registry of
+/// commands lent to the preparation of the last of them.
+fn started_with(
+    builder: t3dd_engine::EngineBuilder,
+    present: &'static [&'static PresentModule],
+) -> (t3dd_engine::Engine, Arc<Registry>) {
+    let engine = started(builder.modules(present, &DIRECTORY, BuildMark("")));
     let lent = LENT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| panic!("the watcher was prepared"));
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    (engine, lent)
+}
+
+/// An engine of `project`, its arguments then `more`, the watcher present: started, with the
+/// registry of commands lent to its preparation and the count of its declarations.
+fn watched(project: &Project, more: &[&str]) -> (t3dd_engine::Engine, Arc<Registry>, u32) {
+    DECLARED.store(0, Ordering::Relaxed);
+    let (engine, lent) = started_with(builder(project, more), &WATCHED);
     (engine, lent, DECLARED.load(Ordering::Relaxed))
 }
 
@@ -243,17 +236,11 @@ fn host_facts(
     more: &[&str],
     seed: Option<t3dd_base::SessionSeed>,
 ) -> t3dd_command::HostFacts {
-    DECLARED.store(0, Ordering::Relaxed);
-    let mut builder = builder(project, more).modules(&WATCHED, &DIRECTORY, BuildMark(""));
+    let mut builder = builder(project, more);
     if let Some(seed) = seed {
         builder = builder.session_seed(seed);
     }
-    let engine = started(builder);
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the watcher was prepared"));
+    let (engine, lent) = started_with(builder, &WATCHED);
     let facts = *lent.host();
     drop(lent);
     drop(engine);
@@ -323,17 +310,9 @@ fn the_session_seed_of_the_builder_wins() {
 /// What `registry` answers to `name` with `args`, as JSON; `None` when the call waits for a
 /// boundary.
 fn answer(registry: &Registry, name: &str, args: &str) -> Option<serde_json::Value> {
-    let envelope = match registry.call(&mut person(), CallRequest::json(name, args)) {
-        CallTicket::Ready(envelope) => envelope,
-        CallTicket::Queued(_) => return None,
-    };
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(registry, &mut bytes) {
-        panic!("the envelope of {name} is written: {error}");
-    }
-    match serde_json::from_slice(&bytes) {
-        Ok(value) => Some(value),
-        Err(error) => panic!("the envelope of {name} is JSON: {error}"),
+    match registry.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => Some(envelope_json(registry, &envelope)),
+        CallTicket::Queued(_) => None,
     }
 }
 
@@ -562,12 +541,7 @@ fn error_list_describes_every_code_of_the_socle() {
         assert!(!owner.is_empty(), "{code} has an owner");
     }
     *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &OWN_CODES;
-    let engine = started(builder(&project, &[]).modules(&CODED_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
     drop(engine);
@@ -748,15 +722,6 @@ fn answers_of_a_run(
         .collect()
 }
 
-/// An envelope, as JSON.
-fn envelope_json(registry: &Registry, envelope: &t3dd_command::Envelope) -> serde_json::Value {
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(registry, &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("the envelope is JSON: {error}"))
-}
-
 /// Setting default (frame.family.budgeted_family.budget_permille): the family of the tests.
 pub const BUDGETED_FAMILY_BUDGET: u32 = 40;
 
@@ -808,12 +773,7 @@ static BUDGETED_LIST: [&PresentModule; 1] = [&BUDGETED];
 fn family_budget_default_comes_from_its_module() {
     let _alone = alone();
     let project = Project::new(None);
-    let engine = started(builder(&project, &[]).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (engine, lent) = started_with(builder(&project, &[]), &BUDGETED_LIST);
     let answers = answers_of_a_run(
         engine,
         &lent,
@@ -867,11 +827,8 @@ fn core_settings_take_one_path() {
 fn generations(registry: &Registry) -> (u64, u64) {
     let status = answer(registry, "module.status", "{}")
         .unwrap_or_else(|| panic!("module.status answers at once"));
-    // A count of 64 bits is written as a text.
     let count = |field: &str| {
-        status["result"][field]
-            .as_str()
-            .and_then(|text| text.parse().ok())
+        count_of(&status["result"][field])
             .unwrap_or_else(|| panic!("module.status gives {field}: {status}"))
     };
     (count("wanted_generation"), count("generation_in_force"))
@@ -960,15 +917,15 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     }
 }
 
-/// The services of the module of the tests that reads the rules of its world past which it stops
+/// Fixed (test): the services of the module of the tests that reads the rules of its world past which it stops
 /// the engine, the rules never seen.
 const RULED_SERVES_MOST: u32 = 4_096;
 
-/// The pause between two requests of the service of the module that reads the rules of its
+/// Fixed (test): the pause between two requests of the service of the module that reads the rules of its
 /// world.
 const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
 
-/// The share of a step a batch of a service may take, as the tests write it.
+/// Fixed (test): the share of a step a batch of a service may take, as the tests write it.
 const RULED_FRACTION: f64 = 0.5;
 
 /// The services of the module that reads the rules of its world.
@@ -976,10 +933,10 @@ static RULED_SERVES: AtomicU32 = AtomicU32::new(0);
 
 /// Whether the module that reads the rules of its world saw the share written, or gave up:
 /// the thread that asks its service stops then.
-static RULED_SAW: AtomicU32 = AtomicU32::new(0);
+static RULED_SAW: AtomicBool = AtomicBool::new(false);
 
 /// Whether the module that reads the rules of its world is done.
-static RULED_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RULED_DONE: AtomicBool = AtomicBool::new(false);
 
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1033,7 +990,7 @@ impl RunningModule for RuledRunning {
         let served = RULED_SERVES.fetch_add(1, Ordering::Relaxed) + 1;
         let saw = ctx.world.rules().apply_batch_budget_fraction == RULED_FRACTION;
         if saw {
-            RULED_SAW.store(1, Ordering::Relaxed);
+            RULED_SAW.store(true, Ordering::Relaxed);
         }
         if saw || served >= RULED_SERVES_MOST {
             RULED_DONE.store(true, Ordering::Relaxed);
@@ -1066,15 +1023,9 @@ fn ecs_rules_reach_every_world() {
     let _alone = alone();
     let project = Project::new(None);
     RULED_SERVES.store(0, Ordering::Relaxed);
-    RULED_SAW.store(0, Ordering::Relaxed);
+    RULED_SAW.store(false, Ordering::Relaxed);
     RULED_DONE.store(false, Ordering::Relaxed);
-    let mut engine =
-        started(builder(&project, &[]).modules(&RULED_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (mut engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
     let requester = RULED_REQUESTER
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1103,9 +1054,8 @@ fn ecs_rules_reach_every_world() {
     }
     drop(lent);
     let _report = engine.stop();
-    assert_eq!(
+    assert!(
         RULED_SAW.load(Ordering::Relaxed),
-        1,
         "the share written reached the world in {} services",
         RULED_SERVES.load(Ordering::Relaxed)
     );
@@ -1114,9 +1064,9 @@ fn ecs_rules_reach_every_world() {
 /// Fixed (test): how often the driver of a running engine reads its state.
 const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// Fixed (test): the longest the driver of a running engine waits for what it watches, past
-/// which it fails: a bound on a machine under load, never what the test measures.
-const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Fixed (test): the longest the driver of a running engine waits for a rest, an answer or an
+/// effect, past which it fails: a bound on a machine under load, never what the test measures.
+const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Fixed (test): how long the preparation of the slow module of the tests lasts: long enough
 /// for the conductor to sleep before it ends.
@@ -1126,7 +1076,7 @@ const SLOW_PREPARATION: std::time::Duration = std::time::Duration::from_millis(5
 fn wait_until(
     registry: &Registry,
     what: &str,
-    holds: impl Fn(&Registry) -> bool,
+    mut holds: impl FnMut(&Registry) -> bool,
 ) -> Result<(), String> {
     let began = std::time::Instant::now();
     while !holds(registry) {
@@ -1138,15 +1088,56 @@ fn wait_until(
     Ok(())
 }
 
+/// Runs `engine` while `drive` works on `lent` from a thread of its own; `engine.stop` asked once
+/// `drive` returned, a driver that panics included, so that the run ends whatever it found; the
+/// registry a later preparation of a module of the tests was lent let go, then the engine
+/// stopped. What `drive` found, the report of the run and that of the stop.
+fn run_driven<T: Send + 'static>(
+    mut engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+    drive: impl FnOnce(&Registry) -> Result<T, String> + Send + 'static,
+) -> (
+    Result<T, String>,
+    t3dd_engine::ExitReport,
+    t3dd_engine::ExitReport,
+) {
+    let driver = std::thread::spawn(move || {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
+            .unwrap_or_else(|_| Err(String::from("the driver failed")));
+        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        found
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+    drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
+    (found, run, engine.stop())
+}
+
+/// `run_driven`, the run asked to end by `engine.stop`: what `drive` found.
+fn driven<T: Send + 'static>(
+    engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+    drive: impl FnOnce(&Registry) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (found, run, _stop) = run_driven(engine, lent, drive);
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    found
+}
+
+/// Whether the main track of a status of `frame.status` sleeps.
+fn main_asleep(status: &serde_json::Value) -> bool {
+    status["result"]["tracks"]
+        .as_array()
+        .and_then(|tracks| tracks.first())
+        .is_some_and(|main| main["state"] == "asleep")
+}
+
 /// Whether the main track of the engine of `registry` sleeps, as `frame.status` says it.
 fn main_track_asleep(registry: &Registry) -> bool {
-    answer(registry, "frame.status", "{}").is_some_and(|status| {
-        status["status"] == "done"
-            && status["result"]["tracks"]
-                .as_array()
-                .and_then(|tracks| tracks.first())
-                .is_some_and(|main| main["state"] == "asleep")
-    })
+    answer(registry, "frame.status", "{}")
+        .is_some_and(|status| status["status"] == "done" && main_asleep(&status))
 }
 
 /// Calls `name` with `args` on `registry`, its main track asleep first: the call is taken.
@@ -1197,32 +1188,6 @@ fn switched_off_then_on(registry: &Registry, module: &str) -> Result<(), String>
     })
 }
 
-/// Runs the engine `engine` while a driver switches the module `module` of the tests off then
-/// on, the main track asleep before each switch; the engine stopped by the driver, whatever it
-/// found.
-fn run_switched_off_then_on(
-    mut engine: t3dd_engine::Engine,
-    lent: Arc<Registry>,
-    module: &'static str,
-) -> Result<(), String> {
-    let driver = std::thread::spawn(move || {
-        // A driver that fails stops the engine all the same: the failure is said after the run.
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            switched_off_then_on(&lent, module)
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
-    found
-}
-
 /// A module switched on while the main track sleeps wakes it: the request deposited by
 /// `module.enable` raises the word of work of the host and wakes the conductor, so that node S3
 /// decides the switch and installs the module without any other wake (`frame.md` amendment 13
@@ -1232,9 +1197,8 @@ fn a_module_switched_on_wakes_a_sleeping_track() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
-    if let Err(said) = run_switched_off_then_on(engine, lent, "watcher") {
-        panic!("{said}");
-    }
+    driven(engine, lent, |lent| switched_off_then_on(lent, "watcher"))
+        .unwrap_or_else(|said| panic!("{said}"));
 }
 
 /// A module of the tests whose preparation lasts `SLOW_PREPARATION`.
@@ -1261,10 +1225,10 @@ impl ModuleDefinition for Slow {
 }
 
 /// The instant the last preparation of the slow module began, on its clock.
-static SLOW_BEGAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SLOW_BEGAN: AtomicU64 = AtomicU64::new(0);
 
 /// The instant it ended.
-static SLOW_ENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SLOW_ENDED: AtomicU64 = AtomicU64::new(0);
 
 /// The module whose preparation is slow, as the generated list of a program names it.
 static SLOW: PresentModule = PresentModule {
@@ -1283,16 +1247,9 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 fn a_preparation_ending_wakes_a_sleeping_track() {
     let _alone = alone();
     let project = Project::new(None);
-    DECLARED.store(0, Ordering::Relaxed);
-    let engine = started(builder(&project, &[]).modules(&SLOW_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
-    if let Err(said) = run_switched_off_then_on(engine, lent, "slow") {
-        panic!("{said}");
-    }
+    let (engine, lent) = started_with(builder(&project, &[]), &SLOW_LIST);
+    driven(engine, lent, |lent| switched_off_then_on(lent, "slow"))
+        .unwrap_or_else(|said| panic!("{said}"));
 }
 
 /// Fixed (test): the rest after each call, whose waits are counted apart (`core.md` amendment 31
@@ -1302,13 +1259,6 @@ const IDLE_REST: std::time::Duration = std::time::Duration::from_millis(300);
 /// Fixed (test): how long the waits of the conductor stay the same for it to be at rest
 /// (`core.md` amendment 35 point 5 (a)).
 const IDLE_QUIET: std::time::Duration = std::time::Duration::from_millis(60);
-
-/// Fixed (test): how often the driver reads the state of the loop.
-const IDLE_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
-
-/// Fixed (test): the longest the driver waits for a rest, an answer or an effect, past which it
-/// fails: a bound on a machine under load, never what the test measures.
-const IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Fixed (test, `core.md` amendment 34): the waits of a `setting.project.set` of a key that
 /// takes effect at the next launch only, no version sent.
@@ -1408,20 +1358,11 @@ fn loop_counts(registry: &Registry) -> Option<(u64, u64, bool)> {
         return None;
     }
     let conductor = &status["result"]["conductor"];
-    let count = |name: &str| {
-        conductor[name]
-            .as_str()
-            .and_then(|count| count.parse::<u64>().ok())
-            .or_else(|| conductor[name].as_u64())
-    };
-    let asleep = status["result"]["tracks"]
-        .as_array()
-        .and_then(|tracks| tracks.first())
-        .is_some_and(|main| main["state"] == "asleep");
+    let count = |name: &str| count_of(&conductor[name]);
     Some((
         count("wakes_at_deadline")? + count("wakes_woken")?,
         count("service_lots_idle")?,
-        asleep,
+        main_asleep(&status),
     ))
 }
 
@@ -1437,7 +1378,7 @@ fn at_rest(registry: &Registry) -> Result<u64, String> {
     let mut seen = u64::MAX;
     let mut since = std::time::Instant::now();
     loop {
-        std::thread::sleep(IDLE_LOOK);
+        std::thread::sleep(DRIVER_LOOK);
         let (waits, _, asleep) = loop_counts(registry).unwrap_or((u64::MAX, 0, false));
         if waits != seen || !asleep {
             seen = waits;
@@ -1445,7 +1386,7 @@ fn at_rest(registry: &Registry) -> Result<u64, String> {
         } else if since.elapsed() >= IDLE_QUIET {
             return Ok(seen);
         }
-        if began.elapsed() > IDLE_LIMIT {
+        if began.elapsed() > DRIVER_LIMIT {
             return Err(format!("the loop never rests: {seen} waits"));
         }
     }
@@ -1515,12 +1456,12 @@ fn waits_of_a_call(
             }
             answered = true;
         }
-        if began.elapsed() > IDLE_LIMIT {
+        if began.elapsed() > DRIVER_LIMIT {
             return Err(format!(
-                "{name}: no answer or no effect within {IDLE_LIMIT:?}"
+                "{name}: no answer or no effect within {DRIVER_LIMIT:?}"
             ));
         }
-        std::thread::sleep(IDLE_LOOK);
+        std::thread::sleep(DRIVER_LOOK);
     }
     let after = at_rest(registry)?;
     if quiet {
@@ -1543,33 +1484,20 @@ type CallCosts = (Vec<(&'static str, u64, u64)>, u64);
 /// answer and its effect and followed by a rest: each with its waits and those of its rest, and
 /// the lots of service that did nothing; the engine stopped once played.
 fn run_counted(
-    mut engine: t3dd_engine::Engine,
+    engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
     calls: Vec<(&'static str, &'static str, Effect)>,
     quiet: bool,
 ) -> Result<CallCosts, String> {
-    let driver = std::thread::spawn(move || {
-        // A driver that fails stops the engine all the same: the failure is said after the run.
-        let costs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut counted = Vec::new();
-            for call in calls {
-                let (waits, rest) = waits_of_a_call(&lent, call, quiet)?;
-                counted.push((call.0, waits, rest));
-            }
-            let (_, idle, _) = ran_counts(&lent)?;
-            Ok((counted, idle))
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        costs
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let costs = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
-    costs
+    driven(engine, lent, move |lent| {
+        let mut counted = Vec::new();
+        for call in calls {
+            let (waits, rest) = waits_of_a_call(lent, call, quiet)?;
+            counted.push((call.0, waits, rest));
+        }
+        let (_, idle, _) = ran_counts(lent)?;
+        Ok((counted, idle))
+    })
 }
 
 /// Asserts each call within its bound, each rest within `REST_WAITS_MOST`, and no lot of service
@@ -1660,7 +1588,7 @@ const LATE_MOST: std::time::Duration = std::time::Duration::from_millis(25);
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
 /// The most lateness of the services noted, in nanoseconds.
-static TICK_LATE_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TICK_LATE_MOST: AtomicU64 = AtomicU64::new(0);
 
 /// The requester of the service of the module that ticks.
 static TICK_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1745,51 +1673,34 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 fn a_due_at_rest_is_served_on_time() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut engine =
-        started(builder(&project, &QUIET).modules(&TICKING_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
-    let driver = std::thread::spawn(move || {
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_until(&lent, "the main track falls asleep", main_track_asleep)?;
-            if let Some(requester) = TICK_REQUESTER
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-            {
-                requester.request();
-            }
-            wait_until(&lent, "the module is served", |_| {
-                TICKS.load(Ordering::Relaxed) > 1
-            })?;
-            let (opened, idle_before, _) = ran_counts(&lent)?;
-            let ticks = TICKS.load(Ordering::Relaxed);
-            TICK_LATE_MOST.store(0, Ordering::Relaxed);
-            std::thread::sleep(IDLE_REST);
-            let (closed, idle_after, asleep) = ran_counts(&lent)?;
-            let services = u64::from(TICKS.load(Ordering::Relaxed) - ticks);
-            Ok::<_, String>((
-                services,
-                closed - opened,
-                idle_after - idle_before,
-                asleep,
-                TICK_LATE_MOST.load(Ordering::Relaxed),
-            ))
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
-    let (services, waits, idle, asleep, late) = found.unwrap_or_else(|said| panic!("{said}"));
+    let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
+    let (services, waits, idle, asleep, late) = driven(engine, lent, |lent| {
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        if let Some(requester) = TICK_REQUESTER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            requester.request();
+        }
+        wait_until(lent, "the module is served", |_| {
+            TICKS.load(Ordering::Relaxed) > 1
+        })?;
+        let (opened, idle_before, _) = ran_counts(lent)?;
+        let ticks = TICKS.load(Ordering::Relaxed);
+        TICK_LATE_MOST.store(0, Ordering::Relaxed);
+        std::thread::sleep(IDLE_REST);
+        let (closed, idle_after, asleep) = ran_counts(lent)?;
+        let services = u64::from(TICKS.load(Ordering::Relaxed) - ticks);
+        Ok((
+            services,
+            closed - opened,
+            idle_after - idle_before,
+            asleep,
+            TICK_LATE_MOST.load(Ordering::Relaxed),
+        ))
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
     let said = format!("{services} services, {waits} waits, {idle} idle lots, {late} ns late");
     let rest = IDLE_REST.as_nanos();
     let fewest = rest / (TICK_EVERY + LATE_MOST).as_nanos() - 1;
@@ -1824,7 +1735,7 @@ fn every_clock_of_the_host_reads_one_origin() {
     let _alone = alone();
     for _ in 0..2 {
         let project = Project::new(None);
-        let (mut engine, lent, _) = watched(&project, &QUIET);
+        let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1833,38 +1744,27 @@ fn every_clock_of_the_host_reads_one_origin() {
         let journal = t3dd_journal::shared_clock();
         assert!(one_origin(journal, lent.clock()), "the registry's");
         assert!(one_origin(journal, host), "the host of the modules'");
-        let driver = std::thread::spawn(move || {
-            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                wait_until(&lent, "the main track falls asleep", main_track_asleep)?;
-                // A call that the conductor plays: its cycle falls between the two reads.
-                let before = journal.now();
-                let _counted = waits_of_a_call(
-                    &lent,
-                    (
-                        "setting.project.set",
-                        r#"{"name":"journal.history_records","value":"2048"}"#,
-                        Effect::Answer,
-                    ),
-                    false,
-                );
-                let status = answer(&lent, "frame.status", "{}")
-                    .ok_or_else(|| String::from("frame.status waits"))?;
-                let after = journal.now();
-                let cycle = count_of(&status["result"]["conductor"]["now_ns"])
-                    .ok_or_else(|| format!("frame.status says now_ns: {status}"))?;
-                Ok::<_, String>((before.0, cycle, after.0))
-            }))
-            .unwrap_or_else(|_| Err(String::from("the driver failed")));
-            let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-            found
-        });
-        let run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-        assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-        let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-        let _report = engine.stop();
-        let (before, cycle, after) = found.unwrap_or_else(|said| panic!("{said}"));
+        let (before, cycle, after) = driven(engine, lent, move |lent| {
+            wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+            // A call that the conductor plays: its cycle falls between the two reads.
+            let before = journal.now();
+            let _counted = waits_of_a_call(
+                lent,
+                (
+                    "setting.project.set",
+                    r#"{"name":"journal.history_records","value":"2048"}"#,
+                    Effect::Answer,
+                ),
+                false,
+            );
+            let status = answer(lent, "frame.status", "{}")
+                .ok_or_else(|| String::from("frame.status waits"))?;
+            let after = journal.now();
+            let cycle = count_of(&status["result"]["conductor"]["now_ns"])
+                .ok_or_else(|| format!("frame.status says now_ns: {status}"))?;
+            Ok((before.0, cycle, after.0))
+        })
+        .unwrap_or_else(|said| panic!("{said}"));
         assert!(
             before <= cycle && cycle <= after,
             "the conductor's: its cycle at {cycle}, between {before} and {after} on the journal's"
@@ -1884,17 +1784,11 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
         let asked = commands.call(&mut person(), CallRequest::json("engine.stop", "{}"));
         // The stop asked, once its lot answered it: the loop takes it at the end of that lot.
         if let CallTicket::Queued(invocation) = asked {
-            let began = std::time::Instant::now();
-            loop {
-                if commands
+            let _answered = wait_until(&commands, "engine.stop is answered", |commands| {
+                commands
                     .take_outbound()
                     .is_some_and(|answer| answer.invocation == invocation)
-                    || began.elapsed() > DRIVER_LIMIT
-                {
-                    break;
-                }
-                std::thread::sleep(DRIVER_LOOK);
-            }
+            });
         }
         // What a server stopped from outside gives back: nothing finished, an error.
         Err(std::io::Error::other("stopped from outside"))
@@ -1909,13 +1803,7 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
 fn a_switch_with_graphs_costs_its_named_waits() {
     let _alone = alone();
     let project = Project::new(None);
-    let engine =
-        started(builder(&project, &QUIET).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (engine, lent) = started_with(builder(&project, &QUIET), &BUDGETED_LIST);
     let calls = vec![
         (
             "module.disable",
@@ -1943,30 +1831,12 @@ fn a_switch_with_graphs_costs_its_named_waits() {
 /// `project_toml`, and stops it: what the stop said.
 fn stopped_after_two_recipes(project_toml: Option<&str>) -> t3dd_engine::ExitReport {
     let project = Project::new(project_toml);
-    let engine = started(builder(&project, &[]).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
-    let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
-    let mut engine = engine;
-    let driver = std::thread::spawn(move || {
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            switched_off_then_on(&lent, "budgeted")
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let (engine, lent) = started_with(builder(&project, &[]), &BUDGETED_LIST);
+    let (found, run, stop) =
+        run_driven(engine, lent, |lent| switched_off_then_on(lent, "budgeted"));
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
     found.unwrap_or_else(|said| panic!("{said}"));
-    // The registry the module's new preparation was lent, let go before the stop.
-    drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
-    engine.stop()
+    stop
 }
 
 /// A host with a conductor ends its registry of commands on the thread of the facade, after
@@ -2035,7 +1905,7 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"{class}\"\n"
     )));
     let poll = format!("--set=memory.pressure.poll_interval_ms={REST_POLL_MS}");
-    let (mut engine, lent, _) = watched(
+    let (engine, lent, _) = watched(
         &project,
         &[poll.as_str(), "--set=memory.pressure.idle_backoff_factor=1"],
     );
@@ -2044,30 +1914,19 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         r#"{"name":"watcher"}"#,
         r#"{"name":"watcher","cascade":false}"#,
     );
-    let driver = std::thread::spawn(move || {
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            at_rest(&lent)?;
-            let (_, idle_before, _) = ran_counts(&lent)?;
-            let mut rests = Vec::new();
-            for call in calls {
-                let _counted = waits_of_a_call(&lent, call, false)?;
-                at_rest(&lent)?;
-                rests.push((call.0, a_rest_with_its_sources(&lent)?));
-            }
-            let (_, idle_after, _) = ran_counts(&lent)?;
-            Ok::<_, String>((rests, idle_after - idle_before))
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
-    let (rests, idle) = found.unwrap_or_else(|said| panic!("{said}"));
+    let (rests, idle) = driven(engine, lent, move |lent| {
+        at_rest(lent)?;
+        let (_, idle_before, _) = ran_counts(lent)?;
+        let mut rests = Vec::new();
+        for call in calls {
+            let _counted = waits_of_a_call(lent, call, false)?;
+            at_rest(lent)?;
+            rests.push((call.0, a_rest_with_its_sources(lent)?));
+        }
+        let (_, idle_after, _) = ran_counts(lent)?;
+        Ok((rests, idle_after - idle_before))
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
     let rest_ms = u64::try_from(IDLE_REST.as_millis()).unwrap_or(u64::MAX);
     for (name, (waits, fired)) in &rests {
         assert!(
@@ -2129,74 +1988,26 @@ fn paused_for_low_power(registry: &Registry) -> bool {
 fn energy_follows_simulated_power_facts_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
-    let (mut engine, lent, _) = watched(&project, &[]);
-    let driver = std::thread::spawn(move || {
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_until(&lent, "the main track falls asleep", main_track_asleep)?;
-            if paused_for_low_power(&lent) {
-                return Err(String::from(
-                    "paused for the low power mode before it is simulated",
-                ));
-            }
-            call_asleep(
-                &lent,
-                "setting.fact.simulate",
-                r#"{"facts":[{"name":"power.low_power_mode","value":"true"}]}"#,
-            )?;
-            wait_until(
-                &lent,
-                "the background pauses for the low power mode",
-                paused_for_low_power,
-            )
-        }))
-        .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
-    found.unwrap_or_else(|said| panic!("{said}"));
-}
-
-/// Runs an engine of `project`, its arguments then `more`, the watcher present, while `drive`
-/// works on its registry from another thread; `engine.stop` asked once it returned, then the
-/// engine stopped. What `drive` found, the report of the run and that of the stop.
-fn driven_to_its_end(
-    project: &Project,
-    more: &[&str],
-    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
-) -> (
-    Result<(), String>,
-    t3dd_engine::ExitReport,
-    t3dd_engine::ExitReport,
-) {
-    let (mut engine, lent, _) = watched(project, more);
-    let driver = std::thread::spawn(move || {
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
-            .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
-        found
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    (found, run, engine.stop())
-}
-
-/// `driven_to_its_end`, the run asked to end by `engine.stop`: what `drive` found.
-fn driven(
-    project: &Project,
-    more: &[&str],
-    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
-    let (found, run, _stop) = driven_to_its_end(project, more, drive);
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    found
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        if paused_for_low_power(lent) {
+            return Err(String::from(
+                "paused for the low power mode before it is simulated",
+            ));
+        }
+        call_asleep(
+            lent,
+            "setting.fact.simulate",
+            r#"{"facts":[{"name":"power.low_power_mode","value":"true"}]}"#,
+        )?;
+        wait_until(
+            lent,
+            "the background pauses for the low power mode",
+            paused_for_low_power,
+        )
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
 }
 
 /// The source of the topology the scheduler of `registry` runs on, as `task.topology.get`
@@ -2243,7 +2054,8 @@ fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
     let settle = format!("--set=setting.fact_settle_ms={SETTLE_MS}");
-    driven(&project, &[ONE_CORE, &settle], |lent| {
+    let (engine, lent, _) = watched(&project, &[ONE_CORE, &settle]);
+    driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         let before = topology_source(lent);
         if before.as_deref() != Some("given") {
@@ -2276,7 +2088,8 @@ fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
 fn a_topology_reread_ends_at_rest_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
-    driven(&project, &[], |lent| {
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         if journal_says(lent, TOPOLOGY_TAKEN) {
             return Err(String::from(
@@ -2305,7 +2118,8 @@ const EVENTS_READ_AT_MOST: usize = 64;
 fn the_scheduler_topics_are_served_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
-    driven(&project, &[], |lent| {
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
         let topic = lent
             .topic("task.workers.changed")
             .ok_or_else(|| String::from("the topic is declared"))?;
@@ -2418,12 +2232,12 @@ fn a_worker_panic_stops(
         "setting.set",
         r#"{"name":"command.list_limit","value":"2"}"#,
     )?;
-    let began = std::time::Instant::now();
-    let mut heard = stops_on_panic(registry, topic, &mut sorter);
-    while heard.is_empty() && began.elapsed() < DRIVER_LIMIT {
-        std::thread::sleep(DRIVER_LOOK);
+    let mut heard = Vec::new();
+    // Past the bound, what was heard says it: nothing.
+    let _told = wait_until(registry, "engine.stopped_on_panic is told", |registry| {
         heard = stops_on_panic(registry, topic, &mut sorter);
-    }
+        !heard.is_empty()
+    });
     Ok(heard)
 }
 
@@ -2439,7 +2253,8 @@ const FROM_A_WORKER: u64 = 2;
 fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let (found, run, stop) = driven_to_its_end(&project, &PANICS_STOP, |lent| {
+    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    let (found, run, stop) = run_driven(engine, lent, |lent| {
         let heard = a_worker_panic_stops(lent)?;
         // Told once: a second panic asks nothing more.
         match heard.as_slice() {
@@ -2464,9 +2279,8 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
 fn a_panic_stop_ends_in_failure() {
     let _alone = alone();
     let project = Project::new(None);
-    let (found, run, stop) = driven_to_its_end(&project, &PANICS_STOP, |lent| {
-        a_worker_panic_stops(lent).map(drop)
-    });
+    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    let (found, run, stop) = run_driven(engine, lent, |lent| a_worker_panic_stops(lent).map(drop));
     found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.exit_code(), std::process::ExitCode::FAILURE);
     assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
@@ -2491,10 +2305,9 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
                 r#"{"name":"command.list_limit","value":"2"}"#,
             ),
         );
-        let began = std::time::Instant::now();
-        while scheduler_of(&commands).is_ok() && began.elapsed() < DRIVER_LIMIT {
-            std::thread::sleep(DRIVER_LOOK);
-        }
+        let _stopped = wait_until(&commands, "the scheduler stops", |commands| {
+            scheduler_of(commands).is_err()
+        });
         // What a server stopped from outside gives back: nothing finished, a success.
         Ok(())
     }));
