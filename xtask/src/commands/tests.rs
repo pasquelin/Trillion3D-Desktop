@@ -927,14 +927,14 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
 #[test]
 fn an_incremental_measure_naming_no_crate_modifies_the_leaf_of_the_graph() -> Result<()> {
     let settings = crate::settings::BuildTimeSettings::default();
-    let workspace = crate::workspace::Workspace::load(&this_workspace())?;
+    let root = this_workspace();
+    let workspace = crate::workspace::Workspace::load(&root)?;
     let measure = |mode, modified_crate| build_time::MeasureArgs {
         mode: Some(mode),
         modified_crate,
         ..build_time::MeasureArgs::default()
     };
-    let unnamed = measure(build_time::MeasureMode::Incremental, None)
-        .options(&settings, &this_workspace())?;
+    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings, &root)?;
     assert_eq!(
         unnamed.modified_crate,
         crate::build_time::default_modified_crate(&workspace)?
@@ -943,10 +943,9 @@ fn an_incremental_measure_naming_no_crate_modifies_the_leaf_of_the_graph() -> Re
         build_time::MeasureMode::Incremental,
         Some("t3dd_base".to_owned()),
     )
-    .options(&settings, &this_workspace())?;
+    .options(&settings, &root)?;
     assert_eq!(named.modified_crate, "t3dd_base");
-    let cold =
-        measure(build_time::MeasureMode::Cold, None).options(&settings, &this_workspace())?;
+    let cold = measure(build_time::MeasureMode::Cold, None).options(&settings, &root)?;
     assert_eq!(cold.modified_crate, "");
     Ok(())
 }
