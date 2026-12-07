@@ -819,8 +819,8 @@ fn nearest_of(waits: &[Waiting]) -> u64 {
 pub struct PreparedWait(std::sync::Arc<PreparedWaitWord>);
 
 /// The word of a wait on a prepared command: `WAIT_PENDING`, `WAIT_ANSWERED`, `WAIT_OVER`,
-/// or the wake word of its job (`wake_of`), which is never one of those (its generation, in
-/// the high half, is never 0).
+/// or the wake word of its job (its handle's word, `RawHandle::to_word`), which is never one of
+/// those (its generation, in the high half, is never 0).
 #[derive(Debug, Default)]
 struct PreparedWaitWord(AtomicU64);
 
@@ -863,7 +863,7 @@ impl PreparedWait {
             .0
             .compare_exchange(
                 WAIT_PENDING,
-                wake_of(job).0,
+                job.raw().to_word(),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -898,7 +898,9 @@ impl PreparedWait {
                 Ordering::Acquire,
             ) {
                 Ok(_) if word == WAIT_PENDING => return AtDeadline::Pending(None),
-                Ok(_) => return AtDeadline::Pending(job_of(StorageWake(word))),
+                Ok(_) => {
+                    return AtDeadline::Pending(RawHandle::from_word(word).map(JobId::from_raw));
+                }
                 Err(now) => word = now,
             }
         }
@@ -1332,7 +1334,7 @@ impl Registry {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
         }
-        let mut storage = Box::new(StorageLog::new(wake_of(id)));
+        let mut storage = Box::new(StorageLog::new(StorageWake(id.raw().to_word())));
         storage.reads_only = job_envelope.dry_run;
         let task = JobTask {
             decl,
@@ -2110,7 +2112,7 @@ impl Registry {
             control.track,
             TickIndex(0),
             control.invocation,
-            [crate::events::handle_word(control.id.raw())],
+            [control.id.raw().to_word()],
         );
     }
 
@@ -3038,7 +3040,7 @@ impl Registry {
         self.deposit_owed_marks();
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
-            if let Some(id) = job_of(wake)
+            if let Some(id) = RawHandle::from_word(wake.0).map(JobId::from_raw)
                 && self.wake_job(id)
             {
                 taken += 1;
@@ -3556,17 +3558,4 @@ fn cancelled() -> CommandError {
         codes::CANCELLED,
         t3dd_base::message!("the job was cancelled; what it wrote stays"),
     )
-}
-
-/// The wake word of a job: its handle, generation above index.
-fn wake_of(id: JobId) -> StorageWake {
-    let raw = id.raw();
-    StorageWake((u64::from(raw.generation().get()) << 32) | u64::from(raw.index()))
-}
-
-/// The job of a wake word.
-fn job_of(wake: StorageWake) -> Option<JobId> {
-    let index = u32::try_from(wake.0 & u64::from(u32::MAX)).ok()?;
-    let generation = NonZeroU32::new(u32::try_from(wake.0 >> 32).ok()?)?;
-    Some(JobId::from_raw(RawHandle::new(index, generation)))
 }

@@ -158,9 +158,9 @@ impl PublishedGestures {
             // The place reads empty before any of its words changes.
             core::sync::atomic::fence(Ordering::Release);
             slot[1].store(
-                gesture.document.map_or(NO_WORD, |document| {
-                    crate::events::handle_word(document.raw())
-                }),
+                gesture
+                    .document
+                    .map_or(NO_WORD, |document| document.raw().to_word()),
                 Ordering::Relaxed,
             );
             slot[2].store(gesture.source.to_word(), Ordering::Relaxed);
@@ -190,8 +190,11 @@ impl PublishedGestures {
             core::sync::atomic::fence(Ordering::Acquire);
             (slot[0].load(Ordering::Relaxed) == id).then(|| GestureView {
                 id: GestureId(id),
-                document: (document != NO_WORD)
-                    .then(|| DocumentId::from_raw(crate::events::raw_of_word(document))),
+                document: if document == NO_WORD {
+                    None
+                } else {
+                    t3dd_base::RawHandle::from_word(document).map(DocumentId::from_raw)
+                },
                 source: SourceId::from_word(source),
                 opened_ns,
                 command: u32::try_from(command).ok().map(CommandId),

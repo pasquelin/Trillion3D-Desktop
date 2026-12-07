@@ -61,10 +61,10 @@ pub use id::{
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
-    is_name_segment, same_text,
+    is_name_segment, name_distance, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
-pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, ShippedOutput};
 pub use panic_text::panic_text;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{

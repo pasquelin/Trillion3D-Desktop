@@ -58,7 +58,7 @@ fn job_pause_resume_keeps_progress() -> Outcome {
             .collect::<Vec<_>>()
     };
     let job = start(&registry)?;
-    let word = crate::events::handle_word(job.raw());
+    let word = job.raw().to_word();
     runner.run_once(&registry);
     assert_eq!(registry.job_info(job).map(|info| info.stage), Some(1));
     registry.pause_job(job)?;

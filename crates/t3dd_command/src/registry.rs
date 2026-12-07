@@ -32,27 +32,9 @@ use crate::record::CallRecordEntry;
 use crate::search::SearchIndex;
 use crate::settings::{CommandSettingsChanged, CommandSettingsValues, LiveSettings};
 
-/// Which output of the preparation of a shipped game this host is (DEC-113).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ShippedOutput {
-    /// A build of development.
-    Development,
-    /// The output "test": `link` present, off at launch, the texts kept.
-    Test,
-    /// The output "production": no `link`, no texts.
-    Production,
-}
-
-impl ShippedOutput {
-    /// The text form.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Development => "development",
-            Self::Test => "test",
-            Self::Production => "production",
-        }
-    }
-}
+/// Which output of the preparation of a shipped game this host is (DEC-113): the type of the
+/// foundation, under the name the registry gives it.
+pub use t3dd_base::ShippedOutput;
 
 /// What the host tells the registry when it builds it: its kind and profile, the output of
 /// its preparation, its capabilities, whether its calling thread may wait (false on the main
@@ -1499,20 +1481,34 @@ impl Registry {
         )
     }
 
-    /// The names nearest to `name`, at most `command.suggestions`.
+    /// The names nearest to `name` (`t3dd_base::name_distance`, then the name), at most
+    /// `command.suggestions`: the nearest kept in one array reserved once, each name compared
+    /// with the farthest kept as its bound once the array is full, the list never sorted.
     fn near_names(&self, name: &str) -> Vec<String> {
         let wanted = usize::try_from(LiveSettings::get(&self.live.suggestions)).unwrap_or(0);
-        let mut scored: Vec<(usize, &str)> = self
-            .commands
-            .iter()
-            .map(|command| (edit_distance(name, command.decl.name), command.decl.name))
-            .collect();
-        scored.sort();
-        scored
-            .into_iter()
-            .take(wanted)
-            .map(|(_, name)| name.to_owned())
-            .collect()
+        let wanted = wanted.min(self.commands.len());
+        if wanted == 0 {
+            return Vec::new();
+        }
+        let mut kept: Vec<(usize, &'static str)> = Vec::with_capacity(wanted);
+        for command in &self.commands {
+            let known = command.decl.name;
+            let farthest = (kept.len() == wanted).then(|| kept[wanted - 1]);
+            let limit = farthest.map_or(usize::MAX, |(distance, _)| distance);
+            let Some(distance) = t3dd_base::name_distance(name.as_bytes(), known.as_bytes(), limit)
+            else {
+                continue;
+            };
+            let entry = (distance, known);
+            if farthest.is_some_and(|farthest| entry >= farthest) {
+                continue;
+            }
+            kept.truncate(wanted - 1);
+            let at = kept.partition_point(|held| *held < entry);
+            kept.insert(at, entry);
+        }
+        // The same size and alignment: the answer is collected in the array's own room.
+        kept.into_iter().map(|(_, name)| name.to_owned()).collect()
     }
 
     /// The rank of an error code in the closed list of this registry, for the fixed records;
@@ -1863,28 +1859,79 @@ static UNKNOWN_COMMAND: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate:
     Some(crate::COMMAND_SEARCH),
 );
 
-/// The distance of edition between two names, for the near names.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    let mut current = vec![0; b.len() + 1];
-    for (i, ca) in a.chars().enumerate() {
-        current[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != *cb);
-            current[j + 1] = (previous[j] + cost)
-                .min(previous[j + 1] + 1)
-                .min(current[j] + 1);
-        }
-        core::mem::swap(&mut previous, &mut current);
-    }
-    previous[b.len()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{Outcome, registry};
+
+    /// An observation that does nothing: the commands of the test of the near names.
+    fn observe_nothing(
+        _raw: &dyn t3dd_reflect::Reflect,
+        _out: &mut dyn t3dd_reflect::Reflect,
+        _ctx: &mut crate::context::ObserveCtx<'_>,
+    ) -> crate::decl::HandlerResult {
+        Ok(crate::decl::Applied::Done)
+    }
+
+    /// A command of the near names, named `name`.
+    const fn near_command(name: &'static str) -> CommandDecl {
+        CommandDecl::new(
+            name,
+            "A command of the test of the near names.",
+            <crate::commands::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+            <crate::commands::NoResult as t3dd_reflect::Reflected>::TYPE_DESC,
+            crate::decl::Entry::Observe(observe_nothing),
+        )
+        .examples(&[crate::decl::Example {
+            args: "{}",
+            result: None,
+        }])
+    }
+
+    static DEMO_START: CommandDecl = near_command("demo.get_start");
+    static DEMO_STATUS: CommandDecl = near_command("demo.get_status");
+
+    /// Two names of the module `demo` that one typo of two letters swapped reaches.
+    static NEAR_SET: crate::decl::CommandSet = crate::decl::CommandSet {
+        module: Some(t3dd_base::ModuleName("demo")),
+        commands: &[&DEMO_START, &DEMO_STATUS],
+        topics: &[],
+    };
+
+    /// The registry of the test, with `demo.get_start` and `demo.get_status`.
+    fn near_registry() -> Result<Registry, crate::error::RegistrationError> {
+        crate::tests::registry_with(
+            &crate::tests::settings(),
+            crate::tests::host(true),
+            |builder| builder.add_set(&NEAR_SET).map(|_| ()),
+        )
+    }
+
+    #[test]
+    fn an_unknown_command_with_two_letters_swapped_suggests_it_first() -> Outcome {
+        let registry = near_registry()?;
+        let near = registry.near_names("demo.get_stauts");
+        assert_eq!(
+            near.first().map(String::as_str),
+            Some("demo.get_status"),
+            "{near:?}"
+        );
+        assert!(near.iter().any(|name| name == "demo.get_start"), "{near:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn near_names_allocates_only_its_answer() -> Outcome {
+        let registry = near_registry()?;
+        let mut near = Vec::new();
+        let allocations =
+            allocation_counter::measure(|| near = registry.near_names("demo.get_stauts"))
+                .count_total;
+        assert!(!near.is_empty());
+        // The array of the nearest, its room the answer's, and one text per name given.
+        assert_eq!(allocations, 1 + u64::try_from(near.len())?, "{near:?}");
+        Ok(())
+    }
 
     /// The threads that take numbers at once.
     const TAKERS: usize = 8;
