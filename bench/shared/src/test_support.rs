@@ -5,6 +5,7 @@
 //! manifest writes.
 
 use crate::CpuLevel;
+use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
 use serde_json::{Map, Value, json};
 
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
@@ -31,5 +32,5 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
         .iter()
         .map(|n| ((*n).to_owned(), json!(on.contains(n))))
         .collect();
-    json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
+    json!({ DESCRIBED_ARCH: arch, DESCRIBED_FEATURES: features, DESCRIBED_DEBUG_ASSERTIONS: debug })
 }

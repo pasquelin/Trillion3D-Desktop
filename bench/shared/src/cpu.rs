@@ -55,10 +55,10 @@ pub struct CpuLevel {
 /// The keys of what a measured program says of its build (`describe`) that
 /// [`CpuLevel::check_described`] reads: its architecture, and its target features, each on or
 /// off.
-const DESCRIBED_ARCH: &str = "target_arch";
-const DESCRIBED_FEATURES: &str = "target_features";
+pub(crate) const DESCRIBED_ARCH: &str = "target_arch";
+pub(crate) const DESCRIBED_FEATURES: &str = "target_features";
 /// The field of a description that says whether the program was built with debug assertions.
-const DESCRIBED_DEBUG_ASSERTIONS: &str = "debug_assertions";
+pub(crate) const DESCRIBED_DEBUG_ASSERTIONS: &str = "debug_assertions";
 
 /// Whether a measured program that describes its build as `described` was built without debug
 /// assertions, or why not: the check of a build in release, its CPU level apart (a WebAssembly

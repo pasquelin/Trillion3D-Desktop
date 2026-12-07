@@ -6,9 +6,11 @@
 //! thread of its own: their `main` runs on the main thread of the process and hands it here. The
 //! runner says the name and the result of each test, then the counts passed and skipped; it ends
 //! in failure at the first failure, a panic included. It takes the arguments the steps of
-//! `tools/check.sh` give (`--ignored`: the tests of allocation only, else only the others) and
-//! those of a run by hand (a filter of names, `--exact`, `--include-ignored`, `--list`;
-//! `--nocapture`, `--test-threads` and `--quiet` taken without effect), and the flags a binary
+//! `tools/check.sh` give (`--ignored`: the tests of allocation only, else only the others;
+//! `--skip`, a filter of the names left out, given once or more, `--skip <filter>` or
+//! `--skip=<filter>`) and those of a run by hand (a filter of names, `--exact`,
+//! `--include-ignored`, `--list`; `--nocapture`, `--test-threads` and `--quiet` taken without
+//! effect), and the flags a binary
 //! declares of its own; any other argument is refused by its name. An own flag written with one
 //! dash is a default of the system and its value (`-name value`), which the system reads itself
 //! from the arguments of the process: the runner steps over its value.
@@ -44,18 +46,25 @@ pub(crate) struct Choice<const N: usize> {
     exact: bool,
     list: bool,
     pub(crate) filter: Option<String>,
+    skips: Vec<String>,
     pub(crate) own: [bool; N],
 }
 
 impl<const N: usize> Choice<N> {
-    fn takes<B>(&self, test: &Test<B>) -> bool {
+    /// Whether the run takes `test`: of the kind chosen, named by the filter, left out by no
+    /// `--skip`.
+    pub(crate) fn takes<B>(&self, test: &Test<B>) -> bool {
         let kind = self.include_ignored || test.allocation == self.ignored;
-        let named = match &self.filter {
-            None => true,
-            Some(filter) if self.exact => test.name == filter,
-            Some(filter) => test.name.contains(filter.as_str()),
+        let matches = |filter: &str| {
+            if self.exact {
+                test.name == filter
+            } else {
+                test.name.contains(filter)
+            }
         };
-        kind && named
+        let named = self.filter.as_deref().is_none_or(matches);
+        let skipped = self.skips.iter().any(|skip| matches(skip));
+        kind && named && !skipped
     }
 }
 
@@ -70,14 +79,23 @@ pub(crate) fn choice<const N: usize>(
         exact: false,
         list: false,
         filter: None,
+        skips: Vec::new(),
         own: [false; N],
     };
     while let Some(argument) = arguments.next() {
+        if let Some(skipped) = argument.strip_prefix("--skip=") {
+            choice.skips.push(skipped.to_owned());
+            continue;
+        }
         match argument.as_str() {
             "--ignored" => choice.ignored = true,
             "--include-ignored" => choice.include_ignored = true,
             "--exact" => choice.exact = true,
             "--list" => choice.list = true,
+            "--skip" => match arguments.next() {
+                Some(skipped) => choice.skips.push(skipped),
+                None => return Err(argument),
+            },
             "--nocapture" | "--quiet" | "-q" => {}
             "--test-threads" => {
                 arguments.next();

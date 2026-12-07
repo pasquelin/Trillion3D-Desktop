@@ -84,9 +84,7 @@ fn build_args(cpu: &CpuLevel) -> Vec<String> {
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     args
 }
 
@@ -194,9 +192,7 @@ impl Bench for PrepTime {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        self.environment = bench_runner::rust_build_environment_or_stop(
             "the build behind the bench's level and profile",
         )?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));

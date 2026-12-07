@@ -83,11 +83,11 @@ pub use load_limit::{
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE, LEAST_NOISE_IQR_PERMILLE,
-    MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
-    noise_rule_text_with_the_clock, noise_threshold,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, GAP_NOT_MEASURED, Gap, IN_THE_NOISE,
+    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
+    noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
-pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, pinned_release_stripped};
+pub use profile::{PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, pinned_release_stripped};
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::SplitMix64;
@@ -607,6 +607,13 @@ pub fn build_environment_or_stop(
     what: &str,
 ) -> Result<Map<String, Value>, Stop> {
     environment_or_stop(variables::process_environment(), refuses, records, what)
+}
+
+/// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
+/// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
+/// ([`situates_a_build`]).
+pub fn rust_build_environment_or_stop(what: &str) -> Result<Map<String, Value>, Stop> {
+    build_environment_or_stop(changes_a_build, situates_a_build, what)
 }
 
 /// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names
@@ -2557,13 +2564,13 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 /// The `q` quantile of `sorted` values (`q` in [0, 1]), interpolated between the two nearest
 /// ranks. Not a number when there is none: an empty series has no quantile, and a figure of 0
 /// would read as one; a result writes it `null` (`serde_json` writes no number for it), beside
-/// the count of the series.
+/// the count of the series. A `q` outside [0, 1] reads the nearest end.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
         return f64::NAN;
     }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
+    let at = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    // Whole numbers already, between 0 and the last rank (`q` held in [0, 1]): the conversions
     // drop nothing.
     let (low, high) = (at.floor() as usize, at.ceil() as usize);
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
@@ -2765,6 +2772,15 @@ mod tests {
         assert_eq!(quantile(&[7.0], 0.99), 7.0);
         let thousand: Vec<f64> = (0..1000).map(f64::from).collect();
         assert!((quantile(&thousand, 0.999) - 998.001).abs() < 1e-9);
+    }
+
+    /// A `q` outside [0, 1] (a percentile given by hand, over 100) reads the nearest end, never
+    /// past the values.
+    #[test]
+    fn a_quantile_outside_zero_and_one_reads_the_nearest_end() {
+        let sorted = [1.0, 2.0, 3.0];
+        assert_eq!(quantile(&sorted, 1.5), 3.0);
+        assert_eq!(quantile(&sorted, -0.5), 1.0);
     }
 
     /// An empty series has no quantile and no mean: not a number, which a result writes

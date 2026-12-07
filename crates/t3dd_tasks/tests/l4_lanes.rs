@@ -9,19 +9,21 @@ mod l4_common;
 mod l4_runs;
 mod poll;
 mod released;
+mod workers;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use released::Released;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
     TaskKind, TaskPayload, TaskTraits,
 };
+use workers::workers;
 
 /// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
 /// is one.

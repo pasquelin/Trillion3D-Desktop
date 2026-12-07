@@ -333,9 +333,7 @@ fn build_args(
     if !release && HOST_FORMS.iter().any(|(_, host)| *host == leaf) {
         profile.extend(ECHO_DEV);
     }
-    for setting in profile {
-        args.extend(["--config".into(), setting.into()]);
-    }
+    args.extend(bench_runner::config_args(&profile));
     args
 }
 
@@ -917,7 +915,7 @@ impl Reading {
             // Read without the step of the clock, the rule never says « below the clock »; were
             // it to, it would tell no more than the noise.
             Some(Gap::InTheNoise | Gap::BelowTheClock) => Self::InTheNoise,
-            None => Self::NotMeasured,
+            Some(Gap::NotMeasured) | None => Self::NotMeasured,
         }
     }
 

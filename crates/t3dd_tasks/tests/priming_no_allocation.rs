@@ -7,17 +7,19 @@
 
 mod l4_common;
 mod poll;
+mod workers;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ErrorCode, ModuleName};
 use t3dd_tasks::{
     Band, PrimingKind, PrimingSpec, PrimingState, Scheduler, TaskContext, TaskError, TaskKind,
     TaskPayload,
 };
+use workers::workers;
 
 t3dd_alloc::install_counting_allocator!();
 

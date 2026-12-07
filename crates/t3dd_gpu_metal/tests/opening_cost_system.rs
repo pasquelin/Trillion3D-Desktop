@@ -12,7 +12,7 @@
 
 mod opening;
 
-use opening::{Series, child_opening, fresh_series, spread};
+use opening::{Series, child_opening, fresh_series, spread_of};
 
 t3dd_alloc::install_engine_allocator!(system);
 
@@ -34,10 +34,8 @@ fn opening_cost_under_the_system_allocator() {
         eprintln!("skipped: no adapter of this machine meets the floor");
         return;
     };
-    let mut whole: Vec<_> = first.iter().map(|opening| opening.whole).collect();
-    let mut less: Vec<_> = first.iter().map(|opening| opening.less_table()).collect();
-    let (median, range) = spread(&mut whole);
-    let (less_median, less_range) = spread(&mut less);
+    let (median, range) = spread_of(&first, |opening| opening.whole);
+    let (less_median, less_range) = spread_of(&first, |opening| opening.less_table());
     eprintln!(
         "an opening and a closing of the layer's device under the system's allocator, defaults, \
          fresh process: median {median:?} (interquartile range {range:?}), less the boundary's \

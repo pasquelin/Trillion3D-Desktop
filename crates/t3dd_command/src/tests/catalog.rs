@@ -559,3 +559,25 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     assert_eq!((report.replayed, world.value), (1, 3));
     Ok(())
 }
+
+#[test]
+fn openapi_describes_an_ordinary_command_with_its_details() -> Outcome {
+    // A command that no other name replaces, with details: its summary once, in `summary`; its
+    // details in `description`, as MCP and UTCP give them; no mark of a former name.
+    let full = serde_json::json!({"commands": [{
+        "name": "demo.sum.get", "title": "demo.sum.get", "summary": "Add two numbers.",
+        "details": "Both are whole numbers.", "effect": "observe", "undo": "none",
+    }]});
+    let openapi: serde_json::Value = serde_json::from_slice(&crate::catalog::catalog_to_openapi(
+        &serde_json::to_vec(&full)?,
+    )?)?;
+    let path = format!("{}demo.sum.get", crate::COMMANDS_ROUTE);
+    let operation = &openapi["paths"][path]["post"];
+    assert_eq!(operation["summary"], "Add two numbers.", "{operation}");
+    assert_eq!(
+        operation["description"], "Both are whole numbers.",
+        "{operation}"
+    );
+    assert!(operation.get("deprecated").is_none(), "{operation}");
+    Ok(())
+}

@@ -10,8 +10,8 @@
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
 use crate::params::Params;
-use crate::{cargo_build, failed, pinned_profile_args};
-use bench_runner::{Context, Stop};
+use crate::{cargo_build, failed};
+use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -57,7 +57,7 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
     ];
     if release {
         args.push("--release".to_owned());
-        args.extend(pinned_profile_args());
+        args.extend(config_args(&PINNED_RELEASE));
     } else {
         args.push("--timings".to_owned());
     }

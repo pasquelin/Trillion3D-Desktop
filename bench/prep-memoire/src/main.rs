@@ -1188,9 +1188,7 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
-    for setting in PINNED_RELEASE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
     if !variant.feature.is_empty() {
         args.extend(["--features".to_owned(), variant.feature.to_owned()]);
     }

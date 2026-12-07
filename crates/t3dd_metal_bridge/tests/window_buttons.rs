@@ -176,11 +176,16 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 39] = [
+    const TESTS: [Test<Body>; 40] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
             body: Body::Alone(own_flags_leave_the_defaults_of_the_system_to_appkit),
+        },
+        Test {
+            name: "skip_leaves_out_the_names_it_filters",
+            allocation: false,
+            body: Body::Alone(skip_leaves_out_the_names_it_filters),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -4405,6 +4410,36 @@ mod apple {
         )?;
         check(chosen(&right_to_left, []).is_err(), || {
             "a binary that declares no default of the system took one".to_owned()
+        })?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `--skip` leaves out the tests whose name holds its filter, in its two forms and given more
+    /// than once, as the step `bridge-alloc` of `tools/check.sh` gives it, and keeps the others;
+    /// without its filter, it is refused. Fails if a test named by a `--skip` is taken, or one
+    /// named by none is left out.
+    fn skip_leaves_out_the_names_it_filters() -> Ran {
+        let test = |name: &'static str| main_thread_runner::Test {
+            name,
+            allocation: true,
+            body: (),
+        };
+        let choice = chosen(
+            &["--ignored", "--skip", "by_hand::", "--skip=slow_"],
+            OWN_FLAGS,
+        )
+        .map_err(|refused| format!("`{refused}` refused"))?;
+        check(!choice.takes(&test("table::by_hand::a_measure")), || {
+            "a test named by `--skip <filter>` taken".to_owned()
+        })?;
+        check(!choice.takes(&test("slow_wait")), || {
+            "a test named by `--skip=<filter>` taken".to_owned()
+        })?;
+        check(choice.takes(&test("table::kept")), || {
+            "a test named by no `--skip` left out".to_owned()
+        })?;
+        check(chosen(&["--skip"], OWN_FLAGS).is_err(), || {
+            "`--skip` without its filter taken".to_owned()
         })?;
         Ok(Outcome::Passed)
     }

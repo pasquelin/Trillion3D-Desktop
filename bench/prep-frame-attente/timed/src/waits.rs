@@ -572,6 +572,7 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
             Gap::FirstLower => "delays grow",
             Gap::SecondLower => "delays shrink",
             Gap::InTheNoise | Gap::BelowTheClock => "no accumulation",
+            Gap::NotMeasured => bench_runner::GAP_NOT_MEASURED,
         },
         "slope_ns_per_second": if den > 0.0 { num / den } else { 0.0 },
     })

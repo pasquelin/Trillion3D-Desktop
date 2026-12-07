@@ -336,8 +336,14 @@ fn q_w3(b: &Value) -> Value {
     // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
     // beside it.
     let (kept_percent, share) = (&b["result"]["kept_percent"], kept_share(b));
+    // A gate is read only on every figure of its series: one missing (`null`, a series with no
+    // call), and the gate is not measured, never failed.
     let all_at_most = |list: &[&&Value], read: &dyn Fn(&Value) -> Option<f64>, limit: f64| {
-        (!list.is_empty()).then(|| list.iter().all(|s| read(s).is_some_and(|v| v <= limit)))
+        if list.is_empty() {
+            return None;
+        }
+        let figures: Option<Vec<f64>> = list.iter().map(|s| read(s)).collect();
+        figures.map(|figures| figures.iter().all(|&v| v <= limit))
     };
     let latency = all_at_most(&asleep, &|s| f(&s["latency_ns"]["p99"]), B1_LATENCY_P99_NS);
     let cost_asleep = all_at_most(&asleep, &corrected_cost, B1_COST_ASLEEP_NS);
@@ -1057,7 +1063,30 @@ mod tests {
             read["figures"][0]["below_the_clock_resolution"],
             Value::Null
         );
-        assert_eq!(read["cost_awake_at_most_50_ns"], json!(false));
+        assert_eq!(read["cost_awake_at_most_50_ns"], Value::Null);
+        // Every state run, every other figure within its gate: the rule is not measured, never
+        // failed, on the figure that is missing.
+        let within = |waker: &str, conductor: &str| {
+            json!({ "wake": "B1", "waker": waker, "conductor": conductor,
+                    "latency_ns": { "p99": 10_000.0 },
+                    "waker_cost_lowest_mean_less_clock_ns": 1.0,
+                    "waker_cost_ns": { "iqr": 1.0 } })
+        };
+        let every_state = q_w3(&b(vec![
+            empty(),
+            within("computing", "awake"),
+            within("idle", "asleep"),
+            within("computing", "asleep"),
+        ]));
+        assert_eq!(every_state["missing"], json!([]));
+        assert_eq!(every_state["cost_asleep_at_most_1_us"], json!(true));
+        assert_eq!(every_state["cost_awake_at_most_50_ns"], Value::Null);
+        assert_eq!(every_state["holds"], Value::Null);
+        // The latency of an asleep series not measured: not measured either.
+        let mut no_latency = within("idle", "asleep");
+        no_latency["latency_ns"]["p99"] = Value::Null;
+        let latency = q_w3(&b(vec![no_latency]));
+        assert_eq!(latency["latency_p99_at_most_50_us"], Value::Null);
         let other = json!({ "wake": "B2", "waker": "idle", "conductor": "awake",
                             "waker_cost_lowest_mean_less_clock_ns": -3.0,
                             "waker_cost_ns": { "iqr": 1.0 } });

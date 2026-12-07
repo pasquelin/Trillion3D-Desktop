@@ -224,8 +224,7 @@ pub(crate) fn outside_task<R>(serve: impl FnOnce() -> R) -> R {
     serve()
 }
 
-/// The mark of a worker as it was before it served the sink of the performance hint, put back
-/// as it falls.
+/// The mark of a worker as it was before `outside_task` served its call, put back as it falls.
 struct MarkPutBack(WorkerMark);
 
 impl Drop for MarkPutBack {
@@ -255,9 +254,9 @@ impl Drop for UnmarkedTask {
 }
 
 /// Runs `run` — a timer an attached thread runs as the keeper of time, the sink of the
-/// performance hint it serves so, or the priming tasks it plays — counted as a task of its thread: a wait it asks is refused as any task's. Two
-/// writes local to the thread, around these only: never around a task a place marks, never on
-/// a worker.
+/// performance hint it serves so, or the priming tasks it plays — counted as a task of its
+/// thread: a wait it asks is refused as any task's. Two writes local to the thread, around these
+/// only: never around a task a place marks, never on a worker.
 pub(crate) fn unmarked_task<R>(run: impl FnOnce() -> R) -> R {
     let _task = UnmarkedTask::begin();
     run()

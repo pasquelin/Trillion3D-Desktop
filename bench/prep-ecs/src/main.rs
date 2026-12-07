@@ -473,9 +473,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: bench_runner::build_environment_or_stop(
-            bench_runner::changes_a_build,
-            bench_runner::situates_a_build,
+        recorded: bench_runner::rust_build_environment_or_stop(
             "the builds behind the bench's level and profile",
         )?,
     })
@@ -507,9 +505,7 @@ fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
     ];
     // Every key `loops/Cargo.toml` writes, `strip` among them.
-    for setting in pinned_release_stripped() {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(bench_runner::config_args(&pinned_release_stripped()));
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }

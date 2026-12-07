@@ -11,12 +11,13 @@
 
 mod l4_common;
 mod poll;
+mod workers;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
-use l4_common::{one_level, until, within, workers};
+use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
@@ -25,6 +26,7 @@ use t3dd_tasks::{
     TaskKind, TaskPayload, TimerSpec,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
+use workers::workers;
 
 t3dd_alloc::install_counting_allocator!();
 

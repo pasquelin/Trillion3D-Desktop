@@ -7,8 +7,8 @@
 //! The topics of the state of the scheduler (`task.system_suspended`,
 //! `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed`,
 //! `task.batch_overran`, `task.run.failed`, `task.graph.installed`, `task.worker_panicked`,
-//! `task.overflowed`, `task.step_overran`) by `TaskEvents`, the pump the facade calls at its service point
-//! (amendment 25 point 5).
+//! `task.overflowed`, `task.step_overran`) by `TaskEvents`, the pump the facade calls at its
+//! service point (amendment 25 point 5).
 //!
 //! An event carries fixed words (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a
 //! heap: a name travels as the first bytes of the hash of its text; the client reads the rest
@@ -26,7 +26,9 @@ use super::declared::{
     UNTHROTTLED, WORKER_PANICKED, WORKERS_CHANGED,
 };
 
-use crate::diagnostics::{Signal, name_head, version_bits, wide, word_node, word_pair};
+use crate::diagnostics::{
+    Signal, name_head, panic_kind_parts, version_bits, wide, word_node, word_pair,
+};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -495,8 +497,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
         StateTopic::Signal(Signal::WorkerPanicked) => {
             // `{place, family, origin, head of the message, panics so far}`.
             let (place, kind) = word_pair(word);
-            let family = kind >> u16::BITS;
-            let origin = kind & u32::from(u16::MAX);
+            let (family, origin) = panic_kind_parts(kind);
             [
                 u64::from(place),
                 u64::from(family),
