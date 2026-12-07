@@ -241,6 +241,62 @@ pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Resu
     f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
 }
 
+/// A text of at most `N` bytes written on the stack, for a number or a short line shown or
+/// read: no allocation. A write past its room fails (`fmt::Error`) and keeps what fitted.
+#[derive(Clone, Copy)]
+pub struct StackText<const N: usize> {
+    /// Its bytes.
+    bytes: [u8; N],
+    /// The bytes used.
+    len: usize,
+}
+
+impl<const N: usize> Default for StackText<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> StackText<N> {
+    /// An empty text.
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    /// `value` written whole: one longer than its room is cut at its end.
+    pub fn of(value: &dyn core::fmt::Display) -> Self {
+        use core::fmt::Write as _;
+        let mut text = Self::new();
+        // An error only cuts the text: what fitted is kept.
+        let _ = write!(text, "{value}");
+        text
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+impl<const N: usize> core::fmt::Debug for StackText<N> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+impl<const N: usize> core::fmt::Write for StackText<N> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,61 +421,5 @@ mod tests {
             halves(value),
             (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210)
         );
-    }
-}
-
-/// A text of at most `N` bytes written on the stack, for a number or a short line shown or
-/// read: no allocation. A write past its room fails (`fmt::Error`) and keeps what fitted.
-#[derive(Clone, Copy)]
-pub struct StackText<const N: usize> {
-    /// Its bytes.
-    bytes: [u8; N],
-    /// The bytes used.
-    len: usize,
-}
-
-impl<const N: usize> Default for StackText<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<const N: usize> StackText<N> {
-    /// An empty text.
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; N],
-            len: 0,
-        }
-    }
-
-    /// `value` written whole: one longer than its room is cut at its end.
-    pub fn of(value: &dyn core::fmt::Display) -> Self {
-        use core::fmt::Write as _;
-        let mut text = Self::new();
-        // An error only cuts the text: what fitted is kept.
-        let _ = write!(text, "{value}");
-        text
-    }
-
-    /// The text.
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
-    }
-}
-
-impl<const N: usize> core::fmt::Debug for StackText<N> {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Debug::fmt(self.as_str(), formatter)
-    }
-}
-
-impl<const N: usize> core::fmt::Write for StackText<N> {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len + text.len();
-        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        room.copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
     }
 }
