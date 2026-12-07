@@ -23,6 +23,14 @@ kind = "socle"
 # (t3dd_frame).
 public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_journal", "t3dd_command", "t3dd_settings", "t3dd_ecs", "t3dd_tasks", "t3dd_frame"]
 
+[features]
+# The aids the tests of other crates share (`test_support`: the values of a host of the tests,
+# the entry of a module, the settings of its scheduler, the types and the preparation of its
+# modules). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
 [dependencies]
 # The table of the reasons of the blocks, which only grows and is read without a lock.
 boxcar = { workspace = true }

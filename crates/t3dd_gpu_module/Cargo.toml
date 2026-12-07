@@ -51,6 +51,7 @@ t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
 # amendment 25 line 5): its host, its scheduler, its registry and its facts.
 t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }

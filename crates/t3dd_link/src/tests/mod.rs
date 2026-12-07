@@ -15,7 +15,8 @@ use t3dd_command::{
     Capabilities, CommandSettingsValues, HostFacts, MAIN_TRACK, Registry, RegistryBuilder,
     ShippedOutput,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
 use t3dd_settings::FieldBits;
 
@@ -57,16 +58,7 @@ static FOLDERS: AtomicU32 = AtomicU32::new(0);
 
 /// A world of the main track, empty.
 fn world() -> Result<World, Box<dyn Error>> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    Ok(World::new(&TypeRegistry::new().freeze()?, &rules)?)
+    Ok(test_world(TypeRegistry::new())?)
 }
 
 /// The module running over the endpoint of a test, told of its settings as node S3 tells it:

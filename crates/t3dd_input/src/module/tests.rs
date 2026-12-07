@@ -7,24 +7,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TrackId};
+use t3dd_base::{MonotonicClock, SessionSeed, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
     CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
     ShippedOutput, Status,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::World;
+use t3dd_ecs::test_support::test_world;
+use t3dd_module::test_support::{
+    self, PrepareGiven, host_values, present_module, scheduler_config, types_of,
+};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleState, OfferLease, PrepareContext, PrepareInputs, PreparedModule,
-    PresentModule, RunningModule, ServeLent, ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
+    StartOutput, StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_tasks::{NativeThreads, Scheduler};
 
 use super::*;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
@@ -55,46 +59,18 @@ fn refusal(code: t3dd_base::ErrorCode, what: &'static str) -> EngineError {
     )
 }
 
-/// The values of the host of the tests.
-fn values() -> ModuleHostValues {
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: DEDICATED_THREADS,
-        // The defaults of `module.switch_requests_per_module`, `module.switch_outcomes_kept`
-        // and `module.blocked_reasons_kept`.
-        switch_requests_per_module: 4,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
-        blocked_reasons_kept: 1024,
-    }
-}
-
 /// The entry of the generated list for `module`, named `name`, requiring `requires`.
 const fn present(
     name: &'static str,
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    PresentModule {
-        name: ModuleName(name),
-        extra_domains: &[],
+    present_module(
+        name,
         requires,
-        hosts: HostSet::of(&[HostKind::Game, HostKind::Tool]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
+        HostSet::of(&[HostKind::Game, HostKind::Tool]),
         module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    )
 }
 
 /// The module `input` of the game.
@@ -104,34 +80,11 @@ static P_INPUT: PresentModule = present("input", &[], &MODULE);
 /// read.
 fn scheduler() -> Outcome<Scheduler> {
     let topology = given_machine(4)?;
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
-    };
     Ok(Scheduler::start_with(
-        &config,
+        &scheduler_config(),
         &topology,
         Box::new(NativeThreads),
     )?)
-}
-
-/// A world of the main track, its types those of the tests.
-fn new_world(types: TypeRegistry) -> Outcome<World> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    Ok(World::new(&types.freeze()?, &rules)?)
 }
 
 /// The host the registries of the commands of the tests serve: a tool, without a window.
@@ -171,20 +124,12 @@ fn prepare(
     settings: &[Box<dyn SettingSetValue>],
     (on, clock): (&dyn Fn(ModuleName) -> bool, MonotonicClock),
 ) -> Result<(), EngineError> {
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        on,
-        &mut |_| {
-            settings.iter().fold(
-                PrepareInputs::new(Arc::clone(commands), FactSet::new(), clock),
-                |inputs, copy| inputs.with_settings(copy.clone_set()),
-            )
-        },
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(commands));
-    Ok(())
+    let given = PrepareGiven {
+        facts: &FactSet::new(),
+        settings,
+        clock,
+    };
+    test_support::prepare(host, scheduler, commands, &given, on)
 }
 
 /// What a service point of the tests is lent: no settings service, no budget.
@@ -285,27 +230,20 @@ impl RunningModule for Holding {
 static WITNESS: WindowWitness = WindowWitness;
 static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
-/// The types of the world of the tests, as the facade declares them at the launch: the
-/// resources each module of `host` declares, before the types are frozen.
-fn types_of(host: &ModuleHost) -> TypeRegistry {
-    let mut types = TypeRegistry::new();
-    for (_, declared) in host.declarations() {
-        for set in declared.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
-    types
-}
-
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let scheduler = scheduler()?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_INPUT, &P_WINDOW], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_INPUT, &P_WINDOW],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -345,7 +283,8 @@ fn host_with_commands(
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host =
+        ModuleHost::declare(&[present], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
     let registry = commands_of(&host)?;
     prepare(
         &mut host,
@@ -365,7 +304,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -471,7 +410,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -726,7 +665,12 @@ fn running_with_window_of(
 ) -> Outcome<WithWindow> {
     let scheduler = scheduler()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[input, lender], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[input, lender],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     prepare(
         &mut host,
@@ -736,7 +680,7 @@ fn running_with_window_of(
         (&|_| true, clock),
     )?;
     let mut service = input_settings()?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -1025,17 +969,27 @@ fn input_off_costs_nothing() -> Outcome {
     let threads = scheduler.thread_list().len();
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
-    let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
+    let mut absent = ModuleHost::declare(
+        &[&P_WINDOW_ALONE],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     assert_eq!(absent.board().state_of("input"), None);
     let commands = commands_of(&absent)?;
     prepare(&mut absent, &scheduler, &commands, &[], (&|_| false, clock))?;
     assert!(commands.find("input.status").is_none());
     // Chosen and switched off: its commands are declared all the same.
-    let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_STAYS_OFF],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let commands = commands_of(&host)?;
     assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -1121,7 +1075,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let scheduler = scheduler()?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -1148,7 +1102,12 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     assert_eq!(scheduler.thread_list().len(), threads);
     // A host that gives more producers than a byte numbers is refused by name.
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_WITH_TOO_MANY], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[&P_WITH_TOO_MANY],
+        DIRECTORY,
+        host_values(DEDICATED_THREADS),
+        clock,
+    )?;
     let refused = prepare(&mut host, &scheduler, &registry, &[], (&|_| true, clock))
         .err()
         .ok_or("a host of too many producers of a kit passes")?;
@@ -1296,7 +1255,7 @@ fn running_with(
 ) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
     let scheduler = scheduler()?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
-    let mut world = new_world(types_of(&host))?;
+    let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -2349,11 +2308,12 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         ([&P_INPUT, &P_WINDOW].as_slice(), true),
     ] {
         let clock = MonotonicClock::start();
-        let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+        let mut host =
+            ModuleHost::declare(present, DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
         let commands = commands_of(&host)?;
         let only_input = |name: ModuleName| name.0 == "input";
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
-        let mut world = new_world(types_of(&host))?;
+        let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,

@@ -43,6 +43,10 @@ pub mod prepare;
 mod service;
 pub mod settings;
 pub mod state;
+// The aids the tests of other crates share, behind two barriers: the option `test-support`,
+// which only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 
 pub use contract::{
     BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,

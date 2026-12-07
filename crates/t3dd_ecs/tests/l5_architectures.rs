@@ -23,8 +23,8 @@ use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{
     AppliedFrom, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl,
-    ComponentFilter, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle, IdentityKeys,
-    StructureKind, StructureObserver, StructureRecord, TypeRegistry, World, WriterId,
+    ComponentFilter, ComponentSet, EcsError, EcsRules, EntityHandle, IdentityKeys, StructureKind,
+    StructureObserver, StructureRecord, TypeRegistry, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
@@ -168,15 +168,7 @@ fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&ORBIT_TYPES);
     let types = registry.freeze()?;
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
+    let rules = EcsRules::with_rules(t3dd_ecs::test_support::test_facts());
     let mut world = World::new(&types, &rules)?;
     let census = Census::default();
     world.add_structure_observer(Box::new(census.clone()));

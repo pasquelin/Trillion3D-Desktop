@@ -4,26 +4,28 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
+use t3dd_base::{SessionSeed, TickIndex, TrackId};
 use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
     CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope, HostFacts, Plan,
     Registry, RegistryBuilder, ShippedOutput, Status,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_journal::test_support::TextSearch;
+use t3dd_module::test_support::{
+    self, PrepareGiven, host_values, present_module, scheduler_config, types_of,
+};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
-    ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
+    ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_tasks::{NativeThreads, Scheduler};
 use t3dd_topology::CpuTopology;
 
 use super::*;
@@ -103,63 +105,23 @@ const fn realization(
     }
 }
 
-/// The values of the host of the tests; its switches, outcomes and reasons kept at the
-/// defaults the host declares (a count past what `usize` holds saturates).
-fn values() -> ModuleHostValues {
-    let declared = ModuleStateSettings::default();
-    let outcomes = usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX);
-    ModuleHostValues {
-        history_records: NonZeroUsize::MIN.saturating_add(255),
-        install_budget_fraction: 0.25,
-        prepare_warn: NanoDuration(100_000_000),
-        max_dedicated_threads: 8,
-        switch_requests_per_module: declared.switch_requests_per_module,
-        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(outcomes.saturating_sub(1)),
-        blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
-    }
-}
+/// Fixed (structure): the threads of their own the host of the tests gives its modules.
+const MAX_DEDICATED_THREADS: usize = 8;
 
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
 const fn present(module: &'static GpuModule) -> PresentModule {
-    PresentModule {
-        name: ModuleName("gpu"),
-        extra_domains: &[],
-        requires: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    present_module("gpu", &[], HostSet::of(&[HostKind::Game]), module)
 }
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
 fn scheduler() -> Outcome<Scheduler> {
     let topology = CpuTopology::given_one_level(4)?;
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: 256 << 10,
-        stack_bytes_service: 256 << 10,
-        arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
-    };
     Ok(Scheduler::start_with(
-        &config,
+        &scheduler_config(),
         &topology,
         Box::new(NativeThreads),
     )?)
@@ -168,27 +130,7 @@ fn scheduler() -> Outcome<Scheduler> {
 /// A world whose types hold the resources the modules of `host` declare, as the facade
 /// declares them before it freezes the types.
 fn new_world(host: &ModuleHost) -> Outcome<World> {
-    let mut types = TypeRegistry::new();
-    for (_, declared) in host.declarations() {
-        for set in declared.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
-    world_of(types)
-}
-
-/// A world of the types `types`.
-fn world_of(types: TypeRegistry) -> Outcome<World> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: STEP_NS,
-    });
-    Ok(World::new(&types.freeze()?, &rules)?)
+    Ok(test_world(types_of(host))?)
 }
 
 /// The module of `host` installed in `world` by the first service point: the context of its
@@ -228,8 +170,6 @@ fn command_settings() -> CommandSettingsValues {
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
-/// The duration of one of its steps, in nanoseconds.
-const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
 
 /// The host the registries of the commands of the tests serve: it has a GPU.
 fn host_facts() -> HostFacts {
@@ -296,7 +236,12 @@ fn host_of(
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[present],
+        DIRECTORY,
+        host_values(MAX_DEDICATED_THREADS),
+        clock,
+    )?;
     prepare(&mut host, start, scheduler, commands, clock)?;
     Ok(host)
 }
@@ -309,20 +254,12 @@ fn prepare(
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Result<(), EngineError> {
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| start.on,
-        &mut |_| {
-            start.settings.iter().fold(
-                PrepareInputs::new(Arc::clone(commands), start.facts.clone(), clock),
-                |inputs, copy| inputs.with_settings(copy.clone_set()),
-            )
-        },
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(commands));
-    Ok(())
+    let given = PrepareGiven {
+        facts: &start.facts,
+        settings: &start.settings,
+        clock,
+    };
+    test_support::prepare(host, scheduler, commands, &given, &|_| start.on)
 }
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
@@ -982,7 +919,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // by a facade that did not pass the declared resources, refuses the installation: the
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = world_of(TypeRegistry::new())?;
+    let mut world = test_world(TypeRegistry::new())?;
     let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
@@ -1368,7 +1305,12 @@ fn host_with_commands(
     capabilities: Capabilities,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(
+        &[present],
+        DIRECTORY,
+        host_values(MAX_DEDICATED_THREADS),
+        clock,
+    )?;
     let settings = command_settings();
     let mut builder = RegistryBuilder::new(
         DIRECTORY,
@@ -3804,7 +3746,12 @@ mod objects_served {
 
     #[test]
     fn the_topics_of_the_module_enter_the_registry() -> Outcome {
-        let host = ModuleHost::declare(&[&P_OPENS], DIRECTORY, values(), MonotonicClock::start())?;
+        let host = ModuleHost::declare(
+            &[&P_OPENS],
+            DIRECTORY,
+            host_values(MAX_DEDICATED_THREADS),
+            MonotonicClock::start(),
+        )?;
         let settings = command_settings();
         let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
         for (_, declared) in host.declarations() {
