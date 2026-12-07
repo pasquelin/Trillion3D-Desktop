@@ -39,6 +39,7 @@ use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
+use crate::opening::{self, Opening};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -5920,7 +5921,6 @@ impl Running {
             self.presenter.extent().width,
             self.presenter.extent().height,
         );
-        self.layer.resize(width, height);
         self.ui.begin_under();
         let scale = self.scale();
         self.inputs.look = self.chart();
@@ -5936,11 +5936,8 @@ impl Running {
                 scene_tip: String::new(),
             },
         );
-        widgets::Ground::window(
-            &mut self.layer,
-            &self.inputs.look,
-            widgets::Rect::new(0, 0, i64::from(width), i64::from(height)),
-        );
+        // Sized and grounded whole at once: a larger size is written once, never cleared first.
+        widgets::Ground::window_sized(&mut self.layer, &self.inputs.look, (width, height));
         let state = FrameState {
             editor: &self.session.editor,
             project: &self.project.name,
@@ -6193,6 +6190,19 @@ impl App {
     /// Opens the window, the device, the surface, the registry and the session.
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let main = main_marker()?;
+        // What the first image needs (the text ready for the density of the window, its two
+        // images at its size) made on a thread of its own while the window, the device, the
+        // surface and the session open: the first image finds it ready. The fonts first; the
+        // rest once the window says its density and its size.
+        let opening = Opening::start(opening::Fonts {
+            font: self.options.font.clone(),
+            values: self
+                .settings
+                .as_ref()
+                .ok_or("the engine's settings are taken once")?
+                .text()
+                .clone(),
+        });
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // What the system is, read once and kept for the look of the controls.
         let system = crate::panes::system_look(event_loop);
@@ -6241,14 +6251,6 @@ impl App {
         let window = event_loop
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
-        let adapter = presenter::choose_adapter()?;
-        let assumed = crate::presenter::period_at(assumed_rate_hz);
-        let mut gpu = Gpu::open(
-            &adapter,
-            self.proxy.clone(),
-            (images, assumed, present.late_busy_retries),
-            ends,
-        )?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -6260,6 +6262,19 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
+        let opening = opening.told(opening::WindowFacts {
+            scale: window.scale_factor() * self.options.zoom,
+            largest_pixels,
+            size: (extent.width, extent.height),
+        });
+        let adapter = presenter::choose_adapter()?;
+        let assumed = crate::presenter::period_at(assumed_rate_hz);
+        let mut gpu = Gpu::open(
+            &adapter,
+            self.proxy.clone(),
+            (images, assumed, present.late_busy_retries),
+            ends,
+        )?;
         let presenter = Presenter::new(
             &mut gpu,
             &window,
@@ -6316,6 +6331,34 @@ impl App {
         // The buttons of the system on the line of the header from the start.
         let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
         system_buttons.place(&window, &mut self.events);
+        let (made, made_on, waited) = opening.take();
+        let (read_in, ready_in, waited) =
+            (millis(made.read_in), millis(made.ready_in), millis(waited));
+        match made_on {
+            opening::MadeOn::Thread => self.events.fact(format_args!(
+                "opening: the fonts read in {read_in:.1} ms and the rest made in {ready_in:.1} ms \
+                 on their own thread; the window waited {waited:.1} ms"
+            )),
+            opening::MadeOn::Window => self.events.fact(format_args!(
+                "opening: no thread of its own could be started; the fonts read in {read_in:.1} \
+                 ms and the rest made in {ready_in:.1} ms on the thread of the window"
+            )),
+            opening::MadeOn::WindowAfterTheThreadFailed
+            | opening::MadeOn::WindowAfterTheThreadEnded => {
+                let failed = made_on == opening::MadeOn::WindowAfterTheThreadFailed;
+                eprintln!(
+                    "t3dd-editor: the thread of the opening {} without the text; made on the \
+                     thread of the window",
+                    if failed { "failed" } else { "ended" }
+                );
+                self.events.fact(format_args!(
+                    "opening: its thread {} without the text; the fonts read in {read_in:.1} ms \
+                     and the rest made in {ready_in:.1} ms on the thread of the window, after \
+                     {waited:.1} ms",
+                    if failed { "failed" } else { "ended" }
+                ));
+            }
+        }
         Ok(Running {
             presenter,
             window,
@@ -6331,11 +6374,11 @@ impl App {
             kept_versions: kept_versions(followed),
             least_size: (!self.options.self_test).then_some(least),
             adapter_name: adapter.name,
-            layer: Canvas::with_capacity(largest_pixels),
+            layer: made.layer,
             layer_stale: true,
-            frame: Canvas::with_capacity(largest_pixels),
+            frame: made.frame,
             frame_holds: None,
-            text: Text::load(self.options.font.as_deref(), session.settings.text()),
+            text: made.text,
             host,
             session,
             space,

@@ -649,6 +649,47 @@ fn gate_host_close_answers_a_held_wait() -> Outcome {
     Ok(())
 }
 
+/// `envelope` without what two calls never share: the number of the call, and of the job it
+/// launched.
+fn without_numbers(mut envelope: Value) -> Value {
+    envelope["invocation"]["id"] = Value::Null;
+    envelope["job"] = Value::Null;
+    envelope
+}
+
+#[test]
+fn a_call_in_the_process_is_answered_as_a_value() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let calls = [
+        // A result.
+        ("relay.value.get", "done"),
+        // A refusal.
+        ("relay.nothing.get", "failed"),
+        // A job launched.
+        ("relay.value.run", "pending"),
+    ];
+    let args = value_args(4);
+    let mut answers = Vec::new();
+    for (name, status) in calls {
+        let call = HostCall::new(name, &args);
+        let value = gate.call_value(&call);
+        assert_eq!(value["status"], status, "{value}");
+        answers.push((value, json_of(&gate.call(&call))?));
+    }
+    // The gate closed: `link.interrupted`.
+    gate.close();
+    let call = HostCall::new("relay.value.get", &args);
+    let value = gate.call_value(&call);
+    assert_eq!(value["error"]["code"], "link.interrupted", "{value}");
+    answers.push((value, json_of(&gate.call(&call))?));
+    // The same envelope as the text of the tool, read.
+    for (value, read) in answers {
+        assert_eq!(without_numbers(value), without_numbers(read));
+    }
+    Ok(())
+}
+
 #[test]
 fn link_interrupted_reads_as_an_envelope() -> Outcome {
     let (registry, _boundary) = registry()?;

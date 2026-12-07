@@ -7,11 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::persist::{PendingNames, StorageLock};
-use t3dd_command::{
-    MemoryStorage, StorageBackend, StorageError, StorageOp, StoragePath, StorageResult,
-    StorageRoot, StorageStart, StorageTicket, StorageWake,
-};
+use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
 
 use crate::boot::{HostLaunch, RunningHost, start_on};
 
@@ -34,52 +30,12 @@ thread_local! {
     static FILES: RefCell<Option<Arc<MemoryStorage>>> = const { RefCell::new(None) };
 }
 
-/// The storage of the host of a test: its files in memory, shared by the reader of the start
-/// and the registry of commands.
-struct Shared(Arc<MemoryStorage>);
-
-impl StorageBackend for Shared {
-    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<StorageLock>, StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &StoragePath,
-        attempts: u32,
-    ) -> Result<StorageLock, StorageError> {
-        self.0.create_locked(path, attempts)
-    }
-    fn pending_names(&self) -> Option<&PendingNames> {
-        self.0.pending_names()
-    }
-}
-
 /// The storage of the host of the test of this thread, on any roots.
 fn files_of_the_test(_roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend> {
     let files = FILES
         .with(|files| files.borrow().clone())
         .unwrap_or_default();
-    Box::new(Shared(files))
+    Box::new(files)
 }
 
 /// A host of the kind `tool` on a project in memory, its three folders of the user given, with

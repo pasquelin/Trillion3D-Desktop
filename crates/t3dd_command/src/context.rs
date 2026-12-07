@@ -622,6 +622,12 @@ impl<'a> JobCtx<'a> {
         self.control.resumed_stage()
     }
 
+    /// The bytes of what the job made, as the checkpoint it resumes from kept them (empty for a
+    /// fresh job): with [`JobCtx::resumed_stage`], where it goes on from.
+    pub fn resumed_state(&self) -> &[u8] {
+        self.control.resumed_state()
+    }
+
     /// Writes a checkpoint of a job declared `resumable = checkpoint`: the stage done and
     /// the bytes of what the job made, through `PersistCtx::replace_file`'s mechanism.
     pub fn checkpoint(&mut self, stage: u32, state: &[u8]) -> Result<(), CommandError> {

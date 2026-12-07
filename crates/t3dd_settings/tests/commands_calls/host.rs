@@ -10,15 +10,13 @@ use t3dd_command::HostFacts;
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
-use t3dd_command::persist::StorageLock;
 use t3dd_command::test_support::{OneResource, ResourceList};
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
     CallSource, CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
     HistoryBounds, HistoryStore, InvocationId, JobPoll, JobTask, MAIN_TRACK, MemoryStorage,
-    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused,
-    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
-    StorageTicket, StorageWake, TrackCommands,
+    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, StoragePath,
+    StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -403,45 +401,6 @@ pub fn project_path(relative: &str) -> StoragePath {
     }
 }
 
-/// A storage in memory shared between the registry of commands and the test.
-pub struct Shared(pub Arc<MemoryStorage>);
-
-impl StorageBackend for Shared {
-    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<StorageLock>, StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &StoragePath,
-        attempts: u32,
-    ) -> Result<StorageLock, StorageError> {
-        self.0.create_locked(path, attempts)
-    }
-    fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
-        self.0.pending_names()
-    }
-}
-
 /// A runner of jobs that keeps them for the test to step.
 #[derive(Default)]
 pub struct Jobs {
@@ -618,7 +577,7 @@ impl Host {
         commands.add_set(&t3dd_command::CORE_SET)?;
         commands.add_set(&SETTING_COMMANDS)?;
         commands.add_set(&super::order::ORDER_SET)?;
-        commands.with_storage(Box::new(Shared(Arc::clone(&storage))));
+        commands.with_storage(Box::new(Arc::clone(&storage)));
         commands.publish(Box::new(catalog))?;
         commands.publish(Box::new(search))?;
         if start.user_place

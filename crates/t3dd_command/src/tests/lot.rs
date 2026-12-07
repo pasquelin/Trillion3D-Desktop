@@ -201,7 +201,7 @@ fn command_call_runs_the_named_command() -> Outcome {
 
 fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(SharedStorage(Arc::clone(storage))));
+    builder.with_storage(Box::new(Arc::clone(storage)));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
     builder.add_set(&PROBE_SET)?;
@@ -250,7 +250,7 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
 
 /// A storage that keeps the attempts each lock it creates was given.
 struct AttemptsSeen {
-    inner: SharedStorage,
+    inner: MemoryStorage,
     attempts: Arc<Mutex<Vec<u32>>>,
 }
 
@@ -493,7 +493,7 @@ fn lock_attempts_reach_the_lock() -> Outcome {
         values.persist_lock_attempts = wanted;
         let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
         builder.with_storage(Box::new(AttemptsSeen {
-            inner: SharedStorage(Arc::new(MemoryStorage::new())),
+            inner: MemoryStorage::new(),
             attempts: Arc::clone(&attempts),
         }));
         builder.add_set(&crate::commands::CORE_SET)?;
