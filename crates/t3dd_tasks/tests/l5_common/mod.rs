@@ -13,10 +13,7 @@ use t3dd_command::{
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
 use t3dd_topology::CpuTopology;
 
-/// A machine given rather than read: one level of `cores` cores.
-pub fn one_level(cores: u16) -> CpuTopology {
-    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
 
 /// The settings of a test: two frame workers, one service worker, the probe off.
 pub fn quiet() -> SchedulerConfig {

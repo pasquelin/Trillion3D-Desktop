@@ -29,10 +29,7 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     crate::bound::within_limit(LIMIT, body)
 }
 
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
 
 /// The settings of a test with `frame` workers of frame and one of service, the probe off,
 /// small stacks so that hundreds of workers fit.

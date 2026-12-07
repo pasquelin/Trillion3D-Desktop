@@ -3,8 +3,6 @@
 
 use core::time::Duration;
 
-use t3dd_topology::CpuTopology;
-
 /// The bound of time of a test: past it, the test fails instead of hanging.
 pub const LIMIT: Duration = Duration::from_secs(120);
 
@@ -22,7 +20,4 @@ pub fn until(done: impl FnMut() -> bool) -> bool {
     crate::poll::until_within(UNTIL_LIMIT, done)
 }
 
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
