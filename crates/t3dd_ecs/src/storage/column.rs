@@ -140,13 +140,8 @@ impl<T> Chunk<T> {
 
     /// The bytes the chunk holds: what its memory account counts while it holds them.
     fn held(&self) -> usize {
-        let rows = self.rows.capacity().saturating_mul(size_of::<T>());
-        let switches = self
-            .meta
-            .switches
-            .capacity()
-            .saturating_mul(size_of::<u64>());
-        rows.saturating_add(switches)
+        crate::held::room_of(&self.rows)
+            .saturating_add(crate::held::room_of(&self.meta.switches))
             .saturating_add(self.meta.marks.held())
     }
 

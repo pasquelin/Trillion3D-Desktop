@@ -65,7 +65,7 @@ impl ChunkMarks {
 
     /// The bytes the marks hold.
     pub(crate) fn held(&self) -> usize {
-        self.rows.capacity().saturating_mul(size_of::<u32>())
+        crate::held::room_of(&self.rows)
     }
 
     /// Gives the room of the marks back, with the memory of the chunk.

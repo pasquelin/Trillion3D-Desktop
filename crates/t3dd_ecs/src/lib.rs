@@ -56,6 +56,7 @@ mod entity;
 pub mod event;
 mod fingerprint;
 mod foundation;
+mod held;
 mod identity;
 pub mod query;
 mod registry;

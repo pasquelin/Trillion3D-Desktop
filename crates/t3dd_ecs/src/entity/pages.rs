@@ -147,11 +147,7 @@ impl PageTable {
 
     /// The room of the table of the pages and of their counts.
     fn table_room(&self) -> usize {
-        let pages = self
-            .pages
-            .capacity()
-            .saturating_mul(size_of::<Option<Box<[u32]>>>());
-        pages.saturating_add(self.counts.capacity().saturating_mul(size_of::<u32>()))
+        crate::held::room_of(&self.pages).saturating_add(crate::held::room_of(&self.counts))
     }
 
     /// The same, in the width of the reports.

@@ -55,8 +55,7 @@ impl<C: SystemSendable> SentArgs for Args<C> {
     }
 
     fn held(&self) -> u64 {
-        let bytes = self.args.capacity().saturating_mul(size_of::<C::Args>());
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+        crate::held::held_by(&self.args)
     }
 
     fn trim(&mut self) -> u64 {

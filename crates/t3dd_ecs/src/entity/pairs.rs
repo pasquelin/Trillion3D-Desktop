@@ -495,10 +495,8 @@ impl<T: Reflected> PairColumn for PairStore<T> {
     }
 
     fn bytes(&self) -> u64 {
-        let pairs = self.pairs.capacity().saturating_mul(size_of::<Pair>());
-        let payloads = self.payloads.capacity().saturating_mul(size_of::<T>());
-        u64::try_from(pairs.saturating_add(payloads))
-            .unwrap_or(u64::MAX)
+        crate::held::held_by(&self.pairs)
+            .saturating_add(crate::held::held_by(&self.payloads))
             .saturating_add(self.sources.bytes())
             .saturating_add(self.targets.bytes())
     }

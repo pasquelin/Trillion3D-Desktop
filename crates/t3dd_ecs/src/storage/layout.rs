@@ -6,6 +6,7 @@
 //!
 //! Private to the storage.
 
+use crate::held::bytes_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::MemoryAccount;
@@ -786,12 +787,10 @@ impl PartialSums {
 
 /// The bytes of the lists kept for the groups that emptied.
 fn spare_lists_bytes(lists: &[Vec<u32>]) -> u64 {
-    let bytes: usize = lists
-        .iter()
-        .map(|list| list.capacity().saturating_mul(size_of::<u32>()))
-        .sum::<usize>()
-        .saturating_add(lists.len().saturating_mul(size_of::<Vec<u32>>()));
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+    lists.iter().map(crate::held::held_by).fold(
+        bytes_of(lists.len(), size_of::<Vec<u32>>()),
+        u64::saturating_add,
+    )
 }
 
 impl Drop for ArchetypeLayout {
