@@ -34,6 +34,10 @@ reference-backend = []
 # realizations turn it on; it takes the reference backend, its point of comparison, and a
 # shipped game never has it, so that it weighs nothing in its binary.
 conformance = ["reference-backend"]
+# The graph of the images the tests of the crate and of its backends run (`test_images`).
+# Asked only by a `[dev-dependencies]`; under `cfg(any(test, feature = "test-support"))`
+# (exception (1) of docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`).
+test-support = []
 
 [dependencies]
 # The handles, the codes of the refusals, the profile of the host.

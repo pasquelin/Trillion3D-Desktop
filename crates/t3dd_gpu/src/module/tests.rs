@@ -4018,13 +4018,13 @@ mod objects_served {
 
     #[test]
     fn a_refused_image_deposit_asks_the_service() -> Outcome {
-        use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
+        use crate::encode::tests::{buffer, images, lend_ranked, refused_images, words};
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
         let realization = reference(&device);
         let main = device.queues().native(QueueRole::Main);
         let (last, each) = (buffer(&device, 1), buffer(&device, 2));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         // The token held: the image deposits its batches, and its drainer asks the service.
         realization.hold_token(main, true);
         device.claim_image_cases(0)?;

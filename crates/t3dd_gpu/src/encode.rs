@@ -2018,101 +2018,20 @@ pub(crate) mod tests {
     };
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
-    use t3dd_base::ModuleName;
-    use t3dd_tasks::{
-        AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-        GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig,
-        VersionBase,
-    };
+
     use t3dd_topology::CpuTopology;
 
-    use crate::submit::SubmitTask;
+    use crate::test_images::TestImages;
 
-    /// A scheduler of `frame` workers of frame, whose service never helps the frame, running
-    /// the graph of an image of one device: its encoding, then its submission.
-    pub(crate) struct Images {
-        me: AttachedThread,
-        slot: GraphSlot,
-        // Dropped last: the thread attached and the graph go before it.
-        _scheduler: Scheduler,
-    }
+    /// Fixed (structure): the cores of the machine the images of the tests run on.
+    const IMAGE_CORES: u16 = 4;
 
-    impl Images {
-        /// The graph of the images of `device`, on `frame` workers of frame.
-        pub(crate) fn new(device: &Arc<GpuDevice>, frame: u32) -> Self {
-            Self::of(device, frame, true)
-        }
-
-        /// The graph of the encoding alone of the images of `device`, on `frame` workers of
-        /// frame: the test submits.
-        pub(crate) fn encoding(device: &Arc<GpuDevice>, frame: u32) -> Self {
-            Self::of(device, frame, false)
-        }
-
-        /// The graph of the images of `device`, on `frame` workers of frame, its submission
-        /// node when `submits`.
-        fn of(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> Self {
-            let topology = CpuTopology::given_one_level(4)
-                .unwrap_or_else(|error| panic!("a topology: {error}"));
-            let config = SchedulerConfig {
-                frame_workers: Count::Set(frame),
-                service_workers: Count::Set(1),
-                max_participants: Count::Set(frame + 2),
-                service_helps_frame: Choice::Off,
-                stack_bytes_frame: 256 << 10,
-                stack_bytes_service: 256 << 10,
-                arena_initial_bytes: Some(64 << 10),
-                ..SchedulerConfig::default()
-            };
-            let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
-                .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-            let me = scheduler
-                .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-                .unwrap_or_else(|error| panic!("attached: {error}"));
-            let module = ModuleName("gpu");
-            let mut nodes = vec![NodeSpec::new(
-                "encode",
-                module,
-                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-            )];
-            if submits {
-                let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-                nodes.push(NodeSpec::new("submit", module, NodeKind::Exclusive(submit)));
-            }
-            let spec = GraphSpec::new("image", nodes);
-            let slot = scheduler
-                .reserve_graph_slot()
-                .unwrap_or_else(|error| panic!("a slot: {error}"));
-            let compiled = scheduler
-                .compile_graph(spec)
-                .unwrap_or_else(|error| panic!("compiled: {error}"));
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("the graph of an image is bound");
-            };
-            if let Err(refused) = scheduler.install_graph(slot, bound) {
-                panic!("installed: {}", refused.error);
-            }
-            Self {
-                me,
-                slot,
-                _scheduler: scheduler,
-            }
-        }
-
-        /// Runs the graph of one image, to its end.
-        pub(crate) fn run(&mut self) {
-            let ticket = self
-                .me
-                .run_graph(self.slot, Band::Frame, VersionBase(0))
-                .unwrap_or_else(|error| panic!("a run: {error}"));
-            loop {
-                match self.me.wait(ticket) {
-                    Ok(RunWait::Finished(_)) => break,
-                    Ok(RunWait::NotYet) => {}
-                    Err(error) => panic!("a wait: {error}"),
-                }
-            }
-        }
+    /// The graph of the images of `device` on `frame` workers of frame: its encoding, then its
+    /// submission when `submits`.
+    pub(crate) fn images(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> TestImages {
+        let topology = CpuTopology::given_one_level(IMAGE_CORES)
+            .unwrap_or_else(|error| panic!("a topology: {error}"));
+        TestImages::new(device, &topology, frame, submits)
     }
 
     /// A buffer of `words` words of four bytes on `device`, a source and a target of copies.
@@ -2154,7 +2073,7 @@ pub(crate) mod tests {
         options.tapes.encode.min_block_words = 1 << 20;
         let (device, encodes) = device_counting_encodes(&options);
         let device = Arc::new(device);
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let (main_last, main_each) = (buffer(&device, 1), buffer(&device, 4));
         let (copy_last, copy_each) = (buffer(&device, 1), buffer(&device, 4));
         let empty = || {
@@ -2315,7 +2234,7 @@ pub(crate) mod tests {
         // The realization takes two parts: its other cases are not made yet.
         reference(&device).reserve_at_most(2);
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
-        let mut images = Images::new(&device, 4);
+        let mut images = images(&device, 4, true);
         assert_eq!(device.claim_image_cases(0), Ok(()));
         lend_ranked(&device, 8, last, each);
         images.run();
@@ -2377,7 +2296,7 @@ pub(crate) mod tests {
     fn a_borrowed_image_list_refuses_its_image() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let (last, each) = (buffer(&device, 1), buffer(&device, 2));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         lend_ranked(&device, 2, last, each);
         let held = device
             .image
@@ -2445,7 +2364,7 @@ pub(crate) mod tests {
 
         let device = Arc::new(device(&DeviceOptions::default()));
         let (last, each) = (buffer(&device, 1), buffer(&device, 2));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         assert_eq!(device.claim_image_cases(0), Ok(()));
         lend_ranked(&device, 2, last, each);
         // The tapes kept borrowed for reading: the encoding runs, the submission cannot take
@@ -2559,7 +2478,7 @@ pub(crate) mod tests {
         let mut tapes = device.new_image_tapes();
         assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
         assert!(device.lend_image_tapes(tapes).is_ok());
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         // Image 1: no form yet; the plan asks it.
         images.run();
         let mut tapes = device
@@ -2669,7 +2588,7 @@ pub(crate) mod tests {
         assert_eq!(said(&device), Some(0), "nothing submitted yet");
         let x = buffer(&device, 1);
         lend_all(&device, vec![ImageTape::Recorded(fill_word(&device, x, 1))]);
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         images.run();
         assert_eq!(refused_images(&device), 0);
         let submitted = device.last_submitted(main);
@@ -2692,7 +2611,7 @@ pub(crate) mod tests {
                 ImageTape::Recorded(fill_word(&device, x, 2)),
             ],
         );
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let before = device.last_submitted(main);
         images.run();
         assert_eq!(refused_images(&device), 0);
@@ -2729,7 +2648,7 @@ pub(crate) mod tests {
         let device = Arc::new(device(&DeviceOptions::default()));
         let main = device.queues().native(QueueRole::Main);
         let realization = reference(&device);
-        let mut encoding = Images::encoding(&device, 2);
+        let mut encoding = images(&device, 2, false);
         let mut image = |tapes: Vec<ImageTape>| {
             lend_all(&device, tapes);
             encoding.run();
@@ -2878,7 +2797,7 @@ pub(crate) mod tests {
     fn a_tape_that_reads_back_is_encoded_once() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let (old, new) = (buffer(&device, 1), buffer(&device, 1));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let ring = device
             .create_readback_ring(1, 4)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
@@ -2943,7 +2862,7 @@ pub(crate) mod tests {
         // The fewest cases of image: the places of one part beside the reservoirs.
         let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 1)));
         let source = buffer(&device, 1);
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         let ring = device
             .create_readback_ring(1, 4)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
@@ -2997,7 +2916,7 @@ pub(crate) mod tests {
 
         let device = Arc::new(device(&DeviceOptions::default()));
         let main = device.queues().native(QueueRole::Main);
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         // A tape of copies without a command: no block, no batch.
         let before = device.last_submitted(main);
         lend(&device, vec![empty_tape(&device, QueueRole::Main)]);
@@ -3060,7 +2979,7 @@ pub(crate) mod tests {
     #[test]
     fn image_tapes_are_lent_and_given_back() {
         let device = Arc::new(device(&DeviceOptions::default()));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let mut tapes = device.new_image_tapes();
         let capacity = tapes.tapes.capacity();
         for role in [QueueRole::Main, QueueRole::Copy, QueueRole::Main] {
@@ -3248,7 +3167,7 @@ pub(crate) mod tests {
     /// Runs one image of `tapes` on `device`, the waits of this image `waits` posed.
     pub(crate) fn run_waiting(
         device: &Arc<GpuDevice>,
-        images: &mut Images,
+        images: &mut TestImages,
         tapes: Vec<ImageTape>,
         waits: &[(QueueRole, QueueRole)],
     ) {
@@ -3288,7 +3207,7 @@ pub(crate) mod tests {
     fn folded_tapes_follow_the_order_of_the_waits() {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let (from, to) = (buffer(&device, 1), buffer(&device, 1));
             // The tape of `on` pushed before the one of `of` it waits for.
             let tapes = vec![
@@ -3314,7 +3233,7 @@ pub(crate) mod tests {
     fn a_wait_on_a_past_value_makes_no_cycle() {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let (from, to, other) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
             run_waiting(
                 &device,
@@ -3357,7 +3276,7 @@ pub(crate) mod tests {
     fn the_native_order_names_each_queue_once() {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let target = buffer(&device, 1);
             run_waiting(
                 &device,
@@ -3380,7 +3299,7 @@ pub(crate) mod tests {
     fn a_cycle_made_by_folding_is_refused_and_counted() {
         for (options, refused) in folded_then_separate().into_iter().zip([true, false]) {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let words_of = [buffer(&device, 1), buffer(&device, 1), buffer(&device, 1)];
             let tapes = vec![
                 fill_on(&device, QueueRole::Main, words_of[0], 1),
@@ -3416,7 +3335,7 @@ pub(crate) mod tests {
     fn a_cycle_of_waits_is_refused_everywhere() {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let (one, two) = (buffer(&device, 1), buffer(&device, 1));
             let tapes = vec![
                 fill_on(&device, QueueRole::Main, one, 1),
@@ -3449,7 +3368,7 @@ pub(crate) mod tests {
     fn a_wait_on_this_image_survives_a_background_submission() {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 2);
+            let mut images = images(&device, 2, true);
             let (from, to, aside) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
             assert_eq!(device.claim_image_cases(0), Ok(()));
             let mut lent = device.new_image_tapes();
@@ -3516,7 +3435,7 @@ pub(crate) mod tests {
     #[test]
     fn a_wait_on_this_image_follows_a_deposited_list() {
         let device = Arc::new(device(&crate::retire::tests::every_queue_native()));
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let compute = device.queues().native(QueueRole::Compute);
         let copy = device.queues().native(QueueRole::Copy);
         let (from, to) = (buffer(&device, 1), buffer(&device, 1));
@@ -3564,7 +3483,7 @@ pub(crate) mod tests {
         let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 4)));
         reference(&device).reserve_at_most(1);
         device.image.min_block_words.store(1, Ordering::Relaxed);
-        let mut images = Images::new(&device, 4);
+        let mut images = images(&device, 4, true);
         let (from, to) = (buffer(&device, 1), buffer(&device, 1));
         let tapes = vec![
             copy_on(&device, QueueRole::Main, from, to),
@@ -3613,7 +3532,7 @@ pub(crate) mod tests {
             (crate::retire::tests::every_queue_native(), true, false),
         ] {
             let device = Arc::new(device(&options));
-            let mut images = Images::new(&device, 1);
+            let mut images = images(&device, 1, true);
             let buffers = [buffer(&device, 1), buffer(&device, 1), buffer(&device, 1)];
             let tapes = vec![
                 fill_on(&device, QueueRole::Main, buffers[0], 1),
@@ -3644,7 +3563,7 @@ pub(crate) mod tests {
 
         let (device, passes) = device_noting_cuts(&DeviceOptions::default());
         let device = Arc::new(device);
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         let (first, next) = (buffer(&device, 1), buffer(&device, 1));
         // The first tape of the queue that waits is empty; then, another time, a tape of a lease.
         crate::submit::tests::service_point(&device);
@@ -3714,7 +3633,7 @@ pub(crate) mod tests {
         let (device, passes) = device_noting_cuts(&at_the_case_floor(DeviceOptions::default(), 6));
         let device = Arc::new(device);
         device.image.min_block_words.store(1, Ordering::Relaxed);
-        let mut images = Images::new(&device, 6);
+        let mut images = images(&device, 6, true);
         let (first, next) = (buffer(&device, 1), buffer(&device, 1));
         let ring = device
             .create_readback_ring(1, 4)
@@ -3774,7 +3693,7 @@ pub(crate) mod tests {
     fn a_trailing_cut_marks_the_next_block() {
         let device = Arc::new(device(&at_the_case_floor(DeviceOptions::default(), 2)));
         device.image.min_block_words.store(1, Ordering::Relaxed);
-        let mut images = Images::new(&device, 2);
+        let mut images = images(&device, 2, true);
         let (one, two) = (buffer(&device, 1), buffer(&device, 1));
         let owes_a_cut = tape_on(&device, QueueRole::Main, 1, |pass| {
             pass.fill_buffer(word_of(one), 1);
@@ -3814,7 +3733,7 @@ pub(crate) mod tests {
         // On a device that folds every queue, four queues that wait for each other in a chain:
         // three marks of the plan, each kept, and the reference counts them.
         let device = Arc::new(device(&every_queue_folded()));
-        let mut images = Images::new(&device, 1);
+        let mut images = images(&device, 1, true);
         let buffers: Vec<BufferId> = (0..4).map(|_| buffer(&device, 1)).collect();
         let tapes = QueueRole::ALL
             .into_iter()

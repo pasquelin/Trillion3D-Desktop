@@ -1216,14 +1216,14 @@ mod tests {
     use t3dd_settings::{CpuLevel, FactSet, FactValue};
 
     use crate::backend::DeviceOptions;
-    use crate::encode::tests::{Images, blocks_of, buffer, lend_ranked, words};
+    use crate::encode::tests::{blocks_of, buffer, images, lend_ranked, words};
     use crate::retire::tests::device;
 
     #[test]
     fn a_block_floor_changed_while_running_reaches_the_plan() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let (last, each) = (buffer(&device, 1), buffer(&device, 8));
-        let mut images = Images::new(&device, 4);
+        let mut images = images(&device, 4, true);
         carry_tape_setting(
             &device,
             &GpuEncodeSettings {

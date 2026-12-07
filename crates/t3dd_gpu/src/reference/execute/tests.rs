@@ -7,7 +7,7 @@ use crate::binding::{ViewDesc, ViewResource};
 use crate::conformance::whole;
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
-use crate::encode::tests::{Images, at_the_case_floor, kept_back, lend_all};
+use crate::encode::tests::{at_the_case_floor, images, kept_back, lend_all};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -1285,7 +1285,7 @@ fn a_stale_kept_form_goes_through_retirement() {
 fn stale_at_the_plan_in_an_image() {
     let device = Arc::new(device(&DeviceOptions::default()));
     let reference = reference(&device);
-    let mut images = Images::new(&device, 1);
+    let mut images = images(&device, 1, true);
     let (x, y, z) = (
         buffer(&device, 16),
         buffer(&device, 16),

@@ -9,25 +9,21 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
+use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
     BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
     DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
-    LoadAction, MemoryKind, NativeEncodeTask, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SubmitTask, SyncCut,
-    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    WaitOutcome,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
+    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
-use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
-};
 use t3dd_topology::CpuTopology;
 
 use crate::device::MetalDevice;
@@ -249,77 +245,15 @@ fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
     }
 }
 
-/// A scheduler of one worker of frame, whose service never helps the frame, running the graph of
-/// an image of one device: its encoding, then its submission.
-pub(crate) struct Images {
-    me: AttachedThread,
-    slot: GraphSlot,
-    // Dropped last: the thread attached and the graph go before it.
-    _scheduler: Scheduler,
-}
+/// Fixed (structure): the cores of the machine the images of the tests run on.
+const IMAGE_CORES: u16 = 2;
 
-impl Images {
-    pub(crate) fn new(device: &Arc<GpuDevice>) -> Self {
-        let topology =
-            CpuTopology::given_one_level(2).unwrap_or_else(|error| panic!("a topology: {error}"));
-        let config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            max_participants: Count::Set(2),
-            service_helps_frame: Choice::Off,
-            stack_bytes_frame: 256 << 10,
-            stack_bytes_service: 256 << 10,
-            arena_initial_bytes: Some(64 << 10),
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
-            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("attached: {error}"));
-        let module = ModuleName("gpu");
-        let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-        let nodes = vec![
-            NodeSpec::new(
-                "encode",
-                module,
-                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-            ),
-            NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
-        ];
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
-        let compiled = scheduler
-            .compile_graph(GraphSpec::new("image", nodes))
-            .unwrap_or_else(|error| panic!("compiled: {error}"));
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("the graph of an image is bound");
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("installed: {}", refused.error);
-        }
-        Self {
-            me,
-            slot,
-            _scheduler: scheduler,
-        }
-    }
-
-    /// Runs the graph of one image, to its end.
-    pub(crate) fn run(&mut self) {
-        let ticket = self
-            .me
-            .run_graph(self.slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("a run: {error}"));
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("a wait: {error}"),
-            }
-        }
-    }
+/// The graph of the images of `device` on one worker of frame: its encoding, then its
+/// submission.
+pub(crate) fn images(device: &Arc<GpuDevice>) -> TestImages {
+    let topology = CpuTopology::given_one_level(IMAGE_CORES)
+        .unwrap_or_else(|error| panic!("a topology: {error}"));
+    TestImages::new(device, &topology, 1, true)
 }
 
 /// A render pass on `role` of `device` on `colors`, with nothing in it.
@@ -2162,14 +2096,14 @@ fn a_cut_owed_orders_the_next_image() {
         serve_until(&device, "the objects become resident", || {
             device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
         });
-        let mut images = Images::new(&device);
+        let mut images = images(&device);
         let head_cuts = || {
             metal(&device)
                 .batches()
                 .head_cuts
                 .load(std::sync::atomic::Ordering::Relaxed)
         };
-        let run = |images: &mut Images, tape: CommandTape| {
+        let run = |images: &mut TestImages, tape: CommandTape| {
             assert_eq!(device.claim_image_cases(0), Ok(()));
             let mut lent = device.new_image_tapes();
             assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
@@ -2233,7 +2167,7 @@ struct Folded {
     source: TextureId,
     /// A small texture the tape that waits copies first.
     small: TextureId,
-    images: Images,
+    images: TestImages,
 }
 
 impl Folded {
@@ -2276,7 +2210,7 @@ impl Folded {
                 .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
                 && ring.is_ready(&device)
         });
-        let images = Images::new(&device);
+        let images = images(&device);
         Some(Self {
             device,
             ring,

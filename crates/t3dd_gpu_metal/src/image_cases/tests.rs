@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_gpu::test_images::TestImages;
 
 use t3dd_base::HasErrorCode;
 use t3dd_gpu::{
@@ -19,7 +20,7 @@ use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
 use crate::tests::{
-    AFTER_COPY, Images, PATIENCE, buffer_desc, header, metal, open, reach, read_ticket, serve_until,
+    AFTER_COPY, PATIENCE, buffer_desc, header, images, metal, open, reach, read_ticket, serve_until,
 };
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
@@ -74,7 +75,7 @@ struct Card {
     ring: ReadbackRing,
     long: BufferId,
     mark: BufferId,
-    images: Images,
+    images: TestImages,
 }
 
 impl Card {
@@ -104,7 +105,7 @@ impl Card {
                 .iter()
                 .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
         });
-        let images = Images::new(&device);
+        let images = images(&device);
         Some(Self {
             device,
             ring,

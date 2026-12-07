@@ -1619,16 +1619,17 @@ pub(crate) mod tests {
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::encode::ImageTapes;
     use crate::encode::owed_tests::give_back;
-    use crate::encode::tests::{Images, buffer, lend_ranked, ranked_tape, refused_images, words};
+    use crate::encode::tests::{buffer, images, lend_ranked, ranked_tape, refused_images, words};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
     use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
     use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
+    use crate::test_images::TestImages;
 
     /// A device of the default options and the graph of its images on two workers.
-    fn opened() -> (Arc<GpuDevice>, Images) {
+    fn opened() -> (Arc<GpuDevice>, TestImages) {
         let device = Arc::new(device(&DeviceOptions::default()));
-        let images = Images::new(&device, 2);
+        let images = images(&device, 2, true);
         (device, images)
     }
 
@@ -1636,7 +1637,7 @@ pub(crate) mod tests {
     /// tapes taken back after it.
     fn run_image(
         device: &GpuDevice,
-        images: &mut Images,
+        images: &mut TestImages,
         region: u32,
         count: u32,
         (last, each): (BufferId, BufferId),
@@ -2026,7 +2027,7 @@ pub(crate) mod tests {
     #[test]
     fn submission_without_allocation() {
         let device = Arc::new(device(&DeviceOptions::default()));
-        let mut encoding = Images::encoding(&device, 2);
+        let mut encoding = images(&device, 2, false);
         let main = main_of(&device);
         let (last, each) = (buffer(&device, 1), buffer(&device, 4));
         let mut region = 0;
@@ -2104,7 +2105,7 @@ pub(crate) mod tests {
     /// Lends `tapes` for the image of `region` on `device` and runs it.
     fn run_tapes(
         device: &GpuDevice,
-        images: &mut Images,
+        images: &mut TestImages,
         region: u32,
         tapes: Vec<crate::encode::ImageTape>,
     ) -> ImageTapes {
@@ -2221,7 +2222,7 @@ pub(crate) mod tests {
     #[test]
     fn a_region_waits_for_a_list_deposited_on_another_queue() {
         let device = Arc::new(device(&DeviceOptions::default()));
-        let mut encoding = Images::encoding(&device, 2);
+        let mut encoding = images(&device, 2, false);
         let main = main_of(&device);
         let copy = device.queues().native(QueueRole::Copy);
         let target = buffer(&device, 1);
@@ -2598,7 +2599,12 @@ pub(crate) mod tests {
 
     /// An image on the region 0 of the upload ring that uploads `bytes` and copies them into
     /// `to`, refused at the submission of its main list.
-    fn refused_image_uploading(device: &GpuDevice, images: &mut Images, bytes: u64, to: BufferId) {
+    fn refused_image_uploading(
+        device: &GpuDevice,
+        images: &mut TestImages,
+        bytes: u64,
+        to: BufferId,
+    ) {
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
         let header = PassHeader {
             pass: 1,
