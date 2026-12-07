@@ -50,7 +50,7 @@ pub fn config_args(settings: &[&str]) -> Vec<String> {
 const LEAST_CHECKED: usize = 4;
 
 /// The lines `key = value` of the table `header` (`[profile.release]`) of `manifest`, comments
-/// left out, as written.
+/// left out, the spaces around `=` too, whether written or not.
 #[cfg(any(test, feature = "test-support"))]
 pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
     manifest
@@ -61,8 +61,8 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|l| !l.is_empty())
-        .filter_map(|l| l.split_once(" = "))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect()
 }
 
@@ -170,6 +170,23 @@ mod tests {
         assert!(
             pinned_profile_mismatch(&other, "release", &PINNED_RELEASE)
                 .is_some_and(|w| w.starts_with("codegen-units"))
+        );
+        // A key written without spaces around `=` is read as well: pinned otherwise, named.
+        let tight = manifest.replace("lto = \"fat\"", "lto=\"fat\"");
+        assert_eq!(
+            profile_table(&tight, "[profile.release]")
+                .iter()
+                .find(|(k, _)| k == "lto"),
+            Some(&("lto".to_owned(), "\"fat\"".to_owned()))
+        );
+        let thin = [
+            &PINNED_RELEASE[..1],
+            &["profile.release.lto=\"thin\""],
+            &PINNED_RELEASE[2..],
+        ]
+        .concat();
+        assert!(
+            pinned_profile_mismatch(&tight, "release", &thin).is_some_and(|w| w.starts_with("lto"))
         );
         // Too few keys written to tell: refused.
         let short = "[profile.release]\nopt-level = 3\n";

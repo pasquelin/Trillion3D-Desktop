@@ -915,7 +915,7 @@ impl Reading {
             // Read without the step of the clock, the rule never says « below the clock »; were
             // it to, it would tell no more than the noise.
             Some(Gap::InTheNoise | Gap::BelowTheClock) => Self::InTheNoise,
-            None => Self::NotMeasured,
+            Some(Gap::NotMeasured) | None => Self::NotMeasured,
         }
     }
 

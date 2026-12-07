@@ -343,7 +343,8 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 match gap {
                     Gap::FirstLower => beaten[j] = true,
                     Gap::SecondLower => beaten[i] = true,
-                    Gap::InTheNoise | Gap::BelowTheClock => {}
+                    // Not measured: neither is beaten.
+                    Gap::InTheNoise | Gap::BelowTheClock | Gap::NotMeasured => {}
                 }
                 comparisons.push(c);
             }
