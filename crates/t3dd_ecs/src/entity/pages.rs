@@ -60,9 +60,7 @@ impl PageTable {
 
     /// The page and the place of `index`.
     fn place(&self, index: u32) -> (usize, usize) {
-        let page = usize::try_from(index / self.entries_per_page).unwrap_or(usize::MAX);
-        let at = usize::try_from(index % self.entries_per_page).unwrap_or(usize::MAX);
-        (page, at)
+        super::part_and_place(index, self.entries_per_page)
     }
 
     /// The entry of `index`; zero when empty or never written.
