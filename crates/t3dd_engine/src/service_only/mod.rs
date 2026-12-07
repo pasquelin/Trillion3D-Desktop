@@ -46,7 +46,9 @@ use t3dd_command::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
-use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload};
+use t3dd_tasks::{
+    Band, OnPanic, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload,
+};
 
 pub use world::ServiceOnlyWorld;
 
@@ -500,8 +502,14 @@ impl ServiceOnlyLoop {
     /// The scheduler's side of a lot: its topics, the facts it gives back, a rereading of the
     /// topology asked or ended, the reading of the pressure when due.
     fn serve_scheduler(&mut self) {
-        self.upkeep
+        let panicked = self
+            .upkeep
             .serve(&self.commands, &self.scheduler, &mut self.pending_facts);
+        if let Some(words) = panicked
+            && task_sets(self.lent.service.registry()).panic.on_system == OnPanic::Stop
+        {
+            crate::tasks::upkeep::stop_on_worker_panic(&self.commands, &words);
+        }
         self.energy
             .follow(&self.scheduler, self.lent.service.registry().facts());
         if self.scheduler.take_reread_request() {

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
 use t3dd_base::{ErrorCode, Nanos, TrackId};
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource};
@@ -29,13 +29,16 @@ use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
 use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{
-    Band, GraphCompiler, Scheduler, SchedulerControl, TaskContext, TaskError, TaskHandle, TaskKind,
-    TaskPayload, TaskTraits, TimerHandle, TimerSpec,
+    Band, GraphCompiler, NodeOrigin, RunOutcome, Scheduler, SchedulerControl, TaskContext,
+    TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, TimerHandle, TimerSpec,
 };
 
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
+use crate::engine_commands::{
+    PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PanicSource, stop_on_panic,
+};
 use crate::settings::FACADE_MODULE;
 
 /// Fixed (structure): one place in each passage between the threads (point 123): one set of
@@ -888,6 +891,34 @@ impl ServiceSource for FacadeServices {
             None => self.in_force = Some(carried.generation),
         }
     }
+
+    fn run_failed(&mut self, track: TrackId, outcome: RunOutcome) {
+        if self.main != Some(track) {
+            return;
+        }
+        if let Some((source, words)) = panic_that_stops(outcome) {
+            stop_on_panic(&self.recipes.commands, source, words);
+        }
+    }
+}
+
+/// The source and the words of `engine.stopped_on_panic` for a run of the main track that
+/// failed on a panic (`task.node_panicked`): a node of the template always, a system only under
+/// `task.panic.on_system = stop` (under `suspend`, a system that panics is suspended, and the
+/// run does not fail for it). `None` for any other end.
+fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; 4])> {
+    let RunOutcome::Failed { node, origin, code } = outcome else {
+        return None;
+    };
+    if code != t3dd_tasks::graph_codes::NODE_PANICKED {
+        return None;
+    }
+    let (source, of) = match origin {
+        NodeOrigin::Template => (PanicSource::TemplateNode, PANIC_OF_THE_ENGINE),
+        NodeOrigin::System => (PanicSource::System, PANIC_OF_THE_APPLICATION),
+    };
+    let name = ContentHash::of(node.as_bytes()).head_word();
+    Some((source, [name, 0, of, 0]))
 }
 
 impl Drop for FacadeServices {
@@ -925,8 +956,8 @@ mod tests {
     use super::super::start::pass_counts;
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
-        ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, RecipeCompiler, apply_body,
-        compile_body,
+        ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, NodeOrigin, RecipeCompiler,
+        RunOutcome, apply_body, compile_body,
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
@@ -949,6 +980,12 @@ mod tests {
     const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
+    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
+    const PANICS_READ_AT_MOST: usize = 8;
+    /// Fixed (format): the first word of `engine.stopped_on_panic` for a node of the template.
+    const FROM_A_TEMPLATE_NODE: u64 = 0;
+    /// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
+    const FROM_A_SYSTEM: u64 = 1;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
     const WARM_RETURNS: u32 = 2;
 
@@ -1690,6 +1727,126 @@ mod tests {
             returns += 1;
         }
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
+    }
+
+    /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry, the
+    /// topic and its one sorter.
+    struct PanicsHeard {
+        commands: Arc<t3dd_command::Registry>,
+        topic: t3dd_command::TopicId,
+        sorter: t3dd_command::EventSorter,
+    }
+
+    impl PanicsHeard {
+        /// Subscribes to `engine.stopped_on_panic` on the registry of `harness`.
+        fn of(harness: &Harness) -> Self {
+            let commands = Arc::clone(&harness.services.recipes.commands);
+            let topic = commands
+                .topic("engine.stopped_on_panic")
+                .unwrap_or_else(|| panic!("the topic is declared"));
+            let _subscribed = commands.subscribe(t3dd_command::SourceId::live(1), &[topic]);
+            let sorter = commands
+                .event_sorter()
+                .unwrap_or_else(|| panic!("the sorter is taken"));
+            Self {
+                commands,
+                topic,
+                sorter,
+            }
+        }
+
+        /// What `engine.stopped_on_panic` told after `outcome` of a run of `track` came back to
+        /// the facade of `harness`, every event so far, and the cause of the stop asked, if any.
+        fn after(
+            &mut self,
+            harness: &mut Harness,
+            track: TrackId,
+            outcome: RunOutcome,
+        ) -> (
+            Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>,
+            Option<crate::ExitCause>,
+        ) {
+            harness.services.run_failed(track, outcome);
+            self.commands.sort_events(&mut self.sorter);
+            let told = self
+                .commands
+                .read_events(&[self.topic], 0, PANICS_READ_AT_MOST)
+                .events
+                .iter()
+                .map(|event| event.payload)
+                .collect();
+            let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&self.commands)
+                .and_then(crate::engine_commands::StopAsk::take);
+            (told, asked)
+        }
+    }
+
+    /// A panic of a node of the template of the main track stops the engine: the run that
+    /// failed on it, given back to the facade by the conductor, tells `engine.stopped_on_panic`
+    /// with the source `template_node` and asks the stop on the panic; a run of another track,
+    /// or one that failed on another fault, asks nothing (`core.md` amendment 25 point 278 (n),
+    /// amendment 30 point 5).
+    #[test]
+    fn engine_stops_in_order_on_a_template_node_panic() {
+        let mut harness = harness();
+        let mut heard = PanicsHeard::of(&harness);
+        let failed = |origin, code| RunOutcome::Failed {
+            node: "frame.step.boundary",
+            origin,
+            code,
+        };
+        let other = heard.after(
+            &mut harness,
+            OTHER,
+            failed(NodeOrigin::Template, t3dd_tasks::graph_codes::NODE_PANICKED),
+        );
+        assert_eq!(other, (Vec::new(), None), "another track stops nothing");
+        let fault = heard.after(
+            &mut harness,
+            MAIN,
+            failed(NodeOrigin::Template, t3dd_tasks::codes::JOB_PANICKED),
+        );
+        assert_eq!(fault, (Vec::new(), None), "another fault stops nothing");
+        let (told, asked) = heard.after(
+            &mut harness,
+            MAIN,
+            failed(NodeOrigin::Template, t3dd_tasks::graph_codes::NODE_PANICKED),
+        );
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        assert_eq!(
+            told.iter().map(|words| words[0]).collect::<Vec<_>>(),
+            [FROM_A_TEMPLATE_NODE],
+            "told once, from a node of the template: {told:?}"
+        );
+    }
+
+    /// A panic of a system of the main track under `task.panic.on_system = stop` stops the
+    /// engine: its run failed on it, `engine.stopped_on_panic` says the source `system`, of the
+    /// application (`core.md` amendment 25 point 278 (n), amendment 30 point 5).
+    #[test]
+    fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop() {
+        let mut harness = harness();
+        let mut heard = PanicsHeard::of(&harness);
+        let (told, asked) = heard.after(
+            &mut harness,
+            MAIN,
+            RunOutcome::Failed {
+                node: "game.moves",
+                origin: NodeOrigin::System,
+                code: t3dd_tasks::graph_codes::NODE_PANICKED,
+            },
+        );
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        assert_eq!(
+            told.iter()
+                .map(|words| (words[0], words[3]))
+                .collect::<Vec<_>>(),
+            [(
+                FROM_A_SYSTEM,
+                crate::engine_commands::PANIC_OF_THE_APPLICATION
+            )],
+            "told once, from a system of the application: {told:?}"
+        );
     }
 
     /// The body of a compilation and of an application that panic still end: the compilation

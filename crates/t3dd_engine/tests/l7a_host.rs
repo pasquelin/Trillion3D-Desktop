@@ -1065,7 +1065,10 @@ static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
 /// lives — held by a task of service under way, as a command of `task.*` holds it while it
 /// runs —: the task lets the handle go once it reads the stop written (a post refused by
 /// `task.stopping`); the stop says the workers left, of service at rest only; the scheduler then
-/// falls, with the registry on the thread of the host.
+/// falls, with the registry on the thread of the host. What the stop waited for is read when it
+/// returns: the task saw the stop written and ended. A stop that stops the scheduler only when
+/// no other handle holds it (`Arc::try_unwrap`) stops nothing here, and returns while the task
+/// still looks: neither holds.
 #[test]
 fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     let _alone = alone();

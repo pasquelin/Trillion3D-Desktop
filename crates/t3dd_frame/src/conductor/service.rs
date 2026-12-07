@@ -7,6 +7,7 @@ use core::any::Any;
 use t3dd_base::TrackId;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::SettingsEntry;
+use t3dd_tasks::RunOutcome;
 
 use crate::service::{CompiledTrackGraphs, TrackBirth};
 use crate::track::FrameError;
@@ -144,6 +145,14 @@ pub trait ServiceSource {
     /// by default.
     fn step_graph_installed(&mut self, track: TrackId) {
         let _ = track;
+    }
+
+    /// A lot of `track` came back from a run that failed (`RunOutcome::Failed`, its node, the
+    /// origin of the node and the code): the owner of the run is told, a panic of a node of the
+    /// template, or of a system under `task.panic.on_system = stop`, stops the engine. Once per
+    /// lot that failed; nothing by default.
+    fn run_failed(&mut self, track: TrackId, outcome: RunOutcome) {
+        let _ = (track, outcome);
     }
 }
 

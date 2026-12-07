@@ -178,6 +178,13 @@ leaves. Each panic caught is counted, always, in `worker_panics` — `applicatio
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so
 far).
 
+When a panic stops the engine — a node of the engine's own step, a system under
+`task.panic.on_system = "stop"`, or a worker that caught one under the same setting — the
+engine tells `engine.stopped_on_panic` once (where it came from: `template_node`, `system` or
+`worker`, then what panicked and where), writes it to the journal at the level `error`, and
+stops in order; the program then ends in failure. A worker's panic is read at the engine's
+next service point: a program at rest notices it at its next command or change.
+
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
 yours): a hook that does not chain hides the panics from the scheduler, which then takes none

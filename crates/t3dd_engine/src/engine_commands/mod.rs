@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
+use t3dd_base::TickIndex;
+use t3dd_command::{InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
 use crate::settings::foundation::RoleChoice;
@@ -74,6 +76,8 @@ const CAUSE_PANIC: u8 = 1;
 #[derive(Default)]
 pub(crate) struct StopAsk {
     asked: AtomicBool,
+    /// A panic asked the stop already: `engine.stopped_on_panic` is told once.
+    panic_said: AtomicBool,
     /// `CAUSE_ASKED`, or `CAUSE_PANIC` once a stop on a panic was asked.
     cause: AtomicU8,
     conductor: OnceLock<ConductorStop>,
@@ -90,6 +94,13 @@ impl StopAsk {
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
         }
+        first
+    }
+
+    /// Asks the stop on a panic; whether it is the first panic that asks it.
+    fn ask_on_panic(&self) -> bool {
+        let first = !self.panic_said.swap(true, Ordering::AcqRel);
+        let _asked = self.ask(crate::ExitCause::StoppedOnPanic);
         first
     }
 
@@ -122,6 +133,66 @@ impl StopAsk {
     }
 }
 
+/// Where a panic that stops the engine came from (`engine.stopped_on_panic`, its first word).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanicSource {
+    /// A node of the template of the step, or an exclusive node of the lot of service.
+    TemplateNode,
+    /// A system, under `task.panic.on_system = stop`.
+    System,
+    /// The frontier of a worker, under `task.panic.on_system = stop` (`task.worker_panicked`).
+    Worker,
+}
+
+impl PanicSource {
+    /// Its word in the event, and the name the journal gives it.
+    const fn word_and_name(self) -> (u64, &'static str) {
+        match self {
+            Self::TemplateNode => (0, "template_node"),
+            Self::System => (1, "system"),
+            Self::Worker => (2, "worker"),
+        }
+    }
+}
+
+/// Fixed (format): the origin of a panic in the event, of the application.
+pub(crate) const PANIC_OF_THE_APPLICATION: u64 = 0;
+/// Fixed (format): the origin of a panic in the event, of the engine.
+pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
+
+/// A panic stops the engine in order: `engine.stopped_on_panic` told once, with `source` and
+/// `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
+/// its name, no place, its origin, no message; for a worker, its family, its place, the origin
+/// and the head of the message), the journal told, then the stop asked with the cause
+/// `StoppedOnPanic`. After a panic only: it may allocate.
+pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; 4]) {
+    let Some(ask) = t3dd_command::published::<StopAsk>(commands) else {
+        return;
+    };
+    let (word, name) = source.word_and_name();
+    t3dd_journal::journal!(
+        error,
+        "engine",
+        "a panic stops the engine in order, from the {}: {}, place {}, origin {}",
+        name,
+        words[0],
+        words[1],
+        words[2]
+    );
+    if !ask.ask_on_panic() {
+        return;
+    }
+    if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
+        let _told = commands.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [word, words[0], words[1], words[2], words[3], 0],
+        );
+    }
+}
+
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
@@ -137,11 +208,12 @@ mod set {
 
     use super::codes::CodeTable;
     use super::forms::{
-        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
-        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
-        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
-        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
-        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
+        EngineEventWords, EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry,
+        ErrorListArgs, ErrorListResult, JournalChannelEntry, JournalChannelList,
+        JournalClearResult, JournalLine, JournalReadArgs, JournalReadResult, MemoryFactEntry,
+        MemoryInfoResult, MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList,
+        MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
+        ProfilingStatusResult,
     };
     use super::{MULTIPLAYER_OPTIONS, SocleFacts, StopAsk, composition, role_name};
 
@@ -669,4 +741,15 @@ mod set {
             ..Plan::default()
         })
     }
+
+    /// A panic stopped the engine in order: told once, before the stop.
+    ///
+    /// Where it came from (0 a node of the template of the step or an exclusive node of the
+    /// lot of service, 1 a system under `task.panic.on_system = stop`, 2 the frontier of a
+    /// worker under the same setting); then, for a node, the head of the hash of its name, 0,
+    /// its origin (0 the application, 1 the engine) and 0; for a worker, its family (0 frame,
+    /// 1 service), its place, the origin of the panic and the head of the hash of its message;
+    /// then 0. The journal says it in clear, at the level `error`.
+    #[event_topic(name = "engine.stopped_on_panic")]
+    pub type StoppedOnPanic = EngineEventWords;
 }

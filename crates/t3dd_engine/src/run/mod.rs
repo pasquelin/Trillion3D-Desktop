@@ -30,6 +30,7 @@ pub(crate) use world::{main_rate, step_period};
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+use crate::engine_commands::StopAsk;
 use crate::stop::{StopReport, finish};
 
 /// Fixed (format): the build mark of a program that names no module.
@@ -148,7 +149,7 @@ pub struct Engine {
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
-    /// The cause of the last run.
+    /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
     /// field, let go once the stop is done.
@@ -166,6 +167,10 @@ impl Engine {
             running
                 .conductor
                 .run(&running.scheduler, &mut running.services)?;
+            // The cause the request of the stop carries: a panic once one asked it.
+            if let Some(ask) = t3dd_command::published::<StopAsk>(&running.commands) {
+                self.cause = ask.cause();
+            }
         }
         Ok(ExitReport {
             cause: self.cause,

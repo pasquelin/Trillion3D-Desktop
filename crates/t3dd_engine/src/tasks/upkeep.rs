@@ -16,8 +16,8 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::{FactSet, SettingsRegistry};
 use t3dd_tasks::{
-    Band, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError, TaskEvents,
-    TaskKind, TaskPayload, TaskTraits, ThrottleEvents,
+    Band, PanicPolicy, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
+    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -95,39 +95,81 @@ pub(crate) struct SchedulerUpkeep {
     pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
+    /// The panics of the workers read last (`TaskEvents::worker_panics`).
+    worker_panics: u64,
+}
+
+/// The words of the last panic a worker caught, when one came since the last pass:
+/// `{place, family, origin, head of the message, panics so far}` (`task.worker_panicked`).
+pub(crate) type WorkerPanic = Option<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>;
+
+/// Fixed (format): the places of the words of a panic of a worker (`task.worker_panicked`).
+const PANIC_PLACE: usize = 0;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_FAMILY: usize = 1;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_ORIGIN: usize = 2;
+/// Fixed (format): see `PANIC_PLACE`.
+const PANIC_MESSAGE: usize = 3;
+
+/// A panic of a worker under `task.panic.on_system = stop` stops the engine in order, its
+/// words those of `task.worker_panicked`.
+pub(crate) fn stop_on_worker_panic(
+    commands: &Registry,
+    words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS],
+) {
+    crate::engine_commands::stop_on_panic(
+        commands,
+        crate::engine_commands::PanicSource::Worker,
+        [
+            words[PANIC_FAMILY],
+            words[PANIC_PLACE],
+            words[PANIC_ORIGIN],
+            words[PANIC_MESSAGE],
+        ],
+    );
 }
 
 impl SchedulerUpkeep {
     /// The upkeep of `scheduler`, which runs on `topology`, its topics declared in `commands`.
     pub(crate) fn new(commands: &Registry, scheduler: &Scheduler, topology: CpuTopology) -> Self {
+        let task_events = TaskEvents::new(commands, scheduler);
+        let (worker_panics, _) = task_events.worker_panics(scheduler);
         Self {
             throttle: ThrottleEvents::new(commands),
-            task_events: TaskEvents::new(commands, scheduler),
+            task_events,
             facts: SchedulerFacts::default(),
             topology,
             reread: None,
             topology_read: None,
             topology_waits: TopologyWait::None,
+            worker_panics,
         }
     }
 
     /// One pass: the reading of the throttling, the topics told, the facts that changed into
-    /// `out`. Takes the lock of the reading of the scheduler: never on the thread of an image.
+    /// `out`; the words of the last panic of a worker when one came since the last pass, which
+    /// stops the engine under `task.panic.on_system = stop`. Takes the lock of the reading of
+    /// the scheduler: never on the thread of an image.
     pub(crate) fn serve(
         &mut self,
         commands: &Registry,
         scheduler: &Scheduler,
         out: &mut Option<FactSet>,
-    ) {
+    ) -> WorkerPanic {
         let reading = scheduler.throttle_reading();
         let _told = self.throttle.observe(commands, &reading);
         let _emitted = self.task_events.observe(commands, scheduler);
+        let (panics, words) = self.task_events.worker_panics(scheduler);
+        let panicked = (panics != self.worker_panics).then_some(words);
+        self.worker_panics = panics;
         let (throttled, level_ratio) = (self.facts.throttled, self.facts.level_ratio);
         self.facts.changed(&reading, out);
         journal_changes(
             (throttled, level_ratio),
             (self.facts.throttled, self.facts.level_ratio),
         );
+        panicked
     }
 
     /// Posts the rereading of the topology and of the energy that `task.topology.reread` asked,
@@ -451,6 +493,10 @@ static PUMP: Mutex<Option<Pump>> = Mutex::new(None);
 /// A task of the pump is posted and has not ended.
 static PUMP_POSTED: AtomicBool = AtomicBool::new(false);
 
+/// A return of a lot found the pump in flight: the task in flight serves once more before it
+/// ends, so that what came since its pass is not left for a lot that may not come.
+static PUMP_AGAIN: AtomicBool = AtomicBool::new(false);
+
 /// The task of the pump.
 pub(crate) static SCHEDULER_UPKEEP: TaskKind = TaskKind {
     name: "engine.scheduler_upkeep",
@@ -518,7 +564,10 @@ pub(crate) fn post_pump(scheduler: &Scheduler) -> bool {
 
 /// `post_pump`, the post made by `post`: whether it took the task.
 pub(crate) fn post_pump_by(post: impl FnOnce() -> bool) -> bool {
-    if PUMP_POSTED.swap(true, Ordering::AcqRel) {
+    // Asked again before the exchange: a task in flight that lowers its flag after this
+    // exchange reads the request (both in the one order of `SeqCst`).
+    PUMP_AGAIN.store(true, Ordering::SeqCst);
+    if PUMP_POSTED.swap(true, Ordering::SeqCst) {
         return false;
     }
     let posted = post();
@@ -548,20 +597,33 @@ pub(crate) fn stop_pump() {
 /// taken, the energy deposited passed to it, the facts that changed given back to node S3, the
 /// conductor woken for them.
 fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
-    {
-        let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(pump) = cell.as_mut() {
-            pump.serve();
+    loop {
+        PUMP_AGAIN.store(false, Ordering::SeqCst);
+        {
+            let mut cell = PUMP.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pump) = cell.as_mut() {
+                pump.serve();
+            }
+        }
+        PUMP_POSTED.store(false, Ordering::SeqCst);
+        // A return asked again during the pass, and no task took its place since: once more.
+        if !PUMP_AGAIN.load(Ordering::SeqCst) || PUMP_POSTED.swap(true, Ordering::SeqCst) {
+            return;
         }
     }
-    PUMP_POSTED.store(false, Ordering::Release);
 }
 
 impl Pump {
     /// One pass of the pump, its cell held.
     fn serve(&mut self) {
-        self.upkeep
+        let panicked = self
+            .upkeep
             .serve(&self.commands, &self.scheduler, &mut self.pending);
+        if let Some(words) = panicked
+            && self.in_force.graph.panic_on_system == PanicPolicy::Stop
+        {
+            stop_on_worker_panic(&self.commands, &words);
+        }
         if self.scheduler.take_reread_request() {
             let ratio = f64::from_bits(self.out.ratio.load(Ordering::Relaxed));
             let out = Arc::clone(&self.out);

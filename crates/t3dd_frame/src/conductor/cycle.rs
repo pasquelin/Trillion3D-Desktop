@@ -2303,6 +2303,9 @@ impl FrameConductor {
         let any = back.input.as_any_mut();
         if let Some(lot) = any.downcast_mut::<TrackLot>() {
             let track = lot.track();
+            if matches!(back.outcome, RunOutcome::Failed { .. }) {
+                services.run_failed(track, back.outcome);
+            }
             match lot.kind() {
                 LotKind::Step => self.step_back(track, back),
                 LotKind::Service | LotKind::Image => {

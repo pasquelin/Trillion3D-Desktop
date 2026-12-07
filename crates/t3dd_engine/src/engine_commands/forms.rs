@@ -365,3 +365,12 @@ pub struct EngineStopResult {
     /// Whether the stop was asked by this call; false when one was asked already.
     pub asked: bool,
 }
+
+/// The words of an event of the foundation.
+#[t3dd_command::command_result]
+#[reflect(name = "engine.event_words", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineEventWords {
+    /// The words.
+    pub words: Vec<u64>,
+}

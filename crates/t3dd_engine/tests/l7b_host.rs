@@ -2163,13 +2163,17 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
 }
 
 /// Runs an engine of `project`, its arguments then `more`, the watcher present, while `drive`
-/// works on its registry from another thread; the engine stopped by `engine.stop` once it
-/// returned, its run asked to end in `Asked`. What `drive` found.
-fn driven(
+/// works on its registry from another thread; `engine.stop` asked once it returned, then the
+/// engine stopped. What `drive` found, the report of the run and that of the stop.
+fn driven_to_its_end(
     project: &Project,
     more: &[&str],
     drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
+) -> (
+    Result<(), String>,
+    t3dd_engine::ExitReport,
+    t3dd_engine::ExitReport,
+) {
     let (mut engine, lent, _) = watched(project, more);
     let driver = std::thread::spawn(move || {
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
@@ -2180,9 +2184,18 @@ fn driven(
     let run = engine
         .run()
         .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    let _report = engine.stop();
+    (found, run, engine.stop())
+}
+
+/// `driven_to_its_end`, the run asked to end by `engine.stop`: what `drive` found.
+fn driven(
+    project: &Project,
+    more: &[&str],
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let (found, run, _stop) = driven_to_its_end(project, more, drive);
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     found
 }
 
@@ -2327,4 +2340,163 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the arguments of an engine whose panics of systems stop it, with workers of
+/// the frame that a task of the test panics on.
+const PANICS_STOP: [&str; 2] = [
+    "--set=task.panic.on_system=stop",
+    "--set=task.frame_workers=2",
+];
+
+/// The scheduler of the host of `registry`, as its commands reach it.
+fn scheduler_of(registry: &Registry) -> Result<Arc<t3dd_tasks::Scheduler>, String> {
+    t3dd_command::published::<t3dd_tasks::SchedulerHandle>(registry)
+        .ok_or_else(|| String::from("the scheduler is published"))?
+        .scheduler()
+        .map_err(|error| format!("the scheduler lives: {error:?}"))
+}
+
+/// The panics the frontiers of the workers of the scheduler of `registry` caught.
+fn worker_panics(registry: &Registry) -> u64 {
+    scheduler_of(registry).map_or(0, |scheduler| {
+        let status = scheduler.status();
+        status.worker_panics_application + status.worker_panics_engine
+    })
+}
+
+/// A task of the reserve of the scheduler of `registry` panics on a worker of the frame: once
+/// its panic is counted.
+fn a_worker_panics(registry: &Registry) -> Result<(), String> {
+    let before = worker_panics(registry);
+    scheduler_of(registry)?
+        .spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_| panic!("a task of the test panics")),
+        )
+        .map_err(|refused| format!("the task is posted: {refused}"))?;
+    wait_until(registry, "the panic is counted", |registry| {
+        worker_panics(registry) > before
+    })
+}
+
+/// The events of `engine.stopped_on_panic` heard by `sorter` on `registry`.
+fn stops_on_panic(
+    registry: &Registry,
+    topic: t3dd_command::TopicId,
+    sorter: &mut t3dd_command::EventSorter,
+) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+    registry.sort_events(sorter);
+    registry
+        .read_events(&[topic], 0, EVENTS_READ_AT_MOST)
+        .events
+        .iter()
+        .map(|event| event.payload)
+        .collect()
+}
+
+/// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
+/// that reads the panic: the events of `engine.stopped_on_panic` heard once one is, at most
+/// `DRIVER_LIMIT` after.
+fn a_worker_panic_stops(
+    registry: &Registry,
+) -> Result<Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>, String> {
+    let topic = registry
+        .topic("engine.stopped_on_panic")
+        .ok_or_else(|| String::from("the topic is declared"))?;
+    registry
+        .subscribe(t3dd_command::SourceId::live(1), &[topic])
+        .ok_or_else(|| String::from("the subscription is taken"))?;
+    let mut sorter = registry
+        .event_sorter()
+        .ok_or_else(|| String::from("the sorter is taken"))?;
+    wait_until(registry, "the main track falls asleep", main_track_asleep)?;
+    a_worker_panics(registry)?;
+    call_asleep(
+        registry,
+        "setting.set",
+        r#"{"name":"command.list_limit","value":"2"}"#,
+    )?;
+    let began = std::time::Instant::now();
+    let mut heard = stops_on_panic(registry, topic, &mut sorter);
+    while heard.is_empty() && began.elapsed() < DRIVER_LIMIT {
+        std::thread::sleep(DRIVER_LOOK);
+        heard = stops_on_panic(registry, topic, &mut sorter);
+    }
+    Ok(heard)
+}
+
+/// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
+const FROM_A_WORKER: u64 = 2;
+
+/// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
+/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5): the pump reads the panic at
+/// the return of the next lot, `engine.stopped_on_panic` is told once with the source
+/// `worker`, the run ends on `StoppedOnPanic`, and the stop that follows ends the registry
+/// here.
+#[test]
+fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (found, run, stop) = driven_to_its_end(&project, &PANICS_STOP, |lent| {
+        let heard = a_worker_panic_stops(lent)?;
+        // Told once: a second panic asks nothing more.
+        match heard.as_slice() {
+            [once] if once[0] == FROM_A_WORKER => Ok(()),
+            _ => Err(format!(
+                "engine.stopped_on_panic told once, from a worker: {heard:?}"
+            )),
+        }
+    });
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
+    let stop = stop
+        .stop
+        .unwrap_or_else(|| panic!("the stop gives its report"));
+    assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+}
+
+/// A run stopped on a panic ends in failure (`core.md` amendment 30 point 5 (d)): the cause
+/// carried by the request of the stop, `ExitReport::exit_code` says `FAILURE`, for the run and
+/// for the stop.
+#[test]
+fn a_panic_stop_ends_in_failure() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (found, run, stop) = driven_to_its_end(&project, &PANICS_STOP, |lent| {
+        a_worker_panic_stops(lent).map(drop)
+    });
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.exit_code(), std::process::ExitCode::FAILURE);
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+}
+
+/// A host without a track stopped on a panic ends in failure (`core.md` amendment 30 point 3):
+/// a worker panics under `task.panic.on_system = stop`, the next lot reads it and asks the stop
+/// with its cause; the loop ends on it, whatever the server gives back.
+#[test]
+fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&PANICS_STOP, &[]);
+    let (code, _report) = host.serve_and_report(Box::new(|served| {
+        let commands = served.commands();
+        a_worker_panics(&commands).map_err(std::io::Error::other)?;
+        // A lot, which reads the panic: the loop ends at its end.
+        let _lot = commands.call(
+            &mut person(),
+            CallRequest::json(
+                "setting.set",
+                r#"{"name":"command.list_limit","value":"2"}"#,
+            ),
+        );
+        let began = std::time::Instant::now();
+        while scheduler_of(&commands).is_ok() && began.elapsed() < DRIVER_LIMIT {
+            std::thread::sleep(DRIVER_LOOK);
+        }
+        // What a server stopped from outside gives back: nothing finished, a success.
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::FAILURE);
 }

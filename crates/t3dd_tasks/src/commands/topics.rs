@@ -234,6 +234,21 @@ impl TaskEvents {
         events
     }
 
+    /// The panics the frontiers of the workers caught, as the last `observe` read them, with
+    /// the words of `task.worker_panicked` for the last: `{place, family, origin, head of the
+    /// message, panics so far}`. The facade compares the count with the one it read before: a
+    /// panic under `task.panic.on_system = stop` stops the engine. A few atomic reads.
+    pub fn worker_panics(&self, scheduler: &Scheduler) -> (u64, [u64; EVENT_PAYLOAD_WORDS]) {
+        let topic = StateTopic::Signal(Signal::WorkerPanicked);
+        let at = STATE_TOPICS
+            .iter()
+            .position(|(each, _)| *each == topic)
+            .unwrap_or(STATE_TOPICS.len());
+        let seen = self.seen.get(at).copied().unwrap_or(0);
+        let (_, word) = generation(scheduler, topic, (0, 0));
+        (seen, state_words(scheduler, topic, seen, word))
+    }
+
     /// Emits what changed since the last call, and writes the stacks captured. The events
     /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
