@@ -1237,7 +1237,7 @@ pub(crate) fn batch_budget_of(rules: &EcsRules) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{GIB, KIB};
+    use t3dd_base::KIB;
 
     use super::batch_budget_of;
     use crate::settings::{EcsApplySettings, EcsSettings};
@@ -1249,12 +1249,8 @@ mod tests {
     fn the_budget_of_a_batch_follows_its_setting() -> Result<(), std::num::TryFromIntError> {
         let facts = EcsFacts {
             l1d_bytes: Some(u32::try_from(64 * KIB)?),
-            page_bytes: u32::try_from(4 * KIB)?,
-            allowed_bytes: 16 * GIB,
-            returns_to_system: true,
-            memory_budget_bytes: 8 * GIB,
-            max_backlog_ticks: 16,
             step_nanos: 8_000_000,
+            ..crate::test_support::test_facts()
         };
         let budget = |fraction: f64| {
             let settings = EcsSettings {

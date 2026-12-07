@@ -2,7 +2,8 @@
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
-//! given to a bundle, bundles of one and two values and of none, the machine of the tests and a world of given types on it.
+//! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
+//! it.
 
 use t3dd_tasks::NodeRank;
 
@@ -25,6 +26,15 @@ pub fn test_facts() -> EcsFacts {
         max_backlog_ticks: 16,
         step_nanos: 8_333_333,
     }
+}
+
+/// The rules of the machine of the tests with a first-level cache of `l1d_bytes`: what sizes the
+/// blocks of a query.
+pub fn test_rules_with_l1d(l1d_bytes: u32) -> EcsRules {
+    EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(l1d_bytes),
+        ..test_facts()
+    })
 }
 
 /// A world of `types`, frozen, under the rules of the machine of the tests.

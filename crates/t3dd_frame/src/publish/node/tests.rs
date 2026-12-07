@@ -13,8 +13,7 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, EcsError, EcsRules, EntityHandle, FrozenTypes, ReflectedValues, SameBits,
-    TypeRegistry, World,
+    Component, EcsError, EntityHandle, FrozenTypes, ReflectedValues, SameBits, TypeRegistry, World,
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
@@ -67,7 +66,7 @@ fn world(l1d: u32) -> Outcome<World> {
 fn world_with(l1d: u32, step: bool) -> Outcome<World> {
     let mut world = World::new(
         &freeze(step)?,
-        &EcsRules::with_rules(facts::test_facts_with_l1d(l1d)),
+        &t3dd_ecs::test_support::test_rules_with_l1d(l1d),
     )?;
     world.keep_hierarchy()?;
     Ok(world)
@@ -1118,7 +1117,7 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     types.declare_resources(&STEP_RESOURCES);
     let world = World::new(
         &types.freeze()?,
-        &EcsRules::with_rules(facts::test_facts_with_l1d(SMALL_L1D)),
+        &t3dd_ecs::test_support::test_rules_with_l1d(SMALL_L1D),
     )?;
     let graph = StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[])?;
     assert!(graph.publication().is_none());

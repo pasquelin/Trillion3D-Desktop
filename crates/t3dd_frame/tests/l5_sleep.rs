@@ -35,8 +35,7 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    EcsRules, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World,
-    system,
+    Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackGraphs};
@@ -48,7 +47,7 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::TaskFault;
 
 use asleep::put_to_sleep;
-use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
+use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
 use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
@@ -175,10 +174,7 @@ fn idle_world() -> World {
     let mut types = TypeRegistry::new();
     types.declare_resources(&STEP_RESOURCES);
     types.declare_resources(&IDLE_RESOURCES);
-    let mut world = world_of(
-        &types,
-        &EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES)),
-    );
+    let mut world = world_of(&types, &test_rules());
     for placed in [
         world.insert_resource(Level::default()),
         world.insert_resource(Echo::default()),

@@ -16,7 +16,7 @@ use t3dd_command::{
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
     PlayerChange, PlayerTable, Registry, Status,
 };
-use t3dd_ecs::{Component, EcsRules, ReflectedValues, World, system};
+use t3dd_ecs::{Component, ReflectedValues, World, system};
 use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
@@ -35,7 +35,7 @@ use super::tally::{
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::{session_write, test_facts_with_l1d};
+use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
@@ -57,7 +57,7 @@ const SMALL_L1D_BYTES: u32 = 4 * 1024;
 fn tally_world_of(rows: u32) -> World {
     let mut world = world_of(
         &tally_registry(),
-        &EcsRules::with_rules(test_facts_with_l1d(SMALL_L1D_BYTES)),
+        &t3dd_ecs::test_support::test_rules_with_l1d(SMALL_L1D_BYTES),
     );
     if let Err(error) = world.insert_resource(Tally::default()) {
         panic!("the tally: {error}");

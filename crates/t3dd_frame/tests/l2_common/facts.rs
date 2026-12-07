@@ -4,32 +4,15 @@
 //! 87).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
-use t3dd_ecs::{EcsFacts, EcsRules};
+use t3dd_ecs::EcsRules;
 use t3dd_settings::{
     EntryValue, SettingSetDecl, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
     SettingsRegistry, Source, WriteRequest,
 };
 
-/// The facts of the machine of a test world, with `l1d_bytes` of cache of first level: what
-/// sizes the blocks of a query.
-pub fn test_facts_with_l1d(l1d_bytes: u32) -> EcsFacts {
-    EcsFacts {
-        l1d_bytes: Some(l1d_bytes),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    }
-}
-
-/// The cache of first level of the machine of a test world, unless a test sizes it.
-pub const TEST_L1D_BYTES: u32 = 128 * 1024;
-
 /// The rules of a test world.
 pub fn test_rules() -> EcsRules {
-    EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES))
+    EcsRules::with_rules(t3dd_ecs::test_support::test_facts())
 }
 
 /// A registry of settings of `sets`, each with the module that declares it.

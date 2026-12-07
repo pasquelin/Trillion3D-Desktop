@@ -26,7 +26,7 @@ use t3dd_settings::{
 use t3dd_tasks::BoundGraph;
 
 use super::commands::{SAVES_SOURCE, project_write};
-use crate::l2_common::facts::{TEST_L1D_BYTES, session_write, test_facts_with_l1d};
+use crate::l2_common::facts::{session_write, test_rules};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
 
@@ -144,19 +144,21 @@ pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
 
 /// A world of the types of the tests that declares the resources of the step.
 pub fn trial_world() -> World {
-    trial_world_with_l1d(TEST_L1D_BYTES)
+    trial_world_under(&test_rules())
 }
 
 /// The world of the trial systems, made for a cache of first level of `l1d_bytes`: what sizes
 /// the blocks of its queries.
 pub fn trial_world_with_l1d(l1d_bytes: u32) -> World {
+    trial_world_under(&t3dd_ecs::test_support::test_rules_with_l1d(l1d_bytes))
+}
+
+/// The world of the trial systems under `rules`.
+fn trial_world_under(rules: &EcsRules) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIAL);
     types.declare_resources(&STEP_RESOURCES);
-    world_of(
-        &types,
-        &EcsRules::with_rules(test_facts_with_l1d(l1d_bytes)),
-    )
+    world_of(&types, rules)
 }
 
 /// The graph of the steps of `world` with `systems`, in `variant`.

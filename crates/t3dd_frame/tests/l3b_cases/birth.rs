@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use t3dd_base::{Nanos, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
-use t3dd_ecs::{AuthorityCheck, EcsRules, WorldId};
+use t3dd_ecs::{AuthorityCheck, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
@@ -26,7 +26,7 @@ use super::tally::{
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
 };
-use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
+use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::settings::key;
 use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, service_lots, spec, within};
 
@@ -128,7 +128,7 @@ fn tally_types() -> t3dd_ecs::FrozenTypes {
 /// compiled for `compiled_for`, or for the identity reserved when it is `None`.
 fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> TrackBirth {
     let types = tally_types();
-    let rules = EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES));
+    let rules = test_rules();
     let reserved = WorldId::reserve();
     let target = StepTarget {
         world: compiled_for.unwrap_or_else(|| reserved.id()),

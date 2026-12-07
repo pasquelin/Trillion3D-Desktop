@@ -56,7 +56,7 @@ use t3dd_command::{
     Registry, ServiceWaker, SpawnRefused, Status, command_args, command_result, command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{EcsRules, TypeRegistry, World};
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LotKind,
     ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitPrecision, WakeCause, WakeHandle,
@@ -72,7 +72,7 @@ use t3dd_settings::{
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_on, test_settings_service};
-use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
+use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
@@ -629,10 +629,7 @@ fn tally_world() -> World {
 
 /// A world of the types `types`, those of the tally among them, that holds the tally.
 fn tally_world_of(types: &TypeRegistry) -> World {
-    let mut world = world_of(
-        types,
-        &EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES)),
-    );
+    let mut world = world_of(types, &test_rules());
     if let Err(error) = world.insert_resource(Tally::default()) {
         panic!("the tally: {error}");
     }
