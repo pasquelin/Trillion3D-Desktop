@@ -538,13 +538,14 @@ pub fn journal_level_keys(
         .iter()
         .filter_map(|&name| {
             let key = NameKey::new(name).ok()?;
-            let foundation = FOUNDATION_CHANNELS
-                .iter()
-                .any(|(channel, _)| *channel == name);
             let given = declared
                 .iter()
                 .find(|channel| channel.name == name)
-                .filter(|_| !foundation);
+                .filter(|_| {
+                    !FOUNDATION_CHANNELS
+                        .iter()
+                        .any(|(channel, _)| *channel == name)
+                });
             Some(given.map_or(DeclaredKey::plain(key), |channel| {
                 DeclaredKey::with_default(
                     key,
