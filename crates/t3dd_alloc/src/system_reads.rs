@@ -263,6 +263,12 @@ mod kernel {
     target_os = "visionos"
 ))]
 pub(crate) use kernel::integer_of;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub use kernel::{kernel_integer, kernel_text};
 
 #[cfg(test)]
