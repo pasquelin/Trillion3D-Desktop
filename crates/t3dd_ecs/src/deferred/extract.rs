@@ -1023,8 +1023,6 @@ fn localize_row(
         let Some(value) = column.row_mut(row) else {
             continue;
         };
-        let outside = core::cell::Cell::new(0_u32);
-        let made = core::cell::Cell::new(false);
         map_entity_references(value, &mut |handle| {
             if handle == EntityHandle::DANGLING {
                 return handle;
@@ -1033,17 +1031,15 @@ fn localize_row(
                 local(handle).and_then(|(section, row)| local_handle(section.raw(), row).ok());
             match local {
                 Some(local) => {
-                    made.set(true);
+                    localized = true;
                     local
                 }
                 None => {
-                    outside.set(outside.get().saturating_add(1));
+                    *dangling = dangling.saturating_add(1);
                     EntityHandle::DANGLING
                 }
             }
         });
-        *dangling = dangling.saturating_add(outside.get());
-        localized |= made.get();
     }
     Ok(localized)
 }
