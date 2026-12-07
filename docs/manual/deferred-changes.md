@@ -27,7 +27,10 @@ to write.
 ```rust
 share.write_deferred(writer, participant, block, &mut |deferred| {
     for (row, entity) in (0_u32..).zip(rows) {
-        deferred.at_row(row);
+        // Refused only on the writer lent to a system, which says its rows by its query.
+        if deferred.at_row(row).is_err() {
+            return;
+        }
         deferred.insert(*entity, Burning { left: 3.0 });
         let spark = deferred.create(&mut Spark::at(position));
         deferred.relate(spark, *entity, PartOf);
@@ -52,10 +55,48 @@ What a writer records:
 | `send::<C>(args)` | a command of the track, run at the start of the next step |
 | `emit(event)` | an event, ranged in the queue of the step |
 
-`at_row` tells the writer which row of the block the task is at. The order of application
-is: the rank of the system in the step, then the rank of the block, then the row, then the
-order of the calls for that row. A task may visit its rows in any order; the world sorts
-them.
+The order of application is: the rank of the system in the step, then the rank of the block,
+then the row of the block the task was at, then the order of the calls for that row. A task
+may visit its rows in any order; the world sorts them. With the low-level interface above,
+the caller says the row with `at_row`, since it is the one that walks the block.
+
+### The row, said by the query
+
+In a system, the row is never said by hand: `at_row` on the writer a system receives is
+refused (`ecs.no_such_row`). When the system is cut into the blocks of its first query (a
+query gives its blocks, and nothing makes it one task), that query says the row of its block
+the task is at, and each record is keyed by it:
+
+- `for_each`, `for_each_changed` and the `for_each` of a group say the row before each call;
+- in a run (`for_each_chunk`, `for_each_run`), `view.rows()` gives each row with its entity and
+  says it, from the front or from the back (`view.rows().rev()`); `rows.say(i)` says the row
+  `i` of the run, counted by the view, and refuses a row past it;
+- `get` and `get_mut` say the row of an entity of the block of the task.
+
+At the start of the body of each block, at the entry of each run, and at the end of each walk,
+no row is said. A record made then is refused when it is written, in every build: a creation,
+a write, a removal, an event or a command. It is counted in `world.status().deferred_refused`
+and, apart, in `rows_unsaid`, with the first system that made one (`rows_unsaid_first`). So a
+system records inside its walk, or reads the entity it records for by `get_mut` first:
+
+```rust
+#[system(module = "fire")]
+fn spread(mut fires: Query<'_, &Fire>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    fires.for_each_chunk(|view| {
+        let rows = view.rows();
+        for ((_, entity), fire) in rows.zip(view.split()) {
+            if fire.left <= 0.0 {
+                deferred.destroy(entity);
+            }
+        }
+    })
+}
+```
+
+The records of a row may aim at any entity (its parent, a neighbour): the key is the row the
+task was at, not the target. A system that runs as one task over every block (it writes a
+resource, reads an inbox, or writes with a second query) keeps the order of its writing: it is
+the same on every machine, and nothing is refused.
 
 A block belongs to one task in a round. `write_deferred` refuses a block outside the plan of
 the round (`ecs.no_such_row`) or a block another task already holds (`ecs.busy`); the closure
@@ -65,8 +106,14 @@ is then not called and nothing is recorded.
 
 `create` returns a `PendingEntity`, not a handle: the handle is given when the creation is
 applied. Within the same block, a pending entity can be the target of `insert`, `relate` or
-`set_ref`; the world replaces it with the real handle. A pending entity used in another block
-is refused and counted.
+`set_ref`; the world replaces it with the real handle, in a field typed as an `EntityHandle`
+or as a raw handle alike. A pending entity used in another block is refused and counted.
+
+`map_entity_references(&mut value, &mut map)` rewrites every reference to an entity a value
+holds, at any depth, by what `map` gives for it: the walk the world uses for the pending
+entities, which never enters a part of the value that holds no reference (a list of numbers
+costs one look, whatever its length). Ask `types.may_hold_references(key)` first: a type that
+holds none need not be walked at all.
 
 ### When changes are visible
 
