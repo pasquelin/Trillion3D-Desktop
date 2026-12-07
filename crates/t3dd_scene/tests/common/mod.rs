@@ -2,7 +2,8 @@
 //! engine, the test types, their migration steps, a sink of records and a reading.
 //!
 //! `documents.rs` (a document read within the bounds of the declared defaults), beside this file,
-//! is not a module of `common`: each test file that uses it takes it by its path (`#[path = "common/documents.rs"] mod documents;`).
+//! is not a module of `common`: each test file that uses it takes it by its path
+//! (`#[path = "common/documents.rs"] mod documents;`).
 //! A test file builds as a crate of its own, where an item it never uses is a warning; declared
 //! here, they would be in every test file, used or not.
 

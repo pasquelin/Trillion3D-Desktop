@@ -59,9 +59,6 @@ pub use resolution::{
     Affected, CompositionSources, MissingSource, Resolution, ResolvedObject, ValueScratch,
 };
 pub use resolve::{ResolveContext, ResolveLimits, Resolver};
-// The rule of the final identity, for the test aids that check it from outside the crate.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub(crate) use resolution::final_id;
 
 use core::fmt;
 

@@ -1,7 +1,7 @@
 //! What the tests of this crate share, and nothing the crate ships
 //! (docs/regles/07-conventions-rust.md, the section on the test aids): a text read into a tree
-//! by syntax and, with the engine, the documents a composition reads, the rule of the final
-//! identity, and the files of a project in memory as the index of the documents reads them.
+//! by syntax and, with the engine, the documents a composition reads and the files of a project
+//! in memory as the index of the documents reads them.
 
 #[cfg(feature = "engine")]
 use crate::compose::CompositionSources;
@@ -11,8 +11,6 @@ use crate::format::SceneError;
 use crate::format::syntax::{SourceTree, read_source_tree};
 #[cfg(feature = "engine")]
 use crate::index::DocumentFiles;
-#[cfg(feature = "engine")]
-use t3dd_base::StableId;
 
 /// Reads `text` into a tree, by syntax.
 pub fn tree_of(text: &str) -> Result<SourceTree, SceneError> {
@@ -30,13 +28,6 @@ impl CompositionSources for Shelf {
     fn document(&self, key: DocumentKey) -> Option<&Document> {
         self.0.iter().find(|document| document.key() == Some(key))
     }
-}
-
-/// The final identity of the object `id` seen through `chain`: the rule of the composition,
-/// for the tests that check it from outside the crate.
-#[cfg(feature = "engine")]
-pub fn final_id(chain: &[StableId], id: StableId) -> StableId {
-    crate::compose::final_id(chain, id)
 }
 
 /// The files of a project, in memory: a path and its text.
