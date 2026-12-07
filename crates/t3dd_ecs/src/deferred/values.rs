@@ -1155,8 +1155,8 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// One walk serves every type of a world (amendment 25 point 29 (a)), through the method
-    /// the creation of a world calls: each distinct description is walked once, the part the
+    /// One walk serves every type of a freeze (amendment 25 point 29 (a)), through the method
+    /// the end of the freeze calls (amendment 35 point 3): each distinct description is walked once, the part the
     /// three components share among them, where a walk per type walked it three times. What
     /// is shared shows only where no type is cut by the depth: the walk goes down to the
     /// deepest depth the build setting admits, whatever the build, which cuts none of these
@@ -1203,7 +1203,7 @@ mod tests {
         Ok(())
     }
 
-    /// The answers by key that the creation of a world takes, at the depth of the build, are
+    /// The answers by key that the end of a freeze keeps, at the depth of the build, are
     /// those of a walk per type for each type the depth does not cut. A type it cuts may be
     /// answered « no », exactly, where a walk of its own says « may hold one » (a part walked
     /// to its end for an earlier type), never the reverse, never a « no » that is wrong: the
@@ -2084,13 +2084,13 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
-    /// A list of numbers, said « may hold one » by the walk of the creation of a world from its
+    /// A list of numbers, said « may hold one » by the walk at the end of a freeze from its
     /// depth alone in a build of depth 1, is not walked: its items are judged once, at its head,
     /// whatever their count.
     #[test]
     fn a_list_said_to_hold_one_by_the_depth_alone_is_not_walked() {
         const LONG: usize = 1_000;
-        // The walk of the creation of a world: the items of the list at depth 1, cut there.
+        // The walk at the end of a freeze: the items of the list at depth 1, cut there.
         assert_eq!(
             holds_references(<Vec<u32> as Reflected>::TYPE_DESC),
             REFERENCE_DEPTH < 2

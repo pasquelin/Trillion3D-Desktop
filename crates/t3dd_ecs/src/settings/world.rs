@@ -492,10 +492,11 @@ pub struct EcsChangeSettings {
 #[reflect(name = "ecs.deferred_settings", version = 1, default)]
 #[settings(domain = "ecs.deferred", group = none)]
 pub struct EcsDeferredSettings {
-    /// The deepest a description is walked for a reference to an entity, at the creation of the
-    /// world; and, during a step, the most composites a judgment enters and the longest chain
-    /// of containers it follows. Past it, a type or a part is said to hold one and its values
-    /// are walked: never a wrong answer, only a walk more.
+    /// The deepest a description is walked for a reference to an entity, at the end of the
+    /// freeze of the types (once per freeze, never at the creation of a world); and, during a
+    /// step, the most composites a judgment enters and the longest chain of containers it
+    /// follows. Past it, a type or a part is said to hold one and its values are walked: never a
+    /// wrong answer, only a walk more.
     #[reflect(range(REFERENCE_DEPTH_LEAST..=REFERENCE_DEPTH_MOST), unit = "count(levels)")]
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
               origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more",

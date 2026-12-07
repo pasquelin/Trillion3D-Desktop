@@ -722,7 +722,7 @@ impl fmt::Display for EcsError {
             Self::NoSuchRow => f.write_str("the column or the archetype has no such row"),
             Self::RowSaidBySystem => f.write_str(
                 "`at_row` is forbidden in a system: its query says the row of its records \
-                 (`for_each`, `ChunkView::rows`, `get_mut`)",
+                 (`for_each`, `ChunkView::rows`, `RunRows::say`)",
             ),
             Self::ParentRefused(refusal) => {
                 write!(f, "the parent is refused, nothing changed: {}", refusal.as_str())
