@@ -35,6 +35,8 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use bench_runner::{FNV_OFFSET_BASIS, fnv1a};
+
 use repository::Repository;
 pub use repository::{git_command, root_of};
 pub use rust_source::WEB_LIST_LINTS;
@@ -226,21 +228,8 @@ pub struct FileFingerprint {
 /// The fingerprint of `bytes`: FNV-1a, 64 bits, over their length then the bytes. Computed at
 /// compile time as well, for the sources carved into the binary.
 pub const fn fingerprint(bytes: &[u8]) -> u64 {
-    /// Fixed (standard): the offset basis of FNV-1a on 64 bits, as the hash defines it.
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     let length = (bytes.len() as u64).to_le_bytes();
-    fingerprint_more(fingerprint_more(OFFSET_BASIS, &length), bytes)
-}
-
-/// `hash`, FNV-1a, carried on over `bytes`.
-const fn fingerprint_more(mut hash: u64, mut rest: &[u8]) -> u64 {
-    /// Fixed (standard): the prime of FNV-1a on 64 bits, as the hash defines it.
-    const PRIME: u64 = 0x0100_0000_01b3;
-    while let Some((byte, after)) = rest.split_first() {
-        hash = (hash ^ *byte as u64).wrapping_mul(PRIME);
-        rest = after;
-    }
-    hash
+    fnv1a(fnv1a(FNV_OFFSET_BASIS, &length), bytes)
 }
 
 /// The identifier of a finding that says the check stopped on a defect of the tool.
