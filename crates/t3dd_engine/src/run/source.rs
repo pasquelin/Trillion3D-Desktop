@@ -1046,6 +1046,7 @@ mod tests {
     use super::super::pressure::PressureTimer;
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
+    use super::super::tests::{answer, commands_of, launch_in, run_a_little};
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, NodeOrigin, RecipeCompiler,
@@ -1553,21 +1554,10 @@ mod tests {
     impl Harness {
         /// What `module.status` says, through the registry of the host.
         fn module_status(&self) -> serde_json::Value {
-            let commands = &self.sink.commands;
-            let mut source = t3dd_command::CallSource::interface(u32::MAX);
-            source.set_grants(t3dd_command::Grants::interface().grant_all());
-            let t3dd_command::CallTicket::Ready(envelope) = commands.call(
-                &mut source,
-                t3dd_command::CallRequest::json("module.status", "{}"),
-            ) else {
-                panic!("module.status answers at once");
+            let Some(mut value) = answer(&self.sink.commands, "module.status", "{}") else {
+                panic!("module.status answers at once, in JSON");
             };
-            let mut bytes = Vec::new();
-            assert!(envelope.write_json(commands, &mut bytes).is_ok());
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                panic!("module.status answers in JSON");
-            };
-            value["result"].clone()
+            value["result"].take()
         }
 
         /// A number `module.status` gives, written as a number or as text.
@@ -1597,10 +1587,6 @@ mod tests {
         }
     }
 
-    /// Fixed (test): the length of a short run of an engine, ended by a stop asked from another
-    /// thread: a few cycles of a loop that never rests.
-    const SHORT_RUN: Duration = Duration::from_millis(20);
-
     /// Fixed (test): how long a setting written is waited for to take effect.
     const SETTING_BOUND: Duration = Duration::from_secs(60);
 
@@ -1612,25 +1598,10 @@ mod tests {
     fn engine_alone(name: &str) -> (super::super::Engine, std::path::PathBuf) {
         let folder =
             std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
-        let made = |part: &str| {
-            let path = folder.join(part);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let mut arguments = vec![
-            format!("--project={}", made("project")),
-            "--set=frame.idle.sleep=false".to_owned(),
-        ];
-        for part in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{part}_dir=\"{}\"", made(part)));
-        }
-        let launch = HostLaunch {
-            kind: HostKind::Game,
-            profile: HostProfile::Headless,
-            arguments,
-            sets: &[],
-        };
+        let mut launch = launch_in(&folder, None);
+        launch
+            .arguments
+            .push("--set=frame.idle.sleep=false".to_owned());
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -1644,57 +1615,19 @@ mod tests {
         (engine, folder)
     }
 
-    /// The registry of commands of a running `engine`.
-    fn commands_of(engine: &super::super::Engine) -> Arc<t3dd_command::Registry> {
-        engine
-            .running
-            .as_ref()
-            .map(|running| Arc::clone(&running.commands))
-            .unwrap_or_else(|| panic!("the engine runs"))
-    }
-
-    /// Runs `engine` for a short run, ended by a stop asked from another thread.
-    fn run_a_little(engine: &mut super::super::Engine) {
-        let commands = commands_of(engine);
-        let asker = std::thread::spawn(move || {
-            std::thread::sleep(SHORT_RUN);
-            if let Some(ask) = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-            {
-                let _first = ask.ask(crate::ExitCause::Asked);
-            }
-        });
-        let _run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
-        assert!(asker.join().is_ok(), "the stop was asked");
-    }
-
     /// The commands of a page of `command.list`, called by a person granted every class.
     fn page_length(commands: &t3dd_command::Registry) -> Option<usize> {
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        let t3dd_command::CallTicket::Ready(envelope) = commands.call(
-            &mut source,
-            t3dd_command::CallRequest::json("command.list", "{}"),
-        ) else {
-            return None;
-        };
-        let mut bytes = Vec::new();
-        envelope.write_json(commands, &mut bytes).ok()?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        value["result"]["commands"].as_array().map(Vec::len)
+        answer(commands, "command.list", "{}")?["result"]["commands"]
+            .as_array()
+            .map(Vec::len)
     }
 
     /// Writes `command.list_limit` at `LIST_LIMIT` by a person: the call waits for its boundary.
     fn write_list_limit(commands: &t3dd_command::Registry) {
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        let _ticket = commands.call(
-            &mut source,
-            t3dd_command::CallRequest::json(
-                "setting.set",
-                &format!(r#"{{"name":"command.list_limit","value":"{LIST_LIMIT}"}}"#),
-            ),
+        let _waits = answer(
+            commands,
+            "setting.set",
+            &format!(r#"{{"name":"command.list_limit","value":"{LIST_LIMIT}"}}"#),
         );
     }
 

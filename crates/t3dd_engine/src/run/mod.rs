@@ -333,7 +333,7 @@ mod tests {
 
     /// The launch of a host with a conductor in a folder of its own, `project` the text of the
     /// file of its project, if any.
-    fn launch_in(folder: &std::path::Path, project: Option<&str>) -> HostLaunch {
+    pub(super) fn launch_in(folder: &std::path::Path, project: Option<&str>) -> HostLaunch {
         let made = |name: &str| {
             let path = folder.join(name);
             std::fs::create_dir_all(&path)
@@ -502,13 +502,17 @@ mod tests {
         ),
     ];
 
-    /// What `commands` answers to `name`, called by a person granted every class, as JSON;
-    /// `None` when the call waits for a boundary or its answer is not read.
-    fn answer(commands: &t3dd_command::Registry, name: &str) -> Option<serde_json::Value> {
+    /// What `commands` answers to `name` with the arguments `args`, called by a person granted
+    /// every class, as JSON; `None` when the call waits for a boundary or its answer is not read.
+    pub(super) fn answer(
+        commands: &t3dd_command::Registry,
+        name: &str,
+        args: &str,
+    ) -> Option<serde_json::Value> {
         let mut source = t3dd_command::CallSource::interface(u32::MAX);
         source.set_grants(t3dd_command::Grants::interface().grant_all());
         let t3dd_command::CallTicket::Ready(envelope) =
-            commands.call(&mut source, t3dd_command::CallRequest::json(name, "{}"))
+            commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
         else {
             return None;
         };
@@ -568,7 +572,7 @@ mod tests {
                 .recv_timeout(BOUND)
                 .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
             let began = std::time::Instant::now();
-            while answer(&commands, "frame.status")
+            while answer(&commands, "frame.status", "{}")
                 .and_then(|status| {
                     status["result"]["conductor"]["cycles"]
                         .as_str()
@@ -583,7 +587,7 @@ mod tests {
                 std::thread::sleep(LOOK);
             }
             assert!(
-                answer(&commands, "engine.stop").is_none(),
+                answer(&commands, "engine.stop", "{}").is_none(),
                 "{arguments:?}: engine.stop waits for the boundary"
             );
             drop(commands);
@@ -819,34 +823,41 @@ mod tests {
         );
     }
 
-    /// Fixed (test): the pause before the stop of a run that waits for the costs of the
-    /// propagation: a few cycles of a loop that never rests.
-    const COSTS_RUN: std::time::Duration = std::time::Duration::from_millis(20);
+    /// Fixed (test): the length of a short run of an engine, ended by a stop asked from another
+    /// thread: a few cycles of a loop that never rests.
+    const SHORT_RUN: std::time::Duration = std::time::Duration::from_millis(20);
 
-    /// Runs `engine` by short runs, each ended by a stop asked from another thread, until its
-    /// conductor gives its worlds the costs of the propagation: what it gives them. Bounded: past
-    /// `BOUND`, the test fails.
+    /// The registry of commands of a running `engine`.
+    pub(super) fn commands_of(engine: &super::Engine) -> std::sync::Arc<t3dd_command::Registry> {
+        engine
+            .running
+            .as_ref()
+            .map(|running| std::sync::Arc::clone(&running.commands))
+            .unwrap_or_else(|| panic!("the engine runs"))
+    }
+
+    /// Runs `engine` for a short run, ended by a stop asked from another thread.
+    pub(super) fn run_a_little(engine: &mut super::Engine) {
+        let commands = commands_of(engine);
+        let asker = std::thread::spawn(move || {
+            std::thread::sleep(SHORT_RUN);
+            if let Some(ask) = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+            {
+                let _first = ask.ask(ExitCause::Asked);
+            }
+        });
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        assert!(asker.join().is_ok(), "the stop was asked");
+    }
+
+    /// Runs `engine` by short runs until its conductor gives its worlds the costs of the
+    /// propagation: what it gives them. Bounded: past `BOUND`, the test fails.
     fn run_until_costs(engine: &mut super::Engine) -> t3dd_ecs::spatial::PropagationCosts {
-        use crate::engine_commands::StopAsk;
         let began = std::time::Instant::now();
         loop {
-            let Some(commands) = engine
-                .running
-                .as_ref()
-                .map(|running| std::sync::Arc::clone(&running.commands))
-            else {
-                panic!("the engine runs");
-            };
-            let asker = std::thread::spawn(move || {
-                std::thread::sleep(COSTS_RUN);
-                if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
-                    let _first = ask.ask(ExitCause::Asked);
-                }
-            });
-            let _run = engine
-                .run()
-                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
-            assert!(asker.join().is_ok(), "the stop was asked");
+            run_a_little(engine);
             if let Some(costs) = engine
                 .running
                 .as_ref()

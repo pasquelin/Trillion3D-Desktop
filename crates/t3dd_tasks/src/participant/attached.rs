@@ -401,9 +401,8 @@ impl AttachedThread {
     /// on; any other ends it, and every keeper of time sleeps until its deadline itself again
     /// (`TimekeeperEnd`, dropped by the thread after this attachment). It leaves at the stop,
     /// which waits for it.
-    pub(crate) fn keep_the_time(&mut self, class: ThreadClass) {
+    pub(crate) fn keep_the_time(&mut self, mut class: ThreadClass) {
         let shared = Arc::clone(&self.shared);
-        let mut class = class;
         let Some(place) = self.place else {
             return;
         };
