@@ -16,7 +16,11 @@ pub fn thread_class() -> &'static str {
 /// bench that times it and names it after ([`class_name`]).
 #[cfg(target_os = "macos")]
 pub fn thread_class_raw() -> isize {
-    objc2::rc::autoreleasepool(|_| objc2_foundation::NSThread::currentThread().qualityOfService().0)
+    objc2::rc::autoreleasepool(|_| {
+        objc2_foundation::NSThread::currentThread()
+            .qualityOfService()
+            .0
+    })
 }
 
 /// The name of the raw class `raw`, as [`thread_class`] gives it.

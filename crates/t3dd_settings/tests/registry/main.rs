@@ -95,7 +95,7 @@ pub fn all_values(
 }
 
 pub use t3dd_settings::test_support::file_origin;
-use t3dd_settings::test_support::{common_value, file_with_values, name_key, setting_key};
+use t3dd_settings::test_support::{file_with_values, name_key, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(
@@ -317,10 +317,7 @@ pub fn write(
     }
 }
 
-/// The effective common value of `name`.
-pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
-}
+pub use t3dd_settings::test_support::effective_value as value;
 
 /// The value of `name` in the world `world`.
 pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {

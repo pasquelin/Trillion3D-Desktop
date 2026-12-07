@@ -2,10 +2,9 @@
 //! file, and the value of a setting in it.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
+pub use t3dd_settings::test_support::effective_value as value;
 use t3dd_settings::test_support::project_file;
-use t3dd_settings::{
-    Address, DeclaredKey, Lookup, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry,
-};
+use t3dd_settings::{DeclaredKey, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry};
 
 /// A registry of a development host with the derived set `set` of `module`, each set of keys
 /// of `key_sets` with its keys, and a project file that sets `values`, each by the name
@@ -27,16 +26,5 @@ pub fn registry_with_file(
     match builder.freeze() {
         Ok((registry, _)) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The effective common value of `name`.
-pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-        panic!("{name} is declared");
-    };
-    match registry.effective(key, Address::Common) {
-        Some(value) => value.clone(),
-        None => panic!("{name} has a value"),
     }
 }

@@ -19,12 +19,12 @@ mod topology_probe;
 mod topology_workers;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
-use t3dd_collections::ContentHash;
 use t3dd_reflect::{NumericRange, Reflected};
+use t3dd_settings::test_support::{effective_value as value, file_origin, file_with_values};
 use t3dd_settings::{
-    Address, CombinationError, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
-    Lookup, ParsedSettingsFile, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
-    SettingsBuilder, SettingsRegistry, synthetic_machines,
+    CombinationError, EntryValue, FactSet, FactValue, FileLayer, Lookup, ParsedSettingsFile,
+    SettingSetDecl, SettingSetValue, SettingType, SettingValue, SettingsBuilder, SettingsRegistry,
+    synthetic_machines,
 };
 use t3dd_tasks::{
     Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskPerfHintSettings,
@@ -38,15 +38,6 @@ use t3dd_topology::{
 /// A registry of `profile` with every set `task.*` and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
     registry_with(profile, facts, &[])
-}
-
-/// The origin of the file `path` of `layer`.
-fn origin(layer: FileLayer, path: &str) -> FileOrigin {
-    FileOrigin {
-        layer,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    }
 }
 
 /// A registry of `profile` with every set `task.*`, `facts`, and `values` in the settings file
@@ -77,37 +68,22 @@ fn registry_and_report_with(
             Err(error) => panic!("a name of platform: {error:?}"),
         };
         let mut project =
-            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
         project.platform_order = Some(vec![platform]);
-        let mut file = ParsedSettingsFile::new(origin(
-            FileLayer::Platform(platform),
-            "settings/platforms/test.toml",
-        ));
-        for (line, (name, value)) in (1..).zip(values) {
-            file.push_value(
-                builder.decl_index(),
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
+        let file = file_with_values(
+            builder.decl_index(),
+            file_origin(
+                FileLayer::Platform(platform),
+                "settings/platforms/test.toml",
+            ),
+            values,
+        );
         builder.add_source_file(project);
         builder.add_source_file(file);
     }
     match builder.freeze() {
         Ok(frozen) => frozen,
         Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The effective common value of `name`.
-fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-        panic!("{name} is declared");
-    };
-    match registry.effective(key, Address::Common) {
-        Some(value) => value.clone(),
-        None => panic!("{name} has a value"),
     }
 }
 

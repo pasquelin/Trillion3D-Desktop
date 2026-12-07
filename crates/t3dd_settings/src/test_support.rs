@@ -64,6 +64,12 @@ pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingVa
     registry.effective(key, Address::Common).cloned()
 }
 
+/// The effective common value of `name` in `registry`; panics when no setting has that name
+/// or it has no value: what a test reads of a setting it declared.
+pub fn effective_value(registry: &SettingsRegistry, name: &str) -> SettingValue {
+    common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
+}
+
 /// The key `text`; panics when it is not one.
 pub fn name_key(text: &str) -> NameKey {
     match NameKey::new(text) {

@@ -14,9 +14,10 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, Rate};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::WaitMethod;
 use t3dd_frame::settings::{FrameSimSettings, FrameWaitHelperSettings, FrameWaitSettings};
+use t3dd_settings::test_support::common_value as value;
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactSet, FactValue, Lookup, SettingType, SettingValue,
-    SettingsBuilder, SettingsRegistry,
+    CommandLineSetting, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsBuilder,
+    SettingsRegistry,
 };
 use t3dd_tasks::Scheduler;
 
@@ -147,14 +148,6 @@ fn registry_on(os: &str, rate: Option<Rate>) -> Result<SettingsRegistry, String>
         .freeze()
         .map(|(registry, _)| registry)
         .map_err(|error| error.to_string())
-}
-
-/// The value of `name` in `registry`, for every track.
-fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
-    match registry.decl_index().lookup(name) {
-        Lookup::Found { key, .. } => registry.effective(key, Address::Common).cloned(),
-        _ => panic!("{name} is declared"),
-    }
 }
 
 #[test]

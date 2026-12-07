@@ -87,6 +87,7 @@ rustix = { workspace = true }
 [dev-dependencies]
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology" }
 # Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
