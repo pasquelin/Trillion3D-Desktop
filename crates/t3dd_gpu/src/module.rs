@@ -169,13 +169,11 @@ impl GpuModule {
         } else {
             held.join(HELD_SEPARATOR)
         };
-        EngineError::new(
+        EngineError::built(
             error.code(),
-            ErrorMessage::built(
-                &REFUSAL,
-                format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
-                Vec::new(),
-            ),
+            &REFUSAL,
+            format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
+            Vec::new(),
         )
     }
 
@@ -398,7 +396,7 @@ fn text_of(error: &(impl HasErrorCode + core::fmt::Display)) -> String {
 
 /// `error` as an error of the engine, its code kept.
 fn refusal(error: &(impl HasErrorCode + core::fmt::Display)) -> EngineError {
-    EngineError::new(error.code(), refusal_message(error))
+    EngineError::built(error.code(), &REFUSAL, text_of(error), Vec::new())
 }
 
 /// The message of `error`.

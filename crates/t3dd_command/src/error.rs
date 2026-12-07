@@ -90,10 +90,7 @@ pub(crate) fn built(code: ErrorCode, text: String) -> CommandError {
 
 /// A registration error with a built text, before the first frame.
 pub(crate) fn refused(code: ErrorCode, text: String) -> RegistrationError {
-    RegistrationError(EngineError::new(
-        code,
-        ErrorMessage::built(&BUILT, text, Vec::new()),
-    ))
+    RegistrationError(EngineError::built(code, &BUILT, text, Vec::new()))
 }
 
 #[cfg(test)]
