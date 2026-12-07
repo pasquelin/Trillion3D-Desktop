@@ -1,9 +1,13 @@
 //! The entropy of the system: one source, two kinds of draw.
 //!
 //! The seeds (of the seeded tables, of a session, of a process), which are not secrets kept
-//! for long, are drawn by `drawn_bits`: from the keys the standard library draws from the
-//! system once per thread, on every target it builds for, without ever waiting or failing.
-//! The secrets (the token of a session of the link) are filled by `fill_system_bytes`, from
+//! for long, are drawn by `drawn_bits`: from the keys the standard library draws once per
+//! thread, without ever waiting or failing. Those keys come from the system's entropy where
+//! the standard library has a source of the system (Linux, Android, Windows, Apple's
+//! systems). Where it has none, the web (`wasm32-unknown-unknown`) among them, they come from
+//! the addresses of the program's memory, the same from one run of a build to the next
+//! (measured: two runs of one module of the web give the same draws): there a seed is known
+//! in advance for a given build. The secrets (the token of a session of the link) are filled by `fill_system_bytes`, from
 //! the system's own source, on the targets listed below only; elsewhere they are refused
 //! (`NoEntropy`), never made up.
 
@@ -29,8 +33,10 @@ impl core::fmt::Display for NoEntropy {
 impl std::error::Error for NoEntropy {}
 
 /// 64 bits for a seed, which is not a secret kept for long: a fresh state of the keys the
-/// standard library draws from the system once per thread, hashing the number of this draw
-/// in the process, so that two calls give two different words. Never waits, never fails.
+/// standard library draws once per thread, hashing the number of this draw in the process,
+/// so that two calls give two different words. Never waits, never fails. From the system's
+/// entropy where the standard library has a source of it; from addresses of the program, the
+/// same from run to run of a build, where it has none (the web: see the module).
 pub fn drawn_bits() -> u64 {
     // Relaxed: only the uniqueness of the number counts, not an order with other memory.
     let draw = DRAWS.fetch_add(1, Ordering::Relaxed);

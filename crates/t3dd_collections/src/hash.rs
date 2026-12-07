@@ -3,9 +3,11 @@
 //! Two hashes, each where it is the better one. Where the engine chooses its keys (handles,
 //! names, identifiers), `FastHash`, the fastest measured on lookups, without a seed. Where
 //! another chooses them (the texts of a request, the names read from a project or a scene
-//! file, the table of interned names), `SeededHash`, whose seed comes from the system's
-//! entropy (`drawn_bits`), drawn once by the facade at start: keys chosen to collide cannot
-//! then be prepared in advance. A table facing an attacker who can try and time requests over the
+//! file, the table of interned names), `SeededHash`, whose seed is drawn once by the facade at
+//! start (`drawn_bits`): from the system's entropy where the standard library has a source of
+//! it, so that keys chosen to collide cannot then be prepared in advance; on a target where it
+//! has none (the web), the seed is the same from run to run of a build, and that protection
+//! does not hold. A table facing an attacker who can try and time requests over the
 //! network takes the standard library's `RandomState`, which resists that too, at a higher
 //! cost; those tables live off the frame.
 //!
@@ -63,7 +65,9 @@ struct InstalledSeed {
 }
 
 /// Installs the seed of the seeded tables: once, by the facade, at the first step of the
-/// start, from the system's entropy (`drawn_bits`), before any module declares anything. The
+/// start, from `drawn_bits` (the system's entropy where the standard library has a source of
+/// it; on the web, a seed the same from run to run of a build), before any module declares
+/// anything. The
 /// first call wins and gets `true`; a later one changes nothing and gets `false`, so that two
 /// tables of the process never disagree on their secret, and only the host whose call put
 /// the seed reads `unseeded_tables`. A seeded table created before it (a test, a tool without
