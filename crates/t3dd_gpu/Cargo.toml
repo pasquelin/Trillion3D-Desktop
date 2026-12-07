@@ -84,6 +84,7 @@ raw-window-handle = { workspace = true }
 # for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The machines given to the tests (`CpuTopology::given_one_level`).
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }

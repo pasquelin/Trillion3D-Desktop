@@ -14,9 +14,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
-use t3dd_module::test_support::{
-    self, PrepareGiven, host_values, present_module, test_scheduler, types_of,
-};
+use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
@@ -28,6 +26,7 @@ use t3dd_settings::{
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::Scheduler;
+use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};

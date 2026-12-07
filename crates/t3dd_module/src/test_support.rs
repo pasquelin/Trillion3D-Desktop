@@ -1,8 +1,7 @@
 //! What the tests of this crate and of the crates whose module runs on a host of the tests share,
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
-//! a module, the scheduler of a host of the tests, the types the modules of a host
-//! declare, and the preparation of its modules, each written once.
+//! a module, the types the modules of a host declare, and the preparation of its modules, each written once.
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -11,8 +10,7 @@ use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::CpuTopology;
+use t3dd_tasks::Scheduler;
 
 use crate::{
     FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint, ModuleDefinition, ModuleHost,
@@ -25,11 +23,6 @@ const HISTORY_RECORDS: usize = 256;
 const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
-/// Fixed (structure): the stack of each worker of the scheduler of the tests, small so that many
-/// fit.
-const STACK_BYTES: usize = 256 << 10;
-/// Fixed (structure): the first arena of a task of the scheduler of the tests.
-const ARENA_BYTES: usize = 64 << 10;
 
 /// The values of a host of the tests, its switches, outcomes and reasons kept at the defaults the
 /// host declares (a count past what `usize` holds saturates); at most `max_dedicated_threads`
@@ -76,22 +69,6 @@ pub const fn present_module(
             api_catalog: [0; FINGERPRINT_PART_BYTES],
         },
     }
-}
-
-/// The scheduler of a host of the tests, on the machine `topology` the test gives (option
-/// `test-support` of `t3dd_topology`): two workers of frame and one of service, small stacks.
-pub fn test_scheduler(topology: &CpuTopology) -> Result<Scheduler, String> {
-    let config = SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        max_participants: Count::Set(4),
-        stack_bytes_frame: STACK_BYTES,
-        stack_bytes_service: STACK_BYTES,
-        arena_initial_bytes: Some(ARENA_BYTES),
-        ..SchedulerConfig::default()
-    };
-    Scheduler::start_with(&config, topology, Box::new(NativeThreads))
-        .map_err(|error| format!("the scheduler of the tests: {error}"))
 }
 
 /// The types of the world of the tests, as the facade declares them at the launch: the resources

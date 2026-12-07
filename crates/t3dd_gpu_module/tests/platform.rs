@@ -9,12 +9,11 @@ use std::sync::Arc;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
 use t3dd_command::{Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder};
 use t3dd_gpu::{BackendChoice, GpuSettings};
-use t3dd_module::test_support::{
-    PrepareGiven, host_values, prepare, present_module, test_scheduler,
-};
+use t3dd_module::test_support::{PrepareGiven, host_values, prepare, present_module};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
+use t3dd_tasks::test_support::test_scheduler;
 use t3dd_topology::test_support::one_level_machine;
 
 /// The directory of the test: no module beyond the one present.

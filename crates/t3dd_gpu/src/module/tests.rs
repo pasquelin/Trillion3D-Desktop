@@ -18,15 +18,14 @@ use t3dd_command::{
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_journal::test_support::TextSearch;
-use t3dd_module::test_support::{
-    self, PrepareGiven, host_values, present_module, test_scheduler, types_of,
-};
+use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
 use t3dd_tasks::Scheduler;
+use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};

@@ -1091,12 +1091,8 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{
-        EngineError, HostKind, HostProfile, HostSet, ModuleName, NanoDuration, SessionSeed,
-    };
-    use t3dd_command::{
-        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
-    };
+    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NanoDuration};
+    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
@@ -1117,24 +1113,10 @@ mod test_kit {
         }
     }
 
-    /// The facts of the host of the tests.
-    pub(super) fn host_facts() -> HostFacts {
-        HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        }
-    }
-
     /// A frozen registry of the commands, without a command.
     pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
         let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+        Ok(RegistryBuilder::new(&[], &settings, HostFacts::for_tests()).freeze()?)
     }
 
     /// An empty world, on a machine given rather than read.

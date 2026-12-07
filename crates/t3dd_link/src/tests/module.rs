@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::CallSource;
 use t3dd_command::test_support::OneResource;
-use t3dd_module::test_support::{PrepareGiven, host_values, prepare, test_scheduler};
+use t3dd_module::test_support::{PrepareGiven, host_values, prepare};
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleState, PresentModule,
     RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
@@ -19,6 +19,7 @@ use t3dd_settings::{
     EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingTarget, SettingValue,
     SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
+use t3dd_tasks::test_support::test_scheduler;
 use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
 use t3dd_topology::CpuTopology;
 
