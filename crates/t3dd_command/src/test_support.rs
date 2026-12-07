@@ -43,7 +43,7 @@ pub fn local_person(admin: bool) -> CallSource {
 const TEST_MEMORY_BYTES: u64 = 1 << 30;
 
 /// The settings of the commands of the tests: the defaults of their rules on
-/// [`TEST_MEMORY_BYTES`] of memory.
+/// one gibibyte of memory.
 pub fn test_command_settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, TEST_MEMORY_BYTES)
 }

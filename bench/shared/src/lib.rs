@@ -2793,6 +2793,10 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
+/// Fixed (math): the ranks of the first quartile, the median, the third quartile and the 95th
+/// percentile, as fractions of the sorted samples.
+const SPREAD_RANKS: [f64; 4] = [0.25, 0.5, 0.75, 0.95];
+
 /// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
 /// count ([`quantile`]); `null` when there is none.
 pub fn spread(samples: &[f64]) -> Value {
@@ -2801,17 +2805,13 @@ pub fn spread(samples: &[f64]) -> Value {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let (q1, median, q3) = (
-        quantile(&sorted, 0.25),
-        quantile(&sorted, 0.5),
-        quantile(&sorted, 0.75),
-    );
+    let [q1, median, q3, p95] = SPREAD_RANKS.map(|rank| quantile(&sorted, rank));
     json!({
         "median": median,
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p95": quantile(&sorted, 0.95),
+        "p95": p95,
         "min": sorted[0],
         "max": sorted[sorted.len() - 1],
         "count": sorted.len(),

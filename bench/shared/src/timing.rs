@@ -12,6 +12,13 @@ use serde_json::{Value, json};
 
 use crate::split_mix::SplitMix64;
 
+/// Fixed (structure): how much a batch of the warm-up grows over the last: doubled, so that the
+/// warm-up takes of the order of log₂ n batches.
+const BATCH_GROWTH: u64 = 2;
+
+/// Fixed (math): milliseconds in a second.
+const MS_PER_SECOND: f64 = 1e3;
+
 /// What a case is asked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Call {
@@ -91,7 +98,7 @@ pub fn next_batch(last: u64, room: Duration, pace: f64) -> u64 {
     } else {
         u64::MAX
     };
-    last.saturating_mul(2).min(fits).max(1)
+    last.saturating_mul(BATCH_GROWTH).min(fits).max(1)
 }
 
 /// The passes of a sample at `pace` seconds a pass: as many as fill `sample`, rounded up (a sample
@@ -127,7 +134,7 @@ pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(
         }
         done += batch;
     };
-    Ok((passes_per_sample(sample, pace), spent * 1e3))
+    Ok((passes_per_sample(sample, pace), spent * MS_PER_SECOND))
 }
 
 /// The samples of `cases`, in nanoseconds per pass, `passes[k]` passes a sample for case `k`:
