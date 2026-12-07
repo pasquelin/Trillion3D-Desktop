@@ -1091,12 +1091,11 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NanoDuration};
+    use t3dd_base::{EngineError, HostKind, HostSet, NanoDuration};
 
     use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
-    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
     use crate::prepare::PrepareContext;
 
     /// The values the hosts of the tests run with.
@@ -1165,23 +1164,16 @@ mod test_kit {
         switched_on: bool,
     ) -> PresentModule {
         PresentModule {
-            name: ModuleName(name),
-            extra_domains: &[],
-            requires,
-            hosts: HostSet::of(&[HostKind::Game]),
-            switch_needs_admin: false,
-            needs: &[],
             initial_state: InitialState {
                 development: switched_on,
                 shipped: switched_on,
             },
-            module,
-            reloadable: false,
-            fingerprint: LoadFingerprint {
-                toolchain: [0; FINGERPRINT_PART_BYTES],
-                build_options: [0; FINGERPRINT_PART_BYTES],
-                api_catalog: [0; FINGERPRINT_PART_BYTES],
-            },
+            ..crate::test_support::present_module(
+                name,
+                requires,
+                HostSet::of(&[HostKind::Game]),
+                module,
+            )
         }
     }
 }
