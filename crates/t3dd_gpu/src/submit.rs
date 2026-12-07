@@ -1618,6 +1618,7 @@ pub(crate) mod tests {
     use crate::backend::objects::RegionOutcome;
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::encode::ImageTapes;
+    use crate::encode::owed_tests::give_back;
     use crate::encode::tests::{Images, buffer, lend_ranked, ranked_tape, refused_images, words};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
@@ -2215,12 +2216,6 @@ pub(crate) mod tests {
         let mut waits = [NativeWait { queue, value: 0 }; QueueRole::COUNT];
         let count = reference(device).last_waits(queue, &mut waits);
         waits.get(..count).unwrap_or(&[]).to_vec()
-    }
-
-    /// Gives the token of `queue` back by a call of the layer, which rereads.
-    fn give_back(device: &GpuDevice, queue: NativeQueue) {
-        reference(device).hold_token(queue, false);
-        device.reread_after_token(queue);
     }
 
     #[test]

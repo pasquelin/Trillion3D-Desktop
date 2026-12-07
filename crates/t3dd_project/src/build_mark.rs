@@ -504,6 +504,7 @@ fn invalid(reason: &str) -> EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::NotingReader;
 
     fn sample() -> BuildMarkText {
         BuildMarkText {
@@ -605,19 +606,6 @@ mod tests {
         }
     }
 
-    /// A reader of bytes that notes the largest read asked of it.
-    struct Noting<'b> {
-        bytes: &'b [u8],
-        largest: usize,
-    }
-
-    impl Read for Noting<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.largest = self.largest.max(buf.len());
-            self.bytes.read(buf)
-        }
-    }
-
     #[test]
     fn a_binary_is_read_by_blocks_of_its_setting() -> Result<(), EngineError> {
         let mark = sample();
@@ -627,7 +615,7 @@ mod tests {
         binary.extend_from_slice(mark.to_text().as_bytes());
         let mut largest = Vec::new();
         for block in [least, least * 4] {
-            let mut reader = Noting {
+            let mut reader = NotingReader {
                 bytes: &binary,
                 largest: 0,
             };

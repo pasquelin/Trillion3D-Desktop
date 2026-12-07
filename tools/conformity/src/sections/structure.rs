@@ -3,6 +3,7 @@
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
 use super::{DESIGNS, Found, SPECS};
+use crate::layout::SECTION_HEADING;
 use crate::repository::File;
 use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
@@ -42,8 +43,6 @@ const STUDY_NOTE: &str = "Notions, pas plafond (DEC-057)";
 /// lines before its first section).
 const STALE_RULE: &str = "11-heritage-trillion3d.md";
 const STALE_DUTY: &str = "T3D-14";
-/// What opens the heading of a section of a study, and so ends its head.
-const SECTION_HEADING: &str = "## ";
 
 /// What a file is to the section.
 enum Kind {

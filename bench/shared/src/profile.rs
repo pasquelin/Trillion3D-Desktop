@@ -96,6 +96,38 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
         .then(|| format!("{checked} keys of [profile.{profile}] checked: {written:?}"))
 }
 
+/// Fixed (format): the folder of a release build in a target folder of Cargo.
+const RELEASE_FOLDER: &str = "release";
+
+/// The program `program` a release build wrote into `target_dir`.
+pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::path::PathBuf {
+    target_dir.join(RELEASE_FOLDER).join(program)
+}
+
+/// The arguments of `cargo` that build a timed program in release, at the level of the machine
+/// `cpu`, into `target_dir` (relative to the program's folder), with the pinned profile.
+pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        "--release".to_owned(),
+        "--locked".to_owned(),
+        "--target-dir".to_owned(),
+        target_dir.to_owned(),
+        "--config".to_owned(),
+        cpu.rustflags_config(),
+    ];
+    args.extend(config_args(&PINNED_RELEASE));
+    args
+}
+
+/// The command line that replays, from the root of the repository, `cargo` with `args` in
+/// `folder`: what a result writes so that its build can be made again.
+pub fn replay_in(folder: &str, args: Vec<String>) -> String {
+    let mut words = vec!["cargo".to_owned()];
+    words.extend(args);
+    format!("(cd {folder} && {})", crate::command_line(&words))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

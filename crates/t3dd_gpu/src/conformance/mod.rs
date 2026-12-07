@@ -825,7 +825,7 @@ fn tight_rows(bytes: &[u8], row_bytes: u64, row: u64) -> Vec<u8> {
 }
 
 /// The whole of `buffer`, `bytes` long.
-const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
+pub(crate) const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
     BufferRange {
         buffer: BufferRef::Buffer(buffer),
         offset: 0,

@@ -28,7 +28,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, command_line, machine_cpu,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on, machine_cpu,
     output_of, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -163,20 +163,18 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
 
 /// A build, as a line that runs again from the root of the repository.
 fn replay_build(cpu: &CpuLevel, wasm: Option<&str>) -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args(cpu, wasm));
-    format!("(cd {TIMED} && {})", command_line(&words))
+    bench_runner::replay_in(TIMED, build_args(cpu, wasm))
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER).join("release").join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER), PROGRAM)
 }
 
 fn wasm_program(root: &Path, target: &str) -> PathBuf {
-    root.join(WASM_BUILD_FOLDER)
-        .join(target)
-        .join("release")
-        .join(format!("{PROGRAM}.wasm"))
+    bench_runner::released_program(
+        &root.join(WASM_BUILD_FOLDER).join(target),
+        &format!("{PROGRAM}.wasm"),
+    )
 }
 
 /// A program named by the runner setting, found as the system would: a path as given, otherwise
@@ -227,11 +225,6 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
     missing
 }
 
-/// A failure on the file `path`, said with the file and its cause.
-fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
-}
-
 /// Runs `command`, its output in the raw folder under `name`; the build's log on failure.
 fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(), Stop> {
     let output = command
@@ -272,9 +265,7 @@ fn period_ns(rate: &str) -> f64 {
 
 impl PrepPistes {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     fn cpu(&self) -> Result<&CpuLevel, Stop> {

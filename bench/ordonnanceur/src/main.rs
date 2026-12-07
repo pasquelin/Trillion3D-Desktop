@@ -76,11 +76,6 @@ fn changes_the_build(name: &str) -> bool {
     bench_runner::changes_a_build(name) || bench_runner::C_BUILD_VARIABLES.contains(&name)
 }
 
-/// The JSON a program printed, `what` named in the error when it is not JSON.
-fn json_of(what: &str, printed: &str) -> Result<Value, Stop> {
-    serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
-}
-
 /// The machines the design names that this run does not measure (DEC-142, DEC-148), each said
 /// blocked here and why. `arch` is that of the machine read, so that the same bench run on one
 /// of them leaves it out.
@@ -99,9 +94,7 @@ fn designed_not_measured_here(arch: &str) -> Vec<Value> {
 
 impl Ordonnanceur {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        self.settings
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.settings)
     }
 
     fn copy_of(&self, build: Build) -> Result<&WorkCopy, Stop> {
@@ -132,7 +125,7 @@ impl Ordonnanceur {
         std::fs::create_dir_all(&context.raw)
             .and_then(|()| std::fs::write(&raw, &printed))
             .map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
-        json_of(&format!("launch {rank}"), &printed)
+        bench_runner::json_of(&format!("launch {rank}"), &printed)
     }
 }
 
@@ -222,7 +215,7 @@ impl Bench for Ordonnanceur {
                 Command::new(copy.program()).arg("--describe"),
             )
             .map_err(Stop::Failed)?;
-            let compiled = json_of("--describe", &described)?;
+            let compiled = bench_runner::json_of("--describe", &described)?;
             if let Err(why) = copies::built_as_asked(&compiled, &cpu) {
                 return Err(Stop::Failed(format!(
                     "the build of the {} is not the one asked for (host {}, level {}): {why}; it \

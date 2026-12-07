@@ -17,6 +17,7 @@ mod files;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
+use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry};
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
@@ -418,16 +419,9 @@ static GLOW_OF_NEW_DEFAULTS_TYPES: ComponentSet = ComponentSet {
     components: &[GlowOfNewDefaults::DECL],
 };
 
-/// The types of a build that declares `set` alone.
-fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(set);
-    registry.freeze()
-}
-
 #[test]
 fn default_change_does_not_change_documents() -> Outcome {
-    let before = types_of(&GLOW_TYPES)?;
+    let before = types_of(&[&GLOW_TYPES])?;
     let (mut document, mut ids) = drawn(31)?;
     // A glow added as the code of the day builds it, every field its default; an author's
     // choice equals them on two fields of three.
@@ -450,7 +444,7 @@ fn default_change_does_not_change_documents() -> Outcome {
     }
     // The code changes every default. The document reads what it wrote, not the new defaults,
     // with nothing filled; written again, it does not move by a byte.
-    let after = types_of(&GLOW_OF_NEW_DEFAULTS_TYPES)?;
+    let after = types_of(&[&GLOW_OF_NEW_DEFAULTS_TYPES])?;
     let (reopened, report) = open_with(&text, &after)?;
     assert!(report.filled.is_empty(), "{:?}", report.filled);
     let key = after

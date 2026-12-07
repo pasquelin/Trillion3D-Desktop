@@ -21,6 +21,8 @@
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
+
+use crate::layout::RUST_FILE_SUFFIX;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{Expr, ExprLit, Lit, Meta, MetaNameValue};
@@ -63,8 +65,6 @@ pub struct Unreadable {
     pub why: String,
 }
 
-/// The extension of a file of Rust.
-const RUST_EXTENSION: &str = ".rs";
 // The words the reading looks for, each as it is written and raw (`r#allow` is `allow`):
 // compared to an identifier without a text of its own. A keyword written raw (`r#unsafe`) is
 // an identifier, not the keyword.
@@ -306,7 +306,7 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
         && bang.as_char() == '!'
     {
         match syn::parse2::<syn::LitStr>(group.stream()) {
-            Ok(target) if target.value().ends_with(RUST_EXTENSION) => {
+            Ok(target) if target.value().ends_with(RUST_FILE_SUFFIX) => {
                 reading.included.push(target.value());
             }
             Ok(target) => reading.hatch(
@@ -426,7 +426,7 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
                 lit: Lit::Str(target),
                 ..
             }) = &pair.value
-            && !target.value().ends_with(RUST_EXTENSION)
+            && !target.value().ends_with(RUST_FILE_SUFFIX)
         {
             reading.hatch(
                 "path-not-rust",

@@ -17,7 +17,7 @@ use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::module::GPU_CHANNEL;
-use crate::settings::memory::{GpuFlightSettings, PERMILLE, setting_key, within};
+use crate::settings::memory::{GpuFlightSettings, PERMILLE, within};
 use crate::settings::surface::surface_max_rule;
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
@@ -875,7 +875,7 @@ fn nonzero_within(
 ) -> Result<NonZeroU32, GpuError> {
     let value = within(setting, range.clone(), value)?;
     NonZeroU32::new(value).ok_or(GpuError::SettingOutOfRange {
-        key: setting_key(setting),
+        key: setting.name(),
         value: 0,
         lowest: u64::from(*range.start()),
         highest: u64::from(*range.end()),
@@ -1098,7 +1098,7 @@ impl TapeOptions {
         let starting = u64::from(spare.get()) + u64::from(background.get());
         if u64::from(max_per_queue.get()) < starting {
             return Err(GpuError::SettingOutOfRange {
-                key: setting_key(GpuPoolSettings::MAX_PER_QUEUE),
+                key: GpuPoolSettings::MAX_PER_QUEUE.name(),
                 value: u64::from(max_per_queue.get()),
                 lowest: starting,
                 highest: u64::from(*GpuPoolSettings::MAX_PER_QUEUE_RANGE.end()),
@@ -1153,7 +1153,7 @@ impl TapeOptions {
         }
         if u64::from(max_per_queue.get()) < lowest {
             return Err(GpuError::SettingOutOfRange {
-                key: setting_key(GpuPoolSettings::MAX_PER_QUEUE),
+                key: GpuPoolSettings::MAX_PER_QUEUE.name(),
                 value: u64::from(max_per_queue.get()),
                 lowest,
                 highest,
@@ -1178,7 +1178,7 @@ fn places_past_the_bound(family: FamilyReserves, image_cases: u32) -> GpuError {
     let growth_room = room.checked_div(starting).unwrap_or(0);
     if family.growth > POOL_GROWTH_LOWEST && growth_room >= u64::from(POOL_GROWTH_LOWEST) {
         return GpuError::SettingOutOfRange {
-            key: setting_key(GpuPoolSettings::MAX_GROWTH_FACTOR),
+            key: GpuPoolSettings::MAX_GROWTH_FACTOR.name(),
             value: u64::from(family.growth),
             lowest: u64::from(POOL_GROWTH_LOWEST),
             highest: growth_room,
@@ -1201,7 +1201,7 @@ fn places_past_the_bound(family: FamilyReserves, image_cases: u32) -> GpuError {
     };
     let per_growth = room.checked_div(u64::from(family.growth)).unwrap_or(0);
     GpuError::SettingOutOfRange {
-        key: setting_key(setting),
+        key: setting.name(),
         value: u64::from(value),
         lowest: u64::from(lowest),
         highest: per_growth.saturating_sub(u64::from(other)),
@@ -1498,12 +1498,8 @@ mod tests {
 
     /// The effective common value of `name` in `registry`.
     fn effective(registry: &t3dd_settings::SettingsRegistry, name: &str) -> Option<u64> {
-        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            panic!("{name} is declared");
-        };
-        registry
-            .effective(key, t3dd_settings::Address::Common)
-            .and_then(SettingValue::as_unsigned)
+        t3dd_settings::test_support::common_value(registry, name)
+            .and_then(|value| value.as_unsigned())
     }
 
     #[test]

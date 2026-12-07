@@ -720,20 +720,6 @@ fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
 /// every record written so far (other tests of the process write to it too): an error when it
 /// has not within the guard of a read, or when records were lost before the read.
 fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
-    /// What a read of the journal keeps: the text of each message.
-    struct Messages(Vec<String>);
-
-    impl t3dd_journal::JournalSink for Messages {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            let mut message = String::new();
-            if entry.write_message(&mut message).is_ok() {
-                self.0.push(message);
-            }
-        }
-
-        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-    }
-
     wait_while(
         || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
         "the journal never took every record",
@@ -742,7 +728,7 @@ fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
         channel: Some(crate::CHANNEL),
         ..t3dd_journal::JournalFilter::ALL
     };
-    let mut messages = Messages(Vec::new());
+    let mut messages = t3dd_journal::test_support::Messages::default();
     let read = t3dd_journal::read_after(after, &filter, &mut messages);
     if read.missed > 0 {
         return Err(format!("{} records were lost before the read", read.missed).into());

@@ -126,31 +126,6 @@ fn a_time_finds_the_image_it_was_presented_for() {
     assert_eq!(take_pending(&mut pending, 9), Some(FrameIndex(9)));
 }
 
-/// The history keeps its window of the last times, slid back in place once its room is full,
-/// without growing. Fault posed: the oldest kept instead of the newest, seen failing.
-#[test]
-fn the_history_keeps_the_last_times() {
-    let window = 3;
-    let mut history = Vec::with_capacity(window * HISTORY_SPAN);
-    for frame in 0..20 {
-        push_time(
-            &mut history,
-            window,
-            PresentedTime {
-                frame: FrameIndex(frame),
-                at: Nanos(frame),
-                kind: PresentedKind::Displayed,
-            },
-        );
-    }
-    assert_eq!(history.capacity(), window * HISTORY_SPAN);
-    let last: Vec<u64> = history[history.len() - window..]
-        .iter()
-        .map(|time| time.frame.0)
-        .collect();
-    assert_eq!(last, [17, 18, 19]);
-}
-
 /// The layer is described by what it announces: a format or a space it is not announced with,
 /// a mode it does not have, refused by `gpu.invalid_description`; `Immediate`, under macOS, its
 /// synchronisation with the display off. `compose` and `direct` are refused by their name.

@@ -12,6 +12,7 @@ use t3dd_base::TrackId;
 use t3dd_collections::ContentHash;
 
 use crate::decl::{ReloadTarget, Source};
+use crate::file::source_of;
 use crate::index::SettingKey;
 use crate::registry::publish::PublishTarget;
 use crate::registry::types::{Cause, SettingChanged};
@@ -427,19 +428,6 @@ pub(crate) fn file_words(
         0,
         0,
     ]
-}
-
-/// The source a file of `layer` gives its values to.
-fn source_of(layer: FileLayer) -> Source {
-    match layer {
-        FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
-            Source::Project
-        }
-        FileLayer::Platform(_) => Source::Platform,
-        FileLayer::User | FileLayer::UserProfile(_) => Source::User,
-        FileLayer::Scene(_) => Source::Scene,
-        FileLayer::Session => Source::Session,
-    }
 }
 
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.

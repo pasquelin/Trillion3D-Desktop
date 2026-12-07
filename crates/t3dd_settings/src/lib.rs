@@ -38,6 +38,10 @@ mod own;
 mod registry;
 mod source;
 mod synthetic;
+// The aids the tests of other crates share, behind two barriers: the option `test-support`,
+// which only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};

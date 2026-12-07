@@ -27,7 +27,6 @@ use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::registry::KeyMap;
 use crate::registry::error::{BoundValue, EcsError};
-use crate::registry::rules::name_of;
 use crate::settings::EcsLogSettings;
 
 /// The memory account of the structure log: the room of its ring of records.
@@ -78,7 +77,7 @@ fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
         return Ok(());
     }
     Err(EcsError::WindowOutOfRange {
-        setting: name_of(setting),
+        setting: setting.name(),
         value: BoundValue(f64::from(value)),
         min: BoundValue(f64::from(u32::MIN)),
         max: BoundValue(f64::from(most)),

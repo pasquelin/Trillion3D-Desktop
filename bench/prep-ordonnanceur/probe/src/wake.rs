@@ -16,10 +16,10 @@
 //! run in an order drawn from the seed the bench's command gives.
 
 use crate::args::Args;
-use crate::order;
 use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, summary, summary_u64, to_u64};
+use bench_runner::SplitMix64;
 use bench_runner::quantile;
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
@@ -172,7 +172,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             }
         }
     }
-    order::shuffle(&mut series, seed);
+    SplitMix64::new(seed).shuffle(&mut series);
     let mut cases = Vec::new();
     for (&(pair, waker_class, sleeper_class), (sleep_us, count, warmup), primitive) in series {
         let asleep = Duration::from_micros(sleep_us);
@@ -197,7 +197,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         .iter()
         .flat_map(|&k| POLICIES.into_iter().map(move |policy| (k, policy)))
         .collect();
-    order::shuffle(&mut runs, seed);
+    SplitMix64::new(seed).shuffle(&mut runs);
     let mut bursts = Vec::new();
     for (k, (policy, chained)) in runs {
         let result = burst(

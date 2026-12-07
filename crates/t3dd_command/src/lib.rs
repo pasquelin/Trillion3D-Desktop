@@ -103,6 +103,10 @@ mod play_log;
 mod probe;
 #[cfg(test)]
 mod tests;
+// The aids the tests of other crates share, behind two barriers: the option `test-support`,
+// which only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 
 pub use batch::{
     BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CallByNameArgs, RUN_BATCH,

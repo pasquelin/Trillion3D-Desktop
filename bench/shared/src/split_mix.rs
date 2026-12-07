@@ -66,8 +66,8 @@ impl SplitMix64 {
     }
 
     /// `order` shuffled in place (Fisher and Yates, from the last place down), each place drawn
-    /// by [`SplitMix64::below`].
-    pub fn shuffle(&mut self, order: &mut [usize]) {
+    /// by [`SplitMix64::below`]: the one shuffle of the benches, whatever they order.
+    pub fn shuffle<T>(&mut self, order: &mut [T]) {
         for last in (1..order.len()).rev() {
             // `last + 1` fits in a u64, and the draw is at most `last`: no loss either way.
             let other = self.below(last as u64 + 1) as usize;

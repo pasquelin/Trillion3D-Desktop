@@ -3,16 +3,14 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use core::any::{Any, TypeId};
-
 use t3dd_base::{HostKind, HostProfile, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::test_support::OneResource;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandId, CommandRef,
     CommandSettingsValues, Effect, Entry, Grants, HostFacts, JobPriority, NoDocuments, NoResult,
     Phase, PlayInput, PlayKind, Registry, RegistryBuilder, Resumable, Scope, SentCommandSink,
-    ShippedOutput, Status, StepSink, SystemSendable, TypedCommand, UndoKind, WorldAccess,
-    WorldRead, codes,
+    ShippedOutput, Status, StepSink, SystemSendable, TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -445,38 +443,7 @@ fn gate_calls_the_typed_handler() -> Outcome {
 }
 
 /// A world of the tests: one state.
-#[derive(Default)]
-struct TestWorld {
-    state: DemoState,
-}
-
-impl WorldRead for TestWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        let found = id == TypeId::of::<DemoState>();
-        if found {
-            f(&self.state);
-        }
-        found
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for TestWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        let found = id == TypeId::of::<DemoState>();
-        if found {
-            f(&mut self.state);
-        }
-        found
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+type TestWorld = OneResource<DemoState>;
 
 /// What a system's commands report: counted, never stored.
 struct Sink<'r> {
@@ -550,8 +517,8 @@ fn call_through_the_expansion_allocates_nothing() -> Outcome {
     })
     .count_total;
     assert_eq!(counted, 0);
-    assert_eq!(world.state.walked, (0.5, -1.0));
-    assert_eq!(world.state.counter, 7);
+    assert_eq!(world.0.walked, (0.5, -1.0));
+    assert_eq!(world.0.counter, 7);
     // The first set changed the counter; every later one found it there already.
     assert_eq!((sink.done, sink.unchanged, sink.failed), (66, 64, 0));
     Ok(())

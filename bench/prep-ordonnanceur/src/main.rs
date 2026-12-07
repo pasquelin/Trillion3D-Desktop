@@ -30,14 +30,13 @@
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
-// The probe's shuffle, one file for both: the order of A5 is drawn the same way.
-#[path = "../probe/src/order.rs"]
-mod order;
 mod params;
 mod rules;
 mod weight;
 
-use bench_runner::{Bench, Context, PINNED_RELEASE, Stop, command_line, output_of, text_in};
+use bench_runner::{
+    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, text_in,
+};
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -223,9 +222,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
@@ -276,7 +273,7 @@ fn replay_probe_build() -> String {
 }
 
 fn probe_program(root: &Path) -> PathBuf {
-    root.join(PROBE_BUILD).join("release").join(PROBE_PROGRAM)
+    bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
 }
 
 /// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
@@ -703,7 +700,7 @@ impl PrepOrdonnanceur {
         let probe_options = probe_args_with_reference(p, probe_reference(context, p, aprobe));
         let mut bridles = p.names("A5_BRIDLES");
         let order_seed: u64 = p.whole("ORDER_SEED");
-        order::shuffle(&mut bridles, order_seed);
+        SplitMix64::new(order_seed).shuffle(&mut bridles);
         let mut runs = Vec::new();
         for name in &bridles {
             let prefix = bridle(name);

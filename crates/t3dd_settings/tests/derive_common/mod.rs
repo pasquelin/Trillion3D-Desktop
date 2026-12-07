@@ -2,10 +2,9 @@
 //! file, and the value of a setting in it.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
-use t3dd_collections::ContentHash;
+use t3dd_settings::test_support::project_file;
 use t3dd_settings::{
-    Address, DeclaredKey, EntryValue, FileLayer, FileOrigin, FilePosition, Lookup,
-    ParsedSettingsFile, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry,
+    Address, DeclaredKey, Lookup, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry,
 };
 
 /// A registry of a development host with the derived set `set` of `module`, each set of keys
@@ -23,20 +22,7 @@ pub fn registry_with_file(
     if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }
-    let path = "settings/project.toml";
-    let mut parsed = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    });
-    for (line, (name, value)) in (1..).zip(values) {
-        parsed.push_value(
-            builder.decl_index(),
-            name,
-            EntryValue::Value(value.clone()),
-            FilePosition { line, column: 1 },
-        );
-    }
+    let parsed = project_file(builder.decl_index(), values);
     builder.add_source_file(parsed);
     match builder.freeze() {
         Ok((registry, _)) => registry,

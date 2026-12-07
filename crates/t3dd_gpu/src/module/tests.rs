@@ -2,7 +2,6 @@
 //! prepared in the background on a scheduler, installed in a world, served, stopped. The
 //! realizations are the reference backend over adapters each test gives.
 
-use core::any::TypeId;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
@@ -12,13 +11,15 @@ use std::time::Instant;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
+use t3dd_command::test_support::OneResource;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
     HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
-    ShippedOutput, Status, TrackCommands, WorldAccess, WorldRead,
+    ShippedOutput, Status, TrackCommands,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_journal::test_support::TextSearch;
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
     ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -27,7 +28,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
@@ -151,12 +152,7 @@ const fn present(module: &'static GpuModule) -> PresentModule {
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
 fn scheduler() -> Outcome<Scheduler> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
+    let topology = CpuTopology::given_one_level(4)?;
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
@@ -652,23 +648,6 @@ static NO_DRIVER: GpuModule = GpuModule::new(
 /// search.
 const DRAINS_BEFORE_SEARCH: u32 = 2;
 
-/// The messages of a channel of the journal that hold a text.
-struct TextSearch<'a> {
-    text: &'a str,
-    found: usize,
-}
-
-impl t3dd_journal::JournalSink for TextSearch<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
 pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
@@ -688,7 +667,7 @@ pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outc
         channel: Some(channel),
         ..t3dd_journal::JournalFilter::ALL
     };
-    let mut search = TextSearch { text, found: 0 };
+    let mut search = TextSearch::new(text);
     t3dd_journal::read_after(after, &filter, &mut search);
     Ok(search.found)
 }
@@ -1385,37 +1364,7 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
 }
 
 /// What the boundary of the main track of the tests reads: its table of reads.
-struct BoundaryWorld {
-    reads: BoundaryReads,
-}
-
-impl WorldRead for BoundaryWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&self.reads);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for BoundaryWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&mut self.reads);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+type BoundaryWorld = OneResource<BoundaryReads>;
 
 /// The gate of the commands of the tests: a person who may call every class, the boundary of
 /// the main track, then node S2 on the world of the module, as a service lot runs them.
@@ -1434,9 +1383,7 @@ impl Gate {
     fn new(registry: &Arc<Registry>) -> Outcome<Self> {
         let limits = play_limits()?;
         let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = BoundaryWorld {
-            reads: BoundaryReads::new(&main),
-        };
+        let boundary = OneResource(BoundaryReads::new(&main));
         let mut source = CallSource::interface(1);
         source.set_grants(Grants::interface().grant_all());
         Ok(Self {

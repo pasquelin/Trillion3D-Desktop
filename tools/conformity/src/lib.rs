@@ -20,6 +20,7 @@
 //! the review.
 
 pub mod crate_map;
+pub mod layout;
 pub mod maintainer_rules;
 mod repository;
 mod rust_source;

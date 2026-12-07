@@ -500,6 +500,12 @@ impl SettingRef {
     pub fn decl(&self) -> Option<&'static SettingDecl> {
         self.set.settings.get(self.field.index())
     }
+
+    /// The name of the setting, as a refusal or a message cites it; the domain of its set for a
+    /// field the set does not declare.
+    pub fn name(&self) -> &'static str {
+        self.decl().map_or(self.set.domain, |decl| decl.name)
+    }
 }
 
 /// The fields of one set that changed: one bit per field, made once at the size of the set

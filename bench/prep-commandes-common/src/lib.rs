@@ -215,7 +215,7 @@ impl Build {
 
     /// The program this build makes.
     pub fn program_path(&self, root: &Path) -> PathBuf {
-        root.join(self.folder).join("release").join(self.program)
+        bench_runner::released_program(&root.join(self.folder), self.program)
     }
 
     /// Whether this build counts the allocations: its features name `count-allocations`.
@@ -860,7 +860,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{self, cpu_level};
+    use bench_runner::test_support::{self, cpu_level, owned};
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
@@ -918,11 +918,6 @@ mod tests {
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
         // The rule as the result writes it: the common words, then where the step is read.
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
-    }
-
-    /// The names `list`, owned.
-    fn owned(list: &[&str]) -> Vec<String> {
-        list.iter().map(|f| (*f).to_owned()).collect()
     }
 
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.

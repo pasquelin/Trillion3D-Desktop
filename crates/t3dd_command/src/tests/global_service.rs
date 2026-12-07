@@ -769,7 +769,7 @@ impl Prepared3 {
         }
         let main = Track::open(&registry, MAIN)?;
         let mut lent = TestWorld::lent(&main.limits);
-        lent.resources.push(Box::new(ToolSlot {
+        lent.resources.resources.push(Box::new(ToolSlot {
             tool: Some(7),
             poses: Vec::new(),
             prepares: Vec::new(),
@@ -2569,7 +2569,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     })?;
     let runner = recording_runner(&registry);
     let mut main = Track::open(&registry, MAIN)?;
-    main.world.resources.push(Box::new(ToolSlot {
+    main.world.resources.resources.push(Box::new(ToolSlot {
         tool: None,
         poses: Vec::new(),
         prepares: Vec::new(),

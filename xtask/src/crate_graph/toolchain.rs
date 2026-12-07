@@ -7,6 +7,7 @@
 //! The files read are those git tracks or would track: what git ignores, such as a build
 //! directory or another working tree, is not part of the repository.
 
+use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -36,16 +37,6 @@ const FEATURE_CALL: &str = "feature(";
 
 /// A conditional attribute applied by another one, spaces removed.
 const NESTED_CONDITIONAL: &str = "cfg_attr(";
-
-/// What starts an inner attribute, spaces left out: the only kind that turns on a feature.
-const INNER_ATTRIBUTE: &str = "#!";
-
-/// What starts a line comment, outside a string.
-const LINE_COMMENT: &str = "//";
-
-/// What opens and closes a string, and what escapes a character in it.
-const QUOTE: char = '"';
-const ESCAPE: char = '\\';
 
 /// What opens and closes a list of arguments, and what separates them.
 const OPEN: char = '(';
@@ -160,34 +151,6 @@ fn applies_unstable_feature(arguments: &[&str]) -> bool {
                 .and_then(top_level_arguments)
                 .is_some_and(|inner| applies_unstable_feature(&inner))
     })
-}
-
-/// Follows the strings of a text, read character by character.
-#[derive(Default)]
-struct Strings {
-    /// Whether the last character read is inside a string, before its closing quote.
-    open: bool,
-    /// Whether the last character read, inside a string, escapes the next.
-    escaped: bool,
-}
-
-impl Strings {
-    /// Whether `character`, the next of the text, belongs to a string, quotes included.
-    fn holds(&mut self, character: char) -> bool {
-        if self.open {
-            if self.escaped {
-                self.escaped = false;
-            } else if character == ESCAPE {
-                self.escaped = true;
-            } else if character == QUOTE {
-                self.open = false;
-            }
-            true
-        } else {
-            self.open = character == QUOTE;
-            self.open
-        }
-    }
 }
 
 /// The code of `line`, before a line comment outside a string, without its spaces.

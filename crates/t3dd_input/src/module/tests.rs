@@ -1,7 +1,6 @@
 //! The tests of the module `input`, run by the host of the modules as a game runs it: declared,
 //! prepared in the background on a scheduler, installed in a world, served, stopped.
 
-use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
@@ -10,11 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TickIndex, TrackId};
+use t3dd_command::test_support::OneResource;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
     HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
-    Status, TrackCommands, WorldAccess, WorldRead,
+    Status, TrackCommands,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
@@ -338,37 +338,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
 }
 
 /// What the boundary of the main track of the tests reads: its table of reads.
-struct BoundaryWorld {
-    reads: BoundaryReads,
-}
-
-impl WorldRead for BoundaryWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&self.reads);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for BoundaryWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&mut self.reads);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+type BoundaryWorld = OneResource<BoundaryReads>;
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
@@ -399,9 +369,7 @@ impl Gate {
     fn new(registry: &Arc<Registry>) -> Outcome<Self> {
         let limits = play_limits()?;
         let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = BoundaryWorld {
-            reads: BoundaryReads::new(&main),
-        };
+        let boundary = OneResource(BoundaryReads::new(&main));
         let mut source = CallSource::interface(1);
         source.set_grants(Grants::interface().grant_all());
         Ok(Self {

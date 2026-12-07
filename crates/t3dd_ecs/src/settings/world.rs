@@ -689,11 +689,14 @@ mod tests {
     use t3dd_alloc::{TrimReport, TrimScope};
     use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey, TrackId};
     use t3dd_collections::ContentHash;
+    use t3dd_settings::test_support::{
+        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, project_file,
+    };
     use t3dd_settings::{
-        Address, CpuLevel, DeclIndex, DefaultRule, EntryValue, FactSet, FactValue, FileLayer,
-        FileOrigin, FilePosition, Lookup, ParsedSettingsFile, PublishTarget, SettingRef,
-        SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsPublisher,
-        SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
+        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PublishTarget,
+        SettingRef, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
+        SettingsPublisher, SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut,
+        prepare_source,
     };
 
     use t3dd_base::NanoDuration;
@@ -753,43 +756,9 @@ mod tests {
             builder.add_set(ModuleName("ecs"), set)?;
         }
         builder.add_facts(facts);
-        let parsed = project_file(
-            builder.decl_index(),
-            values,
-            ContentHash::of(b"settings/project.toml"),
-        );
+        let parsed = project_file(builder.decl_index(), values);
         builder.add_source_file(parsed);
         builder.freeze().map(|(registry, _)| registry)
-    }
-
-    /// The project file giving `values`, named through `index`, of the content `content`.
-    fn project_file(
-        index: &DeclIndex,
-        values: &[(&str, SettingValue)],
-        content: ContentHash,
-    ) -> ParsedSettingsFile {
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from("settings/project.toml"),
-            content,
-        });
-        for (line, (name, value)) in (1..).zip(values) {
-            parsed.push_value(
-                index,
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
-        parsed
-    }
-
-    /// The effective common value of `name`.
-    fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
-        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            return None;
-        };
-        registry.effective(key, Address::Common).cloned()
     }
 
     /// A level of cores of `available` units and a first-level cache of `l1d_bytes`.
@@ -2113,11 +2082,11 @@ mod tests {
         track: TrackId,
         values: &[(&str, SettingValue)],
     ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
-        let parsed = project_file(
-            registry.decl_index(),
-            values,
-            ContentHash::of(format!("{values:?}").as_bytes()),
-        );
+        let origin = FileOrigin {
+            content: ContentHash::of(format!("{values:?}").as_bytes()),
+            ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
+        };
+        let parsed = file_with_values(registry.decl_index(), origin, values);
         let prepared = prepare_source(held, parsed);
         *held = prepared.snapshot.clone();
         let mut batch = SettingsBatch::new();

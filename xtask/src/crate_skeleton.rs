@@ -14,7 +14,8 @@ use crate::error::{Error, Result};
 
 // The table of the crates, relative to the root of the repository: named once, with the
 // generator of the map, in the conformity package.
-use conformity_check::crate_map::CRATE_TABLE;
+use conformity_check::crate_map::{CRATE_TABLE, NO_DESIGN};
+use conformity_check::layout::MANIFEST;
 
 /// What separates the columns of the table.
 const COLUMN_SEPARATOR: char = '\t';
@@ -28,12 +29,6 @@ const COMMENT: char = '#';
 
 /// The type of a crate of procedural macros, in the table.
 const MACRO_TYPE: &str = "macro";
-
-/// The design of a crate no work package has yet, in the table.
-const NO_DESIGN: &str = "-";
-
-/// The manifest of a crate.
-const MANIFEST: &str = "Cargo.toml";
 
 /// The library of a crate, relative to its folder.
 const LIBRARY: &str = "src/lib.rs";

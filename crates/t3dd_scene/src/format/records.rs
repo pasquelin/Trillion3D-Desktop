@@ -27,6 +27,7 @@ use t3dd_reflect::{
     UnknownFields, UnknownSink, ValueEvent, ValueKind, copy_value,
 };
 
+use crate::document::walk::holds_entities;
 use crate::format::codes;
 use crate::format::error::{ParseProblem, SceneError, SourceSpot};
 use crate::format::remarks::Remarks;
@@ -40,7 +41,7 @@ use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, f
 use crate::format::syntax::{
     Blocks, DocumentClass, DocumentFormat, LoadMode, SourceTree, SyntaxEvent, cut_blocks,
 };
-use crate::format::translate::{EntityIds, Translator, holds_entities};
+use crate::format::translate::{EntityIds, Translator};
 use crate::migrate::{BlockValue, MigrationRegistry, ObjectValue, codes as migration_codes};
 
 /// What a reading needs from its host.

@@ -41,6 +41,8 @@ mod programs;
 mod project;
 mod settings;
 mod suggest;
+#[cfg(test)]
+mod test_support;
 mod vcs;
 mod writer;
 

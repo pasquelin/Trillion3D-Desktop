@@ -343,10 +343,7 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
 }
 
 fn work_program(root: &Path, variant: &Variant) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join(variant.name)
-        .join("release")
-        .join(PROGRAM)
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for: the extensions of the level of the
@@ -359,11 +356,6 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["kdl_span"] == json!(has("kdl-span"))
         && compiled["toml_parser_simd"] == json!(has(SIMD))
         && compiled["debug_assertions"] == json!(false)
-}
-
-/// The order of the builds in run `run`: A, B, C, then B, C, A…
-fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
-    (0..count).map(move |k| (k + run) % count)
 }
 
 /// The samples of a run of `total` split over `runs`.
@@ -383,7 +375,7 @@ fn remove_left_runs(own: &Path) -> Result<Vec<String>, Stop> {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if name.starts_with(RUN_PREFIX) && path.join(RUN_MARKER).is_file() {
-            std::fs::remove_dir_all(&path).map_err(failed_at(&path))?;
+            std::fs::remove_dir_all(&path).map_err(bench_runner::failed_on(&path))?;
             removed.push(name);
         }
     }
@@ -406,11 +398,6 @@ fn with_mark(text: &str, mark: u64) -> Option<String> {
     Some(format!("{}{mark}{}", &text[..start], &text[end..]))
 }
 
-/// The failure of a file operation on `path`.
-fn failed_at(path: &Path) -> impl FnOnce(std::io::Error) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
-}
-
 /// `text` read as JSON.
 fn parsed(text: &str) -> Result<Value, Stop> {
     serde_json::from_str(text).map_err(|e| Stop::Failed(e.to_string()))
@@ -418,7 +405,7 @@ fn parsed(text: &str) -> Result<Value, Stop> {
 
 /// The JSON file at `path`; a failure names it.
 fn read_json(path: &Path) -> Result<Value, Stop> {
-    let text = std::fs::read_to_string(path).map_err(failed_at(path))?;
+    let text = std::fs::read_to_string(path).map_err(bench_runner::failed_on(path))?;
     serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
 }
 
@@ -493,9 +480,7 @@ fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
 
 impl PrepReglagesFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        self.params
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+        bench_runner::read_before(&self.params)
     }
 
     fn run_folder(&self) -> Result<&Path, Stop> {
@@ -517,7 +502,7 @@ impl PrepReglagesFormats {
     fn sizes(&self, loads: &Path) -> Result<Value, Stop> {
         let copy = self.minimal_copy()?;
         let target = self.run_folder()?.join("f6");
-        let program = target.join("release").join(MINIMAL_PROGRAM);
+        let program = bench_runner::released_program(&target, MINIMAL_PROGRAM);
         let mut sets = Vec::new();
         for (set, features) in SIZE_SETS {
             let mut of_set = json!({ "set": set, "features": features });
@@ -526,7 +511,7 @@ impl PrepReglagesFormats {
                 let features = with_option(features, common);
                 timed_build(&copy, &minimal_build_args(&features, true, &target))?;
                 let bytes = std::fs::metadata(&program)
-                    .map_err(failed_at(&program))?
+                    .map_err(bench_runner::failed_on(&program))?
                     .len();
                 let (sections, section_bytes) = section_sizes(&program)?;
                 let printed = output_of(MINIMAL_PROGRAM, Command::new(&program).arg(loads))
@@ -596,7 +581,7 @@ impl PrepReglagesFormats {
                 let (set, features, file) = BUILD_SETS[k];
                 let target = f5.join(set);
                 if target.exists() {
-                    std::fs::remove_dir_all(&target).map_err(failed_at(&target))?;
+                    std::fs::remove_dir_all(&target).map_err(bench_runner::failed_on(&target))?;
                 }
                 let args = minimal_build_args(features, false, &target);
                 let (seconds, log) = timed_build(&copy, &args)?;
@@ -613,10 +598,11 @@ impl PrepReglagesFormats {
                 }
                 mark += 1;
                 let path = copy.join(file);
-                let text = std::fs::read_to_string(&path).map_err(failed_at(&path))?;
+                let text =
+                    std::fs::read_to_string(&path).map_err(bench_runner::failed_on(&path))?;
                 let changed = with_mark(&text, mark)
                     .ok_or_else(|| Stop::Failed(format!("{file}: no MARK")))?;
-                std::fs::write(&path, changed).map_err(failed_at(&path))?;
+                std::fs::write(&path, changed).map_err(bench_runner::failed_on(&path))?;
                 let (seconds, log) = timed_build(&copy, &args)?;
                 if compiled(&log) != [MINIMAL_PROGRAM] {
                     return Err(Stop::Failed(format!(
@@ -756,7 +742,7 @@ impl Bench for PrepReglagesFormats {
         let marker = folder.path().join(RUN_MARKER);
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);
-        std::fs::write(&marker, "").map_err(failed_at(&marker))?;
+        std::fs::write(&marker, "").map_err(bench_runner::failed_on(&marker))?;
 
         let work = root.join(WORK);
         let minimal = root.join(MINIMAL);
@@ -780,7 +766,7 @@ impl Bench for PrepReglagesFormats {
             let log = context.raw.join(format!("build-{}.log", variant.name));
             let mut text = output.stdout;
             text.extend(output.stderr);
-            std::fs::write(&log, &text).map_err(failed_at(&log))?;
+            std::fs::write(&log, &text).map_err(bench_runner::failed_on(&log))?;
             if !output.status.success() {
                 return Err(Stop::Failed(format!(
                     "the build of {} failed; its log: {}",
@@ -811,7 +797,8 @@ impl Bench for PrepReglagesFormats {
             copy_file(&minimal.join(file), &copy.join(file))?;
         }
         let sources_folder = minimal.join("src");
-        let sources = std::fs::read_dir(&sources_folder).map_err(failed_at(&sources_folder))?;
+        let sources =
+            std::fs::read_dir(&sources_folder).map_err(bench_runner::failed_on(&sources_folder))?;
         for entry in sources.flatten() {
             copy_file(&entry.path(), &copy.join("src").join(entry.file_name()))?;
         }
@@ -819,7 +806,7 @@ impl Bench for PrepReglagesFormats {
             copy_file(&root.join(file), &copy.join(file))?;
         }
         let config = copy.join(CARGO_CONFIG);
-        let config = std::fs::read_to_string(&config).map_err(failed_at(&config))?;
+        let config = std::fs::read_to_string(&config).map_err(bench_runner::failed_on(&config))?;
         self.floor_cpu = floor_cpu(&config)
             .ok_or_else(|| Stop::Failed(format!("{CARGO_CONFIG}: no target-cpu")))?
             .to_owned();
@@ -836,7 +823,7 @@ impl Bench for PrepReglagesFormats {
         });
 
         let loads = self.run_folder()?.join("loads");
-        std::fs::create_dir_all(&loads).map_err(failed_at(&loads))?;
+        std::fs::create_dir_all(&loads).map_err(bench_runner::failed_on(&loads))?;
         let written = output_of(
             PROGRAM,
             Command::new(work_program(root, &VARIANTS[0]))
@@ -855,7 +842,7 @@ impl Bench for PrepReglagesFormats {
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
             let samples = samples_of_run(p.samples, p.runs, run);
-            for k in variant_order(VARIANTS.len(), run as usize) {
+            for k in bench_runner::variant_order(VARIANTS.len(), run as usize) {
                 let variant = &VARIANTS[k];
                 eprintln!(
                     "prep-reglages-formats: F1 to F4, run {run}, {}",
@@ -963,7 +950,7 @@ impl Bench for PrepReglagesFormats {
 /// Copies `from` to `to`, making its folder.
 fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(failed_at(parent))?;
+        std::fs::create_dir_all(parent).map_err(bench_runner::failed_on(parent))?;
     }
     std::fs::copy(from, to)
         .map(|_| ())
@@ -1241,8 +1228,14 @@ mod tests {
 
     #[test]
     fn the_builds_take_turns_and_share_the_samples() {
-        assert_eq!(variant_order(2, 0).collect::<Vec<_>>(), vec![0, 1]);
-        assert_eq!(variant_order(2, 1).collect::<Vec<_>>(), vec![1, 0]);
+        assert_eq!(
+            bench_runner::variant_order(2, 0).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
+            vec![1, 0]
+        );
         assert_eq!((0..3).map(|r| samples_of_run(30, 3, r)).sum::<u64>(), 30);
         assert_eq!(
             (0..4).map(|r| samples_of_run(30, 4, r)).collect::<Vec<_>>(),
