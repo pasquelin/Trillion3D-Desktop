@@ -70,15 +70,18 @@ the task is at, and each record is keyed by it:
 - `for_each`, `for_each_changed` and the `for_each` of a group say the row before each call;
 - in a run (`for_each_chunk`, `for_each_run`), `view.rows()` gives each row with its entity and
   says it, from the front or from the back (`view.rows().rev()`); `rows.say(i)` says the row
-  `i` of the run, counted by the view, and refuses a row past it;
-- `get` and `get_mut` say the row of an entity of the block of the task.
+  `i` of the run, counted by the view, and refuses a row past it.
+
+A read by handle (`get`, `get_mut`) says no row: whether an entity is in the block of the
+task depends on how the work is cut, so a row said by it would differ from one machine to the
+next.
 
 At the start of the body of each block, at the entry of each run, and at the end of each walk,
 no row is said. A record made then is refused when it is written, in every build: a creation,
 a write, a removal, an event or a command. It is counted in `world.status().deferred_refused`
-and, apart, in `rows_unsaid`, with the first system that made one (`rows_unsaid_first`). So a
-system records inside its walk, or reads the entity it records for by `get_mut` of that query
-first:
+and, apart, in `rows_unsaid`, with the first system that made one (`rows_unsaid_first`). A
+record made after a `get` or a `get_mut`, out of a walk, is refused the same way on every
+machine. So a system records inside the walk that gives its row:
 
 ```rust
 #[system(module = "fire")]

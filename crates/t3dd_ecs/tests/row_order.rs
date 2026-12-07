@@ -49,14 +49,7 @@ struct Spare(u32);
 #[component(toggle)]
 struct Lit(u8);
 
-/// A mark kept by entity, outside the archetypes: a query that reads it is refused a walk by
-/// runs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "rows.tag")]
-#[component(storage = "keyed")]
-struct Tag(u8);
-
-static ROW_TYPES: ComponentSet = component_set!(rows: Seed, Made, Last, Spare, Lit, Tag);
+static ROW_TYPES: ComponentSet = component_set!(rows: Seed, Made, Last, Spare, Lit);
 
 /// The blocks of the small world: three, so that one task of a system run alone walks several.
 const SMALL_BLOCKS: u32 = 3;
@@ -104,9 +97,10 @@ fn hold<'h>(
 }
 
 /// Keeps the handles of its block, then, after the walk, reads each by `get_mut`, backwards,
-/// and records its two changes: the row said by the read.
+/// and records its two changes: a read by handle says no row, so each record is refused, on
+/// every machine.
 #[system(module = "rows", always)]
-fn backwards_by_handle(
+fn after_get_mut(
     mut seeds: Query<'_, &Seed>,
     mut tally: Query<'_, &Last>,
     deferred: &mut DeferredWriter<'_>,
@@ -203,25 +197,6 @@ fn unsaid_in_the_second_run(
     Ok(())
 }
 
-/// Says the row of its first entity by `get_mut` (a creation then is kept: the row is said),
-/// then asks for a walk by runs its query is refused (it reads a keyed type), then records:
-/// refused, the walk refused at its entry says no row either.
-#[system(module = "rows", always)]
-fn after_a_walk_refused(
-    mut tagged: Query<'_, (&Seed, Option<&Tag>)>,
-    mut seeds: Query<'_, &Seed>,
-    deferred: &mut DeferredWriter<'_>,
-) -> Result<(), EcsError> {
-    let mut first = None;
-    seeds.for_each_chunk(|view| first = first.or_else(|| view.entities().first().copied()))?;
-    let entity = first.ok_or(EcsError::NoSuchRow)?;
-    tagged.get_mut(entity, |_| ())?;
-    create_unseeded(deferred);
-    assert!(tagged.for_each_chunk(|_| ()).is_err());
-    create_unseeded(deferred);
-    Ok(())
-}
-
 /// Keeps the handles of its block, then, after the walk, records a creation for each,
 /// backwards, without saying a row.
 #[system(module = "rows", always)]
@@ -237,18 +212,22 @@ fn unsaid_after_the_walk(
     Ok(())
 }
 
-/// The same, each row read by `get_mut` before its creation: its row said.
+/// The same, each creation made inside the walk, backwards by the rows of its run: its row
+/// said.
 #[system(module = "rows", always)]
-fn said_after_the_walk(
+fn said_in_the_walk(
     mut seeds: Query<'_, &Seed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    let mut held = [EntityHandle::DANGLING; HELD];
-    for &entity in hold(&mut seeds, &mut held)?.iter().rev() {
-        let seed = seeds.get_mut(entity, |seed| seed.0)?;
-        deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed))]));
-    }
-    Ok(())
+    seeds.for_each_chunk(|view| {
+        let rows = view.rows();
+        let seeds = view.split();
+        for (at, _) in rows.rev() {
+            if let Some(seed) = seeds.get(at) {
+                deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(seed.0))]));
+            }
+        }
+    })
 }
 
 /// The seed a body without a read writes for the rank `at` of its buffer.
@@ -256,20 +235,15 @@ fn seed_at(at: usize) -> u32 {
     t3dd_base::noise::saturated_u32(at)
 }
 
-/// Records a creation before any walk, then walks its block and ends on `get_mut` of its first
-/// entity: the next block of the same task starts with no row said all the same.
+/// Records a creation before any walk, then walks its block saying each row: the next block of
+/// the same task starts with no row said all the same.
 #[system(module = "rows", always)]
 fn before_any_walk(
     mut seeds: Query<'_, &Seed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Made::DECL, &Made(0))]));
-    let mut first = None;
-    seeds.for_each_chunk(|view| first = first.or_else(|| view.entities().first().copied()))?;
-    if let Some(entity) = first {
-        seeds.get_mut(entity, |_| ())?;
-    }
-    Ok(())
+    seeds.for_each(|_| ())
 }
 
 /// One task over every block (its second query writes): records backwards, without saying a
@@ -297,9 +271,8 @@ static SAYING_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// ran.
 static SAYING_CALLS: AtomicU64 = AtomicU64::new(0);
 
-/// Says the row of each row it walks, by its view (in order and backwards) and by `get_mut`,
-/// and records at each the seed it has (the world does not change from one run to the next):
-/// its body measured.
+/// Says the row of each row it walks, by its view, in order and backwards, and records at each the seed it has (the world does not change from one run to the next): its
+/// body measured.
 #[system(module = "rows", always)]
 fn says_its_rows(
     mut seeds: Query<'_, &Seed>,
@@ -320,9 +293,7 @@ fn say_rows(
     seeds: &mut Query<'_, &Seed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    let mut first = None;
     seeds.for_each_chunk(|view| {
-        first = first.or_else(|| view.entities().first().copied());
         let (forward, backward) = (view.rows(), view.rows());
         let values = view.split();
         for ((_, entity), seed) in forward.zip(values) {
@@ -331,12 +302,7 @@ fn say_rows(
         for ((_, entity), seed) in backward.rev().zip(values.iter().rev()) {
             deferred.insert(entity, *seed);
         }
-    })?;
-    if let Some(entity) = first {
-        let seed = seeds.get_mut(entity, |seed| *seed)?;
-        deferred.insert(entity, seed);
-    }
-    Ok(())
+    })
 }
 
 /// A world of the rows of the tests, made with `rules`, its entity of `Last` made first.
@@ -351,6 +317,14 @@ fn blocks(world: &World) -> Result<u32, EcsError> {
     Ok(QueryState::<&Seed>::new(world.types())?
         .plan_world(world)?
         .blocks)
+}
+
+/// The rows of the seeds in `world`.
+fn blocks_rows(world: &World) -> Result<u64, EcsError> {
+    Ok(QueryState::<&Seed>::new(world.types())?
+        .plan_world(world)?
+        .rows
+        .map_or(0, u64::from))
 }
 
 /// The same rows in two worlds: in one block, then in three; their seeds are their ranks.
@@ -409,11 +383,18 @@ fn run_on_both(system: &'static SystemDecl) -> Result<[(ApplyReport, Sight); 2],
 }
 
 #[test]
-fn a_cut_system_writing_by_handle_backwards_applies_one_order_at_two_block_sizes() -> Outcome {
-    let [(big, one), (small, three)] = run_on_both(&BACKWARDS_BY_HANDLE)?;
-    assert_eq!((big.refused, small.refused), (0, 0));
-    assert!(!one.0.is_empty());
+fn a_record_after_get_mut_is_refused_at_every_block_size() -> Outcome {
+    let [(big, one), (small, three)] = run_on_both(&AFTER_GET_MUT)?;
+    // Each row read by handle after the walk, two records for each, every one refused: the
+    // same count and the same world in one block and in three.
+    let rows = u32::try_from(blocks_rows(&worlds()?[0])?)?;
+    assert_eq!((big.refused, small.refused), (2 * rows, 2 * rows));
+    assert!(one.0.is_empty());
     assert_eq!(one, three);
+    let [mut world, _] = worlds()?;
+    world.run_alone_at(&AFTER_GET_MUT, RANK)?;
+    world.write_queued_now()?;
+    assert_eq!(world.status()?.rows_unsaid, u64::from(2 * rows));
     Ok(())
 }
 
@@ -432,10 +413,7 @@ fn a_record_in_a_run_without_a_row_said_is_refused() -> Outcome {
     let before = sight(&mut big)?;
     big.run_alone_at(&UNSAID_IN_A_RUN, RANK)?;
     big.write_queued_now()?;
-    let rows = QueryState::<&Seed>::new(big.types())?
-        .plan_world(&big)?
-        .rows
-        .map_or(0, u64::from);
+    let rows = blocks_rows(&big)?;
     let status = big.status()?;
     // Two records per row, a creation and a write, each refused and counted twice over.
     assert_eq!(status.deferred_refused, 2 * rows);
@@ -484,17 +462,6 @@ fn each_run_starts_with_no_row_said() -> Outcome {
 }
 
 #[test]
-fn a_walk_refused_at_its_entry_leaves_no_row_said() -> Outcome {
-    let [mut world, _] = worlds()?;
-    world.run_alone_at(&AFTER_A_WALK_REFUSED, RANK)?;
-    // Two creations: the one after `get_mut` kept, the one after the walk refused.
-    assert_eq!(world.write_queued_now()?.refused, 1);
-    assert_eq!(world.status()?.rows_unsaid, 1);
-    assert_eq!(sight(&mut world)?.0.len(), 1);
-    Ok(())
-}
-
-#[test]
 fn a_record_after_a_walk_without_a_row_said_is_refused() -> Outcome {
     let [(big, one), (small, three)] = run_on_both(&UNSAID_AFTER_THE_WALK)?;
     assert!(big.refused > 0 && small.refused > 0);
@@ -506,8 +473,9 @@ fn a_record_after_a_walk_without_a_row_said_is_refused() -> Outcome {
     let status = world.status()?;
     assert_eq!(status.rows_unsaid, u64::from(big.refused));
     assert_eq!(status.deferred_refused, u64::from(big.refused));
-    // Each read by `get_mut` first: nothing refused, one world at both sizes.
-    let [(big, one), (small, three)] = run_on_both(&SAID_AFTER_THE_WALK)?;
+    // Each creation made inside the walk, backwards by its rows: nothing refused, one world at
+    // both sizes.
+    let [(big, one), (small, three)] = run_on_both(&SAID_IN_THE_WALK)?;
     assert_eq!((big.refused, small.refused), (0, 0));
     assert!(!one.0.is_empty());
     assert_eq!(one, three);

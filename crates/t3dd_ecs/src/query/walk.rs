@@ -13,9 +13,11 @@
 //!
 //! In a node cut into blocks that changes the structure, the query that gives the blocks says
 //! the row of its block the task is at, which keys each deferred record (docs/design/ecs.md
-//! amendment 35 point 1): `for_each` before each row, `ChunkView::rows` for each row of a run,
-//! `get` and `get_mut` for an entity of the block; at the entry of a run, at the start of the
-//! body and at the end of each walk, no row is said.
+//! amendment 35 point 1, amendment 39 point 11): `for_each` before each row, `ChunkView::rows`
+//! for each row of a run; at the entry of a run, at the start of the body and at the end of each
+//! walk, no row is said. A read by handle (`get`, `get_mut`) says none: whether an entity is in
+//! the block of the task depends on the cutting, and a row said by it would not be the same on
+//! every machine.
 
 use core::cell::{Cell, OnceCell};
 use core::ops::Range;
@@ -83,8 +85,6 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     /// only to the query that gives the blocks of a node cut into blocks that changes the
     /// structure (`say_rows_in`).
     rows: Option<&'w Cell<u32>>,
-    /// The chunk of the block of the task, found at the first read by handle that says a row.
-    task_chunk: OnceCell<Option<ChunkAt>>,
 }
 
 /// A run of rows of one chunk: what each type of the query gives for it, and their entities.
@@ -321,7 +321,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             blocks: run.blocks,
             changed: 0,
             rows: None,
-            task_chunk: OnceCell::new(),
         })
     }
 
@@ -329,58 +328,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// node cut into blocks that changes the structure, at its opening.
     pub(crate) fn say_rows_in(&mut self, rows: &'w Cell<u32>) {
         self.rows = Some(rows);
-    }
-
-    /// Says no row: a walk refused at its entry leaves no row said, as a walk that ends.
-    fn unsay(&self) {
-        if let Some(rows) = self.rows {
-            rows.set(ROW_UNSAID);
-        }
-    }
-
-    /// Says the row `row` of the chunk `at` when it is the chunk of the block of the task: a
-    /// read by handle of an entity of the block. Nothing for any other chunk, or out of a cut
-    /// node.
-    fn say_row_of(&self, at: ChunkAt, row: usize) {
-        if let Some(rows) = self.rows
-            && self.task_chunk() == Some(at)
-        {
-            rows.set(t3dd_base::noise::saturated_u32(row));
-        }
-    }
-
-    /// The chunk of the block of the task (the first of its range, the one block of a task of
-    /// a cut node), found once: the archetypes wholly before it passed over by halves in the
-    /// ranks of the plan when the layouts did not change since it (`QueryState::walk_start`),
-    /// as a walk does, then the chunk counts of those from there.
-    fn task_chunk(&self) -> Option<ChunkAt> {
-        *self.task_chunk.get_or_init(|| {
-            let layout_changes = self.cells.stores.layout_changes();
-            let (from, mut first) = self.state.walk_start(self.blocks.start, layout_changes);
-            for matched in self.state.matched.get(from..).unwrap_or_default() {
-                let count = self.layouts.used_chunks(matched.archetype).ok()?;
-                let past = first.saturating_add(count);
-                if self.blocks.start < past {
-                    let mut found = None;
-                    self.layouts
-                        .chunks_from(
-                            matched.archetype,
-                            self.blocks.start - first,
-                            &mut |block, _| {
-                                found = Some(block);
-                                false
-                            },
-                        )
-                        .ok()?;
-                    return found.map(|block| ChunkAt {
-                        archetype: matched.archetype,
-                        block,
-                    });
-                }
-                first = past;
-            }
-            None
-        })
     }
 
     /// The runs of rows the query keeps, by chunk: a chunk kept whole is one run, otherwise
@@ -415,7 +362,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         f: impl FnMut(D::Item<'_>),
     ) -> Result<(), EcsError> {
         if self.state.keyed_data {
-            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "the changes of a keyed type are not in the marks of the chunks: walk its rows \
                  with `for_each`, or keep the type in the columns to follow them row by row",
@@ -438,7 +384,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         mut f: impl FnMut(ChunkView<'_, D>),
     ) -> Result<(), EcsError> {
         if self.state.keyed_data {
-            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "a keyed type is read by handle (`get`), or row by row as `Option<&T>` \
                  (`for_each`): its values are not in runs of the chunks",
@@ -465,7 +410,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// `&T` is refused: a row without its value could not be given.
     fn walk_rows(&mut self, walk: Walk, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
         if self.state.keyed_required {
-            self.unsay();
             return Err(self.state.keyed_walk_refused(
                 "a keyed type is walked row by row as `Option<&T>`, or read by handle as `&T` \
                  (`get`)",
@@ -535,13 +479,11 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// `NoComponent` too for a keyed type read as `&T` the entity does not have. `Stale` for a
     /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     ///
-    /// In a node cut into blocks that changes the structure, an entity of the block of the task
-    /// says its row: the records that follow are keyed by it.
+    /// It says no row: in a node cut into blocks that changes the structure, a record made after
+    /// it, out of a walk, is refused on every machine (docs/design/ecs.md amendment 39 point
+    /// 11); a record is made inside the walk that gives its row.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let (at, row) = self.place_of(entity)?;
-        // Said once the entity is found, before its value is read: a read refused after the
-        // place is found (a chunk borrowed) still says the same row on every machine.
-        self.say_row_of(at, row);
         D::read(&self.stores, at, row, entity)
     }
 
@@ -555,7 +497,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// refuses an entity without the switch `Predicted`, or whose switch is off
     /// (`ecs.query_refused`), read in the store the query holds already, without a second
     /// borrow. A predicted system writes no entity that is not, by its handle either. As `get`,
-    /// an entity of the block of the task says its row in a cut node.
+    /// it says no row.
     pub fn get_mut<R>(
         &mut self,
         entity: EntityHandle,
@@ -578,7 +520,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             }
         }
         let (at, row) = placed?;
-        self.say_row_of(at, row);
         let version = self.version;
         // Its own path: a keyed type read as `&T` is found by the entity there.
         let mut chunks = D::row_chunks(&self.stores, at, entity)?;
@@ -664,8 +605,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let _zone = t3dd_profiling::cpu_zone!("query walk");
         let walked = self.walk_chunks(walk, visit);
         self.raise_changed();
-        // Out of a walk, no row is said: a record after it says its own by `get_mut`.
-        self.unsay();
+        // Out of a walk, no row is said: a record is made inside the walk that gives its row.
+        if let Some(rows) = self.rows {
+            rows.set(ROW_UNSAID);
+        }
         walked
     }
 

@@ -7,10 +7,10 @@
 //!
 //! The row is never said by the author of a system (amendment 35 point 1): it is a cursor of
 //! the task, read at each record, that the views of the rows of a cut node set (a row of
-//! `for_each`, the rows of a run by `ChunkView::rows`, the row of an entity of the block by
-//! `get` or `get_mut`); a record made in a cut node while no row is said is refused. A node
-//! never cut keeps the order of its writing; the caller of a writer of a block, a node of the
-//! engine or a test, says its rows itself (`DeferredWriter::at_row`).
+//! `for_each`, the rows of a run by `ChunkView::rows`; never a read by handle, `get` or
+//! `get_mut`, amendment 39 point 11); a record made in a cut node while no row is said is
+//! refused. A node never cut keeps the order of its writing; the caller of a writer of a
+//! block, a node of the engine or a test, says its rows itself (`DeferredWriter::at_row`).
 
 use core::any::{Any, TypeId};
 use core::cell::Cell;
