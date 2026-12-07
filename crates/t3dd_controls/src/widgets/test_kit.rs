@@ -59,6 +59,15 @@ pub fn filled_canvas(width: u32, height: u32, color: Pixel) -> Canvas {
     canvas
 }
 
+/// The count of the pixels of `canvas` that are `color`.
+pub fn count_of(canvas: &Canvas, color: Pixel) -> usize {
+    canvas
+        .pixels()
+        .iter()
+        .filter(|pixel| **pixel == color)
+        .count()
+}
+
 /// Fixed (structure): the events of a click: a press, then its release.
 const CLICK_EVENTS: usize = 2;
 

@@ -81,6 +81,11 @@ impl Canvas {
         self.pixels.as_flattened()
     }
 
+    /// Its pixels, row by row.
+    pub fn pixels(&self) -> &[Pixel] {
+        &self.pixels
+    }
+
     /// Sets its size; the pixels are left as they were, to be drawn over. Off the image: it
     /// allocates only past the storage reserved.
     /// The clip is the whole image again.

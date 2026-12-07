@@ -52,9 +52,7 @@ fn inked_columns(canvas: &Canvas, background: Pixel) -> Option<(i64, i64)> {
 /// How much ink a white text put on black: the sum of the green channel.
 fn ink(canvas: &Canvas) -> u64 {
     canvas
-        .bytes()
-        .as_chunks::<4>()
-        .0
+        .pixels()
         .iter()
         .map(|pixel| u64::from(pixel[1]))
         .sum()
@@ -72,7 +70,7 @@ fn a_text_is_measured_cut_and_drawn_smoothed() {
     let mut canvas = filled_canvas(200, 60, BLACK);
     let end = text.draw(&mut canvas, (4, 4), Style::Body, WHITE, "Ag");
     assert!(end > 4);
-    let pixels = canvas.bytes().as_chunks::<4>().0;
+    let pixels = canvas.pixels();
     assert!(pixels.contains(&WHITE), "full coverage inside");
     if text.smooth() {
         assert!(
