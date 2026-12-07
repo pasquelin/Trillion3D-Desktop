@@ -583,6 +583,49 @@ fn propagation_costs_reach_each_world_once() {
     });
 }
 
+/// Fixed (test): the frame workers the tests of the costs of the propagation bring the
+/// scheduler to in play, from the two of the rig, within the places of participants it started
+/// with.
+const MORE_FRAME_WORKERS: u32 = 3;
+
+/// The costs of the propagation follow the frame workers in force: completed again with their
+/// number when it changes in play, and given again to the worlds — the measure itself does not
+/// depend on it (`core.md` amendment 38 point 9).
+#[test]
+fn propagation_costs_follow_the_frame_workers() {
+    within(|| {
+        let (mut rig, _main, _other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        play(&mut rig, start, 1..4);
+        assert_eq!(
+            rig.conductor.propagation_costs().map(|costs| costs.workers),
+            Some(rig.scheduler.worker_counts().frame),
+            "completed with the frame workers of the start"
+        );
+        let mut more = crate::l2_common::config(2, None);
+        more.frame_workers = t3dd_tasks::Count::Set(MORE_FRAME_WORKERS);
+        if let Err(error) = rig.scheduler.apply(&more, &crate::l2_common::one_level(8)) {
+            panic!("the frame workers added: {error}");
+        }
+        play(&mut rig, start, 4..8);
+        assert_eq!(
+            rig.conductor.propagation_costs().map(|costs| costs.workers),
+            Some(MORE_FRAME_WORKERS),
+            "completed again with the frame workers in force"
+        );
+    });
+}
+
 /// The memory under which the base of `trial.noted` passes its top.
 const NOTED_LOW_MEMORY: u64 = 1 << 20;
 

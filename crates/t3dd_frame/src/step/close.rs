@@ -36,6 +36,10 @@ impl ExclusiveTask for ClosingNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if PANIC_ONCE.swap(false, core::sync::atomic::Ordering::SeqCst) {
+            panic!("the closing node of a step panics, as a test asked");
+        }
         let lot = lot_of(input)?;
         // The step of the track closes first, under the clock node 1 opened it with and handed
         // in the lot, never read again in the world. The room of the index of the slot is
@@ -119,4 +123,16 @@ fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
 /// `false` when a hook was already placed.
 pub(crate) fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
     conductor.set_run_end_hook(LotKind::Step, step_run_end)
+}
+
+/// For the tests of the hosts: the next run of a closing node — a node of the template of every
+/// step — panics, once.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+static PANIC_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// For the tests of the hosts: makes the next run of a node of the template of a step — its
+/// closing node — panic, once, so that a test plays a panic of the engine from end to end.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub fn panic_a_template_node_once() {
+    PANIC_ONCE.store(true, core::sync::atomic::Ordering::SeqCst);
 }

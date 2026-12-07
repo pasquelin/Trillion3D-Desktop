@@ -502,9 +502,13 @@ pub struct FrameConductor {
     last_now: Nanos,
     stop: Arc<AtomicBool>,
     status: ConductorStatus,
-    /// The costs of the propagation measured on this machine, as the facade gives them, until
-    /// the scheduler gives its calibrated wake: then they are complete.
+    /// The costs of the propagation measured on this machine, as the facade gave them last:
+    /// kept, so that they are completed again when the number of the frame workers changes.
     measured: Option<PropagationCosts>,
+    /// The measure given last is not complete yet.
+    measure_new: bool,
+    /// That the scheduler gives no calibrated wake to complete the measure with was said: once.
+    wake_missing_said: bool,
     /// The costs complete, with the frame workers and the wake of the scheduler, and the
     /// number of that measure: each world takes them at its next lot of service.
     costs: Option<PropagationCosts>,
@@ -525,10 +529,6 @@ pub struct FrameConductor {
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
 }
-
-/// Fixed (structure): the workers of frame a calibrated wake takes, one waking the other; with
-/// fewer, the scheduler never gives one and the propagation has no worker to share.
-const PARALLEL_LEAST_WORKERS: u32 = 2;
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
 /// its lots itself while the frame has no worker; named for the diagnostics.
@@ -821,6 +821,8 @@ impl FrameConductor {
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
             measured: None,
+            measure_new: false,
+            wake_missing_said: false,
             costs: None,
             costs_measure: 0,
             costs_owed: 0,
@@ -2247,9 +2249,9 @@ impl FrameConductor {
         // count, whoever drives the conductor. No track is added later in the cycle.
         self.rest.count_again(&self.tracks);
         if self.measured.is_some() {
-            // A measure of the costs of the propagation waits for the calibrated wake of the
-            // scheduler: one atomic read per cycle until it comes, none after; none at all
-            // where the scheduler never calibrates it.
+            // Once a measure of the costs of the propagation came: completed when it is new or
+            // when the number of the frame workers changed — one atomic read per cycle, and a
+            // second while the scheduler gives no calibrated wake —; nothing before a measure.
             self.complete_costs(scheduler);
         }
         if core::mem::take(&mut self.period_stale) {
@@ -2355,10 +2357,13 @@ impl FrameConductor {
     /// Gives the conductor the costs of the propagation of the placement measured on this
     /// machine (`t3dd_ecs::spatial::calibrate_propagation`), off the frame: completed with the
     /// frame workers and the calibrated wake of the scheduler, then given to each world at its
-    /// next lot of service, and to each track born. Until the
-    /// scheduler gives its wake, no world takes them, and their propagation goes in series.
+    /// next lot of service, and to each track born; completed again, and given again, each time
+    /// the number of the frame workers changes. While the scheduler gives no calibrated wake (a
+    /// start that could not calibrate it), no world takes them, and their propagation goes in
+    /// series.
     pub fn set_propagation_costs(&mut self, costs: PropagationCosts) {
         self.measured = Some(costs);
+        self.measure_new = true;
     }
 
     /// The costs of the propagation the worlds take, once complete.
@@ -2366,28 +2371,30 @@ impl FrameConductor {
         self.costs
     }
 
-    /// The measure waiting completed by the frame workers and the calibrated wake of
-    /// `scheduler`, once it gives one: a new measure, which every world takes at its next lot
-    /// of service.
+    /// The measure kept completed by the frame workers in force and the calibrated wake of
+    /// `scheduler`, when it is new or when the number of the frame workers changed: a new
+    /// measure, which every world takes at its next lot of service. Without a calibrated wake,
+    /// nothing, said once: the worlds keep their propagation in series.
     fn complete_costs(&mut self, scheduler: &Scheduler) {
         let workers = scheduler.worker_counts().frame;
+        if !self.measure_new && self.costs.is_some_and(|costs| costs.workers == workers) {
+            return;
+        }
         let Some(wake) = scheduler.wake_cost() else {
-            if workers < PARALLEL_LEAST_WORKERS {
-                // Fewer than two workers of frame: the scheduler never calibrates its wake, and
-                // the propagation has no other worker to share; the measure waits no more.
-                self.measured = None;
+            if !self.wake_missing_said {
+                self.wake_missing_said = true;
                 t3dd_journal::journal!(
                     info,
                     "frame",
-                    "the costs of the propagation are not given to the worlds: {} worker of frame, their propagation goes in series",
-                    workers
+                    "the costs of the propagation are not given to the worlds: the scheduler gives no calibrated wake, their propagation goes in series"
                 );
             }
             return;
         };
-        let Some(mut costs) = self.measured.take() else {
+        let Some(mut costs) = self.measured else {
             return;
         };
+        self.measure_new = false;
         costs.workers = workers;
         // A wake of a few microseconds: a count of nanoseconds of 32 bits holds it.
         costs.wake_ns = f64::from(u32::try_from(wake.0).unwrap_or(u32::MAX));
