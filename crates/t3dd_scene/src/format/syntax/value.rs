@@ -1069,3 +1069,9 @@ impl Iterator for Children<'_> {
 pub(crate) fn to_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
+
+/// The items of `range` of `list`: nothing when the range falls outside it.
+#[cfg(feature = "engine")]
+pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
+    list.get(start as usize..end as usize).unwrap_or_default()
+}

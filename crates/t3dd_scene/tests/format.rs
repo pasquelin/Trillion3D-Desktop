@@ -85,11 +85,6 @@ fn written(tree: &SourceTree) -> String {
     text
 }
 
-/// The identity of the text form `text`.
-fn id(text: &str) -> Result<StableId, t3dd_base::BaseError> {
-    StableId::parse(text)
-}
-
 /// The identities of the objects of a written text, in the order of the text.
 fn ids_in(text: &str) -> Vec<&str> {
     text.lines()
@@ -108,11 +103,11 @@ fn canonical_file_round_trips_bytes() -> Outcome {
         Some(DocumentClass::Scene)
     );
     let tower = tree
-        .object(id("1f2c4a1b7e3d5f60-000000000000002b")?)
+        .object(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("the tower")?;
     assert_eq!(
         tower.instance_of(),
-        Some(id("291f00000000beef-0000000000000001")?)
+        Some(StableId::parse("291f00000000beef-0000000000000001")?)
     );
     assert_eq!(
         tree.instance_path(tower),
@@ -304,7 +299,7 @@ y = 2.0
     assert_eq!(rewrite(text)?, text);
     let tree = tree_of(text)?;
     let root = tree
-        .object(id("1f2c4a1b7e3d5f60-0000000000000007")?)
+        .object(StableId::parse("1f2c4a1b7e3d5f60-0000000000000007")?)
         .ok_or("the root")?;
     let tables = tree.tables(root);
     let keys = tables.first().ok_or("the keys")?;
@@ -394,7 +389,7 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
         CANONICAL.get(start..end).ok_or("the slice")?
     );
     let single = tree_of(&alone)?;
-    let crate_id = id("1f2c4a1b7e3d5f60-000000000000002a")?;
+    let crate_id = StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?;
     let in_file = whole.object(crate_id).ok_or("in the file")?;
     let read_alone = single.object(crate_id).ok_or("alone")?;
     let render = |tree: &SourceTree, object| {
@@ -662,7 +657,7 @@ load = "deferred"
         ]
     );
     let deferred = tree
-        .object(id("1f2c4a1b7e3d5f60-000000000000002b")?)
+        .object(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("the object")?;
     assert_eq!(deferred.load(), LoadMode::Deferred);
     Ok(())
@@ -826,7 +821,7 @@ fn track_curve_written_as_subtable() -> Outcome {
     assert!(!written.contains("curve = {"));
     let tree = tree_of(&written)?;
     let object = tree
-        .object(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .object(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
     let kinds: Vec<TableKind> = tree
         .tables(object)
@@ -1178,7 +1173,7 @@ fn shards_hold_their_objects_only_in_the_same_order() -> Outcome {
             .collect();
         assert_eq!(order, expected, "shard {shard}: the order of the whole");
         for text in order {
-            let object = id(text)?;
+            let object = StableId::parse(text)?;
             assert_eq!(shard_of(object, 4), u32::try_from(shard)?);
             all.push(object);
         }
@@ -1246,7 +1241,7 @@ fn move_keeps_file() -> Outcome {
         for (shard, text) in shards.iter().enumerate() {
             for object in ids_in(text) {
                 assert_eq!(
-                    usize::try_from(shard_of(id(object)?, u32::try_from(SHARDS)?))?,
+                    usize::try_from(shard_of(StableId::parse(object)?, u32::try_from(SHARDS)?))?,
                     shard,
                     "{object}"
                 );
