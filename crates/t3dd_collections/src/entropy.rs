@@ -55,13 +55,6 @@ pub fn fill_system_bytes(out: &mut [u8]) -> Result<(), NoEntropy> {
     system::fill(out)
 }
 
-/// 64 random bits of the system, for a secret: eight bytes of `fill_system_bytes`.
-pub fn draw_system_bits() -> Result<u64, NoEntropy> {
-    let mut bytes = [0_u8; size_of::<u64>()];
-    fill_system_bytes(&mut bytes)?;
-    Ok(u64::from_le_bytes(bytes))
-}
-
 /// The targets where `getrandom` is taken (the condition of the manifest, word for word).
 #[cfg(any(
     target_os = "linux",
@@ -131,7 +124,6 @@ mod tests {
                 .any(|byte| *byte != 0);
         }
         assert!(tail_written);
-        assert_ne!(draw_system_bits()?, draw_system_bits()?);
         Ok(())
     }
 
@@ -145,6 +137,5 @@ mod tests {
     fn system_bytes_say_no_entropy_off_the_listed_targets() {
         let mut buffer = [0_u8; BUFFER_BYTES];
         assert_eq!(fill_system_bytes(&mut buffer), Err(NoEntropy));
-        assert_eq!(draw_system_bits(), Err(NoEntropy));
     }
 }

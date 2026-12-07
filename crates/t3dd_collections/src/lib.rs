@@ -30,7 +30,7 @@ mod spsc;
 
 pub use bit_set::{BitSet, Ones};
 pub use content_hash::{CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher};
-pub use entropy::{NoEntropy, draw_system_bits, drawn_bits, fill_system_bytes};
+pub use entropy::{NoEntropy, drawn_bits, fill_system_bytes};
 pub use hash::{
     FastHash, FastMap, FastSet, SeededHash, SeededHasher, SeededMap, SeededSet,
     hash_seed_installed, install_hash_seed, unseeded_tables,
