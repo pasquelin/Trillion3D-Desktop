@@ -13,7 +13,7 @@
 
 use core::fmt;
 
-use t3dd_base::{EngineError, MessageTemplate};
+use t3dd_base::{EngineError, MessageTemplate, ShippedOutput};
 
 use crate::codes;
 use crate::error::{fail, text};
@@ -97,62 +97,16 @@ impl OnlyIn {
     }
 
     /// Whether a module of this mark is kept in `output`.
-    pub const fn keeps(self, output: Output) -> bool {
+    pub const fn keeps(self, output: ShippedOutput) -> bool {
         match (self, output) {
-            (Self::All, _) | (Self::Test, Output::Development | Output::Test) => true,
-            (Self::Development, Output::Development) => true,
+            (Self::All, _) | (Self::Test, ShippedOutput::Development | ShippedOutput::Test) => true,
+            (Self::Development, ShippedOutput::Development) => true,
             (Self::Test | Self::Development, _) => false,
         }
     }
 }
 
 impl fmt::Display for OnlyIn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// The output of a build of a game, given by the two features it is built with.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub enum Output {
-    /// A build for development: `t3dd-development`, hence `t3dd-test`.
-    Development,
-    /// The output "test" of a shipped game: `t3dd-test` alone; the link to the tools is
-    /// present and off at launch, the explanations of the commands are there through the
-    /// entries of `t3dd-test` that turn on the option `descriptions` of each dependency that
-    /// offers it, as its build mark reads in its graph.
-    Test,
-    /// The output "production": neither feature.
-    Production,
-}
-
-impl Output {
-    /// Fixed (structure): every output, in the order the generated list writes them, each
-    /// variant of the enumeration once.
-    pub const ALL: [Output; 3] = [Self::Development, Self::Test, Self::Production];
-
-    /// The text form.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Development => "development",
-            Self::Test => "test",
-            Self::Production => "production",
-        }
-    }
-
-    /// The output of a build whose game turns on `development` and `test`.
-    pub const fn of_features(development: bool, test: bool) -> Self {
-        if development {
-            Self::Development
-        } else if test {
-            Self::Test
-        } else {
-            Self::Production
-        }
-    }
-}
-
-impl fmt::Display for Output {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -165,10 +119,10 @@ mod tests {
     #[test]
     fn marks_keep_their_outputs() {
         let kept = |mark: OnlyIn| -> Vec<&str> {
-            Output::ALL
+            ShippedOutput::ALL
                 .into_iter()
                 .filter(|output| mark.keeps(*output))
-                .map(Output::as_str)
+                .map(ShippedOutput::as_str)
                 .collect()
         };
         assert_eq!(kept(OnlyIn::All), ["development", "test", "production"]);
@@ -177,9 +131,6 @@ mod tests {
         assert!(OnlyIn::All.covers(OnlyIn::Test) && OnlyIn::Test.covers(OnlyIn::Test));
         assert!(!OnlyIn::Development.covers(OnlyIn::Test));
         assert_eq!(OnlyIn::Development.wider(OnlyIn::Test), OnlyIn::Test);
-        assert_eq!(Output::of_features(true, true), Output::Development);
-        assert_eq!(Output::of_features(false, true), Output::Test);
-        assert_eq!(Output::of_features(false, false), Output::Production);
     }
 
     #[test]

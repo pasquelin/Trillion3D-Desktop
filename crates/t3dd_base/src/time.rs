@@ -7,7 +7,7 @@ use core::hint::black_box;
 use core::marker::PhantomData;
 use std::rc::Rc;
 
-use crate::units::NS_PER_SECOND;
+use crate::units::{NS_PER_MS, NS_PER_SECOND, NS_PER_US};
 
 /// Fixed (math): seconds in a minute, written once for the crate.
 pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
@@ -52,6 +52,32 @@ impl Nanos {
 /// A duration, in nanoseconds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct NanoDuration(pub u64);
+
+impl NanoDuration {
+    /// `ms` milliseconds, held at `u64::MAX` nanoseconds.
+    #[inline]
+    pub const fn from_millis(ms: u64) -> Self {
+        Self(ms.saturating_mul(NS_PER_MS))
+    }
+
+    /// `us` microseconds, held at `u64::MAX` nanoseconds.
+    #[inline]
+    pub const fn from_micros(us: u64) -> Self {
+        Self(us.saturating_mul(NS_PER_US))
+    }
+
+    /// The nanoseconds of `duration`, held at `u64::MAX`: 2^64 nanoseconds are more than
+    /// 584 years.
+    #[inline]
+    pub const fn from_duration(duration: core::time::Duration) -> Self {
+        // Widening cast: a part of a second, below 10^9, fits any `u64`.
+        let part = duration.subsec_nanos() as u64;
+        match duration.as_secs().checked_mul(NS_PER_SECOND) {
+            Some(whole) => Self(whole.saturating_add(part)),
+            None => Self(u64::MAX),
+        }
+    }
+}
 
 /// The index of an image produced for an output.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -141,9 +167,7 @@ impl MonotonicClock {
     /// thread.
     #[inline]
     pub fn now(&self) -> Nanos {
-        Nanos(whole_nanos(
-            read_clock().saturating_duration_since(self.origin),
-        ))
+        Nanos(NanoDuration::from_duration(read_clock().saturating_duration_since(self.origin)).0)
     }
 }
 
@@ -221,20 +245,36 @@ impl ThreadStopwatch {
 
 /// The duration from `earlier` to `later`, held at zero, in nanoseconds.
 fn duration_between(earlier: quanta::Instant, later: quanta::Instant) -> NanoDuration {
-    NanoDuration(whole_nanos(later.saturating_duration_since(earlier)))
-}
-
-/// The nanoseconds of `elapsed`, held at `u64::MAX`.
-#[inline]
-fn whole_nanos(elapsed: core::time::Duration) -> u64 {
-    // 2^64 nanoseconds are more than 584 years: the bound is never reached.
-    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+    NanoDuration::from_duration(later.saturating_duration_since(earlier))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn durations_convert_with_one_saturation() {
+        assert_eq!(NanoDuration::from_millis(1), NanoDuration(1_000_000));
+        assert_eq!(NanoDuration::from_micros(1), NanoDuration(1_000));
+        assert_eq!(NanoDuration::from_millis(u64::MAX), NanoDuration(u64::MAX));
+        assert_eq!(NanoDuration::from_micros(u64::MAX), NanoDuration(u64::MAX));
+        assert_eq!(
+            NanoDuration::from_duration(core::time::Duration::MAX),
+            NanoDuration(u64::MAX)
+        );
+        assert_eq!(
+            NanoDuration::from_duration(core::time::Duration::from_nanos(7)),
+            NanoDuration(7)
+        );
+        assert_eq!(
+            NanoDuration::from_duration(core::time::Duration::new(3, 5)),
+            NanoDuration(3_000_000_005)
+        );
+        // Just past 2^64 nanoseconds: the seconds fit, their sum with the part does not.
+        let past = core::time::Duration::new(u64::MAX / NS_PER_SECOND, 999_999_999);
+        assert_eq!(NanoDuration::from_duration(past), NanoDuration(u64::MAX));
+    }
 
     /// Threads reading the clock together, and readings per thread.
     const THREADS: usize = 8;

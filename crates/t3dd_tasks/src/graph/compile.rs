@@ -7,9 +7,9 @@
 
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::sync::Arc;
+
+use t3dd_collections::{FastMap, OnCycle, stable_order};
 
 use super::body::{GraphBody, NodeBody, NodeTask};
 use super::error::{GraphError, codes};
@@ -202,7 +202,7 @@ fn edges_of(nodes: &[NodeSpec]) -> Result<Vec<Vec<usize>>, GraphError> {
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut barrier: Option<usize> = None;
     let mut since: Vec<usize> = Vec::new();
-    let mut keys: std::collections::HashMap<u32, KeyUse> = std::collections::HashMap::new();
+    let mut keys: FastMap<u32, KeyUse> = FastMap::default();
     for (at, node) in nodes.iter().enumerate() {
         if is_exclusive(node) {
             for &earlier in &since {
@@ -278,7 +278,11 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         }
     }
     let edges = edges_of(&nodes)?;
-    let order = topological_order(&nodes, &edges)?;
+    // The order of the ranks: each node after those it follows, its ties broken by the order
+    // of declaration; a cycle refused, named by one of its nodes.
+    let order = stable_order(&edges).map_err(|OnCycle { node }| GraphError::Cycle {
+        node: nodes.get(node).map_or("", |node| node.name),
+    })?;
     let mut rank = vec![0_usize; count];
     for (position, &node) in order.iter().enumerate() {
         rank[node] = position;
@@ -318,64 +322,6 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
     Ok(CompiledGraph {
         body: Arc::new(build(name, nodes, &order, &rank, &kept)),
     })
-}
-
-/// The order of the ranks: topological, its ties broken by the order of declaration. A cycle
-/// is named by one of its nodes: from a node left, the walk up its predecessors left comes
-/// back to a node already seen, which is on a cycle.
-fn topological_order(nodes: &[NodeSpec], edges: &[Vec<usize>]) -> Result<Vec<usize>, GraphError> {
-    let count = nodes.len();
-    let mut indegree = vec![0_u32; count];
-    for next in edges.iter().flatten() {
-        if let Some(degree) = indegree.get_mut(*next) {
-            *degree += 1;
-        }
-    }
-    let mut ready: BinaryHeap<Reverse<usize>> = (0..count)
-        .filter(|node| indegree[*node] == 0)
-        .map(Reverse)
-        .collect();
-    let mut order = Vec::with_capacity(count);
-    while let Some(Reverse(node)) = ready.pop() {
-        order.push(node);
-        for &next in &edges[node] {
-            if let Some(degree) = indegree.get_mut(next) {
-                *degree -= 1;
-                if *degree == 0 {
-                    ready.push(Reverse(next));
-                }
-            }
-        }
-    }
-    if order.len() < count {
-        // A node left has a predecessor left: one retained per node, in one pass over the
-        // edges, then the walk up those links comes back to a node already seen, which is on
-        // a cycle — linear in the graph (amendment 16 point 9).
-        let left = |node: usize| indegree.get(node).is_some_and(|degree| *degree > 0);
-        let mut before = vec![usize::MAX; count];
-        for (from, next) in edges.iter().enumerate() {
-            if left(from) {
-                for &to in next {
-                    if let Some(slot) = before.get_mut(to) {
-                        *slot = from;
-                    }
-                }
-            }
-        }
-        let mut seen = vec![false; count];
-        let mut at = (0..count).find(|node| left(*node)).unwrap_or(0);
-        while let Some(mark) = seen.get_mut(at).filter(|mark| !**mark) {
-            *mark = true;
-            match before.get(at).copied() {
-                Some(from) if from != usize::MAX => at = from,
-                _ => break,
-            }
-        }
-        return Err(GraphError::Cycle {
-            node: nodes.get(at).map_or("", |node| node.name),
-        });
-    }
-    Ok(order)
 }
 
 /// A node of a band of a frame never depends on a node of service or background.

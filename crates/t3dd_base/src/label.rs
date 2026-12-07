@@ -103,6 +103,61 @@ pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// Fixed (math): how far back a swap of two neighbours reaches, in bytes.
+const SWAP_REACH: usize = 2;
+
+/// Fixed (math): the rows `name_distance` keeps: the one two bytes back (the reach of a swap),
+/// the one before, the one written.
+const DISTANCE_ROWS: usize = SWAP_REACH + 1;
+
+/// The edits of one byte that turn the name `typed` into the name `known` (insertion,
+/// removal, replacement, swap of two neighbours, each 1, a byte edited once), when at most
+/// `limit`; `None` past it. The one distance between two names of the engine, for the
+/// suggestions of the commands and of the settings. Three rows on the stack, along `known`:
+/// a known name is `NAME_MAX_BYTES` at most, and a longer one is never near; `typed` may be
+/// of any length. The names of the engine are ASCII: a byte that is not counts as its bytes.
+pub fn name_distance(typed: &[u8], known: &[u8], limit: usize) -> Option<usize> {
+    const ROW: usize = NAME_MAX_BYTES + 1;
+    if known.len() >= ROW || typed.len().abs_diff(known.len()) > limit {
+        return None;
+    }
+    let mut rows = [[0_usize; ROW]; DISTANCE_ROWS];
+    let [first, second, third] = &mut rows;
+    // The rows are reached through references, which turn without moving a cell.
+    let (mut before, mut previous, mut current) = (first, second, third);
+    for (at, cell) in previous.iter_mut().enumerate().take(known.len() + 1) {
+        *cell = at;
+    }
+    for i in 1..=typed.len() {
+        current[0] = i;
+        let mut row_best = current[0];
+        for j in 1..=known.len() {
+            let cost = usize::from(typed[i - 1] != known[j - 1]);
+            let mut cell = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
+            if i >= SWAP_REACH
+                && j >= SWAP_REACH
+                && typed[i - 1] == known[j - SWAP_REACH]
+                && typed[i - SWAP_REACH] == known[j - 1]
+            {
+                cell = cell.min(before[j - SWAP_REACH] + 1);
+            }
+            current[j] = cell;
+            row_best = row_best.min(cell);
+        }
+        if row_best > limit {
+            return None;
+        }
+        // The rows turn, their references only. The row that was two back becomes the next
+        // one, every cell of which the next byte writes before reading it.
+        core::mem::swap(&mut before, &mut previous);
+        core::mem::swap(&mut previous, &mut current);
+    }
+    let distance = previous[known.len()];
+    (distance <= limit).then_some(distance)
+}
+
 /// Fixed (format): the fewest segments of a name of the engine joined by dots, its domain
 /// and one more (`memory.pool_full`, `scene.diff.window`).
 pub const DOTTED_NAME_MIN_SEGMENTS: usize = 2;
@@ -436,6 +491,25 @@ mod tests {
     use crate::error::codes;
     use crate::test_support::Outcome;
     use crate::test_support::check_keyword_list;
+
+    #[test]
+    fn name_distance_counts_a_swap_once() {
+        assert_eq!(name_distance(b"shadow", b"shadow", 2), Some(0));
+        assert_eq!(name_distance(b"shadwo", b"shadow", 2), Some(1));
+        assert_eq!(name_distance(b"shado", b"shadow", 2), Some(1));
+        assert_eq!(name_distance(b"shxdwo", b"shadow", 2), Some(2));
+        assert_eq!(name_distance(b"light", b"shadow", 2), None);
+        assert_eq!(name_distance(b"", b"ab", 2), Some(2));
+        // A byte is edited once: `ca` is not `ac` swapped then a `b` put between them.
+        assert_eq!(name_distance(b"abc", b"ca", usize::MAX), Some(3));
+        // A known name past the longest name is never near; a typed one may be long.
+        let long = [b'a'; NAME_MAX_BYTES + 1];
+        assert_eq!(name_distance(b"a", &long, usize::MAX), None);
+        assert_eq!(
+            name_distance(&long, &long[..NAME_MAX_BYTES], usize::MAX),
+            Some(1)
+        );
+    }
 
     #[test]
     fn name_key_grammar_and_bounds() -> Outcome {

@@ -421,10 +421,7 @@ impl<'a> ArgWriter<'a> {
 
     /// A generational handle.
     pub fn handle(&mut self, value: RawHandle) {
-        self.put(
-            ArgKind::Handle,
-            u64::from(value.index()) | (u64::from(value.generation().get()) << 32),
-        );
+        self.put(ArgKind::Handle, value.to_word());
     }
 
     /// An interned name, by its number.

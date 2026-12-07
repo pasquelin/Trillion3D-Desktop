@@ -312,21 +312,6 @@ fn no_subscription() -> CommandError {
     )
 }
 
-/// The handle of a word written by `handle_word`.
-pub(crate) fn raw_of_word(word: u64) -> t3dd_base::RawHandle {
-    let index = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    let generation = u32::try_from(word >> 32)
-        .ok()
-        .and_then(core::num::NonZeroU32::new)
-        .unwrap_or(core::num::NonZeroU32::MIN);
-    t3dd_base::RawHandle::new(index, generation)
-}
-
-/// The word of a handle: its generation above its index.
-pub(crate) fn handle_word(raw: t3dd_base::RawHandle) -> u64 {
-    (u64::from(raw.generation().get()) << 32) | u64::from(raw.index())
-}
-
 impl Registry {
     /// Emits a topic of the foundation: one atomic read when nobody listens.
     pub(crate) fn emit_core<const WORDS: usize>(
@@ -401,7 +386,7 @@ impl Registry {
                 tick,
                 invocation,
                 [
-                    handle_word(recorded.document.raw()),
+                    recorded.document.raw().to_word(),
                     u64::from(recorded.removed_steps),
                     recorded.removed_bytes,
                     0,
@@ -433,7 +418,7 @@ impl Registry {
                 track,
                 tick,
                 invocation,
-                [handle_word(document.raw()), step.0, revision.0, 0, 0, 0],
+                [document.raw().to_word(), step.0, revision.0, 0, 0, 0],
             );
         }
     }
@@ -458,7 +443,7 @@ impl Registry {
                 track,
                 TickIndex(0),
                 invocation,
-                [handle_word(job.raw()), words[0], words[1], 0, 0, 0],
+                [job.raw().to_word(), words[0], words[1], 0, 0, 0],
             );
         }
     }

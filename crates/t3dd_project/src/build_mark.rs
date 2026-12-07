@@ -23,7 +23,7 @@ use t3dd_collections::ContentHash;
 
 use crate::codes;
 use crate::error::{fail, io_failed, text};
-use crate::only_in::Output;
+use t3dd_base::ShippedOutput;
 
 /// The format of the mark, its first field.
 pub const BUILD_MARK_FORMAT: &str = "t3dd.build_mark.v1";
@@ -84,7 +84,7 @@ mod key {
 pub struct BuildMarkText {
     /// The output of the build; `None` when the generated list had no variant for its
     /// options.
-    pub output: Option<Output>,
+    pub output: Option<ShippedOutput>,
     /// The features of the game the build turned on, among those that change its graph, in
     /// the order of their names.
     pub features: Vec<String>,
@@ -181,7 +181,7 @@ impl BuildMarkText {
                 key::OUTPUT if value == UNGENERATED => ungenerated = true,
                 key::OUTPUT => {
                     mark.output = Some(
-                        Output::ALL
+                        ShippedOutput::ALL
                             .into_iter()
                             .find(|output| output.as_str() == value)
                             .ok_or_else(|| format!("unknown output `{value}`"))?,
@@ -508,7 +508,7 @@ mod tests {
 
     fn sample() -> BuildMarkText {
         BuildMarkText {
-            output: Some(Output::Test),
+            output: Some(ShippedOutput::Test),
             features: vec![String::from("t3dd-test")],
             modules: vec![String::from("link"), String::from("scene")],
             options: MULTIPLAYER_OPTIONS
@@ -555,7 +555,7 @@ mod tests {
         binary.extend_from_slice(mark.to_text().as_bytes());
         assert_eq!(BuildMarkText::find_in(&binary)?, mark);
         let other = BuildMarkText {
-            output: Some(Output::Production),
+            output: Some(ShippedOutput::Production),
             command_texts: false,
             ..sample()
         };

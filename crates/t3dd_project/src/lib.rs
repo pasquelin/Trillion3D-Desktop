@@ -61,7 +61,7 @@ pub use generate::{
     allocator_for_target, allocator_line,
 };
 pub use listing::{ListFilter, ModuleDescription, ModuleRow};
-pub use only_in::{DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE};
+pub use only_in::{DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATURE};
 pub use programs::{RustTools, TargetFacts, target_name};
 pub use project::{ENGINE_MODULES_FILE, Project};
 pub use settings::{

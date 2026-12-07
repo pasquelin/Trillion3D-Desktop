@@ -572,19 +572,12 @@ struct Identity {
     offers_descriptions: bool,
 }
 
-/// Whether `name` follows the grammar of a module's name and of a domain of commands,
-/// `[a-z][a-z0-9_]*`: it is written into the Rust of a game's generated list.
-pub(crate) fn is_module_name(name: &str) -> bool {
-    name.starts_with(|first: char| first.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-/// Whether `name` can name a module: the grammar of [`is_module_name`], without `__`, which
-/// the generated list keeps to tell the entries of one module apart.
+/// Whether `name` can name a module: one segment of a name of the engine,
+/// `[a-z][a-z0-9_]*` (`t3dd_base::is_name_segment`), as it is written into the Rust of a
+/// game's generated list, without `__`, which the generated list keeps to tell the entries of
+/// one module apart.
 pub(crate) fn is_listed_module_name(name: &str) -> bool {
-    is_module_name(name) && !name.contains("__")
+    t3dd_base::is_name_segment(name) && !name.contains("__")
 }
 
 /// Whether `name` can name a package of Cargo: ASCII letters, digits, `-` and `_`, not
@@ -708,7 +701,10 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
     let mut extra_domains = sorted(key::EXTRA_DOMAINS)?;
     // Its own name is its domain already.
     extra_domains.retain(|domain| *domain != name);
-    if let Some(domain) = extra_domains.iter().find(|domain| !is_module_name(domain)) {
+    if let Some(domain) = extra_domains
+        .iter()
+        .find(|domain| !t3dd_base::is_name_segment(domain))
+    {
         return Err(invalid(
             &place,
             &format!("the domain \"{domain}\" is not lower snake case ([a-z][a-z0-9_]*)"),

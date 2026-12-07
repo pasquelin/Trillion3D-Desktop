@@ -132,9 +132,22 @@ Exemple : l'export de `examples/p7-jeu`.
    implémenter par lots, mesurer.
 4. `docs/rapports/RAPPORT-P8b.md`, puis **STOP-chantier**.
 
+## Engagements reçus d'autres designs
+
+- **L'entropie du navigateur, avant toute graine** (`core.md` amendement 36 point 1, amendement
+  40 ligne 9, décision du conducteur, DEC-090) : sur `wasm32-unknown-unknown`, la bibliothèque
+  standard de Rust n'a pas de source du système, et `t3dd_collections::drawn_bits` y rend les
+  mêmes tirages d'une exécution à l'autre d'une préparation (mesuré le 2026-12-07). Le programme
+  hôte de l'export donne au moteur l'entropie du navigateur (`crypto.getRandomValues`) avant
+  qu'aucune graine ne soit tirée : la graine des tables à graine, la graine de session (la
+  façade) et le jeton du processus (`t3dd_command`), comme il la donne au jeton du lien. D'ici
+  là, aucune version web du moteur n'est publiée.
+
 ## Terminé quand
 
 - [ ] Le design porte `Statut : VALIDÉ`.
 - [ ] Le jeu d'exemple exporté démarre dans un navigateur.
 - [ ] La commande de vérification liste ce qu'un export perd.
+- [ ] Les graines et le jeton du processus tirés par le moteur web viennent de l'entropie du
+      navigateur, avant toute table (essai : deux exécutions, deux graines différentes).
 - [ ] Le rapport est déposé.

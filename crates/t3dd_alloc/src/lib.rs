@@ -35,6 +35,7 @@ mod pressure;
 pub mod rules;
 pub mod settings;
 mod status;
+pub mod system_reads;
 mod trim;
 mod zeroed;
 

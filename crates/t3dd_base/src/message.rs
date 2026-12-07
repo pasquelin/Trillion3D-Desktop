@@ -11,6 +11,7 @@ use crate::args::{
 };
 use crate::error::ErrorCode;
 use crate::field_path::FieldPath;
+use crate::label::same_text;
 
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
 /// a mark `{name}`; the names are its keys in the details of the envelope. Its hint may use
@@ -27,21 +28,6 @@ pub struct MessageTemplate {
     pub hint_command: Option<&'static str>,
 }
 
-/// Whether the bytes of `text` from `start` to `end` are `name`.
-const fn span_is(text: &[u8], start: usize, end: usize, name: &[u8]) -> bool {
-    if end - start != name.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < name.len() {
-        if text[start + at] != name[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
 /// Whether `names` holds a name twice.
 const fn has_duplicate(names: &[&str]) -> bool {
     let mut first = 0;
@@ -49,7 +35,7 @@ const fn has_duplicate(names: &[&str]) -> bool {
         let name = names[first].as_bytes();
         let mut other = first + 1;
         while other < names.len() {
-            if span_is(names[other].as_bytes(), 0, names[other].len(), name) {
+            if same_text(names[other].as_bytes(), name) {
                 return true;
             }
             other += 1;
@@ -86,10 +72,12 @@ const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool 
         if end == bytes.len() || end == start {
             return false;
         }
+        let (_, from_start) = bytes.split_at(start);
+        let (mark, _) = from_start.split_at(end - start);
         let mut found = false;
         let mut name = 0;
         while name < names.len() {
-            if span_is(bytes, start, end, names[name].as_bytes()) {
+            if same_text(mark, names[name].as_bytes()) {
                 found = true;
                 used |= 1 << name;
             }

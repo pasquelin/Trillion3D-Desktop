@@ -119,7 +119,7 @@ fn millis(
     value: NanoDuration,
     range: RangeInclusive<u32>,
 ) -> Result<(), TaskError> {
-    let ns = |ms: u32| u64::from(ms).saturating_mul(NS_PER_MS);
+    let ns = |ms: u32| NanoDuration::from_millis(u64::from(ms)).0;
     if (ns(*range.start())..=ns(*range.end())).contains(&value.0) {
         return Ok(());
     }

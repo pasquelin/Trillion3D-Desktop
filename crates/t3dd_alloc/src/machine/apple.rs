@@ -2,10 +2,11 @@
 //! through `sysctl`. One kernel for all of them; iOS, iPadOS, tvOS and visionOS are
 //! designed, not measured.
 
-use sysctl::{Ctl, CtlValue, Sysctl};
+use sysctl::{Ctl, Sysctl};
 
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{MemoryPressure, PressureReading, PressureSource, PressureThresholds};
+use crate::system_reads::{integer_of, kernel_integer};
 
 /// The key of the page size.
 const PAGE_KEY: &str = "hw.pagesize";
@@ -22,32 +23,10 @@ const KERNEL_PRESSURE_WARNING: u64 = 2;
 /// Fixed (standard): the kernel's level of a critical pressure.
 const KERNEL_PRESSURE_CRITICAL: u64 = 4;
 
-/// The value of an integer kernel key, whatever width the kernel gives it; `None` for a
-/// negative number or a value that is not an integer.
-fn integer_of(value: &CtlValue) -> Option<u64> {
-    match *value {
-        CtlValue::Int(v) | CtlValue::S32(v) => u64::try_from(v).ok(),
-        CtlValue::Uint(v) | CtlValue::U32(v) => Some(u64::from(v)),
-        CtlValue::Long(v) | CtlValue::S64(v) => u64::try_from(v).ok(),
-        CtlValue::Ulong(v) | CtlValue::U64(v) => Some(v),
-        CtlValue::U16(v) => Some(u64::from(v)),
-        CtlValue::U8(v) => Some(u64::from(v)),
-        CtlValue::S16(v) => u64::try_from(v).ok(),
-        CtlValue::S8(v) => u64::try_from(v).ok(),
-        _ => None,
-    }
-}
-
-/// An integer kernel key.
-fn read_key(name: &str) -> Result<u64, &'static str> {
-    let ctl = Ctl::new(name).map_err(|_| "the kernel key is missing")?;
-    let value = ctl.value().map_err(|_| "the kernel key cannot be read")?;
-    integer_of(&value).ok_or("the kernel key is not a positive integer")
-}
-
 /// A key that fits 32 bits.
 fn read_key_u32(name: &str) -> Result<u32, &'static str> {
-    read_key(name).and_then(|v| u32::try_from(v).map_err(|_| "the kernel key is past 32 bits"))
+    kernel_integer(name)
+        .and_then(|v| u32::try_from(v).map_err(|_| "the kernel key is past 32 bits"))
 }
 
 pub(super) fn read_page_bytes() -> Result<u32, &'static str> {
@@ -59,7 +38,7 @@ pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
 }
 
 pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
-    read_key(MEMORY_KEY)
+    kernel_integer(MEMORY_KEY)
 }
 
 /// macOS exposes no limit per process: the allowed memory is the physical memory, and

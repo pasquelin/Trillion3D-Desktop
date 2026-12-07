@@ -36,7 +36,7 @@ fn shared_clock_is_the_clock_given() {
     let first = given.now();
     let second = shared.now();
     assert!(second >= first, "{second:?} after {first:?}");
-    let ahead = u64::try_from(GIVEN_AHEAD.as_nanos()).unwrap_or(u64::MAX);
+    let ahead = t3dd_base::NanoDuration::from_duration(GIVEN_AHEAD).0;
     assert!(second.0 >= ahead, "the shared clock reads the origin given");
     let before = shared.now();
     journal!(info, "test.shared", "dated on the shared clock");

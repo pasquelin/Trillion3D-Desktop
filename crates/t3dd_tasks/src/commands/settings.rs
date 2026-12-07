@@ -13,7 +13,7 @@
 use core::ops::RangeInclusive;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
-use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
+use t3dd_base::{HostKind, KIB, MIB, NanoDuration};
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
 use t3dd_settings::fact_names::{
@@ -2214,14 +2214,14 @@ fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     reread_interval_valid(
         set.read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
             .as_unsigned()
-            .map(|ms| ms.saturating_mul(NS_PER_MS)),
+            .map(|ms| NanoDuration::from_millis(ms).0),
     )
 }
 
 /// The interval of rereading, in nanoseconds, compared without rounding: 0, or at least
 /// `REREAD_INTERVAL_LEAST_MS`.
 pub(crate) fn reread_interval_valid(interval_ns: Option<u64>) -> Result<(), CombinationError> {
-    let least = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS);
+    let least = NanoDuration::from_millis(REREAD_INTERVAL_LEAST_MS).0;
     if interval_ns.is_some_and(|ns| ns != 0 && ns < least) {
         return Err(CombinationError {
             settings: &[REREAD_INTERVAL],
@@ -2368,7 +2368,7 @@ fn bytes(value: u64) -> usize {
 
 /// A setting in milliseconds, as a duration.
 fn millis(value: u32) -> NanoDuration {
-    NanoDuration(u64::from(value).saturating_mul(NS_PER_MS))
+    NanoDuration::from_millis(u64::from(value))
 }
 
 /// What the scheduler runs with that is no setting of this crate (§9): the arena of each
@@ -2987,7 +2987,7 @@ mod tests {
     /// gives the range it admits, its number read from the bound.
     #[test]
     fn the_refusal_of_an_interval_gives_its_range() {
-        let shorter = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS) - 1;
+        let shorter = NanoDuration::from_millis(REREAD_INTERVAL_LEAST_MS).0 - 1;
         let Err(refused) = reread_interval_valid(Some(shorter)) else {
             panic!("a shorter interval is refused");
         };

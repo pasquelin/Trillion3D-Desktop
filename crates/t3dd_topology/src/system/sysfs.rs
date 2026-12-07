@@ -11,6 +11,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use t3dd_alloc::system_reads::{
+    CPUSET_CONTROLLER, GroupHierarchy, GroupMount, PROCESSOR_CONTROLLER, ProcessGroups,
+    group_folders,
+};
 use t3dd_base::noise::real;
 use t3dd_base::{KIB, MIB};
 
@@ -155,10 +159,6 @@ const FIRST_CACHE_LEVEL: u64 = 1;
 /// Fixed (format): the level of the second cache, as the kernel numbers the levels of the
 /// caches (`cache/index*/level`).
 const SECOND_CACHE_LEVEL: u64 = 2;
-
-/// Fixed (format): the fields of a line of `/proc/self/cgroup`, separated by colons: the
-/// number of the hierarchy, its controllers, the path of the group.
-const CGROUP_LINE_FIELDS: usize = 3;
 
 /// What tells the physical core of a logical processor apart.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -508,44 +508,6 @@ pub(crate) fn describe(
     Some(description)
 }
 
-/// The paths of the process's control groups, from the text of `/proc/self/cgroup` they
-/// are taken from, without a copy.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CgroupPaths<'a> {
-    /// The unified hierarchy (version 2, `0::/path`).
-    pub(crate) unified: Option<&'a str>,
-    /// The processor controller of version 1.
-    pub(crate) processor: Option<&'a str>,
-    /// The cpuset controller of version 1.
-    pub(crate) cpuset: Option<&'a str>,
-}
-
-/// The paths of the process's control groups in the text of `/proc/self/cgroup`.
-pub(crate) fn cgroup_paths(text: &str) -> CgroupPaths<'_> {
-    let mut paths = CgroupPaths::default();
-    for line in text.lines() {
-        let mut fields = line.splitn(CGROUP_LINE_FIELDS, ':');
-        let (Some(id), Some(controllers), Some(path)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        let path = Some(path.trim());
-        if id == "0" && controllers.is_empty() {
-            paths.unified = path;
-        } else {
-            for controller in controllers.split(',') {
-                match controller {
-                    "cpu" => paths.processor = path,
-                    "cpuset" => paths.cpuset = path,
-                    _ => {}
-                }
-            }
-        }
-    }
-    paths
-}
-
 /// The quota of a `cpu.max` file of version 2 (`250000 100000`); `None` for `max`.
 pub(crate) fn quota_of_v2(text: &str) -> Option<CpuQuota> {
     let mut fields = text.split_whitespace();
@@ -586,13 +548,42 @@ pub(crate) fn read_file(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Visits the folder of `path` (a group, as `/proc/self/cgroup` writes it) under `root`, then
-/// every folder above it up to `root`.
-fn each_upwards(root: &Path, path: &str, mut visit: impl FnMut(&Path)) {
-    let start = root.join(path.trim_start_matches('/'));
-    let mut folder = Some(start.as_path());
+/// The roots where the control groups are usually mounted: the unified hierarchy, the
+/// processor controller of the first one under either of its names (the first that exists is
+/// taken: under systemd, `cpu` is a link to `cpu,cpuacct`, one hierarchy, read once), and its
+/// cpuset controller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GroupRoots<'a> {
+    /// The usual mount of the unified hierarchy.
+    pub(crate) unified: &'a str,
+    /// The usual mounts of the processor controller of the first hierarchy.
+    pub(crate) processor: &'a [&'a str],
+    /// The usual mount of the cpuset controller of the first hierarchy.
+    pub(crate) cpuset: &'a str,
+}
+
+/// Visits the folder of the process's group `group` in `hierarchy`, then every folder above it
+/// up to the mount it lies under: the first folder of `group_folders` whose mount exists,
+/// found through `mounts`, the same mounts the memory of `t3dd_alloc` searches. The memory
+/// takes the first candidate whose file reads; here the first whose mount exists, and the
+/// folders are visited even when the group's own is missing: a limit put on a group above it
+/// still holds. Nothing when no mount exists.
+fn each_upwards(
+    mounts: &[GroupMount],
+    hierarchy: GroupHierarchy,
+    group: &str,
+    usual_root: &str,
+    mut visit: impl FnMut(&Path),
+) {
+    let Some(found) = group_folders(mounts, hierarchy, group, usual_root)
+        .into_iter()
+        .find(|found| found.mount.exists())
+    else {
+        return;
+    };
+    let mut folder = Some(found.folder.as_path());
     while let Some(at) = folder {
-        if !at.starts_with(root) {
+        if !at.starts_with(&found.mount) {
             break;
         }
         visit(at);
@@ -600,25 +591,35 @@ fn each_upwards(root: &Path, path: &str, mut visit: impl FnMut(&Path)) {
     }
 }
 
-/// The quota of the process's control groups `paths`: the tightest of its group and of
-/// those above it, under version 2 (`unified_root`) and under version 1, in the first of
-/// `v1_mounts` that exists (under systemd, `cpu` is a link to `cpu,cpuacct`: one hierarchy,
-/// read once). `None`: no quota.
+/// The quota of the process's control groups `groups`: the tightest of its group and of
+/// those above it, under version 2 and under version 1, each folder found through the mounts
+/// of control groups `mounts` (`each_upwards`). `None`: no quota.
 pub(crate) fn quota_under(
-    paths: CgroupPaths<'_>,
-    unified_root: &Path,
-    v1_mounts: &[&Path],
+    groups: ProcessGroups<'_>,
+    mounts: &[GroupMount],
+    roots: GroupRoots<'_>,
 ) -> Option<CpuQuota> {
     let mut quota = None;
-    if let Some(path) = paths.unified {
-        each_upwards(unified_root, path, |at| {
-            let found = read_file(&at.join("cpu.max")).and_then(|t| quota_of_v2(&t));
-            quota = tighter(quota, found);
-        });
+    if let Some(group) = groups.unified {
+        each_upwards(
+            mounts,
+            GroupHierarchy::Unified,
+            group,
+            roots.unified,
+            |at| {
+                let found = read_file(&at.join("cpu.max")).and_then(|t| quota_of_v2(&t));
+                quota = tighter(quota, found);
+            },
+        );
     }
-    let mount = v1_mounts.iter().find(|mount| mount.exists());
-    if let (Some(path), Some(root)) = (paths.processor, mount) {
-        each_upwards(root, path, |at| {
+    let usual = roots
+        .processor
+        .iter()
+        .find(|mount| Path::new(mount).exists())
+        .or(roots.processor.first());
+    if let (Some(group), Some(usual)) = (groups.processor, usual) {
+        let hierarchy = GroupHierarchy::Legacy(PROCESSOR_CONTROLLER);
+        each_upwards(mounts, hierarchy, group, usual, |at| {
             let runtime = read_file(&at.join("cpu.cfs_quota_us"));
             let period = read_file(&at.join("cpu.cfs_period_us"));
             if let (Some(runtime), Some(period)) = (runtime, period) {
@@ -629,15 +630,15 @@ pub(crate) fn quota_under(
     quota
 }
 
-/// The units the cpuset of the process's control groups `paths` gives it (amendment 3,
-/// point 13): `cpuset.cpus.effective` under version 2 (`unified_root`),
-/// `cpuset.effective_cpus` or else `cpuset.cpus` under version 1 (`cpuset_mount`), the
-/// tightest of the group and of those above it (their intersection). `None` when no group
-/// gives one.
+/// The units the cpuset of the process's control groups `groups` gives it (amendment 3,
+/// point 13): `cpuset.cpus.effective` under version 2, `cpuset.effective_cpus` or else
+/// `cpuset.cpus` under version 1, the tightest of the group and of those above it (their
+/// intersection), each folder found through the mounts of control groups `mounts`
+/// (`each_upwards`). `None` when no group gives one.
 pub(crate) fn cpuset_under(
-    paths: CgroupPaths<'_>,
-    unified_root: &Path,
-    cpuset_mount: &Path,
+    groups: ProcessGroups<'_>,
+    mounts: &[GroupMount],
+    roots: GroupRoots<'_>,
 ) -> Option<UnitSet> {
     let mut units: Option<UnitSet> = None;
     let mut narrow = |found: Option<String>| {
@@ -650,13 +651,20 @@ pub(crate) fn cpuset_under(
             None => found,
         });
     };
-    if let Some(path) = paths.unified {
-        each_upwards(unified_root, path, |at| {
-            narrow(read_file(&at.join("cpuset.cpus.effective")));
-        });
+    if let Some(group) = groups.unified {
+        each_upwards(
+            mounts,
+            GroupHierarchy::Unified,
+            group,
+            roots.unified,
+            |at| {
+                narrow(read_file(&at.join("cpuset.cpus.effective")));
+            },
+        );
     }
-    if let Some(path) = paths.cpuset {
-        each_upwards(cpuset_mount, path, |at| {
+    if let Some(group) = groups.cpuset {
+        let hierarchy = GroupHierarchy::Legacy(CPUSET_CONTROLLER);
+        each_upwards(mounts, hierarchy, group, roots.cpuset, |at| {
             narrow(
                 read_file(&at.join("cpuset.effective_cpus"))
                     .or_else(|| read_file(&at.join("cpuset.cpus"))),
@@ -1011,8 +1019,10 @@ pub(crate) fn read_once(
 pub(crate) mod live {
     use std::path::Path;
 
+    use t3dd_alloc::system_reads::{group_mounts, process_groups};
+
     use super::{
-        KernelFiles, SysfsSample, TurboState, cgroup_paths, cpuset_under, online_under,
+        GroupRoots, KernelFiles, SysfsSample, TurboState, cpuset_under, online_under,
         permitted_mask, quota_under, read_file, sample_under, turbo_under,
     };
     use crate::description::CpuQuota;
@@ -1022,13 +1032,16 @@ pub(crate) mod live {
     const LIVE_ROOT: &str = "/";
     /// The control groups of the process.
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
-    /// The root of the control groups.
-    const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-    /// Fixed (format): where version 1 of the control groups mounts the processor controller,
-    /// under either of its two names: the first that exists is read.
-    const CGROUP_V1_MOUNTS: [&str; 2] = ["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"];
-    /// Where version 1 mounts the cpuset controller.
-    const CPUSET_V1_MOUNT: &str = "/sys/fs/cgroup/cpuset";
+    /// The mounts the process sees.
+    const PROCESS_MOUNTS: &str = "/proc/self/mountinfo";
+    /// Fixed (format): where the control groups are usually mounted: the unified hierarchy;
+    /// the processor controller of version 1 under either of its two names, the first that
+    /// exists read; the cpuset controller of version 1.
+    const USUAL_ROOTS: GroupRoots<'static> = GroupRoots {
+        unified: "/sys/fs/cgroup",
+        processor: &["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"],
+        cpuset: "/sys/fs/cgroup/cpuset",
+    };
     /// The profile of the platform (Linux).
     #[cfg(target_os = "linux")]
     const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
@@ -1054,7 +1067,7 @@ pub(crate) mod live {
 
         /// The mask of the main thread (the thread whose number is the process's, which no
         /// placement of the engine touches) crossed with the cpuset of the control groups,
-        /// and the quota of those groups: `/proc/self/cgroup` read once.
+        /// and the quota of those groups: `/proc/self/cgroup` and the mounts read once.
         fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
             let main_thread = rustix::thread::sched_getaffinity(Some(rustix::process::getpid()))
                 .ok()
@@ -1064,16 +1077,16 @@ pub(crate) mod live {
                         .filter_map(|unit| u16::try_from(unit).ok())
                         .collect::<UnitSet>()
                 });
-            let Some(groups) = read_file(Path::new(PROCESS_CGROUPS)) else {
+            let Some(text) = read_file(Path::new(PROCESS_CGROUPS)) else {
                 return (main_thread, Err(()));
             };
-            let paths = cgroup_paths(&groups);
-            let unified_root = Path::new(CGROUP_ROOT);
-            let cpuset = cpuset_under(paths, unified_root, Path::new(CPUSET_V1_MOUNT));
-            let mounts = CGROUP_V1_MOUNTS.map(Path::new);
+            // The mounts read and parsed once, for the four searches of a group's folder.
+            let mounts = group_mounts(&read_file(Path::new(PROCESS_MOUNTS)).unwrap_or_default());
+            let groups = process_groups(&text);
+            let cpuset = cpuset_under(groups, &mounts, USUAL_ROOTS);
             (
                 permitted_mask(main_thread, cpuset),
-                Ok(quota_under(paths, unified_root, &mounts)),
+                Ok(quota_under(groups, &mounts, USUAL_ROOTS)),
             )
         }
     }
@@ -1090,6 +1103,7 @@ pub(crate) mod live {
 mod tests {
     use super::*;
     use crate::topology::CpuTopology;
+    use t3dd_alloc::system_reads::{group_mounts, process_groups};
 
     /// The ratio of one level, the value of the tests (`fixture::values`).
     const SAME_LEVEL: f64 = crate::fixture::values::levels::SAME_LEVEL_RATIO;
@@ -1387,6 +1401,11 @@ mod tests {
         }
     }
 
+    /// The text of a path of a tree of a test.
+    fn text_of(path: &Path) -> &str {
+        path.to_str().unwrap_or_default()
+    }
+
     #[test]
     fn the_cpuset_of_the_control_groups_bounds_the_mask() {
         let tree = crate::fixture::Tree::new("cpuset");
@@ -1400,21 +1419,26 @@ mod tests {
         tree.write("unified/system.slice/cpu.max", "max 100000\n");
         let unified = tree.root().join("unified");
         let cpuset_mount = tree.root().join("cpuset");
-        let v2 = cgroup_paths("0::/system.slice/game.scope\n");
-        let Some(cpuset) = cpuset_under(v2, &unified, &cpuset_mount) else {
+        let first = tree.root().join("cpu,cpuacct");
+        let second = tree.root().join("cpu");
+        let processor = [text_of(&first), text_of(&second)];
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &processor,
+            cpuset: text_of(&cpuset_mount),
+        };
+        let v2 = process_groups("0::/system.slice/game.scope\n");
+        let Some(cpuset) = cpuset_under(v2, &[], roots) else {
             panic!("the cpuset of version 2 is read");
         };
         assert_eq!(cpuset, UnitSet::range(0, 4));
-        let quota = quota_under(v2, &unified, &[]);
+        let quota = quota_under(v2, &[], roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
         // Version 1: `cpuset.effective_cpus`, else `cpuset.cpus`; the tightest of the line.
         tree.write("cpuset/games/cpuset.cpus", "2-5\n");
         tree.write("cpuset/games/game/cpuset.effective_cpus", "4-9\n");
-        let v1 = cgroup_paths("5:cpuset:/games/game\n");
-        assert_eq!(
-            cpuset_under(v1, &unified, &cpuset_mount),
-            Some(UnitSet::range(4, 2))
-        );
+        let v1 = process_groups("5:cpuset:/games/game\n");
+        assert_eq!(cpuset_under(v1, &[], roots), Some(UnitSet::range(4, 2)));
         // The main thread's mask crossed with the cpuset; either alone; the mask when they
         // share nothing.
         let thread = UnitSet::range(0, 8);
@@ -1432,18 +1456,74 @@ mod tests {
         );
         assert_eq!(permitted_mask(None, None), None);
         // No group, nothing read.
-        assert_eq!(
-            cpuset_under(cgroup_paths(""), &unified, &cpuset_mount),
-            None
-        );
+        assert_eq!(cpuset_under(process_groups(""), &[], roots), None);
         // Version 1 of the quota: the first mount that exists only.
         tree.write("cpu,cpuacct/games/cpu.cfs_quota_us", "50000\n");
         tree.write("cpu,cpuacct/games/cpu.cfs_period_us", "100000\n");
-        let first = tree.root().join("cpu,cpuacct");
-        let second = tree.root().join("cpu");
-        let v1 = cgroup_paths("3:cpu,cpuacct:/games\n");
-        let quota = quota_under(v1, &unified, &[&first, &second]);
+        let v1 = process_groups("3:cpu,cpuacct:/games\n");
+        let quota = quota_under(v1, &[], roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
+    }
+
+    /// A limit put on a group above the process's still holds when the folder of the process's
+    /// own group is missing (a group just made, a view of the folders that lags): the walk
+    /// starts where the group would be, under the first mount that exists, and goes up.
+    #[test]
+    fn a_limit_above_a_missing_group_still_holds() {
+        let tree = crate::fixture::Tree::new("missing_group");
+        tree.write("unified/system.slice/cpu.max", "100000 100000\n");
+        tree.write("unified/system.slice/cpuset.cpus.effective", "2-3\n");
+        let unified = tree.root().join("unified");
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &[],
+            cpuset: text_of(tree.root()),
+        };
+        let groups = process_groups("0::/system.slice/gone.scope\n");
+        let quota = quota_under(groups, &[], roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
+        assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(2, 2)));
+    }
+
+    /// A container of the first hierarchy whose own group is the root of its mounts: its quota
+    /// is read in the folder of the mount, the group of its memory; not in the folder the group
+    /// pasted under the usual root names, a group of another (here a tighter quota).
+    #[test]
+    fn quota_and_memory_read_the_same_group() {
+        let tree = crate::fixture::Tree::new("same_group");
+        let cpu_mount = tree.root().join("cpu");
+        let memory_mount = tree.root().join("memory");
+        tree.write("cpu/cpu.cfs_quota_us", "200000\n");
+        tree.write("cpu/cpu.cfs_period_us", "100000\n");
+        tree.write("cpu/docker/abc/cpu.cfs_quota_us", "50000\n");
+        tree.write("cpu/docker/abc/cpu.cfs_period_us", "100000\n");
+        tree.write("memory/memory.stat", "inactive_file 0\n");
+        let mountinfo = format!(
+            "1052 1046 0:31 /docker/abc {memory} ro - cgroup cgroup rw,memory\n\
+             1053 1046 0:32 /docker/abc {cpu} ro - cgroup cgroup rw,cpu,cpuacct\n",
+            memory = text_of(&memory_mount),
+            cpu = text_of(&cpu_mount),
+        );
+        let groups = process_groups("12:cpu,cpuacct:/docker/abc\n11:memory:/docker/abc\n");
+        let processor = [text_of(&cpu_mount)];
+        let roots = GroupRoots {
+            unified: text_of(tree.root()),
+            processor: &processor,
+            cpuset: text_of(tree.root()),
+        };
+        let quota = quota_under(groups, &group_mounts(&mountinfo), roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(2));
+        // The memory finds the folder of its group by the same rule: the folder of the mount.
+        let memory = group_folders(
+            &group_mounts(&mountinfo),
+            GroupHierarchy::Legacy(t3dd_alloc::system_reads::MEMORY_CONTROLLER),
+            groups.memory.unwrap_or_default(),
+            text_of(&memory_mount),
+        );
+        assert_eq!(
+            memory.first().map(|found| &found.folder),
+            Some(&memory_mount)
+        );
     }
 
     /// The files of a kernel of a test: a fixed structure, a turbo and a mask that change,
@@ -1747,16 +1827,6 @@ mod tests {
         assert_eq!(parse_size("8M"), Some(8 * MIB));
         assert_eq!(parse_size("512"), Some(512));
         assert_eq!(parse_size(""), None);
-        let groups = "12:cpu,cpuacct:/user.slice\n0::/system.slice/game.scope\n";
-        assert_eq!(
-            cgroup_paths(groups),
-            CgroupPaths {
-                unified: Some("/system.slice/game.scope"),
-                processor: Some("/user.slice"),
-                cpuset: None,
-            }
-        );
-        assert_eq!(cgroup_paths("4:cpuset:/game\n").cpuset, Some("/game"));
         let quota = quota_of_v2("250000 100000\n");
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
         assert_eq!(quota_of_v2("max 100000\n"), None);

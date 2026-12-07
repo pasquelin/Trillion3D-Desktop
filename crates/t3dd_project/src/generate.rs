@@ -31,11 +31,12 @@ use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
 use crate::game_manifest::{DescriptionsEntry, descriptions_wanted};
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
-use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, Output, TEST_FEATURE};
+use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, TEST_FEATURE};
 use crate::order::start_order;
 use crate::programs::{MetadataRequest, TargetFacts};
 use crate::project::Project;
 use crate::writer::ProjectWriter;
+use t3dd_base::ShippedOutput;
 
 /// Fixed (format): the bytes of each part of a load fingerprint: the form of
 /// `LoadFingerprint` of the contract of the modules (docs/design/core.md §4), three parts of
@@ -70,7 +71,7 @@ pub struct ListedModule {
     /// Its name.
     pub name: String,
     /// The outputs it is linked into, among those the list has a variant for.
-    pub outputs: Vec<Output>,
+    pub outputs: Vec<ShippedOutput>,
     /// Its load fingerprints: one per group of variants in which its crate is built with
     /// the same features, each entry of the list under the `cfg` of its group.
     pub fingerprints: Vec<ComputedFingerprint>,
@@ -396,7 +397,7 @@ impl Project<'_> {
             }
             let api_catalog = part(ContentHash::of(module.interface_text().as_bytes()));
             let mut fingerprints = Vec::with_capacity(groups.len());
-            let mut outputs: Vec<Output> = Vec::new();
+            let mut outputs: Vec<ShippedOutput> = Vec::new();
             for (rank, (package, members)) in groups.iter().enumerate() {
                 let code_name = package.code_name.as_deref().ok_or_else(|| {
                     // Taken, it is linked only through another crate in the outputs its mark
@@ -592,7 +593,7 @@ fn mark_of(
     modules.sort_unstable();
     modules.dedup();
     let has = |feature: &str| features.iter().any(|on| on == feature);
-    let output = Output::of_features(has(DEVELOPMENT_FEATURE), has(TEST_FEATURE));
+    let output = ShippedOutput::of_features(has(DEVELOPMENT_FEATURE), has(TEST_FEATURE));
     BuildMarkText {
         output: Some(output),
         features,
