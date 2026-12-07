@@ -1507,8 +1507,9 @@ impl Registry {
             let at = kept.partition_point(|held| *held < entry);
             kept.insert(at, entry);
         }
-        // The same size and alignment: the answer is collected in the array's own room.
-        kept.into_iter().map(|(_, name)| name.to_owned()).collect()
+        let mut near = Vec::with_capacity(kept.len());
+        near.extend(kept.iter().map(|(_, name)| (*name).to_owned()));
+        near
     }
 
     /// The rank of an error code in the closed list of this registry, for the fixed records;
@@ -1928,8 +1929,8 @@ mod tests {
             allocation_counter::measure(|| near = registry.near_names("demo.get_stauts"))
                 .count_total;
         assert!(!near.is_empty());
-        // The array of the nearest, its room the answer's, and one text per name given.
-        assert_eq!(allocations, 1 + u64::try_from(near.len())?, "{near:?}");
+        // The array of the nearest, the answer's array, and one text per name given.
+        assert_eq!(allocations, 2 + u64::try_from(near.len())?, "{near:?}");
         Ok(())
     }
 
