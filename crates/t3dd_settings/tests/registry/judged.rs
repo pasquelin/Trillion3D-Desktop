@@ -1076,6 +1076,116 @@ fn a_birth_gives_its_refusal() {
 }
 
 #[test]
+fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
+    // A scene whose low bound is out of its range (line 1) and whose second line poses a
+    // setting that is not per world (line 2): the birth answers both refusals, at their place
+    // in their file, as a reload of the same scene does, the journal says them, and neither
+    // line counts.
+    let mut registry = freeze(rule_builder());
+    let second = TrackId::from_raw(1);
+    let path = "scenes/refused_at_birth.toml";
+    let born = file(
+        registry.decl_index(),
+        FileLayer::Scene(second),
+        path,
+        &[
+            ("lane.low", SettingValue::Float(99.0)),
+            ("pair.low", SettingValue::Float(1.5)),
+        ],
+    );
+    let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
+    // Said in the order the registry checks the settings, not that of the file: compared by
+    // line.
+    let mut said = refusals(copies.refused());
+    said.sort_by_key(|(_, _, line, _)| *line);
+    assert_eq!(
+        said,
+        [
+            (String::from(path), codes::OUT_OF_RANGE, 1, 1),
+            (String::from(path), codes::NOT_PER_TRACK, 2, 1),
+        ]
+    );
+    // The one writing of the refusals of a birth says each at its place in its file.
+    t3dd_journal::drain();
+    let before = t3dd_journal::newest_sequence();
+    copies.journal_refused();
+    t3dd_journal::test_support::settle();
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some("setting"),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut journal = t3dd_journal::test_support::Messages::default();
+    t3dd_journal::read_after(before, &filter, &mut journal);
+    for line in [
+        format!("setting.out_of_range: {path}:1:1: lane.low"),
+        format!("setting.not_per_track: {path}:2:1: pair.low"),
+    ] {
+        assert_eq!(
+            journal.0.iter().filter(|said| **said == line).count(),
+            1,
+            "{line} in {:?}",
+            journal.0
+        );
+    }
+    assert_eq!(
+        in_world(&registry, "lane.low", "second"),
+        SettingValue::Float(1.0)
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
+    // A user profile born with a file that poses a setting per world: refused, and said.
+    let person = user_profile("p1");
+    let own = file(
+        registry.decl_index(),
+        FileLayer::UserProfile(person),
+        "users/p1.json",
+        &[("lane.low", SettingValue::Float(1.5))],
+    );
+    let copies = registry.user_born(person, Some(*prepared(own)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [(String::from("users/p1.json"), codes::NOT_PER_USER, 1, 1)]
+    );
+    // A scene refused both at its check (its high bound out of its range, line 2) and by the
+    // judgment of its set (its low bound above the common high bound, line 1): the line its
+    // check refused comes first, then the one the judgment takes out.
+    let fourth = TrackId::from_raw(3);
+    let both = file(
+        registry.decl_index(),
+        FileLayer::Scene(fourth),
+        path,
+        &[
+            ("lane.low", SettingValue::Float(6.0)),
+            ("lane.high", SettingValue::Float(99.0)),
+        ],
+    );
+    let copies = registry.track_born(fourth, Some(name_key("fourth")), Some(*prepared(both)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [
+            (String::from(path), codes::OUT_OF_RANGE, 2, 1),
+            (String::from(path), codes::INVALID_COMBINATION, 1, 1),
+        ]
+    );
+    assert_eq!(
+        in_world(&registry, "lane.low", "fourth"),
+        SettingValue::Float(1.0)
+    );
+    // A birth whose file refuses nothing has nothing to say.
+    let third = TrackId::from_raw(2);
+    let clean = scene(
+        registry.decl_index(),
+        third,
+        &[("lane.low", SettingValue::Float(1.5))],
+    );
+    assert!(
+        registry
+            .track_born(third, Some(name_key("third")), Some(*prepared(clean)))
+            .refused()
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     // The session holds the slowdown at 4, the project a release of 3 under it; the session
     // cleared, the release of the project leaves, said in the answer of the clear with its
