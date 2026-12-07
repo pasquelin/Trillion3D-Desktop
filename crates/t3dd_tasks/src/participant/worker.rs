@@ -2477,6 +2477,67 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// How many times `CountedTimekeeper` was asked the thread of the timekeeper.
+    static TIMEKEEPER_SPAWNS: AtomicU64 = AtomicU64::new(0);
+
+    /// Tests only: the threads of the system, the asks of the thread of the timekeeper counted.
+    struct CountedTimekeeper;
+
+    impl crate::threads::ThreadProvider for CountedTimekeeper {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if name == crate::sleep::TIMEKEEPER_THREAD {
+                TIMEKEEPER_SPAWNS.fetch_add(1, Ordering::AcqRel);
+            }
+            crate::threads::ThreadProvider::spawn(
+                &crate::threads::NativeThreads,
+                name,
+                stack_bytes,
+                body,
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            u32::MAX
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A stop written after the growth read it, before the growth asks the timekeeper (the
+    /// growth read the stop, then the stop came, then `spawn_timekeeper`): the flag of the
+    /// thread is taken back, its listing given back, and no thread is made that the stop, which
+    /// read the flag down, would not wait for.
+    #[test]
+    fn a_stop_written_before_the_timekeeper_is_asked_makes_no_thread() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(CountedTimekeeper))?;
+        let shared = &scheduler.shared;
+        crate::participant::rest::write_stop::<crate::atomics::Hardware>(&shared.stopping);
+        crate::sleep::spawn_timekeeper(shared);
+        assert_eq!(
+            TIMEKEEPER_SPAWNS.load(Ordering::Acquire),
+            0,
+            "the thread of the timekeeper was made after the stop"
+        );
+        assert!(!shared.sleep.timekeeper_alive(), "the stop would wait");
+        assert!(
+            timekeeper_listed(&scheduler).is_none(),
+            "the listing of the timekeeper stayed"
+        );
+        Ok(())
+    }
+
     /// The place of the keeper that ran `panicking_due`, plus one.
     static PANICKED_ON: AtomicU64 = AtomicU64::new(0);
     /// Whether `noted_due` ran.

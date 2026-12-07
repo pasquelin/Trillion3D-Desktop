@@ -569,9 +569,6 @@ pub struct ModuleBoard {
     /// Whether the facade lent the host of the modules to a lot (`ModuleBoard::lend`): a lot
     /// out always wakes the conductor as it comes back, which then reads the word.
     lent: AtomicBool,
-    /// Tests only: the wakes of the conductor `raise` sent, counted by the wake itself.
-    #[cfg(test)]
-    wakes_sent: AtomicU64,
     history: RingReader<ModuleChange>,
     /// The wake of the conductor.
     pub(crate) facts: FactBoard,
@@ -623,8 +620,6 @@ impl ModuleBoard {
             entries,
             demand: AtomicU8::new(0),
             lent: AtomicBool::new(false),
-            #[cfg(test)]
-            wakes_sent: AtomicU64::new(0),
             history,
             facts: FactBoard::default(),
             wanted: AtomicU64::new(0),
@@ -663,8 +658,6 @@ impl ModuleBoard {
         let before = self.demand.fetch_or(bits.0, Ordering::SeqCst);
         let asks = ModuleDemand::ASKS_A_LOT.0;
         if bits.0 & asks != 0 && before & asks == 0 && !self.lent.load(Ordering::SeqCst) {
-            #[cfg(test)]
-            self.wakes_sent.fetch_add(1, Ordering::SeqCst);
             self.wake_conductor();
         }
     }
@@ -1880,8 +1873,8 @@ mod tests {
         Ok(())
     }
 
-    /// A board with no module: its wakes are counted by `raise` itself, never by a thread that
-    /// could return from a park without a wake.
+    /// A board with no module: its wakes are counted by the path of the wake itself
+    /// (`wake_conductor`), never by a thread that could return from a park without a wake.
     fn counted_board() -> ModuleBoard {
         let history = SequencedRing::new(NonZeroUsize::MIN);
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
@@ -1895,7 +1888,7 @@ mod tests {
 
     /// The wakes `board` sent.
     fn wakes(board: &ModuleBoard) -> u64 {
-        board.wakes_sent.load(Ordering::SeqCst)
+        board.facts.wakes_called.load(Ordering::SeqCst)
     }
 
     /// A bit raised while the host is lent wakes nobody; the same, once the host is back and

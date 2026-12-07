@@ -47,14 +47,14 @@ pub use commands::{
     AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
     FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, SYSTEM_RESUMED,
     ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, TASK_SETS,
-    THROTTLED, TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskEventWords, TaskEvents, TaskFixedTaskSlotsSettings,
-    TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
-    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets,
+    THROTTLED, TIMEKEEPER_PLACES, TaskBackgroundSettings, TaskDedicatedClassSettings,
+    TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords, TaskEvents,
+    TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings,
+    TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
+    TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings,
+    TaskStealSettings, TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings,
+    TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets,
     service_class_rule, task_codes,
 };
 pub use counters::Counter;
@@ -94,7 +94,7 @@ pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, 
 pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
-pub use sleep::{SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT};
+pub use sleep::{SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, TIMEKEEPER_THREAD};
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
     NoThreads, PinState, TaskOwner, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,

@@ -445,8 +445,9 @@ fn any_stop(stops: impl IntoIterator<Item = Option<bool>>) -> Value {
 /// The three stops of the flag's wake (`frame.md` amendment 32 point 3), in one launch: (1) B1F
 /// misses a gate of Q-W3 that B1 holds; (2) the p99 per round of B1F is above B1's beyond the
 /// noise (`noise_gap`, the step of the clock given), conductor asleep; (3) in a state, the cost
-/// of B1F is above that of B1 plus B1F-store beyond the noise (`noise_gap_of_means`, the larger
-/// interquartile range of B1 and B1F-store). `null` when B1F did not run.
+/// of B1F is above that of B1 plus B1F-store beyond the noise (`cost_gap`: B1F-store counted at
+/// zero at least, the larger interquartile range of B1 and B1F-store, below the clock under one
+/// step with no spread). `null` when B1F did not run.
 fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Value {
     let gate_missed = |name: &str, one: Option<bool>, flag: Option<bool>| {
         let stops = match (one, flag) {
@@ -496,11 +497,13 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
         .map(|s| {
             let one = same_states(all, "B1", s).and_then(cost);
             let store = same_states(all, "B1F-store", s).and_then(cost);
+            // A write cheaper than the empty pair of clock reads costs nothing: it never lowers
+            // what B1 alone explains.
             let explained = one
                 .zip(store)
-                .map(|(one, store)| (one.0 + store.0, one.1.max(store.1)));
+                .map(|(one, store)| (one.0 + store.0.max(0.0), one.1.max(store.1)));
             let gap = match (explained, cost(s)) {
-                (Some(explained), Some(flag)) => noise_gap_of_means(explained, flag),
+                (Some(explained), Some(flag)) => cost_gap(explained, flag, tick),
                 _ => Gap::NotMeasured,
             };
             let stops = (gap != Gap::NotMeasured).then_some(gap == Gap::FirstLower);
@@ -522,7 +525,7 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
         .chain(&costs)
         .map(|(_, stops)| *stops);
     json!({
-        "rule": "the flag's wake stops, in one launch, if (1) B1F misses a gate of Q-W3 that B1 holds; (2) its latency p99 per round is above B1's beyond the noise (noise_gap, the step of the clock given), conductor asleep; (3) in a state, its cost is above that of B1 plus B1F-store beyond the noise (noise_gap_of_means on the lowest means less the clock, the larger interquartile range of B1 and B1F-store)",
+        "rule": "the flag's wake stops, in one launch, if (1) B1F misses a gate of Q-W3 that B1 holds; (2) its latency p99 per round is above B1's beyond the noise (noise_gap, the step of the clock given), conductor asleep; (3) in a state, its cost is above that of B1 plus B1F-store beyond the noise (noise_gap_of_means on the lowest means less the clock, B1F-store counted at zero at least, the larger interquartile range of B1 and B1F-store; every range zero and the gap under one step of the clock: below the clock's resolution, no stop)",
         "gate_missed": gates.iter().map(|(read, _)| read).collect::<Vec<_>>(),
         "latency_p99_per_round_above_b1": latencies.iter().map(|(read, _)| read).collect::<Vec<_>>(),
         "cost_beyond_the_write": costs.iter().map(|(read, _)| read).collect::<Vec<_>>(),
@@ -530,7 +533,20 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
     })
 }
 
-/// Q-W3: the gates read on B1, published as before; once B1F ran in the launch, its gates
+/// The gap of stop (3) between the cost B1 and B1F-store explain and that of B1F, each a mean
+/// with its interquartile range: below the clock's resolution when both ranges are zero and the
+/// means part by under one step of the clock `tick` (no clock case without it), as Q-W4 says it
+/// of two means at or under the empty pair; otherwise the rule of the means
+/// (`noise_gap_of_means`).
+fn cost_gap(explained: (f64, f64), flag: (f64, f64), tick: Option<f64>) -> Gap {
+    let no_spread = explained.1 == 0.0 && flag.1 == 0.0;
+    if no_spread && tick.is_some_and(|tick| (explained.0 - flag.0).abs() < tick) {
+        return Gap::BelowTheClock;
+    }
+    noise_gap_of_means(explained, flag)
+}
+
+/// Q-W3: the gates read on B1, published under `b1`; once B1F ran in the launch, its gates
 /// beside them, the stops of the flag's wake (`flag_stops`), and the rule said held or not by
 /// the figures of B1F (`frame.md` amendment 32 point 3), the wake the engine waits on.
 fn q_w3(b: &Value) -> Value {
@@ -555,13 +571,9 @@ fn q_w3(b: &Value) -> Value {
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure; once B1F (B1 on a flag, the engine's wait) ran, the rule is held or not by its figures, and its stops are read",
         "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
         "kept_percent": kept_percent,
-        "figures": b1.figures,
-        "missing": b1.lacks,
-        "latency_p99_at_most_50_us": b1.latency,
-        "cost_asleep_at_most_1_us": b1.cost_asleep,
-        "cost_awake_at_most_50_ns": b1.cost_awake,
         "holds": holds,
         "holds_read_on": read_on,
+        "b1": b1.published(),
         "b1f": b1f,
         "flag_stops": stops,
     })
@@ -1046,7 +1058,7 @@ mod tests {
         assert_eq!(read["flag_stops"]["stops"], json!(false), "{read}");
         // B1F over the latency gate: Q-W3 no longer holds, though B1 does.
         let read = q_w3(&flag_launch(&|s| s["latency_ns"]["p99"] = json!(60_000.0)));
-        assert_eq!(read["latency_p99_at_most_50_us"], json!(true));
+        assert_eq!(read["b1"]["latency_p99_at_most_50_us"], json!(true));
         assert_eq!(read["holds"], json!(false));
         let without: Vec<Value> = launch_series(&flag_launch(&|_| {}))
             .into_iter()
@@ -1117,6 +1129,63 @@ mod tests {
         );
         // The write of the flag, 5 ns, explains the 5 ns more.
         assert_eq!(dearer(5.0)["flag_stops"]["stops"], json!(false));
+    }
+
+    /// The launch of `flag_launch` with the same B1F as B1, `change` applied to every series of
+    /// the state computing, conductor asleep: B1, B1F and B1F-store.
+    fn launch_changed_in_one_state(change: &dyn Fn(&mut Value)) -> Value {
+        let mut launch = flag_launch(&|_| {});
+        if let Some(all) = launch["result"]["series"].as_array_mut() {
+            all.iter_mut()
+                .filter(|s| s["waker"] == "computing" && s["conductor"] == "asleep")
+                .for_each(change);
+        }
+        launch
+    }
+
+    /// Stop (3): a B1F-store below the empty pair of clock reads counts as zero in the cost B1
+    /// and B1F-store explain; it never lowers it under B1's alone.
+    #[test]
+    fn a_write_below_the_clock_never_lowers_what_b1_explains() {
+        let read = q_w3(&launch_changed_in_one_state(&|s| {
+            if s["wake"] == "B1F-store" {
+                s["waker_cost_lowest_mean_less_clock_ns"] = json!(-30.0);
+            }
+        }));
+        let stops = &read["flag_stops"];
+        assert_eq!(stops["stops"], json!(false), "{stops}");
+        let explained: Vec<&Value> = stops["cost_beyond_the_write"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["waker"] == "computing" && c["conductor"] == "asleep")
+            .map(|c| &c["b1_and_store_lowest_mean_less_clock_ns"])
+            .collect();
+        assert_eq!(explained, [&json!(900.0)], "{stops}");
+    }
+
+    /// Stop (3): with every interquartile range zero, a gap under one step of the clock (41 ns
+    /// here) is below the clock's resolution, no stop; a gap past it stops.
+    #[test]
+    fn a_cost_gap_under_one_step_of_the_clock_with_no_spread_is_no_stop() {
+        let flag_above = |extra: f64| {
+            q_w3(&launch_changed_in_one_state(&move |s| {
+                s["waker_cost_ns"]["iqr"] = json!(0.0);
+                if s["wake"] == "B1F" {
+                    s["waker_cost_lowest_mean_less_clock_ns"] = json!(900.0 + 5.0 + extra);
+                }
+            }))
+        };
+        let read = flag_above(30.0);
+        let stops = &read["flag_stops"];
+        assert_eq!(stops["stops"], json!(false), "{stops}");
+        assert!(
+            stops["cost_beyond_the_write"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|c| c["verdict"] == json!(BELOW_THE_CLOCK))),
+            "{stops}"
+        );
+        assert_eq!(flag_above(50.0)["flag_stops"]["stops"], json!(true));
     }
 
     /// Q-W4 reads wakes only: B1F is compared to B1, B1F-store, which wakes nothing, never.
@@ -1282,16 +1351,16 @@ mod tests {
             ]}})
         };
         let read = q_w3(&b(30.0));
-        assert_eq!(read["cost_awake_at_most_50_ns"], json!(true));
-        assert_eq!(read["cost_asleep_at_most_1_us"], json!(true));
+        assert_eq!(read["b1"]["cost_awake_at_most_50_ns"], json!(true));
+        assert_eq!(read["b1"]["cost_asleep_at_most_1_us"], json!(true));
         assert_eq!(read["holds"], json!(true));
         // The mean of every call is published beside it.
         assert_eq!(
-            read["figures"][1]["waker_cost_mean_less_clock_ns"],
+            read["b1"]["figures"][1]["waker_cost_mean_less_clock_ns"],
             json!(90.0)
         );
         assert_eq!(
-            read["figures"][1]["waker_cost_lowest_mean_less_clock_ns"],
+            read["b1"]["figures"][1]["waker_cost_lowest_mean_less_clock_ns"],
             json!(30.0)
         );
         assert!(
@@ -1300,15 +1369,18 @@ mod tests {
                 .is_some_and(|r| r.contains("lowest 99 %"))
         );
         // Over 50 ns on the lowest share, the gate is missed.
-        assert_eq!(q_w3(&b(60.0))["cost_awake_at_most_50_ns"], json!(false));
+        assert_eq!(
+            q_w3(&b(60.0))["b1"]["cost_awake_at_most_50_ns"],
+            json!(false)
+        );
         // Below the clock's resolution is read on the same cost, not on the mean of every call.
         let under = q_w3(&b(-2.0));
         assert_eq!(
-            under["figures"][1]["below_the_clock_resolution"],
+            under["b1"]["figures"][1]["below_the_clock_resolution"],
             json!(true)
         );
         assert_eq!(
-            read["figures"][1]["below_the_clock_resolution"],
+            read["b1"]["figures"][1]["below_the_clock_resolution"],
             json!(false)
         );
     }
@@ -1331,11 +1403,11 @@ mod tests {
         ]);
         let read = q_w3(&b(every_state));
         assert_eq!(read["holds"], json!(true));
-        assert_eq!(read["missing"], json!([]));
+        assert_eq!(read["b1"]["missing"], json!([]));
         // The waker computing never ran: the rule is not measured.
         let read = q_w3(&b(idle.clone()));
         assert_eq!(read["holds"], Value::Null);
-        assert_eq!(read["missing"].as_array().map(Vec::len), Some(2));
+        assert_eq!(read["b1"]["missing"].as_array().map(Vec::len), Some(2));
         let w4 = q_w4(&b(idle));
         assert_eq!(
             w4["comparisons"][0]["verdict_on_the_lowest_means"],
@@ -1372,10 +1444,10 @@ mod tests {
         };
         let read = q_w3(&b(vec![empty()]));
         assert_eq!(
-            read["figures"][0]["below_the_clock_resolution"],
+            read["b1"]["figures"][0]["below_the_clock_resolution"],
             Value::Null
         );
-        assert_eq!(read["cost_awake_at_most_50_ns"], Value::Null);
+        assert_eq!(read["b1"]["cost_awake_at_most_50_ns"], Value::Null);
         // Every state run, every other figure within its gate: the rule is not measured, never
         // failed, on the figure that is missing.
         let within = |waker: &str, conductor: &str| {
@@ -1390,15 +1462,15 @@ mod tests {
             within("idle", "asleep"),
             within("computing", "asleep"),
         ]));
-        assert_eq!(every_state["missing"], json!([]));
-        assert_eq!(every_state["cost_asleep_at_most_1_us"], json!(true));
-        assert_eq!(every_state["cost_awake_at_most_50_ns"], Value::Null);
+        assert_eq!(every_state["b1"]["missing"], json!([]));
+        assert_eq!(every_state["b1"]["cost_asleep_at_most_1_us"], json!(true));
+        assert_eq!(every_state["b1"]["cost_awake_at_most_50_ns"], Value::Null);
         assert_eq!(every_state["holds"], Value::Null);
         // The latency of an asleep series not measured: not measured either.
         let mut no_latency = within("idle", "asleep");
         no_latency["latency_ns"]["p99"] = Value::Null;
         let latency = q_w3(&b(vec![no_latency]));
-        assert_eq!(latency["latency_p99_at_most_50_us"], Value::Null);
+        assert_eq!(latency["b1"]["latency_p99_at_most_50_us"], Value::Null);
         let other = json!({ "wake": "B2", "waker": "idle", "conductor": "awake",
                             "waker_cost_lowest_mean_less_clock_ns": -3.0,
                             "waker_cost_ns": { "iqr": 1.0 } });

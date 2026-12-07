@@ -738,9 +738,6 @@ static FIRE_HANDED: TaskKind = TaskKind {
     run: fire_handed,
 };
 
-/// Fixed (structure): the name the scheduler gives the thread of the timekeeper.
-const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
-
 /// The threads of the system, but never the thread of the timekeeper: the keepers of time hand
 /// a deadline over among themselves, as where the provider refuses that thread.
 struct WithoutTimekeeper;
@@ -752,7 +749,7 @@ impl ThreadProvider for WithoutTimekeeper {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        if name == TIMEKEEPER_THREAD {
+        if name == t3dd_tasks::TIMEKEEPER_THREAD {
             return Err(TaskError::ThreadSpawnFailed {
                 reason: "the test refuses the thread of the timekeeper",
             });

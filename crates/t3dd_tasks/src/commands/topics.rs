@@ -238,22 +238,26 @@ impl TaskEvents {
 
     /// The panics the frontiers of the workers caught, read now, with the words of
     /// `task.worker_panicked` for the last of them: `{place, family, origin, head of the
-    /// message, panics so far}`. The count and the word are read together: the count read
-    /// again after the words, and all read again while it moved, so that the words name the
-    /// panic the count ends on — or, for a panic raised during the read itself, the next one,
-    /// which the next read counts. The facade compares the count with the one it read before:
-    /// a panic under `task.panic.on_system = stop` stops the engine. A few atomic reads, read
-    /// again only once per panic raised meanwhile.
+    /// message, panics so far}`. The count and the word are read together: both read again
+    /// after the words, and all read again while either moved — a raise writes its word before
+    /// its count, so a word that moved under a count that did not is a panic raised meanwhile —
+    /// so that the words name the panic the count ends on, or, for a panic whose word is
+    /// written and whose count is not yet, that one, which the next read counts. The facade
+    /// compares the count with the one it read before: a panic under
+    /// `task.panic.on_system = stop` stops the engine. A few atomic reads, read again only once
+    /// per panic raised meanwhile.
     pub fn worker_panics(&self, scheduler: &Scheduler) -> (u64, [u64; EVENT_PAYLOAD_WORDS]) {
         let topic = StateTopic::Signal(Signal::WorkerPanicked);
         let signals = &scheduler.shared.signals;
+        let mut read = signals.read(Signal::WorkerPanicked);
         loop {
-            let (count, word) = signals.read(Signal::WorkerPanicked);
-            let words = state_words(scheduler, topic, count, word);
+            let words = state_words(scheduler, topic, read.0, read.1);
             core::sync::atomic::fence(Ordering::Acquire);
-            if signals.read(Signal::WorkerPanicked).0 == count {
-                return (count, words);
+            let again = signals.read(Signal::WorkerPanicked);
+            if again == read {
+                return (read.0, words);
             }
+            read = again;
         }
     }
 

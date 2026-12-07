@@ -554,21 +554,33 @@ Comment le banc lit chaque règle :
   (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs, conducteur endormi, se lit de la
   même façon. Le seuil, lui, reste celui de la demande ; seule la part gardée est un
   réglage. Les états sont des réglages : s'il manque à B1 un des quatre (listés dans
-  `missing`), la réponse est « non mesurée » (`null`).
+  `b1.missing`), la réponse est « non mesurée » (`null`). Les portes de B1 et leurs
+  chiffres sont publiés sous `b1` (`b1.figures`, `b1.missing`, les trois portes et
+  `b1.holds`), à côté de ceux de B1F sous `b1f`, avec les mêmes valeurs : ils étaient
+  avant au premier niveau de Q-W3 (`figures`, `missing`, `latency_p99_at_most_50_us`,
+  `cost_asleep_at_most_1_us`, `cost_awake_at_most_50_ns`) ; un résultat versé avant ce
+  rangement les y garde. Le `holds` du premier niveau reste la réponse de Q-W3.
   **Le réveil à drapeau** (`frame.md` amendement 32 point 3) : quand B1F a tourné dans le
   lancement, ses portes sont lues de même (`b1f`), et Q-W3 est dit tenu ou non par ses
   chiffres (`holds`, `holds_read_on` à `B1F` ; à `B1` sinon) ; les portes de B1 restent
-  publiées comme avant. Ses trois arrêts sont lus dans le même lancement (`flag_stops`,
+  publiées sous `b1`. Ses trois arrêts sont lus dans le même lancement (`flag_stops`,
   `stops` vrai si l'un arrête, `null` si aucun n'arrête et l'un n'est pas mesuré) : (1)
   B1F manque une porte que B1 tient (`gate_missed`) ; (2) conducteur endormi, la médiane
   des p99 par tour de B1F (`latency_p99_per_round`) dépasse celle de B1 au-delà du bruit,
   par `noise_gap` avec le pas de l'horloge (`latency_p99_per_round_above_b1`) ; (3) dans
   un état, le coût corrigé de B1F dépasse la somme de ceux de B1 et de B1F-store au-delà
   du bruit, par `noise_gap_of_means`, avec le plus grand des écarts interquartiles de B1
-  et de B1F-store (`cost_beyond_the_write`). Les essais
+  et de B1F-store (`cost_beyond_the_write`). Dans cette somme, le coût de B1F-store compte
+  au moins zéro : une écriture sous la paire vide de l'horloge ne coûte rien, elle
+  n'abaisse jamais ce que B1 explique seul. Et quand les écarts interquartiles sont tous
+  deux nuls, un écart de moins d'un pas d'horloge (`clock_tick_ns`) se lit « sous la
+  résolution de l'horloge », comme Q-W4 le dit de deux coûts à zéro ou en dessous : ce
+  n'est pas un arrêt (décision du conducteur, DEC-090). Les essais
   `q_w3_is_read_on_b1f_once_it_ran`, `the_flag_stops_on_a_gate_b1_holds_and_b1f_misses`,
-  `the_flag_stops_on_a_latency_per_round_above_b1_beyond_the_noise` et
-  `the_flag_stops_on_a_cost_the_write_does_not_explain` les tiennent.
+  `the_flag_stops_on_a_latency_per_round_above_b1_beyond_the_noise`,
+  `the_flag_stops_on_a_cost_the_write_does_not_explain`,
+  `a_write_below_the_clock_never_lowers_what_b1_explains` et
+  `a_cost_gap_under_one_step_of_the_clock_with_no_spread_is_no_stop` les tiennent.
 - **Q-W4** : le verdict se lit sur le même coût que Q-W3, la moyenne des
   `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers moins celle des paires
   d'horloge (`lowest_mean_less_clock_ns` dans chaque comparaison,

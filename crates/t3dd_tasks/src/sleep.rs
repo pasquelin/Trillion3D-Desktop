@@ -463,7 +463,7 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
 }
 
 /// Fixed (structure): the name of the thread of the timekeeper, as `task.thread.list` says it.
-pub(crate) const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
+pub const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
 
 /// Starts the thread of the timekeeper, where the provider gives threads: listed with its role
 /// and its class, `task.timekeeper_class`, asked and read back, then attached on the place of
@@ -471,7 +471,7 @@ pub(crate) const TIMEKEEPER_THREAD: &str = "t3dd-timekeeper";
 /// nothing is lost: each keeper of time sleeps until its deadline itself, as where no thread
 /// exists. The growth that asks it waits until it took its place or knew it has none, where
 /// its caller may wait; elsewhere (inside a task, a thread that never blocks), it takes its
-/// place on its own thread, later.
+/// place on its own thread, later. A stop read once its flag is posed makes no thread.
 pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
     use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
     use t3dd_topology::ReadBack;
@@ -504,8 +504,20 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
         return;
     };
     let at = enlisted.at;
-    // The stop waits for the thread from now on, until its last act (`TimekeeperEnd`).
+    // The stop waits for the thread from now on, until its last act (`TimekeeperEnd`). The
+    // flag posed, a barrier, then the stop read again: the stop writes the stop, a barrier
+    // (`write_stop`), then reads the flag. The two barriers are in one total order: if this one
+    // comes first, the stop reads the flag up and waits for the thread; if the stop's comes
+    // first, the stop is read here. A stop written after the growth read it — and before the
+    // flag — thus never leaves a thread it does not wait for.
     shared.sleep.timekeeper_alive.store(true, Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+    if shared.stopping.load(Ordering::Acquire) {
+        // No thread: its listing given back, the flag taken down, the stop that read it up woken.
+        shared.threads.release(at);
+        crate::participant::timekeeper_ended(shared);
+        return;
+    }
     let waits = shared.provider.caller_may_block() && crate::participant::refuse_wait(None).is_ok();
     let (told, settled) = std::sync::mpsc::sync_channel::<()>(1);
     let end = TimekeeperEnd {
