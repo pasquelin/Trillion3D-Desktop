@@ -6,6 +6,7 @@ use core::any::Any;
 
 use t3dd_base::TrackId;
 use t3dd_ecs::AuthorityCheck;
+use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_settings::SettingsEntry;
 use t3dd_tasks::RunOutcome;
 
@@ -179,6 +180,14 @@ pub trait ServiceSource {
     /// carry, a helper refused a thread): it keeps the wait in force, and says so in the
     /// journal. Called once per refusal, off the steady state; nothing by default.
     fn wait_refused(&mut self) {}
+
+    /// A new measure of the costs of the propagation of the placement on this machine, taken
+    /// off the frame (`core.md` amendment 25 point 15): asked when a lot of service of the main
+    /// track comes back, then given to the conductor as `FrameConductor::set_propagation_costs`
+    /// gives it; each measure given once. None by default and while no measure is new: one call.
+    fn propagation_costs(&mut self) -> Option<PropagationCosts> {
+        None
+    }
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.

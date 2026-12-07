@@ -2777,6 +2777,11 @@ impl FrameConductor {
             {
                 services.wait_refused();
             }
+            // A new measure of the costs of the propagation the facade took off the frame:
+            // completed at the next cycle, then taken by each world at its next lot of service.
+            if let Some(costs) = services.propagation_costs() {
+                self.set_propagation_costs(costs);
+            }
         }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
     }

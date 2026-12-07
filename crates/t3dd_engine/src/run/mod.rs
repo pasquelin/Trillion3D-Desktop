@@ -5,6 +5,7 @@
 //! until a stop is asked; [`Engine::stop`] stops the host in order, and an [`Engine`] dropped
 //! without it does the same.
 
+mod costs;
 mod modules;
 mod pressure;
 pub(crate) mod role;
@@ -677,6 +678,113 @@ mod tests {
             "the panic told during the stop"
         );
         assert_eq!(code, std::process::ExitCode::FAILURE);
+    }
+
+    /// Fixed (test): the pause before the stop of a run that waits for the costs of the
+    /// propagation: a few cycles of a loop that never rests.
+    const COSTS_RUN: std::time::Duration = std::time::Duration::from_millis(20);
+
+    /// Runs `engine` by short runs, each ended by a stop asked from another thread, until its
+    /// conductor gives its worlds the costs of the propagation: what it gives them. Bounded: past
+    /// `BOUND`, the test fails.
+    fn run_until_costs(engine: &mut super::Engine) -> t3dd_ecs::spatial::PropagationCosts {
+        use crate::engine_commands::StopAsk;
+        let began = std::time::Instant::now();
+        loop {
+            let Some(commands) = engine
+                .running
+                .as_ref()
+                .map(|running| std::sync::Arc::clone(&running.commands))
+            else {
+                panic!("the engine runs");
+            };
+            let asker = std::thread::spawn(move || {
+                std::thread::sleep(COSTS_RUN);
+                if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
+                    let _first = ask.ask(ExitCause::Asked);
+                }
+            });
+            let _run = engine
+                .run()
+                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+            assert!(asker.join().is_ok(), "the stop was asked");
+            if let Some(costs) = engine
+                .running
+                .as_ref()
+                .and_then(|running| running.conductor.propagation_costs())
+            {
+                return costs;
+            }
+            assert!(
+                began.elapsed() < BOUND,
+                "the conductor took no costs of the propagation within {BOUND:?}"
+            );
+        }
+    }
+
+    /// The costs of the propagation of the placement are measured once per process, on the
+    /// workers of the frame, then again at each change of the topology the scheduler runs on
+    /// (`core.md` amendment 25 point 15): the first host measures them, and its conductor gives
+    /// them to its worlds, completed by the frame workers; a change of the topology measures
+    /// them again; a second host of the process takes the measure kept, without measuring.
+    #[test]
+    fn propagation_costs_measured_once_per_topology() {
+        use std::sync::atomic::Ordering;
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        super::costs::forget_measure();
+        let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
+        let before = measures();
+        let folder = std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id()));
+        let start = |name: &str| {
+            let mut launch = launch_in(&folder.join(name), None);
+            launch.arguments.extend(
+                ["--set=frame.idle.sleep=false", "--set=task.frame_workers=2"].map(str::to_owned),
+            );
+            let conductor = ConductorLaunch {
+                present: &[],
+                directory: &[],
+                mark: NO_MARK,
+                seed: None,
+            };
+            let parts = start_parts(&launch, Some(&conductor), host_storage)
+                .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+            super::start::with_conductor(parts)
+                .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
+        };
+        let mut first = start("first");
+        let costs = run_until_costs(&mut first);
+        assert_eq!(measures(), before + 1, "the first host measured once");
+        assert_eq!(costs.workers, 2, "completed by the frame workers");
+        assert!(
+            costs.dirty_trees_ns > 0.0 && costs.levels_ns > 0.0,
+            "{costs:?}"
+        );
+        // The topology changed: measured again, and given again.
+        let Some(follow) = first
+            .running
+            .as_ref()
+            .and_then(|running| running.services.measure.as_ref())
+            .map(super::costs::PropagationMeasure::follow)
+        else {
+            panic!("the host measures");
+        };
+        follow.topology_changed();
+        let began = std::time::Instant::now();
+        while measures() < before + 2 {
+            let _costs = run_until_costs(&mut first);
+            assert!(
+                began.elapsed() < BOUND,
+                "no measure after the change of the topology within {BOUND:?}"
+            );
+        }
+        let _report = first.stop();
+        // A second host of the process: the measure kept, none made.
+        let mut second = start("second");
+        let costs = run_until_costs(&mut second);
+        let _report = second.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert_eq!(measures(), before + 2, "one measure per topology");
+        assert_eq!(costs.workers, 2);
     }
 
     /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules

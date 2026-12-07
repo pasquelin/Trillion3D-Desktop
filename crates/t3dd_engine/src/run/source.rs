@@ -33,6 +33,7 @@ use t3dd_tasks::{
     TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, TimerHandle, TimerSpec,
 };
 
+use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
@@ -276,6 +277,9 @@ struct ApplyJob {
     control: SchedulerControl,
     applying: Arc<TaskApplying>,
     board: Arc<ModuleBoard>,
+    /// Told when the scheduler takes a topology that changed: the costs of the propagation are
+    /// measured again.
+    topology: Option<TopologyFollow>,
     /// For the tests: what replaces the application, and what runs between the state given back
     /// and the bit read again.
     #[cfg(test)]
@@ -293,7 +297,11 @@ impl ApplyJob {
             }
             return;
         }
-        crate::tasks::upkeep::apply_task_values(&self.control, config);
+        if crate::tasks::upkeep::apply_task_values(&self.control, config)
+            && let Some(topology) = &self.topology
+        {
+            topology.topology_changed();
+        }
     }
 }
 
@@ -444,6 +452,8 @@ pub(crate) struct FacadeServices {
     pub(crate) upkeep: Option<Arc<crate::tasks::upkeep::UpkeepOut>>,
     /// The passage of a new wait of the conductor from node S3, once the host has it.
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
+    /// The measure of the costs of the propagation, once the host has it.
+    pub(crate) measure: Option<PropagationMeasure>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -495,6 +505,7 @@ impl FacadeServices {
             timers_refused: 0,
             upkeep: None,
             wait: None,
+            measure: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -652,6 +663,7 @@ impl FacadeServices {
             control: self.scheduler.control(),
             applying: Arc::clone(&self.applying),
             board: Arc::clone(&self.board),
+            topology: self.measure.as_ref().map(PropagationMeasure::follow),
             #[cfg(test)]
             trial: self.trial.apply.clone(),
         };
@@ -875,6 +887,9 @@ impl ServiceSource for FacadeServices {
         self.post_task_values();
         if !self.stopping {
             self.pressure.follow(false);
+            if main_back && let Some(measure) = &self.measure {
+                measure.post_due(&self.scheduler);
+            }
         }
         // At the very end of the return of the main lot: a bit raised from now on wakes the
         // conductor, one raised before is read by the cycle that follows this return — the host
@@ -937,6 +952,10 @@ impl ServiceSource for FacadeServices {
         if let Some(out) = self.wait.as_deref() {
             out.refuse();
         }
+    }
+
+    fn propagation_costs(&mut self) -> Option<t3dd_ecs::spatial::PropagationCosts> {
+        self.measure.as_ref().and_then(PropagationMeasure::take)
     }
 
     fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
@@ -2209,6 +2228,7 @@ mod tests {
             control: harness.services.scheduler.control(),
             applying: Arc::clone(&applying),
             board: Arc::clone(&board),
+            topology: None,
             trial: Some(Arc::new(ApplyTrial {
                 panics: true,
                 ..ApplyTrial::default()
