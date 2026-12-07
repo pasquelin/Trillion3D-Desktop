@@ -1,20 +1,17 @@
 //! The tests of the module `input`, run by the host of the modules as a game runs it: declared,
 //! prepared in the background on a scheduler, installed in a world, served, stopped.
 
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TickIndex, TrackId};
-use t3dd_command::test_support::OneResource;
+use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TrackId};
+use t3dd_command::test_support::CommandGate;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
-    Status, TrackCommands,
+    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
+    ShippedOutput, Status,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
@@ -337,125 +334,8 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     Ok(())
 }
 
-/// What the boundary of the main track of the tests reads: its table of reads.
-type BoundaryWorld = OneResource<BoundaryReads>;
-
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
-/// The duration of one of its steps, in nanoseconds.
-const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-
-/// The limits of the game actions of the tests.
-fn play_limits() -> Outcome<PlayLimits> {
-    Ok(PlayLimits::with_rules(
-        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
-    ))
-}
-
-/// The gate of the commands of the tests: a person who may call every class, the boundary of
-/// the main track, then node S2 on the world of the module, as a service lot runs them.
-struct Gate {
-    registry: Arc<Registry>,
-    main: TrackCommands,
-    boundary: BoundaryWorld,
-    history: HistoryStore,
-    global: GlobalCommands,
-    source: CallSource,
-    tick: u64,
-}
-
-impl Gate {
-    /// The gate of `registry`.
-    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
-        let limits = play_limits()?;
-        let main = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = OneResource(BoundaryReads::new(&main));
-        let mut source = CallSource::interface(1);
-        source.set_grants(Grants::interface().grant_all());
-        Ok(Self {
-            registry: Arc::clone(registry),
-            main,
-            boundary,
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: 100,
-                max_bytes: 1 << 20,
-            }),
-            global: registry.open_global().ok_or("the state of node S2 opens")?,
-            source,
-            tick: 0,
-        })
-    }
-
-    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
-    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::json(name, args));
-        let invocation = match ticket {
-            CallTicket::Ready(envelope) => return Ok(*envelope),
-            CallTicket::Queued(invocation) => invocation,
-        };
-        let limits = play_limits()?;
-        t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: &mut self.boundary,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(STEP_NS),
-                play_limits: limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        t3dd_command::apply_global_writes(
-            &self.registry,
-            self.global
-                .input(world, &mut self.history, TickIndex(self.tick), None, None),
-        );
-        self.tick += 1;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
-            }
-        }
-        Err(format!("{name} answers after its service lot").into())
-    }
-
-    /// The result of `name` called with `args`, read as `T`.
-    fn result<T: t3dd_reflect::Reflect + Clone>(
-        &mut self,
-        world: &mut World,
-        name: &str,
-        args: &str,
-    ) -> Outcome<T> {
-        let envelope = self.run(world, name, args)?;
-        if envelope.status != Status::Done {
-            return Err(format!("{name}: {:?}", envelope.error).into());
-        }
-        envelope
-            .result_as::<T>()
-            .cloned()
-            .ok_or_else(|| format!("{name} answers its result").into())
-    }
-
-    /// The code `name` called with `args` is refused with.
-    fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
-        self.refused(world, name, args)
-            .map(|error| error.code.as_str().to_owned())
-    }
-
-    /// The refusal of `name` called with `args`.
-    fn refused(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<EngineError> {
-        let envelope = self.run(world, name, args)?;
-        envelope
-            .error
-            .map(|error| error.0)
-            .ok_or_else(|| format!("{name} is refused").into())
-    }
-}
 
 /// The host of `present` and the registry of its commands, the board of the host published
 /// with it, as the facade builds them, each preparation reading `settings`.
@@ -491,7 +371,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
     // it stays closed.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
@@ -597,7 +477,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
     // A text of two pieces, each a whole keystroke, and a touch on the second device.
@@ -1249,7 +1129,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
-    let mut gate = Gate::new(&registry)?;
+    let mut gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let kit = status
         .producers
@@ -1413,7 +1293,7 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
 /// commands; the scheduler it was prepared on.
 fn running_with(
     settings: &[Box<dyn SettingSetValue>],
-) -> Outcome<(Scheduler, ModuleHost, World, Gate)> {
+) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
     let scheduler = scheduler()?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = new_world(types_of(&host))?;
@@ -1422,7 +1302,7 @@ fn running_with(
         world: &mut world,
     };
     install(&mut host, &mut ctx)?;
-    let gate = Gate::new(&registry)?;
+    let gate = CommandGate::new(&registry, STEPS_PER_SECOND)?;
     Ok((scheduler, host, world, gate))
 }
 
