@@ -3,7 +3,8 @@
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person, a file written by hand, and the registry of the sets of a crate.
+//! of a person, a file written by hand, the registry of the sets of a crate, and the facts of a
+//! synthetic machine.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -156,4 +157,17 @@ pub fn session_write(
         source: Source::Session,
         dry_run: false,
     })
+}
+
+/// The facts of the synthetic machine named `name` ([`crate::synthetic_machines`]); a failure of
+/// the test when the table has none of that name.
+#[cfg(feature = "author-files")]
+pub fn synthetic_facts(name: &str) -> FactSet {
+    match crate::synthetic_machines()
+        .into_iter()
+        .find(|machine| machine.name == name)
+    {
+        Some(machine) => machine.facts,
+        None => panic!("the synthetic machine {name}"),
+    }
 }

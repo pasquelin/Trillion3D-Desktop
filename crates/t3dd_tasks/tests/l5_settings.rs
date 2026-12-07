@@ -24,7 +24,6 @@ use t3dd_settings::test_support::{effective_value as value, file_origin, file_wi
 use t3dd_settings::{
     CombinationError, EntryValue, FactSet, FactValue, FileLayer, Lookup, ParsedSettingsFile,
     SettingSetDecl, SettingSetValue, SettingType, SettingValue, SettingsBuilder, SettingsRegistry,
-    synthetic_machines,
 };
 use t3dd_tasks::{
     Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskPerfHintSettings,
@@ -94,13 +93,7 @@ fn declared(registry: &SettingsRegistry, name: &str) -> bool {
 
 /// The facts of a machine of two levels, 8 and 4 cores, among the synthetic ones.
 fn reference_facts() -> FactSet {
-    match synthetic_machines()
-        .into_iter()
-        .find(|machine| machine.name == "the machine of measure")
-    {
-        Some(machine) => machine.facts,
-        None => panic!("a synthetic machine exists"),
-    }
+    t3dd_settings::test_support::synthetic_facts("the machine of measure")
 }
 
 #[test]
