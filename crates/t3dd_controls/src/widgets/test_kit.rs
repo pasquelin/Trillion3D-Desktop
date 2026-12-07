@@ -1,6 +1,7 @@
-//! What the tests of the controls share, written once: the text of the system, a canvas, the keys
+//! What the tests of the controls share, written once: the text of the system, a canvas (blank or
+//! filled), the keys
 //! held, the gestures of the pointer, and the sheet kept where a variable of the environment says.
-//! Its public part (the text, the look, a click) is open to the tests of another crate by the
+//! Its public part (the text, the look, a canvas, a click) is open to the tests of another crate by the
 //! option `test-support`, which only their dependencies of tests ask, and only in a build with the
 //! debug assertions: never in a build shipped.
 
@@ -8,8 +9,7 @@
 use std::path::Path;
 
 use super::{Event, Mods};
-#[cfg(test)]
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::text::Text;
 
 /// No key held.
@@ -47,10 +47,16 @@ pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
 }
 
 /// A canvas of `width` by `height`.
-#[cfg(test)]
-pub(super) fn canvas(width: u32, height: u32) -> Canvas {
+pub fn canvas(width: u32, height: u32) -> Canvas {
     let mut canvas = Canvas::with_capacity(width as usize * height as usize);
     canvas.resize(width, height);
+    canvas
+}
+
+/// A canvas of `width` by `height`, every pixel `color`.
+pub fn filled_canvas(width: u32, height: u32, color: Pixel) -> Canvas {
+    let mut canvas = canvas(width, height);
+    canvas.fill(0, 0, i64::from(width), i64::from(height), color);
     canvas
 }
 

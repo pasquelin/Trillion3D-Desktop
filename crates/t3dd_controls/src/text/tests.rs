@@ -5,6 +5,7 @@
 use super::*;
 use crate::canvas::rgb;
 use crate::settings::TextValues;
+use crate::widgets::test_kit::filled_canvas;
 
 const WHITE: Pixel = rgb(255, 255, 255);
 const BLACK: Pixel = rgb(0, 0, 0);
@@ -25,14 +26,6 @@ fn system_text(scale: f64) -> Option<Text> {
         }
     }
 }
-
-fn canvas(width: u32, height: u32, color: Pixel) -> Canvas {
-    let mut canvas = Canvas::with_capacity(width as usize * height as usize);
-    canvas.resize(width, height);
-    canvas.fill(0, 0, i64::from(width), i64::from(height), color);
-    canvas
-}
-
 /// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be
 /// looked at.
 fn keep_sheet(canvas: &Canvas, name: &str) {
@@ -76,7 +69,7 @@ fn a_text_is_measured_cut_and_drawn_smoothed() {
     assert!(text.width(Style::Title, "Entity") >= text.width(Style::Body, "Entity"));
     assert_eq!(text.fit(Style::Body, "Entity 12", wide), "Entity 12");
     assert!(text.fit(Style::Body, "Entity 12", wide / 2).len() < "Entity 12".len());
-    let mut canvas = canvas(200, 60, BLACK);
+    let mut canvas = filled_canvas(200, 60, BLACK);
     let end = text.draw(&mut canvas, (4, 4), Style::Body, WHITE, "Ag");
     assert!(end > 4);
     let pixels = canvas.bytes().as_chunks::<4>().0;
@@ -99,7 +92,7 @@ fn a_font_that_cannot_be_read_leaves_the_dots() {
     assert!(text.width(Style::Label, "OK") > 0);
     let fitted = text.fit_cut(Style::Label, "A long name", 30, Cut::End);
     assert!(fitted.width() <= 30);
-    let mut canvas = canvas(100, 30, BLACK);
+    let mut canvas = filled_canvas(100, 30, BLACK);
     text.draw_fitted(&mut canvas, (0, 0), Style::Label, WHITE, fitted);
     let not_a_font = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     for path in [Path::new("/no/such/font.ttf"), not_a_font.as_path()] {
@@ -128,7 +121,7 @@ fn the_words_of_the_interface_in_french_draw_without_a_question_mark() {
         "« Lumière » — l’éclairage – 90° × 2 … ‹ › ·",
         "▸ ▾",
     ] {
-        let mut canvas = canvas(900, 60, BLACK);
+        let mut canvas = filled_canvas(900, 60, BLACK);
         let end = text.draw(&mut canvas, (0, 0), Style::Row, WHITE, word);
         assert_eq!(end, text.width(Style::Row, word), "{word}");
         // Each letter is drawn as itself: a word does not measure as many question marks.
@@ -137,8 +130,8 @@ fn the_words_of_the_interface_in_french_draw_without_a_question_mark() {
     }
     // The letter with its accent differs from the letter alone, in ink and in place.
     for (plain, accented) in [("e", "é"), ("E", "É"), ("c", "ç"), ("oe", "œ")] {
-        let mut first = canvas(60, 60, BLACK);
-        let mut second = canvas(60, 60, BLACK);
+        let mut first = filled_canvas(60, 60, BLACK);
+        let mut second = filled_canvas(60, 60, BLACK);
         text.draw(&mut first, (4, 4), Style::Body, WHITE, plain);
         text.draw(&mut second, (4, 4), Style::Body, WHITE, accented);
         assert_ne!(first.bytes(), second.bytes(), "{plain} and {accented}");
@@ -150,7 +143,7 @@ fn a_character_no_font_has_draws_the_box_of_a_missing_glyph() {
     let Some(text) = system_text(1.0) else {
         return;
     };
-    let mut canvas = canvas(200, 40, BLACK);
+    let mut canvas = filled_canvas(200, 40, BLACK);
     let odd = "a\u{10FFFF}\u{E000}\u{0}\n\t\u{1F600}b";
     let end = text.draw(&mut canvas, (-5, 4), Style::Body, WHITE, odd);
     assert_eq!(end + 5, text.width(Style::Body, odd));
@@ -179,7 +172,7 @@ fn the_width_is_what_is_drawn_and_grows_with_the_text() {
         let measured = text.width(Style::Row, sample);
         assert!(measured > previous, "{sample}: {measured} after {previous}");
         previous = measured;
-        let mut canvas = canvas(600, 60, BLACK);
+        let mut canvas = filled_canvas(600, 60, BLACK);
         let end = text.draw(&mut canvas, (10, 10), Style::Row, WHITE, sample);
         assert_eq!(end - 10, measured);
         let Some((low, high)) = inked_columns(&canvas, BLACK) else {
@@ -297,7 +290,7 @@ fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
                 Cut::End => assert!(path.starts_with(kept)),
                 Cut::Start => assert!(path.ends_with(kept)),
             }
-            let mut canvas = canvas(600, 60, BLACK);
+            let mut canvas = filled_canvas(600, 60, BLACK);
             let end = text.draw_fitted(&mut canvas, (0, 0), style, WHITE, fitted);
             assert_eq!(end, fitted.width());
             assert_eq!(
@@ -343,8 +336,8 @@ fn each_weight_has_its_design_and_sections_are_in_capitals() {
         return;
     };
     for (lighter, heavier) in [(Style::Row, Style::Button), (Style::Body, Style::Title)] {
-        let mut light = canvas(400, 60, BLACK);
-        let mut heavy = canvas(400, 60, BLACK);
+        let mut light = filled_canvas(400, 60, BLACK);
+        let mut heavy = filled_canvas(400, 60, BLACK);
         text.draw(&mut light, (4, 4), lighter, WHITE, "Weighted words");
         text.draw(&mut heavy, (4, 4), heavier, WHITE, "Weighted words");
         assert!(ink(&heavy) > ink(&light), "{heavier:?} over {lighter:?}");
@@ -675,7 +668,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
         return;
     };
-    let mut first = canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
+    let mut first = filled_canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
     sheet(&single, &mut first, 10, 10, 1.0);
     sheet(&double, &mut first, 330, 10, 2.0);
     // Drawn again: every glyph is found in the cache, nothing is added to it and its storage
@@ -688,7 +681,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
         })
     };
     let before = (state(&single), state(&double));
-    let mut second = canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
+    let mut second = filled_canvas(1000, 700, crate::canvas::rgb_word(crate::theme::CHASSIS));
     sheet(&single, &mut second, 10, 10, 1.0);
     sheet(&double, &mut second, 330, 10, 2.0);
     assert_eq!((state(&single), state(&double)), before);
@@ -742,7 +735,7 @@ fn every_script_of_the_fifteen_languages_finds_its_letters() {
             "{language}: a box of a missing glyph in {glyphs:?}"
         );
         assert!(text.width(Style::Row, line) > 0, "{language}");
-        let mut canvas = canvas(600, 60, BLACK);
+        let mut canvas = filled_canvas(600, 60, BLACK);
         text.draw(&mut canvas, (4, 4), Style::Row, WHITE, line);
         assert!(ink(&canvas) > 0, "{language}: nothing drawn");
     }
@@ -794,7 +787,7 @@ fn the_sheet_of_the_fifteen_languages() {
     let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
         return;
     };
-    let mut canvas = canvas(1000, 620, crate::canvas::rgb_word(crate::theme::PANEL));
+    let mut canvas = filled_canvas(1000, 620, crate::canvas::rgb_word(crate::theme::PANEL));
     for (text, x, scale) in [(&single, 10, 1), (&double, 300, 2)] {
         let mut y = 10;
         for (code, words) in FIFTEEN {
@@ -837,7 +830,7 @@ fn a_thousand_readouts_that_change_draw_without_allocating() {
     let Some(text) = system_text(2.0) else {
         return;
     };
-    let mut canvas = canvas(400, 60, BLACK);
+    let mut canvas = filled_canvas(400, 60, BLACK);
     let value = |index: u32, style: Style| {
         let mut written = crate::widgets::Small::new();
         let number = f64::from(index) * 1.37 - 300.0;
@@ -936,7 +929,7 @@ fn a_screen_of_more_glyphs_than_the_cache_holds_is_soon_drawn_with_none_rasteriz
         "abcdefghijklmnopqrstuvwxyz",
         "0123456789 àéèêëîïôöùûüç",
     ];
-    let mut canvas = canvas(900, 200, BLACK);
+    let mut canvas = filled_canvas(900, 200, BLACK);
     let draw = |canvas: &mut Canvas| {
         for (row, line) in (0..).zip(lines) {
             text.draw(canvas, (4, 4 + row * 40), Style::Body, WHITE, line);
@@ -962,7 +955,7 @@ fn the_weight_of_a_light_text_or_the_bounds_of_the_icons_changed_keep_the_lines_
     let Some(mut text) = system_text(2.0) else {
         return;
     };
-    let mut drawn = canvas(400, 60, BLACK);
+    let mut drawn = filled_canvas(400, 60, BLACK);
     text.draw(&mut drawn, (4, 4), Style::Body, WHITE, "Lines kept");
     let held = |text: &Text| {
         text.smooth.as_ref().map(|smooth| {

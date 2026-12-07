@@ -800,14 +800,7 @@ mod tests {
     use super::*;
     use crate::canvas::{rgb, rgb_word};
     use crate::theme;
-
-    fn canvas(width: u32, height: u32, color: Pixel) -> Canvas {
-        let mut canvas = Canvas::with_capacity(width as usize * height as usize);
-        canvas.resize(width, height);
-        canvas.fill(0, 0, i64::from(width), i64::from(height), color);
-        canvas
-    }
-
+    use crate::widgets::test_kit::filled_canvas;
     /// The sizes of the chart, in points.
     const CHART: [f64; 5] = [
         theme::ICON_TINY,
@@ -920,7 +913,7 @@ mod tests {
             for density in [1.0, 1.5, 2.0] {
                 for points in CHART {
                     let size = (points * density).round() as i64;
-                    let mut canvas = canvas(96, 96, BLACK);
+                    let mut canvas = filled_canvas(96, 96, BLACK);
                     draw(&mut canvas, icon, 8, 8, size, WHITE);
                     let mut inked = 0;
                     for y in 0..96 {
@@ -947,7 +940,7 @@ mod tests {
     #[test]
     fn an_icon_drawn_again_without_the_cache_allocates_nothing() {
         const INK: Pixel = rgb(200, 120, 40);
-        let mut canvas = canvas(64, 64, rgb(0, 0, 0));
+        let mut canvas = filled_canvas(64, 64, rgb(0, 0, 0));
         for icon in Icon::ALL {
             draw(&mut canvas, icon, 0, 0, 32, INK);
         }
@@ -967,15 +960,15 @@ mod tests {
         // Bounds of three icons a generation.
         let mut cache = IconCache::new(3, 3 * 32 * 32);
         for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
-            let mut drawn = canvas(64, 64, BLACK);
+            let mut drawn = filled_canvas(64, 64, BLACK);
             draw(&mut drawn, icon, 10, -4, 32, INK);
-            let mut kept = canvas(64, 64, BLACK);
+            let mut kept = filled_canvas(64, 64, BLACK);
             cache.draw(&mut kept, icon, (10, -4), 32, INK);
             assert!(kept.bytes() == drawn.bytes(), "{icon:?} as drawn");
         }
         assert_eq!(cache.len(), 3);
         // Seen again: nothing filled, nothing allocated.
-        let mut again = canvas(64, 64, BLACK);
+        let mut again = filled_canvas(64, 64, BLACK);
         let counted = allocation_counter::measure(|| {
             for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
                 cache.draw(&mut again, icon, (0, 0), 32, INK);
@@ -986,10 +979,10 @@ mod tests {
         cache.draw(&mut again, Icon::Trash, (0, 0), 32, INK);
         assert_eq!(cache.len(), 1);
         // Larger than all the bytes of a generation: drawn, never kept.
-        let mut large = canvas(64, 64, BLACK);
+        let mut large = filled_canvas(64, 64, BLACK);
         cache.draw(&mut large, Icon::Trash, (0, 0), 60, INK);
         assert_eq!(cache.len(), 1);
-        let mut drawn = canvas(64, 64, BLACK);
+        let mut drawn = filled_canvas(64, 64, BLACK);
         draw(&mut drawn, Icon::Trash, 0, 0, 60, INK);
         assert!(large.bytes() == drawn.bytes(), "drawn as without the cache");
     }
@@ -1000,7 +993,7 @@ mod tests {
         let rasterized = || RASTERIZED.with(std::cell::Cell::get);
         // Two icons a generation; a screen of two icons, and a new icon at each image.
         let mut cache = IconCache::new(2, 2 * 16 * 16);
-        let mut canvas = canvas(32, 32, rgb(0, 0, 0));
+        let mut canvas = filled_canvas(32, 32, rgb(0, 0, 0));
         let passing = [
             Icon::Trash,
             Icon::Close,
@@ -1041,7 +1034,7 @@ mod tests {
         let most = 3 * 32 * 32 + 100;
         let mut cache = IconCache::new(8, most);
         assert_eq!(cache.room(), 0);
-        let mut again = canvas(64, 64, rgb(0, 0, 0));
+        let mut again = filled_canvas(64, 64, rgb(0, 0, 0));
         cache.draw(&mut again, Icon::Cube, (0, 0), 16, INK);
         assert!(cache.room() < most);
         for icon in [Icon::Settings, Icon::Close, Icon::Trash, Icon::Cube] {
@@ -1057,7 +1050,7 @@ mod tests {
     #[test]
     fn an_icon_off_the_canvas_draws_nothing_and_does_not_fail() {
         let (ground, ink) = (rgb_word(theme::PANEL), rgb_word(theme::TEXT));
-        let mut canvas = canvas(8, 8, ground);
+        let mut canvas = filled_canvas(8, 8, ground);
         for icon in Icon::ALL {
             draw(&mut canvas, icon, -100, -100, 32, ink);
             draw(&mut canvas, icon, 100, 100, 32, ink);
@@ -1075,7 +1068,7 @@ mod tests {
     #[test]
     fn an_icon_draws_only_inside_the_clip() {
         let ground = rgb_word(theme::PANEL);
-        let mut canvas = canvas(32, 32, ground);
+        let mut canvas = filled_canvas(32, 32, ground);
         let before = canvas.clip_to((8, 8, 8, 8));
         // The cross runs through the clip and past it on every side.
         draw(&mut canvas, Icon::Plus, 0, 0, 32, rgb_word(theme::TEXT));
@@ -1102,7 +1095,7 @@ mod tests {
         let (cell_width, cell_height) = (2 * 248, 128);
         let rows = (Icon::ALL.len() as i64 + columns - 1) / columns;
         let (width, height) = (columns * cell_width + 16, rows * cell_height + 16);
-        let mut canvas = canvas(width as u32, height as u32, rgb_word(theme::PANEL));
+        let mut canvas = filled_canvas(width as u32, height as u32, rgb_word(theme::PANEL));
         for (index, icon) in (0..).zip(Icon::ALL) {
             let (left, top) = (
                 16 + (index % columns) * cell_width,

@@ -523,17 +523,11 @@ fn spans_of(line: &[u8]) -> [(i64, i64); ROW_SPANS] {
 mod tests {
     use super::*;
     use crate::canvas::rgb;
-
-    fn canvas(width: u32, height: u32) -> Canvas {
-        let mut canvas = Canvas::with_capacity(width as usize * height as usize);
-        canvas.resize(width, height);
-        canvas.fill(0, 0, i64::from(width), i64::from(height), rgb(0, 0, 0));
-        canvas
-    }
+    use crate::widgets::test_kit::filled_canvas;
 
     #[test]
     fn a_rounded_box_has_its_edge_its_fill_and_soft_corners() {
-        let mut canvas = canvas(40, 30);
+        let mut canvas = filled_canvas(40, 30, rgb(0, 0, 0));
         let red = rgb(255, 0, 0);
         let blue = rgb(0, 0, 255);
         rounded(
@@ -566,7 +560,7 @@ mod tests {
 
     #[test]
     fn an_outline_alone_leaves_the_inside_of_its_corners_as_it_was() {
-        let mut canvas = canvas(60, 40);
+        let mut canvas = filled_canvas(60, 40, rgb(0, 0, 0));
         let red = rgb(255, 0, 0);
         rounded(
             &mut canvas,
@@ -588,11 +582,11 @@ mod tests {
 
     #[test]
     fn a_disc_and_a_shadow_are_smoothed() {
-        let mut round = canvas(40, 40);
+        let mut round = filled_canvas(40, 40, rgb(0, 0, 0));
         disc(&mut round, (20.0, 20.0), 6.0, rgb(255, 255, 255));
         assert_eq!(round.pixel(20, 20), Some(rgb(255, 255, 255)));
         assert_eq!(round.pixel(20, 30), Some(rgb(0, 0, 0)));
-        let mut lit = canvas(60, 60);
+        let mut lit = filled_canvas(60, 60, rgb(0, 0, 0));
         lit.fill(0, 0, 60, 60, rgb(200, 200, 200));
         Shadow::default().draw(
             &mut lit,
@@ -629,11 +623,12 @@ mod tests {
         let look = crate::widgets::test_kit::look(2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (240, 160);
-        let mut window = canvas(
+        let mut window = filled_canvas(
             u32::try_from(size.0 + left + right).unwrap_or(1),
             u32::try_from(size.1 + top + bottom).unwrap_or(1),
+            rgb(0, 0, 0),
         );
-        let mut content = canvas(1, 1);
+        let mut content = filled_canvas(1, 1, rgb(0, 0, 0));
         let mut shadow = Shadow::default();
         let drawn = floating(
             (&mut window, &mut content, &mut shadow),
@@ -684,13 +679,14 @@ mod tests {
         let size = (200, 60);
         let whole = (size.0 + left + right, size.1 + top + bottom);
         let sized = || {
-            canvas(
+            filled_canvas(
                 u32::try_from(whole.0).unwrap_or(1),
                 u32::try_from(whole.1).unwrap_or(1),
+                rgb(0, 0, 0),
             )
         };
         let mut window = sized();
-        let mut content = canvas(1, 1);
+        let mut content = filled_canvas(1, 1, rgb(0, 0, 0));
         let mut shadow = Shadow::default();
         floating(
             (&mut window, &mut content, &mut shadow),
@@ -787,8 +783,8 @@ mod tests {
         };
         for (rect, radius, blur, color) in cases {
             for clipped in [false, true] {
-                let mut kept = canvas(800, 600);
-                let mut expected = canvas(800, 600);
+                let mut kept = filled_canvas(800, 600, rgb(0, 0, 0));
+                let mut expected = filled_canvas(800, 600, rgb(0, 0, 0));
                 ground(&mut kept);
                 ground(&mut expected);
                 let clip = Rect::new(100, 60, 500, 400);
@@ -820,7 +816,7 @@ mod tests {
     /// changes; and laid with no allocation.
     #[test]
     fn a_shadow_is_not_made_again_while_nothing_it_hangs_on_changes() {
-        let mut canvas = canvas(400, 300);
+        let mut canvas = filled_canvas(400, 300, rgb(0, 0, 0));
         let mut shadow = Shadow::default();
         let rect = Rect::new(20, 20, 200, 44);
         let color = [0, 0, 0, 64];
@@ -855,7 +851,7 @@ mod tests {
         let look = crate::widgets::test_kit::look(2.0);
         let (color, blur, drop) = look.furniture_shadow;
         let bars = [Rect::new(32, 140, 88, 900), Rect::new(140, 140, 1400, 88)];
-        let mut screen = canvas(4112, 2580);
+        let mut screen = filled_canvas(4112, 2580, rgb(0, 0, 0));
         let rounds = 1000;
         let began = std::time::Instant::now();
         for _ in 0..rounds {
@@ -876,7 +872,7 @@ mod tests {
         // A list floating in its window, 480 by 600 pixels, its shadow in the margins.
         let (color, blur, drop) = look.floating.shadow;
         let (blur, list) = (blur * BLUR_REACH, Rect::new(200, 200, 480, 600));
-        let mut window = canvas(880, 1000);
+        let mut window = filled_canvas(880, 1000, rgb(0, 0, 0));
         let began = std::time::Instant::now();
         for _ in 0..rounds {
             shadow_by_pixel(&mut window, list, look.radius_middle, (blur, drop), color);

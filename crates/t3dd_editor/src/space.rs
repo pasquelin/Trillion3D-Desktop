@@ -2365,6 +2365,7 @@ mod tests {
     use super::measure::{camera_written, maintainer_cameras};
     use super::*;
     use t3dd_controls::canvas::rgb;
+    use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
     const VIEW: Viewport = Viewport {
         left: 10,
@@ -2380,9 +2381,7 @@ mod tests {
     }
 
     fn canvas() -> Canvas {
-        let mut canvas = Canvas::with_capacity(240 * 140);
-        canvas.resize(240, 140);
-        canvas
+        test_canvas(240, 140)
     }
 
     fn near(a: f32, b: f32) -> bool {
@@ -2986,8 +2985,7 @@ mod tests {
         let scene = Scene::new(&camera, view, None);
         let chosen = (start_target(), Vec3::splat(CUBE_HALF));
         let draw = |lit| {
-            let mut image = Canvas::with_capacity(1200 * 800);
-            image.resize(1200, 800);
+            let mut image = test_canvas(1200, 800);
             let mut depth = vec![FAR; 1200 * 800];
             let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
                 panic!("a view");
@@ -3184,8 +3182,7 @@ mod tests {
     fn floor_of(grid: &FloorGrid, view: Viewport) -> (Canvas, Canvas) {
         let pixels = (view.width * view.height) as usize;
         let blank = || {
-            let mut image = Canvas::with_capacity(pixels);
-            image.resize(view.width as u32, view.height as u32);
+            let mut image = test_canvas(view.width as u32, view.height as u32);
             let mut depth = vec![FAR; pixels];
             if let Some(mut target) = Target::new(&mut image, &mut depth, view) {
                 target.ground();
@@ -3942,11 +3939,7 @@ mod tests {
                 handles: true,
                 lit: Some(2),
             };
-            let blank = || {
-                let mut image = Canvas::with_capacity(pixels);
-                image.resize(width, height);
-                image
-            };
+            let blank = || test_canvas(width, height);
             // Drawn whole, at once, on this thread.
             let mut whole = blank();
             let mut depth = vec![FAR; pixels];
