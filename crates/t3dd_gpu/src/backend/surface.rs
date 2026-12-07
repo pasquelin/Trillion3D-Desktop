@@ -368,13 +368,15 @@ pub fn push_presented_time(
     window: usize,
     time: PresentedTime,
 ) -> bool {
+    // Judged before the slide: the slide keeps `window - 1` times, yet the push it makes room for
+    // still drops the oldest of a whole window.
+    let overwritten = history.len() >= window;
     if history.len() >= window.saturating_mul(HISTORY_SPAN) {
         let keep = window.saturating_sub(1);
         let from = history.len() - keep;
         history.copy_within(from.., 0);
         history.truncate(keep);
     }
-    let overwritten = history.len() >= window;
     history.push(time);
     overwritten
 }
@@ -754,21 +756,26 @@ mod tests {
     };
 
     /// The history keeps its window of the last times, slid back in place once its room is full,
-    /// without growing, and says when it held a whole window already. Fault posed: the
-    /// oldest kept instead of the newest, seen failing.
+    /// without growing, and says when it held a whole window already, the push that slides it
+    /// included. Faults posed: the oldest kept instead of the newest, and the window judged after
+    /// the slide (one time missed in each `window + 1`), both seen failing.
     #[test]
     fn the_history_keeps_the_last_times() {
         let window = 3;
         let mut history = presented_history(window);
+        let mut overwritten = 0_u64;
         for frame in 0..20 {
             let time = PresentedTime {
                 frame: FrameIndex(frame),
                 at: Nanos(frame),
                 kind: PresentedKind::Displayed,
             };
-            let full = history.len() >= window && history.len() < window * HISTORY_SPAN;
+            let full = frame >= window as u64;
             assert_eq!(push_presented_time(&mut history, window, time), full);
+            overwritten += u64::from(full);
         }
+        // Every push past the first window drops one time, the slides of the room included.
+        assert_eq!(overwritten, 20 - window as u64);
         assert_eq!(history.capacity(), window * HISTORY_SPAN);
         let last: Vec<u64> = presented_window(&history, window)
             .iter()
