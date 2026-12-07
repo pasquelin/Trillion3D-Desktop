@@ -10,7 +10,7 @@ use crate::checksum::Checksum;
 use crate::events::{self, Cut, Form};
 use crate::read::{expected, file, load};
 use crate::serde_forms;
-use crate::timing::{self, Protocol, Timed};
+use bench_runner::timing::{self, Protocol, Timed};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -124,7 +124,7 @@ pub fn parallel(
             }));
         }
     }
-    let timings = timing::measure(&mut cases, p, &format!("parallel {n}"))?;
+    let timings = timing::measure(crate::PROGRAM, &mut cases, p, &format!("parallel {n}"))?;
     Ok(json!({
         "protocol": p.to_json(),
         "objects": n,

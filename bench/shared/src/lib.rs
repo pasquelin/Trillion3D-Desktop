@@ -73,6 +73,7 @@ mod split_mix;
 pub mod test_support;
 mod thermal;
 mod thread_class;
+pub mod timing;
 mod variables;
 mod variant;
 
@@ -100,7 +101,7 @@ pub use profile::{
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
-pub use split_mix::{SPLIT_MIX_STEP, SplitMix64};
+pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, shuffle_by};
 pub use thread_class::{CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};

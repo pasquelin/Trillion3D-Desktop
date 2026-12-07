@@ -33,7 +33,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 use tally::{Sink, Tally};
-use timing::{Protocol, Timed};
+use timing::{Case, Protocol};
 
 /// The settings given by the bench's command.
 struct Settings {
@@ -107,7 +107,7 @@ fn reading<'a>(
     load: &Load,
     written: &'a Written,
     candidate: (&'static str, read::Reader, bool),
-) -> Timed<'a> {
+) -> Case<'a> {
     let (name, reader, positions) = candidate;
     let expected = if positions {
         written.tally
@@ -115,9 +115,9 @@ fn reading<'a>(
         written.tally.without_positions()
     };
     let text = written.text.as_str();
-    Timed {
-        id: format!("{part}/{}/{name}", load.name),
-        about: json!({
+    Case::new(
+        format!("{part}/{}/{name}", load.name),
+        json!({
             "part": part,
             "load": load.name,
             "values": expected.values,
@@ -125,15 +125,15 @@ fn reading<'a>(
             "candidate": name,
             "positions": positions,
         }),
-        pass: Box::new(move || {
+        move || {
             let mut tally = Tally::default();
             reader(black_box(text), black_box(&mut tally as &mut dyn Sink))?;
             if black_box(tally) != expected {
                 return Err(format!("{name}: read {tally:?}, expected {expected:?}"));
             }
             Ok(())
-        }),
-    }
+        },
+    )
 }
 
 /// The texts of a load in each format.
@@ -191,7 +191,7 @@ fn measure(s: &Settings) -> Result<Value, String> {
     sizes.push(load_sizes(&user_load, &texts(&user_load)));
     sizes.push(load_sizes(&edit_load, &edit_texts));
 
-    let mut cases: Vec<Timed> = Vec::new();
+    let mut cases: Vec<Case> = Vec::new();
     let readers = read::candidates();
     for (load, its_texts) in flats.iter().zip(&flat_texts) {
         for &(name, reader, positions, format) in &readers {
@@ -232,16 +232,16 @@ fn measure(s: &Settings) -> Result<Value, String> {
             "head": head(&text),
         }));
         let load = &user_load;
-        cases.push(Timed {
-            id: format!("F3/{}/{name}", load.name),
-            about: json!({
+        cases.push(Case::new(
+            format!("F3/{}/{name}", load.name),
+            json!({
                 "part": "F3",
                 "load": load.name,
                 "values": load.values(),
                 "bytes": expected_len,
                 "candidate": name,
             }),
-            pass: Box::new(move || {
+            move || {
                 let text = writer(black_box(load))?;
                 if black_box(text.len()) != expected_len {
                     return Err(format!(
@@ -250,8 +250,8 @@ fn measure(s: &Settings) -> Result<Value, String> {
                     ));
                 }
                 Ok(())
-            }),
-        });
+            },
+        ));
     }
 
     // F4: the checks of every kind, then the timed edits.
@@ -264,8 +264,7 @@ fn measure(s: &Settings) -> Result<Value, String> {
         &edit_values,
     )?);
 
-    let samples = timing::measure(&mut cases, s.protocol)?;
-    drop(cases);
+    let samples = timing::measure(cases, s.protocol)?;
     Ok(json!({
         "build": describe(),
         "loads": sizes,
@@ -284,7 +283,7 @@ fn edits<'a>(
     kdl_text: &'a str,
     key: &'a str,
     values: &'a [data::Val; 2],
-) -> Result<Vec<Timed<'a>>, String> {
+) -> Result<Vec<Case<'a>>, String> {
     let lengths_toml = [
         edit::toml_edit_from_text(toml, key, &values[0])?.len(),
         edit::toml_edit_from_text(toml, key, &values[1])?.len(),
@@ -337,11 +336,11 @@ fn edit_case<'a>(
     (candidate, form, bytes): (&'static str, &str, usize),
     lengths: [usize; 2],
     mut write: impl FnMut(usize) -> Result<usize, String> + 'a,
-) -> Timed<'a> {
+) -> Case<'a> {
     let mut side = 0usize;
-    Timed {
-        id: format!("F4/{}/{candidate}/{form}", load.name),
-        about: json!({
+    Case::new(
+        format!("F4/{}/{candidate}/{form}", load.name),
+        json!({
             "part": "F4",
             "load": load.name,
             "values": load.values(),
@@ -349,7 +348,7 @@ fn edit_case<'a>(
             "candidate": candidate,
             "form": form,
         }),
-        pass: Box::new(move || {
+        move || {
             side ^= 1;
             let len = black_box(write(side)?);
             if len == lengths[side] {
@@ -360,8 +359,8 @@ fn edit_case<'a>(
                     lengths[side]
                 ))
             }
-        }),
-    }
+        },
+    )
 }
 
 /// The user file in each format, into `folder`.

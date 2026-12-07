@@ -1,0 +1,289 @@
+//! How a bench times its cases, written once: the size of the batches of a warm-up and the passes
+//! of a sample; a warm-up of a set duration; samples taken in rounds whose order is drawn again
+//! at every round, each preceded, out of the time, by the start of the sample told to the case and
+//! one untimed pass.
+//!
+//! What a bench calls a pass, how it warms a case that is not a [`Timed`], and what it writes of
+//! its samples stay the bench's.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::split_mix::SplitMix64;
+
+/// What a case is asked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Call {
+    /// One pass: the whole work of the case, once.
+    Pass,
+    /// The round `k` starts, out of the time: a case whose passes move on (a play, a cursor) sets
+    /// them back to where every case starts round `k`, so that the cases compared are compared
+    /// on the same work.
+    Sample(usize),
+}
+
+/// One timed case: a pass does the whole work once and checks its own result, so that no pass
+/// can be skipped or do less than announced.
+pub struct Timed<'a> {
+    /// Its identifier in the result.
+    pub id: String,
+    /// What it is asked.
+    pub pass: Box<dyn FnMut(Call) -> Result<(), String> + 'a>,
+}
+
+impl<'a> Timed<'a> {
+    /// A case whose pass is `pass`, which the start of a sample does not concern.
+    pub fn new(id: impl Into<String>, mut pass: impl FnMut() -> Result<(), String> + 'a) -> Self {
+        Timed {
+            id: id.into(),
+            pass: Box::new(move |call| match call {
+                Call::Pass => pass(),
+                Call::Sample(_) => Ok(()),
+            }),
+        }
+    }
+
+    /// A case told every call, its passes checked by the bench afterwards.
+    pub fn told(id: impl Into<String>, mut call: impl FnMut(Call) + 'a) -> Self {
+        Timed {
+            id: id.into(),
+            pass: Box::new(move |asked| {
+                call(asked);
+                Ok(())
+            }),
+        }
+    }
+}
+
+/// The settings of the timing, given by the bench's command.
+#[derive(Clone, Copy, Debug)]
+pub struct Protocol {
+    /// Samples kept per case.
+    pub samples: usize,
+    /// The least duration of a sample.
+    pub sample: Duration,
+    /// The duration of the warm-up of a case.
+    pub warmup: Duration,
+    /// The seed of the order of the cases in a round.
+    pub order_seed: u64,
+}
+
+impl Protocol {
+    /// The protocol as a result writes it.
+    pub fn to_json(self) -> Value {
+        json!({
+            "samples": self.samples,
+            "sample_ms": self.sample.as_millis(),
+            "warmup_ms": self.warmup.as_millis(),
+            "order_seed": self.order_seed,
+        })
+    }
+}
+
+/// The passes of the next batch of a warm-up: twice the `last` (one when there was none), cut to
+/// the whole passes that fit in `room` at `pace` seconds a pass, at least one; the warm-up then
+/// lasts its setting plus at most one pass.
+pub fn next_batch(last: u64, room: Duration, pace: f64) -> u64 {
+    // Truncated on purpose: the whole passes that fit; `as` saturates.
+    let fits = if pace > 0.0 {
+        (room.as_secs_f64() / pace) as u64
+    } else {
+        u64::MAX
+    };
+    last.saturating_mul(2).min(fits).max(1)
+}
+
+/// The passes of a sample at `pace` seconds a pass: as many as fill `sample`, rounded up (a sample
+/// lasts at least its setting), at least one; `as` saturates when a pass is too short for the
+/// clock.
+pub fn passes_per_sample(sample: Duration, pace: f64) -> u64 {
+    (sample.as_secs_f64() / pace).ceil().max(1.0) as u64
+}
+
+/// Passes per sample of `case`, and the time its warm-up took (ms). The warm-up runs a first, cold
+/// pass, then batches of passes ([`next_batch`]) until `warmup` is spent. The pace is that of
+/// every pass after the cold one (the cold one alone while it is the only one): it sizes the
+/// batches, then the sample ([`passes_per_sample`]).
+pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
+    let start = Instant::now();
+    (case.pass)(Call::Pass)?;
+    let cold = start.elapsed().as_secs_f64();
+    let (mut done, mut batch) = (1u64, 1u64);
+    let (pace, spent) = loop {
+        let elapsed = start.elapsed();
+        let spent = elapsed.as_secs_f64();
+        let pace = if done > 1 {
+            (spent - cold) / (done - 1) as f64
+        } else {
+            spent
+        };
+        if elapsed >= warmup {
+            break (pace, spent);
+        }
+        batch = next_batch(batch, warmup.saturating_sub(elapsed), pace);
+        for _ in 0..batch {
+            (case.pass)(Call::Pass)?;
+        }
+        done += batch;
+    };
+    Ok((passes_per_sample(sample, pace), spent * 1e3))
+}
+
+/// The samples of `cases`, in nanoseconds per pass, `passes[k]` passes a sample for case `k`:
+/// `discarded` rounds then `kept` rounds of one sample per case, in an order `order` draws again
+/// at every round; the samples of the discarded rounds are not kept. Before each sample, out of
+/// the time, the case is told the round starts ([`Call::Sample`], rounds counted from the first,
+/// discarded or not), then runs one untimed pass, so that its sample starts from its own data in
+/// the caches and its own buffers grown, whatever ran before.
+pub fn sample_in_rounds(
+    cases: &mut [Timed],
+    passes: &[u64],
+    (discarded, kept): (usize, usize),
+    mut order: SplitMix64,
+) -> Result<Vec<Vec<f64>>, String> {
+    let mut samples: Vec<Vec<f64>> = cases.iter().map(|_| Vec::with_capacity(kept)).collect();
+    let mut turn: Vec<usize> = (0..cases.len()).collect();
+    for round in 0..discarded + kept {
+        order.shuffle(&mut turn);
+        for &k in &turn {
+            let case = &mut cases[k];
+            (case.pass)(Call::Sample(round))?;
+            (case.pass)(Call::Pass)?;
+            let start = Instant::now();
+            for _ in 0..passes[k] {
+                (case.pass)(Call::Pass)?;
+            }
+            // Far under 2^53 ns: exact.
+            let elapsed = start.elapsed().as_nanos() as f64;
+            if round >= discarded {
+                samples[k].push(elapsed / passes[k] as f64);
+            }
+        }
+    }
+    Ok(samples)
+}
+
+/// The samples of `cases`, one entry per case in the order given: each case warmed up
+/// ([`warm_up`], `program` saying so on the standard error with `label`), then sampled in rounds
+/// ([`sample_in_rounds`], none discarded) in an order drawn from the seed of `p` and `label`.
+pub fn measure(
+    program: &str,
+    cases: &mut [Timed],
+    p: Protocol,
+    label: &str,
+) -> Result<Vec<Value>, String> {
+    let mut warmed = Vec::with_capacity(cases.len());
+    for case in cases.iter_mut() {
+        eprintln!("{program}: warm-up {label} {}", case.id);
+        warmed.push(warm_up(case, p.warmup, p.sample)?);
+    }
+    let passes: Vec<u64> = warmed.iter().map(|&(count, _)| count).collect();
+    let order = SplitMix64::labelled(p.order_seed, &format!("order {label}"));
+    let samples = sample_in_rounds(cases, &passes, (0, p.samples), order)?;
+    Ok(cases
+        .iter()
+        .zip(samples)
+        .zip(warmed)
+        .map(|((case, s), (count, warmup_spent))| {
+            json!({
+                "id": case.id,
+                "passes_per_sample": count,
+                "warmup_spent_ms": warmup_spent,
+                "samples_ns_per_pass": s,
+            })
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_doubles_within_the_room_and_a_sample_has_a_pass() {
+        assert_eq!(next_batch(0, Duration::from_secs(1), 0.1), 1);
+        assert_eq!(next_batch(2, Duration::from_secs(1), 0.1), 4);
+        assert_eq!(next_batch(8, Duration::from_secs(1), 0.25), 4);
+        assert_eq!(next_batch(8, Duration::ZERO, 0.25), 1);
+        assert_eq!(next_batch(3, Duration::from_secs(1), 0.0), 6);
+        assert_eq!(passes_per_sample(Duration::from_secs(1), 0.3), 4);
+        assert_eq!(passes_per_sample(Duration::ZERO, 0.3), 1);
+    }
+
+    #[test]
+    fn every_case_gets_its_samples_each_started_once_in_order() {
+        // `a` notes its calls in order; `b` counts its passes only.
+        let (mut a, mut b) = (Vec::new(), 0u64);
+        let mut cases = vec![
+            Timed::told("a", |call| a.push(call)),
+            Timed::new("b", || {
+                b += 1;
+                Ok(())
+            }),
+        ];
+        let p = Protocol {
+            samples: 3,
+            sample: Duration::from_micros(10),
+            warmup: Duration::from_micros(10),
+            order_seed: 2,
+        };
+        let out = measure("test", &mut cases, p, "test").unwrap_or_default();
+        drop(cases);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["id"], "a");
+        assert_eq!(
+            out[1]["samples_ns_per_pass"].as_array().map(Vec::len),
+            Some(3)
+        );
+        // `b`: a warm-up pass at least, then for each of the 3 samples an untimed pass and its
+        // timed ones.
+        let b_passes = out[1]["passes_per_sample"].as_u64().unwrap_or(0);
+        assert!(b_passes >= 1);
+        assert!(b > 3 * (1 + b_passes), "{b} passes for {b_passes} a sample");
+        // `a`: each sample started once, in order, after the warm-up's passes; between the start
+        // of a sample and the next, its untimed pass and its timed ones at least, nothing else.
+        let a_passes = out[0]["passes_per_sample"].as_u64().unwrap_or(0);
+        assert!(a_passes >= 1);
+        let starts: Vec<(usize, usize)> = a
+            .iter()
+            .enumerate()
+            .filter_map(|(at, call)| match call {
+                Call::Sample(k) => Some((at, *k)),
+                Call::Pass => None,
+            })
+            .collect();
+        assert_eq!(
+            starts.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert!(starts[0].0 >= 1, "the warm-up passes come first");
+        let ends = starts.iter().skip(1).map(|(at, _)| *at).chain([a.len()]);
+        for ((start, k), end) in starts.iter().zip(ends) {
+            let passes = a[start + 1..end].len() as u64;
+            assert!(
+                passes > a_passes,
+                "sample {k}: {passes} passes for {a_passes}"
+            );
+        }
+    }
+
+    #[test]
+    fn discarded_rounds_are_not_kept_and_a_failing_pass_stops() {
+        let mut runs = 0u64;
+        let mut cases = vec![Timed::new("x", || {
+            runs += 1;
+            Ok(())
+        })];
+        let samples = sample_in_rounds(&mut cases, &[2], (2, 3), SplitMix64::new(1));
+        drop(cases);
+        assert_eq!(samples.map(|s| s[0].len()), Ok(3));
+        // 5 rounds of an untimed pass and 2 timed ones.
+        assert_eq!(runs, 5 * 3);
+        let mut failing = vec![Timed::new("y", || Err("wrong sum".into()))];
+        assert_eq!(
+            sample_in_rounds(&mut failing, &[1], (0, 1), SplitMix64::new(1)).err(),
+            Some("wrong sum".into())
+        );
+    }
+}

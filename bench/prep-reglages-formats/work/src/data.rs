@@ -82,6 +82,12 @@ impl Rng {
         Rng(SplitMix64::new(seed ^ extend(ROOT, name)))
     }
 
+    /// The generator of the stream itself, for what draws through it alone (the order of the
+    /// rounds of [`bench_runner::timing::sample_in_rounds`]).
+    pub fn into_split_mix(self) -> SplitMix64 {
+        self.0
+    }
+
     /// The next 64 bits.
     pub fn next(&mut self) -> u64 {
         self.0.next_u64()

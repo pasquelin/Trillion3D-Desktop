@@ -4,7 +4,7 @@
 
 use crate::data::{self, Rng, Scene};
 use crate::events;
-use crate::timing::{self, Protocol, Timed};
+use bench_runner::timing::{self, Protocol, Timed};
 use serde_json::{Value, json};
 use std::fmt::{Debug, Display, Write as _};
 use std::str::FromStr;
@@ -391,7 +391,12 @@ fn per_value<T: Kind>(
             Ok(())
         }));
     }
-    for mut timing in timing::measure(&mut cases, p, &format!("floats {}", T::NAME))? {
+    for mut timing in timing::measure(
+        crate::PROGRAM,
+        &mut cases,
+        p,
+        &format!("floats {}", T::NAME),
+    )? {
         timing["values_per_pass"] = json!(count);
         out.push(timing);
     }
@@ -461,7 +466,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
             Ok(())
         }));
     }
-    let timings = timing::measure(&mut cases, p, "whole file")?;
+    let timings = timing::measure(crate::PROGRAM, &mut cases, p, "whole file")?;
     drop(cases);
     let reference = WRITERS
         .iter()

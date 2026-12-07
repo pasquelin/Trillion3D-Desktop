@@ -9,8 +9,8 @@ use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
 use crate::params::Params;
-use crate::timing::{self, Call, Timed};
 use bench_runner::SplitMix64;
+use bench_runner::timing::{self, Call, Timed};
 use serde_json::{Value, json};
 use std::hint::black_box;
 
@@ -101,14 +101,18 @@ fn ticks_case<'a, const SEQUENTIAL: bool>(
     form: &'a TickForm,
     frame_rate: Rate,
     play: &'a mut Play,
-) -> Box<dyn FnMut(Call) + 'a> {
+) -> Box<dyn FnMut(Call) -> Result<(), String> + 'a> {
     Box::new(move |call| match call {
-        Call::Sample(k) => play.sample(k),
+        Call::Sample(k) => {
+            play.sample(k);
+            Ok(())
+        }
         Call::Pass => {
             let frame = black_box(play.frame());
             let rate = black_box(frame_rate);
             eval::ticks_pass::<SEQUENTIAL>(c, form, frame, rate, &mut play.cursors, &mut play.out);
             black_box(play.out.as_slice());
+            Ok(())
         }
     })
 }
@@ -122,15 +126,19 @@ fn seconds_case<'a, T: Seconds + 'a, const SEQUENTIAL: bool>(
     slopes: &'a [[f32; 2]],
     frame_rate: Rate,
     play: &'a mut Play,
-) -> Box<dyn FnMut(Call) + 'a> {
+) -> Box<dyn FnMut(Call) -> Result<(), String> + 'a> {
     Box::new(move |call| match call {
-        Call::Sample(k) => play.sample(k),
+        Call::Sample(k) => {
+            play.sample(k);
+            Ok(())
+        }
         Call::Pass => {
             let frame = black_box(play.frame());
             let t = T::of_tick(frame, black_box(frame_rate));
             let (cursors, out) = (&mut play.cursors, &mut play.out);
             eval::seconds_pass::<T, SEQUENTIAL>(c, times, slopes, t, cursors, out);
             black_box(play.out.as_slice());
+            Ok(())
         }
     })
 }
@@ -310,7 +318,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
                     pass,
                 });
             }
-            let timed = timing::measure(&mut cases, protocol, &label);
+            let timed = timing::measure("prep-pistes-timed", &mut cases, protocol, &label)?;
             drop(cases);
 
             // The sequential reading against the random one at its last image: the same bits.

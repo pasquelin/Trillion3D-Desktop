@@ -33,7 +33,6 @@ mod merge;
 mod parallel;
 mod read;
 mod serde_forms;
-mod timing;
 mod trees;
 
 use serde_json::{Value, json};
@@ -41,7 +40,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
-use timing::Protocol;
+
+use bench_runner::timing::Protocol;
+
+/// The name of this program, as its messages on the standard error say it.
+const PROGRAM: &str = "prep-scene-formats-work";
 
 /// The arguments of a part, by name.
 struct Args(HashMap<String, String>);

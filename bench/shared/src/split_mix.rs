@@ -65,14 +65,10 @@ impl SplitMix64 {
         (self.next_u64() >> (u64::BITS - UNIT_BITS)) as f64 / (1u64 << UNIT_BITS) as f64
     }
 
-    /// `order` shuffled in place (Fisher and Yates, from the last place down), each place drawn
-    /// by [`SplitMix64::below`]: the one shuffle of the benches, whatever they order.
+    /// `order` shuffled in place ([`shuffle_by`]), each place drawn by [`SplitMix64::below`].
     pub fn shuffle<T>(&mut self, order: &mut [T]) {
-        for last in (1..order.len()).rev() {
-            // `last + 1` fits in a u64, and the draw is at most `last`: no loss either way.
-            let other = self.below(last as u64 + 1) as usize;
-            order.swap(last, other);
-        }
+        // `n` fits in a u64, and the draw is below it: no loss either way.
+        shuffle_by(order, |n| self.below(n as u64) as usize);
     }
 
     /// The order `0..count`, shuffled ([`SplitMix64::shuffle`]).
@@ -80,6 +76,15 @@ impl SplitMix64 {
         let mut order: Vec<usize> = (0..count).collect();
         self.shuffle(&mut order);
         order
+    }
+}
+
+/// `order` shuffled in place (Fisher and Yates, from the last place down), the place a value
+/// goes to among the first `n` drawn by `below(n)`, which gives a number below `n`: the one
+/// shuffle of the benches, whatever they order and however a bench draws.
+pub fn shuffle_by<T>(order: &mut [T], mut below: impl FnMut(usize) -> usize) {
+    for last in (1..order.len()).rev() {
+        order.swap(last, below(last + 1));
     }
 }
 

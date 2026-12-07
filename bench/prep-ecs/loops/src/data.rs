@@ -2,7 +2,7 @@
 //! given the same values, in the same order.
 
 use crate::components::{Health, Position, TAGS, Velocity};
-use bench_runner::SplitMix64;
+use bench_runner::{SplitMix64, shuffle_by};
 use serde_json::{Value, json};
 
 /// SplitMix64: a small generator with a fixed sequence for a seed. Each load draws from its
@@ -42,12 +42,15 @@ impl Rng {
         if self.next_u64() & 1 == 0 { m } else { -m }
     }
 
-    /// The indices `0..n` in a shuffled order (Fisher-Yates).
+    /// `order` shuffled in place ([`shuffle_by`]), each place drawn by [`Rng::below`].
+    pub fn shuffle(&mut self, order: &mut [usize]) {
+        shuffle_by(order, |n| self.below(n));
+    }
+
+    /// The indices `0..n` in a shuffled order ([`Rng::shuffle`]).
     pub fn permutation(&mut self, n: usize) -> Vec<usize> {
         let mut order: Vec<usize> = (0..n).collect();
-        for k in (1..n).rev() {
-            order.swap(k, self.below(k + 1));
-        }
+        self.shuffle(&mut order);
         order
     }
 
