@@ -260,11 +260,6 @@ mod tests {
     use super::*;
     use crate::hardcoded::BuildSettingRead;
 
-    /// A member named `name` whose manifest lies in `folder`, under `root`.
-    fn member(root: &Path, folder: &str, name: &str) -> Package {
-        Package::of_test(name, root.join(folder).join("Cargo.toml"), &[], Vec::new())
-    }
-
     /// The build setting `key` of the variable `variable`, declared in `file`.
     fn declared(file: &str, key: &str, variable: &str) -> ListedBuildSetting {
         ListedBuildSetting {
@@ -283,10 +278,10 @@ mod tests {
     fn the_crates_and_their_variables_are_read_from_the_declarations() -> Result<()> {
         let root = Path::new("/repository");
         let members = [
-            member(root, "crates/t3dd_scene", "t3dd_scene"),
-            member(root, "crates/t3dd_reflect", "t3dd_reflect"),
-            member(root, "crates/t3dd_reflect/inner", "inner"),
-            member(root, "crates/t3dd_none", "t3dd_none"),
+            Package::member_of_test(root, "crates/t3dd_scene", "t3dd_scene"),
+            Package::member_of_test(root, "crates/t3dd_reflect", "t3dd_reflect"),
+            Package::member_of_test(root, "crates/t3dd_reflect/inner", "inner"),
+            Package::member_of_test(root, "crates/t3dd_none", "t3dd_none"),
         ];
         let listed = [
             declared("crates/t3dd_scene/src/a.rs", "scene.a.b", "T3DD_SCENE_A_B"),
@@ -335,7 +330,11 @@ mod tests {
     #[test]
     fn a_setting_outside_every_member_is_refused() {
         let root = Path::new("/repository");
-        let members = [member(root, "crates/t3dd_scene", "t3dd_scene")];
+        let members = [Package::member_of_test(
+            root,
+            "crates/t3dd_scene",
+            "t3dd_scene",
+        )];
         let listed = [declared(
             "tools/loose/src/a.rs",
             "loose.a.b",

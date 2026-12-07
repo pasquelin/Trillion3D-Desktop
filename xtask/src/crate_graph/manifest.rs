@@ -192,6 +192,13 @@ impl<'a> MemberFolders<'a> {
 }
 
 impl Package {
+    /// A member of the tests named `name`, whose manifest lies in `folder`, under `root`, with no
+    /// feature and no dependency ([`Package::of_test`]).
+    #[cfg(test)]
+    pub fn member_of_test(root: &Path, folder: &str, name: &str) -> Self {
+        Self::of_test(name, root.join(folder).join("Cargo.toml"), &[], Vec::new())
+    }
+
     /// A package of the tests named `name`, its manifest at `manifest`, with `features` (each
     /// with what it turns on) and `dependencies`, and nothing else its manifest could declare.
     #[cfg(test)]
