@@ -1198,7 +1198,11 @@ impl McpServer {
         let (cancelled, lost) = self.end(call);
         if cancelled {
             return Completion::Cancelled(
-                answered.as_ref().filter(|_| !lost).and_then(launched_job),
+                answered
+                    .as_ref()
+                    .filter(|_| !lost)
+                    .and_then(pending_job)
+                    .map(str::to_owned),
             );
         }
         Completion::Answer(match answered {
@@ -1470,11 +1474,6 @@ fn pending_job(envelope: &Value) -> Option<&str> {
     (envelope["status"] == "pending")
         .then(|| envelope["job"].as_str())
         .flatten()
-}
-
-/// The job the envelope `answered` says its call launched.
-fn launched_job(answered: &Value) -> Option<String> {
-    pending_job(answered).map(str::to_owned)
 }
 
 /// The catalogue of one generation, read from the host and built: what a server held under a
