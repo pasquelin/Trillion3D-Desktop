@@ -1490,7 +1490,6 @@ impl TextValues {
     }
 }
 
-/// The names of `list`, in its order.
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod tests;
