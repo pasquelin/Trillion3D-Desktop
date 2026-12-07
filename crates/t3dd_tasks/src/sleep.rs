@@ -976,6 +976,7 @@ pub(crate) fn calibrate_as_pinger(
 /// Fixed (format): the names of the two threads a start without two workers of the frame
 /// calibrates the wake on, ended and joined before the start returns: what a provider of threads
 /// that counts the threads of the scheduler tells apart.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub const WAKE_CALIBRATION_THREADS: [&str; 2] = [WAKE_PINGER_THREAD, WAKE_PONGER_THREAD];
 /// Fixed (format): see `WAKE_CALIBRATION_THREADS`.
 const WAKE_PINGER_THREAD: &str = "t3dd-wake-pinger";
@@ -990,7 +991,7 @@ const WAKE_PONGER_THREAD: &str = "t3dd-wake-ponger";
 /// threads made. Where the provider gives fewer than two threads, or one is refused: nothing
 /// measured, which the start says.
 pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
-    if shared.provider.max_threads() < 2 {
+    if shared.provider.max_threads() < crate::participant::CALIBRATION_WORKERS_LEAST {
         return;
     }
     let class = shared.tunables.class_of(Family::Frame);

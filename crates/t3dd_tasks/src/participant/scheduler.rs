@@ -892,9 +892,10 @@ pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
     (ponger == place).then_some(pinger)
 }
 
-/// Fixed (structure): the threads a calibration of the wake throws the ball between, and the
-/// workers of the frame that share work.
-const CALIBRATION_WORKERS_LEAST: u32 = 2;
+/// Fixed (structure): two threads, the fewest between which a wake is thrown and a work is
+/// shared: the pinger and the ponger of a calibration of the wake, the workers of the frame that
+/// share the propagation. One writing, read by the calibration and by `frame_shares_work`.
+pub(crate) const CALIBRATION_WORKERS_LEAST: u32 = 2;
 
 /// The pinger calibrates, then tells the start.
 pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
@@ -1205,7 +1206,8 @@ impl Scheduler {
         }
         // The cost of a wake is a property of the machine: without two workers of the frame, it
         // is calibrated between two threads made for it, which the start waits for and joins.
-        // Without round trips, or a start that may not wait, none is; a calibration waited for
+        // A start that may not wait calibrates none, nor a configuration made by hand with no
+        // round trip (the setting asks at least some); a calibration waited for
         // that measured nothing gives none either, and is not tried again: what reads it stays
         // in series, said once. A calibration of the workers not waited for ends later.
         if !calibrating && shared.rules.round_trips > 0 && may_wait {
@@ -1215,7 +1217,7 @@ impl Scheduler {
             t3dd_journal::journal!(
                 info,
                 "task",
-                "the wake is not calibrated (task.spin_calibration.round_trips at 0, a start that may not wait, no thread to calibrate on, or a calibration that measured nothing): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
+                "the wake is not calibrated (a start that may not wait, no thread to calibrate on, a calibration that measured nothing, or a configuration made by hand with no round trip): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
             );
         }
         if may_wait || frame.is_empty() {

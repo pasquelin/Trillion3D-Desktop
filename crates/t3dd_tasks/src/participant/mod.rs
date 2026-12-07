@@ -51,7 +51,7 @@ pub(crate) use attached::attach_timekeeper;
 pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
-pub(crate) use scheduler::{close_frame_run, timekeeper_ended};
+pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
