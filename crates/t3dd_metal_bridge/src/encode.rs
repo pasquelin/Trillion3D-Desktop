@@ -476,10 +476,7 @@ impl BatchParts {
         own_waits_kept: &AtomicU64,
         written: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     ) {
-        if waits
-            .iter()
-            .any(|wait| wait.queue == self.queue && !self.drops(wait))
-        {
+        if !self.native.began_with_cut && waits.iter().any(|wait| wait.queue == self.queue) {
             own_waits_kept.fetch_add(1, Ordering::Relaxed);
         }
         if let Parts::Metal4 { queue, .. } = &self.native.parts {
@@ -2642,10 +2639,9 @@ impl BridgeDevice {
     /// buffer of the waits made and written, which may wait for a command buffer of the queue to
     /// free itself, never under the token (§10 invariant 6); takes the queue's token, refused while
     /// another holds it (`gpu.queue_busy`), which it holds only for calls that never wait. The
-    /// array of the token holds every run
-    /// by construction, with no refusal of size: each batch open holds a place of its queue (its
-    /// pool's, which its parts hold even past their pool), a pool has one batch open at a time, and
-    /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: the
+    /// array of the token holds every run by construction, with no refusal of size: each batch
+    /// open holds a place of its queue (its pool's, which its parts hold even past their pool), a
+    /// pool has one batch open at a time, and a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: the
     /// command buffer of them, committed first and kept by the first batch); each batch ended;
     /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
     /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable
