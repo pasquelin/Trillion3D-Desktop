@@ -1620,7 +1620,7 @@ pub struct TaskSpinCalibrationSettings {
     #[setting(default = 200, machine = none,
               origin = "measure: B4, commit 51bdf39: a stable median",
               sources = "platform", writer = author,
-              takes_effect = reload(host, reason = "the calibration takes its rules at start, for the one it runs then and for one asked in play when the first workers of the frame come"))]
+              takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub round_trips: u32,
 
     /// The ratio p90 over median past which the median no longer tells the cost of a wake.
@@ -1628,7 +1628,7 @@ pub struct TaskSpinCalibrationSettings {
     #[setting(default = 4.0, machine = none,
               origin = "measure: B4, commit 51bdf39",
               sources = "platform", writer = author,
-              takes_effect = reload(host, reason = "the calibration takes its rules at start, for the one it runs then and for one asked in play when the first workers of the frame come"))]
+              takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub max_dispersion: f64,
 
     /// The percentile kept when the calibration is too dispersed.
@@ -1636,18 +1636,16 @@ pub struct TaskSpinCalibrationSettings {
     #[setting(default = 10, machine = none,
               origin = "measure: B4, commit 51bdf39",
               sources = "platform", writer = author,
-              takes_effect = reload(host, reason = "the calibration takes its rules at start, for the one it runs then and for one asked in play when the first workers of the frame come"))]
+              takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub fallback_percentile: u32,
 
-    /// The longest a calibration of the spinning lasts — at start, or asked in play when the
-    /// first workers of the frame come, then on two workers of the frame at rest, begun with no
-    /// image in flight and ended as soon as one comes —: past it, it stops with what it
-    /// measured.
+    /// The longest the calibration of the spinning lasts at start: past it, it stops with
+    /// what it measured.
     #[reflect(range(1..=1000), unit = "ms")]
     #[setting(default = 20, machine = none,
               origin = "reasoning: a bound of the start, a few hundred round trips of a wake hold in it",
               sources = "project, platform", writer = author,
-              takes_effect = reload(host, reason = "the calibration takes its rules at start, for the one it runs then and for one asked in play when the first workers of the frame come"))]
+              takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub max_ms: u32,
 }
 

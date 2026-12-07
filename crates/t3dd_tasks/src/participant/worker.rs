@@ -509,7 +509,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
     }
-    plays_calibration(shared, place);
+    if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
+        calibrate_as_ponger(shared, &|| super::unpark_participant(shared, pinger));
+    } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
+        super::scheduler::calibrate(shared, ponger);
+    }
     // Born at rest, it goes to work: a worker of service the stop saw outside its loop — kept
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
@@ -909,16 +913,6 @@ fn run_turns(
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
         }
-        // At rest: a calibration of the wake asked in play (the first workers of the frame
-        // added, or one before that measured nothing), played by the two workers of the frame
-        // it names, or asked again. Two atomic reads.
-        if family == Family::Frame {
-            if shared.calibration_roles.load(Ordering::Acquire) != 0 {
-                plays_calibration(shared, place);
-            } else if shared.calibration_wanted.load(Ordering::Acquire) {
-                super::scheduler::ask_wake_calibration(shared);
-            }
-        }
         // At rest: a class changed is posed again on the thread itself, and read back.
         let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
         if now_class != turns.class_epoch {
@@ -1133,28 +1127,6 @@ fn asked_at_turn(
     false
 }
 
-/// Plays the role of the worker of `place` in the calibration of the wake, when one is asked and
-/// names it, at its birth or at its rest. The ponger answers only once the pinger threw — the
-/// pinger wakes it at each throw —, so that it never waits for a pinger away from its own work.
-/// In a calibration asked in play, the pinger throws only while no work of a frame is in flight
-/// (the close of the last run wakes it), and ends as soon as an image comes; the calibration of
-/// the start plays at once. Counted among the players for as long as it plays
-/// (`Sleep::players`), named again in the roles once counted.
-fn plays_calibration(shared: &Shared, place: usize) {
-    shared.sleep.players.fetch_add(1, Ordering::SeqCst);
-    let in_play = shared.calibration_in_play.load(Ordering::SeqCst);
-    if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
-        if crate::sleep::ball_thrown(shared) {
-            calibrate_as_ponger(shared, pinger, place);
-        }
-    } else if let Some(ponger) = super::scheduler::pinger_role(shared, place)
-        && (!in_play || !shared.frame_in_flight())
-    {
-        super::scheduler::calibrate(shared, ponger);
-    }
-    shared.sleep.players.fetch_sub(1, Ordering::SeqCst);
-}
-
 /// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must
 /// leave instead, the stop not waiting for it, having run nothing (amendment 26 point 17). A
 /// write, a barrier and a read per return from rest, never per task.
@@ -1294,8 +1266,6 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
 /// The worker of place `place` leaves.
 fn leave(shared: &Shared, place: usize, thread_place: usize) {
     let slot = &shared.slots[place];
-    // Named in a calibration of the wake asked in play: its partner is let go.
-    super::scheduler::calibration_left(shared, place);
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
     let free = || {

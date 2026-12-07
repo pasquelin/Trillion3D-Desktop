@@ -14,7 +14,7 @@
 //! work instead — a periodic timer costs one wake per period (amendment 22 point 1).
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
@@ -109,14 +109,6 @@ pub(crate) struct Sleep {
     pub(crate) calibration: AtomicRefCell<Option<SpinCalibration>>,
     /// The ball the two workers of the calibration throw.
     ball: CacheAligned<AtomicU32>,
-    /// The round trips a calibration times, kept from the start (`task.spin_calibration.
-    /// round_trips`, its room reserved then), so that a calibration asked in play allocates
-    /// nothing on a worker of the frame.
-    samples: AtomicRefCell<Vec<u64>>,
-    /// The threads that play a role of a calibration now, pinger or ponger: a calibration is
-    /// asked again only once none does, so that no player of the one before reads the ball of
-    /// the next.
-    pub(crate) players: AtomicU32,
     /// The thread of the timekeeper (amendment 38): it sleeps until the deadline at the class
     /// `task.timekeeper_class`, and fires what is due then, on the place kept for it. None
     /// before it runs, and where the provider gives no thread: the keeper sleeps until its
@@ -136,9 +128,8 @@ pub(crate) struct Sleep {
 }
 
 impl Sleep {
-    /// The state of `participants` participants, room kept for the `round_trips` of a
-    /// calibration.
-    pub(crate) fn new(participants: usize, round_trips: u32) -> Self {
+    /// The state of `participants` participants.
+    pub(crate) fn new(participants: usize) -> Self {
         Self {
             sleepers: core::array::from_fn(|_| ParticipantMask::new(participants)),
             searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
@@ -149,10 +140,6 @@ impl Sleep {
             wake_cost_ns: AtomicU64::new(0),
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
-            samples: AtomicRefCell::new(Vec::with_capacity(
-                usize::try_from(round_trips).unwrap_or(0),
-            )),
-            players: AtomicU32::new(0),
             timekeeper: std::sync::OnceLock::new(),
             timekeeper_place: AtomicU64::new(0),
             timekeeper_asked: core::sync::atomic::AtomicBool::new(false),
@@ -920,54 +907,30 @@ impl Sleep {
     }
 }
 
-/// The pinger of the calibration (§3.9): `round_trips` wakes thrown to `ponger` and back,
-/// each timed, at most as many as the room kept at the start; the median (or, too dispersed,
-/// the percentile of the setting) is the cost of a wake on this machine. Bounded by
-/// `max_duration` (`task.spin_calibration.max_ms`); a ponger that leaves ends it
-/// (`BALL_DONE`); asked in play (`in_play`), it ends too as soon as work of a frame is in
-/// flight, before its next throw, so that an image never waits for it longer than one round
-/// trip. Ended early, it keeps what it timed, as at its bound. Nothing allocated: the samples go
-/// in the room kept. Whether it measured: no round trip timed, or a cost of zero, leaves the
-/// cost as it was.
+/// The pinger of the calibration (§3.9): `round_trips` wakes thrown to the ponger — woken by
+/// `wake_ponger` — and back,
+/// each timed; the median (or, too dispersed, the percentile of the setting) is the cost of
+/// a wake on this machine. Off the frame, at start; bounded by `max_duration`
+/// (`task.spin_calibration.max_ms`).
 pub(crate) fn calibrate_as_pinger(
     shared: &Shared,
-    ponger: usize,
+    wake_ponger: &dyn Fn(),
     round_trips: u32,
     max_dispersion: f64,
     fallback_percentile: u32,
-    (max_duration, in_play): (NanoDuration, bool),
-) -> bool {
+    max_duration: NanoDuration,
+) {
     let ball = &shared.sleep.ball;
     let started = shared.clock.now();
-    let Ok(mut samples) = shared.sleep.samples.try_borrow_mut() else {
-        ball.store(BALL_DONE, Ordering::Release);
-        unpark_participant(shared, ponger);
-        return false;
-    };
-    samples.clear();
-    let trips = samples
-        .capacity()
-        .min(usize::try_from(round_trips).unwrap_or(usize::MAX));
-    'trips: while samples.len() < trips {
+    let mut samples: Vec<u64> = Vec::with_capacity(round_trips as usize);
+    'trips: for _ in 0..round_trips {
         let thrown = shared.clock.now();
-        if thrown.saturating_since(started) > max_duration || (in_play && shared.frame_in_flight())
-        {
+        if thrown.saturating_since(started) > max_duration {
             break;
         }
-        // A ponger that left wrote "done": nothing is thrown to it any more.
-        if ball
-            .compare_exchange(BALL_IDLE, BALL_PING, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            break;
-        }
-        unpark_participant(shared, ponger);
-        loop {
-            match ball.load(Ordering::Acquire) {
-                BALL_PONG => break,
-                BALL_DONE => break 'trips,
-                _ => {}
-            }
+        ball.store(BALL_PING, Ordering::Release);
+        wake_ponger();
+        while ball.load(Ordering::Acquire) != BALL_PONG {
             let spent = shared.clock.now().saturating_since(started);
             let Some(left) = max_duration.0.checked_sub(spent.0) else {
                 break 'trips;
@@ -978,7 +941,7 @@ pub(crate) fn calibrate_as_pinger(
         let _ = ball.compare_exchange(BALL_PONG, BALL_IDLE, Ordering::AcqRel, Ordering::Acquire);
     }
     ball.store(BALL_DONE, Ordering::Release);
-    unpark_participant(shared, ponger);
+    wake_ponger();
     let ended = shared.clock.now();
     samples.sort_unstable();
     let at = |percent: u64| -> u64 {
@@ -995,11 +958,10 @@ pub(crate) fn calibrate_as_pinger(
     } else {
         median
     };
-    let timed = u32::try_from(samples.len()).unwrap_or(u32::MAX);
-    drop(samples);
+    shared.sleep.wake_cost_ns.store(chosen, Ordering::Relaxed);
     if let Ok(mut report) = shared.sleep.calibration.try_borrow_mut() {
         *report = Some(SpinCalibration {
-            round_trips: timed,
+            round_trips: u32::try_from(samples.len()).unwrap_or(u32::MAX),
             median: NanoDuration(median),
             p90: NanoDuration(p90),
             chosen: NanoDuration(chosen),
@@ -1008,35 +970,105 @@ pub(crate) fn calibrate_as_pinger(
             ended,
         });
     }
-    if chosen == 0 {
+    refresh_spin(shared);
+}
+
+/// Fixed (format): the names of the two threads a start without two workers of the frame
+/// calibrates the wake on, ended and joined before the start returns: what a provider of threads
+/// that counts the threads of the scheduler tells apart.
+pub const WAKE_CALIBRATION_THREADS: [&str; 2] = [WAKE_PINGER_THREAD, WAKE_PONGER_THREAD];
+/// Fixed (format): see `WAKE_CALIBRATION_THREADS`.
+const WAKE_PINGER_THREAD: &str = "t3dd-wake-pinger";
+/// Fixed (format): see `WAKE_CALIBRATION_THREADS`.
+const WAKE_PONGER_THREAD: &str = "t3dd-wake-ponger";
+
+/// Tells the start that a thread of the calibration ended, at whatever end of its body.
+struct CalibrationThreadEnd(std::sync::mpsc::Sender<()>);
+
+impl Drop for CalibrationThreadEnd {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// The calibration of the wake of a start without two workers of the frame (§3.9): the cost of
+/// a wake is a property of the machine, measured once, at the start, between two threads made
+/// for it, at the class of the workers of the frame, with their stack, then ended and joined by
+/// the start, which waits for them, off every image. Where the provider gives fewer than two
+/// threads, or one is refused: nothing measured, said. Whether it measured.
+pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) -> bool {
+    if shared.provider.max_threads() < 2 {
         return false;
     }
-    shared.sleep.wake_cost_ns.store(chosen, Ordering::Relaxed);
-    refresh_spin(shared);
-    true
+    let class = shared.tunables.class_of(Family::Frame);
+    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Frame.index()];
+    let (ended, joined) = std::sync::mpsc::channel::<()>();
+    let pinger_thread = std::sync::Arc::new(std::sync::OnceLock::<std::thread::Thread>::new());
+    let (given, ponger_thread) = std::sync::mpsc::channel::<std::thread::Thread>();
+    let ponger = {
+        let shared = std::sync::Arc::clone(shared);
+        let pinger_thread = std::sync::Arc::clone(&pinger_thread);
+        let end = CalibrationThreadEnd(ended.clone());
+        Box::new(move || {
+            let _end = end;
+            let _class = t3dd_topology::apply_class_to_current_thread(class);
+            let _ = given.send(std::thread::current());
+            calibrate_as_ponger(&shared, &|| {
+                if let Some(pinger) = pinger_thread.get() {
+                    pinger.unpark();
+                }
+            });
+        })
+    };
+    if shared
+        .provider
+        .spawn(WAKE_PONGER_THREAD, stack, ponger)
+        .is_err()
+    {
+        return false;
+    }
+    let mut threads = 1;
+    let measured = std::sync::Arc::new(AtomicBool::new(false));
+    if let Ok(ponger) = ponger_thread.recv() {
+        let ponger_woken = ponger.clone();
+        let pinger = {
+            let shared = std::sync::Arc::clone(shared);
+            let measured = std::sync::Arc::clone(&measured);
+            let end = CalibrationThreadEnd(ended.clone());
+            Box::new(move || {
+                let _end = end;
+                let _class = t3dd_topology::apply_class_to_current_thread(class);
+                let _set = pinger_thread.set(std::thread::current());
+                let rules = &shared.rules;
+                calibrate_as_pinger(
+                    &shared,
+                    &|| ponger.unpark(),
+                    rules.round_trips,
+                    rules.max_dispersion,
+                    rules.fallback_percentile,
+                    rules.max_duration,
+                );
+                measured.store(shared.sleep.wake_cost().0 > 0, Ordering::Release);
+            })
+        };
+        match shared.provider.spawn(WAKE_PINGER_THREAD, stack, pinger) {
+            Ok(()) => threads += 1,
+            // No pinger: the ponger is told the calibration is done, and ends.
+            Err(_) => {
+                shared.sleep.ball.store(BALL_DONE, Ordering::Release);
+                ponger_woken.unpark();
+            }
+        }
+    }
+    drop(ended);
+    for _ in 0..threads {
+        let _ = joined.recv();
+    }
+    measured.load(Ordering::Acquire)
 }
 
-/// The ball of the calibration at rest, before a calibration asked in play: no "done" left by
-/// another. Only once no thread plays a role (`Sleep::players`).
-pub(crate) fn reset_ball(shared: &Shared) {
-    shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
-}
-
-/// Whether the pinger threw the ball and waits for it back.
-pub(crate) fn ball_thrown(shared: &Shared) -> bool {
-    shared.sleep.ball.load(Ordering::Acquire) == BALL_PING
-}
-
-/// A player of the calibration leaves its place: "done" written, which ends the other, woken.
-pub(crate) fn ball_abandoned(shared: &Shared, other: usize) {
-    shared.sleep.ball.store(BALL_DONE, Ordering::Release);
-    unpark_participant(shared, other);
-}
-
-/// The ponger of the calibration, at participant `place`: sends the ball back until the pinger
-/// says it is done — then sets it at rest itself —, the stop comes, or its own departure is
-/// asked.
-pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize, place: usize) {
+/// The ponger of the calibration: sends the ball back until the pinger says it is done.
+pub(crate) fn calibrate_as_ponger(shared: &Shared, wake_pinger: &dyn Fn()) {
     let ball = &shared.sleep.ball;
     loop {
         match ball.load(Ordering::Acquire) {
@@ -1047,27 +1079,11 @@ pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize, place: usize) 
                     .compare_exchange(BALL_PING, BALL_PONG, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    unpark_participant(shared, pinger);
+                    wake_pinger();
                 }
             }
-            BALL_DONE => {
-                let _ = ball.compare_exchange(
-                    BALL_DONE,
-                    BALL_IDLE,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-                return;
-            }
-            _ if shared.stopping.load(Ordering::Acquire)
-                || shared
-                    .slots
-                    .get(place)
-                    .is_some_and(|slot| slot.state.departure_asked()) =>
-            {
-                ball_abandoned(shared, pinger);
-                return;
-            }
+            BALL_DONE => return,
+            _ if shared.stopping.load(Ordering::Acquire) => return,
             _ => std::thread::park(),
         }
     }
@@ -1097,7 +1113,7 @@ mod tests {
     #[test]
     fn a_due_task_comes_with_its_own_deadline() {
         const ROUNDS: u64 = 100_000;
-        let sleep = Arc::new(Sleep::new(1, 0));
+        let sleep = Arc::new(Sleep::new(1));
         let setter = {
             let sleep = Arc::clone(&sleep);
             std::thread::spawn(move || {
@@ -1139,7 +1155,7 @@ mod tests {
     fn an_end_of_a_search_nobody_began_is_said() {
         use crate::participant::Family;
 
-        let sleep = Sleep::new(1, 0);
+        let sleep = Sleep::new(1);
         sleep.begin_search(Family::Frame);
         sleep.begin_search(Family::Frame);
         assert!(!sleep.end_search(Family::Frame));
@@ -1156,7 +1172,7 @@ mod tests {
     /// before, of the same instant — and write it back, or the deadline would never fire.
     #[test]
     fn a_deadline_of_the_same_instant_is_never_lost() {
-        let sleep = Sleep::new(1, 0);
+        let sleep = Sleep::new(1);
         let deadline = |round| Deadline {
             at: Nanos(5),
             kind: &NOTHING,
@@ -1187,7 +1203,7 @@ mod tests {
     #[test]
     fn the_copy_of_the_deadline_follows_its_queue() {
         const ROUNDS: u64 = 200_000;
-        let sleep = Arc::new(Sleep::new(1, 0));
+        let sleep = Arc::new(Sleep::new(1));
         let stop = Arc::new(AtomicBool::new(false));
         let armer = {
             let sleep = Arc::clone(&sleep);
@@ -1228,7 +1244,9 @@ mod calibration_tests {
     use core::time::Duration;
     use std::sync::mpsc;
 
-    use super::{BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger};
+    use super::{
+        BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger, unpark_participant,
+    };
     use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::{CoreOccupancy, NoThreads};
 
@@ -1262,7 +1280,7 @@ mod calibration_tests {
         let lasted = |bound: t3dd_base::NanoDuration| {
             let started = std::time::Instant::now();
             // A place nobody holds: no ponger ever answers.
-            calibrate_as_pinger(shared, 0, ROUND_TRIPS, 1.5, 90, (bound, false));
+            calibrate_as_pinger(shared, &|| {}, ROUND_TRIPS, 1.5, 90, bound);
             shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
             started.elapsed()
         };
@@ -1283,76 +1301,6 @@ mod calibration_tests {
             shortest_seen < Duration::from_nanos(default.0),
             "{shortest_seen:?}"
         );
-        Ok(())
-    }
-
-    /// A calibration asked in play ends as soon as work of a frame is in flight, before its
-    /// next throw: with a run of a frame band open and the longest bound the setting admits, it
-    /// returns long before that bound, having measured nothing.
-    #[test]
-    fn a_calibration_in_play_gives_way_to_an_image() -> Result<(), TaskError> {
-        use crate::commands::TaskSpinCalibrationSettings;
-
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        let scheduler = Scheduler::start_with(
-            &config,
-            &given_machine(&[("Performance", 2)])?,
-            Box::new(NoThreads),
-        )?;
-        let shared = &scheduler.shared;
-        let longest = t3dd_base::NanoDuration(
-            u64::from(*TaskSpinCalibrationSettings::MAX_MS_RANGE.end()) * t3dd_base::NS_PER_MS,
-        );
-        shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
-        scheduler.open_frame_run();
-        let started = std::time::Instant::now();
-        // A place nobody holds: only the image ends it before its bound.
-        let measured = calibrate_as_pinger(
-            shared,
-            0,
-            shared.rules.round_trips,
-            1.5,
-            90,
-            (longest, true),
-        );
-        let lasted = started.elapsed();
-        scheduler.close_frame_run();
-        assert!(!measured, "nothing measured");
-        assert!(
-            lasted < Duration::from_nanos(longest.0),
-            "it gave way to the image: {lasted:?}"
-        );
-        Ok(())
-    }
-
-    /// A calibration allocates nothing once the scheduler started: its samples go in the room
-    /// kept at the start, so that one asked in play, on a worker of the frame, allocates
-    /// nothing. Measured on a second calibration, with no ponger (a place nobody holds), the
-    /// shortest bound the setting admits.
-    #[test]
-    fn a_calibration_allocates_nothing() -> Result<(), TaskError> {
-        use crate::commands::TaskSpinCalibrationSettings;
-
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        let scheduler = Scheduler::start_with(
-            &config,
-            &given_machine(&[("Performance", 2)])?,
-            Box::new(NoThreads),
-        )?;
-        let shared = &scheduler.shared;
-        let bound = t3dd_base::NanoDuration(
-            u64::from(*TaskSpinCalibrationSettings::MAX_MS_RANGE.start()) * t3dd_base::NS_PER_MS,
-        );
-        let calibrate = || {
-            shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
-            let _measured =
-                calibrate_as_pinger(shared, 0, shared.rules.round_trips, 1.5, 90, (bound, false));
-        };
-        calibrate();
-        let allocated = allocation_counter::measure(calibrate);
-        assert_eq!(allocated.count_total, 0, "{allocated:?}");
         Ok(())
     }
 
@@ -1388,8 +1336,10 @@ mod calibration_tests {
                         .map(|id| id.0);
                     let _ = place_sender.send(place);
                     // Not attached, it does not play: the test fails, it does not hang.
-                    if let Some(place) = place {
-                        calibrate_as_ponger(shared, pinger_place, place);
+                    if place.is_some() {
+                        calibrate_as_ponger(shared, &|| {
+                            unpark_participant(shared, pinger_place);
+                        });
                         let _ = end_sender.send(());
                     }
                     drop(ponger);
@@ -1400,12 +1350,13 @@ mod calibration_tests {
                 };
                 calibrate_as_pinger(
                     shared,
-                    ponger_place,
+                    &|| unpark_participant(shared, ponger_place),
                     ROUND_TRIPS,
                     1.5,
                     90,
-                    (shared.rules.max_duration, false),
+                    shared.rules.max_duration,
                 );
+                assert_eq!(shared.sleep.ball.load(Ordering::Acquire), BALL_DONE);
                 let ended = end_receiver.recv_timeout(Duration::from_secs(60)).is_ok();
                 if !ended {
                     // Let it go, so that the test fails instead of hanging.
@@ -1414,8 +1365,6 @@ mod calibration_tests {
                 }
                 assert!(ended, "the ponger never saw the end");
                 assert!(ponging.join().is_ok());
-                // The ponger read "done" and set the ball at rest itself.
-                assert_eq!(shared.sleep.ball.load(Ordering::Acquire), BALL_IDLE);
             }
         });
         drop(pinger);

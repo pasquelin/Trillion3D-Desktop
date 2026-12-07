@@ -82,6 +82,11 @@ impl ThreadProvider for CountingThreads {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
+        // The two threads the start calibrates the wake on are not threads of the scheduler:
+        // they end before the start returns.
+        if t3dd_tasks::WAKE_CALIBRATION_THREADS.contains(&name) {
+            return NativeThreads.spawn(name, stack_bytes, body);
+        }
         let ended = Arc::clone(&self.0.ended);
         // Counted before its thread can end; given back if the system refuses the thread.
         self.0.started.fetch_add(1, Ordering::AcqRel);
