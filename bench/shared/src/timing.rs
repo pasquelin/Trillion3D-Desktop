@@ -16,6 +16,10 @@ use crate::split_mix::SplitMix64;
 /// warm-up takes of the order of log₂ n batches.
 const BATCH_GROWTH: u64 = 2;
 
+/// Fixed (math): the shortest pace of a pass, in seconds: a nanosecond, the finest step the clock
+/// tells; a pass measured faster (a pace of 0) counts as one, so that a sample stays bounded.
+const SHORTEST_PACE: f64 = 1e-9;
+
 /// Fixed (math): milliseconds in a second.
 const MS_PER_SECOND: f64 = 1e3;
 
@@ -47,17 +51,6 @@ impl<'a> Timed<'a> {
             pass: Box::new(move |call| match call {
                 Call::Pass => pass(),
                 Call::Sample(_) => Ok(()),
-            }),
-        }
-    }
-
-    /// A case told every call, its passes checked by the bench afterwards.
-    pub fn told(id: impl Into<String>, mut call: impl FnMut(Call) + 'a) -> Self {
-        Timed {
-            id: id.into(),
-            pass: Box::new(move |asked| {
-                call(asked);
-                Ok(())
             }),
         }
     }
@@ -102,10 +95,11 @@ pub fn next_batch(last: u64, room: Duration, pace: f64) -> u64 {
 }
 
 /// The passes of a sample at `pace` seconds a pass: as many as fill `sample`, rounded up (a sample
-/// lasts at least its setting), at least one; `as` saturates when a pass is too short for the
-/// clock.
+/// lasts at least its setting), at least one; a pace below a nanosecond counts as one.
 pub fn passes_per_sample(sample: Duration, pace: f64) -> u64 {
-    (sample.as_secs_f64() / pace).ceil().max(1.0) as u64
+    (sample.as_secs_f64() / pace.max(SHORTEST_PACE))
+        .ceil()
+        .max(1.0) as u64
 }
 
 /// Passes per sample of `case`, and the time its warm-up took (ms). The warm-up runs a first, cold
@@ -216,6 +210,8 @@ mod tests {
         assert_eq!(next_batch(3, Duration::from_secs(1), 0.0), 6);
         assert_eq!(passes_per_sample(Duration::from_secs(1), 0.3), 4);
         assert_eq!(passes_per_sample(Duration::ZERO, 0.3), 1);
+        // A pace the clock could not see stays bounded: one pass a nanosecond.
+        assert_eq!(passes_per_sample(Duration::from_secs(1), 0.0), 1_000_000_000);
     }
 
     #[test]
@@ -223,7 +219,13 @@ mod tests {
         // `a` notes its calls in order; `b` counts its passes only.
         let (mut a, mut b) = (Vec::new(), 0u64);
         let mut cases = vec![
-            Timed::told("a", |call| a.push(call)),
+            Timed {
+                id: "a".into(),
+                pass: Box::new(|call| {
+                    a.push(call);
+                    Ok(())
+                }),
+            },
             Timed::new("b", || {
                 b += 1;
                 Ok(())

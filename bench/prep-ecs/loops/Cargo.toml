@@ -37,7 +37,7 @@ serde_json = "=1.0.154"
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 # The class of a thread read back (`thread_class`, on macOS only), the one reading every bench
 # shares; nothing else of the machine side is used here.
-bench-runner = { path = "../../shared" }
+bench-runner = { path = "../../shared", default-features = false }
 
 # The same counting allocator in the tests: one of them counts the allocations of the timed
 # passes of A7, in a process of its own (src/part_a7.rs).

@@ -281,7 +281,6 @@ fn photometric_unit_first() -> Box<dyn Reflect> {
     Box::new(PhotometricUnit::ALL[0])
 }
 
-/// A unit of light: an enumeration of its units, written by their texts (`lm`, `cd`…).
 /// A value of a foundation enumeration made from `value`: the variant of `table` at the rank a
 /// `ChosenVariant` gives, or a copy of `value` when it is one.
 fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Option<T> {
@@ -291,6 +290,7 @@ fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Opti
     }
 }
 
+/// A unit of light: an enumeration of its units, written by their texts (`lm`, `cd`…).
 impl Reflected for PhotometricUnit {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(

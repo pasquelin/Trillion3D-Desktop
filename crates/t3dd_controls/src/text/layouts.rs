@@ -134,10 +134,10 @@ impl Layouts {
 }
 
 /// The digest of `text` in the style at `style`: FNV-1a (the one of the engine, [`Fnv`]) over the
-/// place and the bytes.
+/// place, mixed in at once, and the bytes.
 fn digest(style: usize, text: &str) -> u64 {
     Fnv::start()
-        .bytes(&style.to_le_bytes())
+        .whole(style as u64)
         .bytes(text.as_bytes())
         .value()
 }

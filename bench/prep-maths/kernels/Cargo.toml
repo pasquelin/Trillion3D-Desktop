@@ -24,7 +24,7 @@ glam-scalar = ["glam/scalar-math"]
 
 [dependencies]
 # The common side of the benches: the generator (SplitMix64) and FNV-1a, written there once.
-bench-runner = { path = "../../shared" }
+bench-runner = { path = "../../shared", default-features = false }
 glam = { version = "=0.34.3", default-features = false, features = ["std", "f64"] }
 wide = { version = "=1.7.1", default-features = false, features = ["std"] }
 ultraviolet = "=0.10.0"

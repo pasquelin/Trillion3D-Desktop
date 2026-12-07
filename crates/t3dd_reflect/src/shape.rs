@@ -108,6 +108,12 @@ impl Fnv {
         self.byte(tag as u8)
     }
 
+    /// The hash with the whole of `value` mixed in at once (a rank, a place), not byte by byte:
+    /// one step for a key read every frame.
+    pub const fn whole(self, value: u64) -> Self {
+        Self((self.0 ^ value).wrapping_mul(FNV_PRIME))
+    }
+
     /// The hash with `bytes` mixed in, one by one.
     pub const fn bytes(self, bytes: &[u8]) -> Self {
         let mut hash = self;

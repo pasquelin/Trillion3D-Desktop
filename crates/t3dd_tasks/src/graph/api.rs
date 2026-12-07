@@ -917,17 +917,10 @@ mod tests {
         scheduler.close_frame_run();
     }
 
-    /// Waits until `done`, a sleep of a millisecond between two reads: the test fails on `what`
-    /// past a minute.
+    /// Waits until `done`, the wait of the tests of the workers: the test fails on `what` past
+    /// its bound.
     fn wait_until(done: &dyn Fn() -> bool, what: &str) {
-        assert!(
-            t3dd_base::test_support::until_within(
-                core::time::Duration::from_secs(60),
-                core::time::Duration::from_millis(1),
-                &mut || done(),
-            ),
-            "{what}"
-        );
+        assert!(crate::participant::until(done), "{what}");
     }
 
     /// Whether no place runs a task now.
