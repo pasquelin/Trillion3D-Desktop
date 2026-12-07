@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 37] = [
+    const TESTS: [Test<Body>; 38] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -339,6 +339,11 @@ mod apple {
             name: "display_link_image_is_never_presented_at_a_time",
             allocation: false,
             body: display_link_image_is_never_presented_at_a_time,
+        },
+        Test {
+            name: "letting_go_held_images_keeps_the_link_and_the_chain",
+            allocation: false,
+            body: letting_go_held_images_keeps_the_link_and_the_chain,
         },
         Test {
             name: "acquire_allocates_nothing",
@@ -2529,6 +2534,69 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, held, None)?;
         check(presented == Ok(()), "without a time, it is presented")?;
+        must(control.set_paused(true, main), "the link pauses")?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `letting_go_held_images_keeps_the_link_and_the_chain` (F21 `let_go_held`, P150): two images
+    /// taken before the link, one kept out, one let go unpresented, so held; the link then puts an
+    /// update in its sink, seen by the thread it wakes, a thread of the test, so that the sink is
+    /// read by nothing before `let_go_held`. `let_go_held` gives one image let go, then none; the
+    /// update is still in the sink; the image kept out, of the chain before the call, is presented,
+    /// not refused as a stale handle: the generation did not move. On each path.
+    fn letting_go_held_images_keeps_the_link_and_the_chain(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
+        each_path(main, let_go_held_on)
+    }
+
+    fn let_go_held_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let kept = some(surface.acquire(), "an image kept out")?;
+        drop(some(surface.acquire(), "an image let go")?);
+        // The thread the link wakes after its deposit: the thread of the test reads nothing of
+        // the sink until `let_go_held`. A wake of `park` without a deposit fails the test below,
+        // never passes it.
+        let delivered = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let delivered = Arc::clone(&delivered);
+            std::thread::spawn(move || {
+                std::thread::park();
+                delivered.store(true, Ordering::Release);
+            })
+        };
+        let sink = DisplayLinkSink {
+            wake: waiter.thread().clone(),
+        };
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        run_until(
+            || delivered.load(Ordering::Acquire),
+            "an update in the sink",
+        )?;
+        if waiter.join().is_err() {
+            return Err("the thread the link wakes panicked".to_owned());
+        }
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        check(
+            surface.let_go_held() == 1,
+            "the image held is let go, counted",
+        )?;
+        check(surface.let_go_held() == 0, "nothing is held any more")?;
+        check(
+            surface.link_update().is_some(),
+            "the update in the sink is still there",
+        )?;
+        let device = &made.opened.device;
+        let presented = presenter.present(device, surface, kept, None)?;
+        check(
+            presented == Ok(()),
+            "the image of the chain before is presented: the generation did not move",
+        )?;
         must(control.set_paused(true, main), "the link pauses")?;
         Ok(Outcome::Passed)
     }
