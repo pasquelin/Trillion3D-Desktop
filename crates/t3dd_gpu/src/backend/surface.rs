@@ -146,7 +146,7 @@ impl FinalPath {
 
 /// Fixed (format): the capability the paths that need the acquired image as a target name,
 /// refused by their name until it is written ([`FinalPath::written`]).
-pub const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
+pub(crate) const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
 
 /// The kind of window a realization holds, one per kind of handle of `raw-window-handle` 0.6
 /// the engine aims at; its byte in the record of the surface.

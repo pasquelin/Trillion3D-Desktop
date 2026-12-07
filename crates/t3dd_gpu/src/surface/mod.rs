@@ -1286,7 +1286,7 @@ pub(crate) mod tests {
                 matches!(
                     refused,
                     Err(GpuError::PathBlocked { capability, .. })
-                        if capability == crate::ACQUIRED_IMAGE_TARGET
+                        if capability == crate::backend::surface::ACQUIRED_IMAGE_TARGET
                 ),
                 "{named:?}"
             );

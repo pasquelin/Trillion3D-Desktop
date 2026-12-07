@@ -32,11 +32,11 @@ pub use submit::{
     ReadRingId, SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 pub use surface::{
-    ACQUIRED_IMAGE_TARGET, ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend,
-    DisplayLinkDesc, DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata,
-    LinkUpdate, OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages,
-    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
+    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
     push_presented_time,
 };
 
