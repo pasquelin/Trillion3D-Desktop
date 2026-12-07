@@ -854,9 +854,10 @@ mod value_out {
     /// The serializer into a JSON value, its `f32` read as its text reads.
     pub(super) struct ValueOut;
 
-    /// Fixed (format): room for the text the writer of `serde_json` gives any `f32`: at most
-    /// a sign, nine digits, a point, an exponent and its sign and two digits (16 bytes), with
-    /// margin.
+    /// Fixed (format): room for the text the writer of `serde_json` gives any `f32`. Its worst
+    /// case is the form without an exponent at the lowest exponent written so (-6), such as
+    /// `-0.00000123456789`: 17 bytes; the writer itself never needs more than 24. Kept above
+    /// both.
     const F32_TEXT_BYTES: usize = 32;
 
     /// The `f64` the text `write_json` writes for `value` reads as: its decimal written by the
@@ -1296,11 +1297,18 @@ mod tests {
         let registry = crate::tests::registry()?;
         let mut refused = measured("", 0.0);
         refused.fail(crate::gate::internal());
+        // A refusal whose detail is an `f32` not finite: `null` in the text and in the value.
+        let mut refused_not_finite = measured("", 0.0);
+        refused_not_finite.fail(CommandError::new(
+            crate::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!("the scale {scale} is not finite", scale = f32::NAN),
+        ));
         for envelope in [
             with_ids(false)?,
             with_ids(true)?,
             measured("é", 1.5),
             refused,
+            refused_not_finite,
         ] {
             let mut out = Vec::new();
             envelope.write_json(&registry, &mut out)?;
