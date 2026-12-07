@@ -202,7 +202,7 @@ mod tests {
     /// before `FAR`, within `WOKEN_WITHIN`.
     fn woken_soon(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock) -> bool {
         let began = std::time::Instant::now();
-        let far = u64::try_from(FAR.as_nanos()).unwrap_or(u64::MAX);
+        let far = t3dd_base::NanoDuration::from_duration(FAR).0;
         let deadline = Nanos(clock.now().0.saturating_add(far));
         waiter.wait_until(Some(deadline)) == WakeCause::Woken && began.elapsed() < WOKEN_WITHIN
     }

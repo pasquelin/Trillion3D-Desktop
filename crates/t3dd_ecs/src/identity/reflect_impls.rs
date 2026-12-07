@@ -292,7 +292,7 @@ impl Reflect for AssetHandle {
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
         let raw = self.raw();
-        let word = u64::from(raw.index()) | (u64::from(raw.generation().get()) << 32);
+        let word = raw.to_word();
         visitor.unsigned(word, ASSET_HANDLE_BITS);
     }
 }

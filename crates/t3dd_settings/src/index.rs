@@ -453,7 +453,8 @@ impl DeclIndex {
             .iter()
             .filter(|(candidate, _)| candidate.split_once('.').is_some_and(|(d, _)| d == domain));
         for (candidate, key) in current.chain(self.former.iter()) {
-            let Some(distance) = edit_distance(name.as_bytes(), candidate.as_bytes(), max_distance)
+            let Some(distance) =
+                t3dd_base::name_distance(name.as_bytes(), candidate.as_bytes(), max_distance)
             else {
                 continue;
             };
@@ -483,9 +484,6 @@ impl DeclIndex {
 /// Fixed (format): the tables a variant with fields nests in a file: the one that names it,
 /// then the one of its fields.
 const VARIANT_TABLES: usize = 2;
-
-/// Fixed (math): how far back a swap of two neighbours reaches, in letters.
-const SWAP_REACH: usize = 2;
 
 /// How deep a value of `desc` nests tables and lists. `guard` stops a type that would hold
 /// itself (none of the admitted types does).
@@ -545,61 +543,9 @@ pub(crate) fn is_setting_name(name: &str) -> bool {
         && name.split('.').all(t3dd_base::is_name_segment)
 }
 
-/// The edits that turn `a` into `b` (insertion, removal, replacement, swap of two
-/// neighbours), when at most `limit`; `None` past it. Three rows on the stack: names are 64
-/// bytes at most, and a longer one is never near.
-fn edit_distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
-    const ROW: usize = NAME_MAX_BYTES + 1;
-    if a.len() >= ROW || b.len() >= ROW || a.len().abs_diff(b.len()) > limit {
-        return None;
-    }
-    let mut before = [0_usize; ROW];
-    let mut previous = [0_usize; ROW];
-    let mut current = [0_usize; ROW];
-    for (at, cell) in previous.iter_mut().enumerate().take(b.len() + 1) {
-        *cell = at;
-    }
-    for i in 1..=a.len() {
-        current[0] = i;
-        let mut row_best = current[0];
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut cell = (previous[j] + 1)
-                .min(current[j - 1] + 1)
-                .min(previous[j - 1] + cost);
-            if i >= SWAP_REACH
-                && j >= SWAP_REACH
-                && a[i - 1] == b[j - SWAP_REACH]
-                && a[i - SWAP_REACH] == b[j - 1]
-            {
-                cell = cell.min(before[j - SWAP_REACH] + 1);
-            }
-            current[j] = cell;
-            row_best = row_best.min(cell);
-        }
-        if row_best > limit {
-            return None;
-        }
-        before = previous;
-        previous = current;
-    }
-    let distance = previous[b.len()];
-    (distance <= limit).then_some(distance)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn distances_count_one_letter_edits() {
-        assert_eq!(edit_distance(b"shadow", b"shadow", 2), Some(0));
-        assert_eq!(edit_distance(b"shadow", b"shadwo", 2), Some(1));
-        assert_eq!(edit_distance(b"shadow", b"shado", 2), Some(1));
-        assert_eq!(edit_distance(b"shadow", b"shxdwo", 2), Some(2));
-        assert_eq!(edit_distance(b"shadow", b"light", 2), None);
-        assert_eq!(edit_distance(b"", b"ab", 2), Some(2));
-    }
 
     #[test]
     fn names_follow_the_grammar() {

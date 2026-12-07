@@ -75,6 +75,28 @@ impl RawHandle {
         let generation = read(generation).and_then(NonZeroU32::new).ok_or(invalid)?;
         Ok(Self { index, generation })
     }
+
+    /// The handle as one word of 64 bits, the one layout of the engine: its generation in the
+    /// high half, its index in the low half. Never zero in the high half.
+    #[inline]
+    pub const fn to_word(self) -> u64 {
+        // Widening casts: exact.
+        ((self.generation.get() as u64) << u32::BITS) | self.index as u64
+    }
+
+    /// The handle a word written by `to_word` holds; `None` when its high half, the
+    /// generation, is zero.
+    #[inline]
+    pub const fn from_word(word: u64) -> Option<RawHandle> {
+        let [i0, i1, i2, i3, g0, g1, g2, g3] = word.to_le_bytes();
+        match NonZeroU32::new(u32::from_le_bytes([g0, g1, g2, g3])) {
+            Some(generation) => Some(Self {
+                index: u32::from_le_bytes([i0, i1, i2, i3]),
+                generation,
+            }),
+            None => None,
+        }
+    }
 }
 
 impl fmt::Display for RawHandle {
@@ -167,6 +189,26 @@ mod tests {
             index,
             NonZeroU32::MIN.saturating_add(generation.saturating_sub(1)),
         )
+    }
+
+    #[test]
+    fn a_handle_word_round_trips() {
+        for raw in [
+            handle(0, 1),
+            handle(1, 1),
+            handle(0, u32::MAX),
+            handle(u32::MAX, 1),
+            handle(u32::MAX, u32::MAX),
+            handle(17, 3),
+        ] {
+            assert_eq!(RawHandle::from_word(raw.to_word()), Some(raw), "{raw}");
+        }
+        // The layout: the generation above the index.
+        assert_eq!(handle(17, 3).to_word(), (3 << 32) | 17);
+        // A word whose high half is zero holds no handle.
+        assert_eq!(RawHandle::from_word(0), None);
+        assert_eq!(RawHandle::from_word(u64::from(u32::MAX)), None);
+        assert!(RawHandle::from_word(u64::MAX).is_some());
     }
 
     #[test]

@@ -4974,7 +4974,7 @@ mod tests {
         {
             return Err("the lot was refused".into());
         }
-        let far = u64::try_from(FAR.as_nanos()).unwrap_or(u64::MAX);
+        let far = t3dd_base::NanoDuration::from_duration(FAR).0;
         let until = Nanos(conductor.clock.now().0.saturating_add(far));
         let began = std::time::Instant::now();
         let _left = conductor.play_alone(&scheduler, Some(until))?;
@@ -5049,7 +5049,7 @@ mod tests {
         for _ in 0..LONG_TASKS {
             scheduler.spawn_fixed(&LONG, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         }
-        let past = u64::try_from(PAST_ONE_SLICE.as_nanos()).unwrap_or(u64::MAX);
+        let past = t3dd_base::NanoDuration::from_duration(PAST_ONE_SLICE).0;
         let until = Nanos(conductor.clock.now().0.saturating_add(past));
         let left = conductor.play_alone(&scheduler, Some(until))?;
         let played = LONG_PLAYED.load(Ordering::Acquire);

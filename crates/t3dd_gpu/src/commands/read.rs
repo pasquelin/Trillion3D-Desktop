@@ -33,7 +33,6 @@ use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::submit::{BackgroundState, BackgroundSubmit};
 use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
-use crate::watch::nanos_of;
 
 /// Fixed (structure): the name of the pass of copy of a read, in the reports of a skipped
 /// command: the commands record no other pass.
@@ -351,7 +350,7 @@ fn left_before(
             reached,
         });
     }
-    Ok(NanoDuration(nanos_of(left)))
+    Ok(NanoDuration::from_duration(left))
 }
 
 /// A ring of reading back of a command, given back as it drops, whatever became of the read.
@@ -752,7 +751,7 @@ pub(crate) fn export_png(
 mod set {
     use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
 
-    use t3dd_base::{NS_PER_MS, NanoDuration};
+    use t3dd_base::NanoDuration;
 
     use super::{
         DeviceObject, HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, ReadPart, deadline_of,
@@ -831,7 +830,7 @@ mod set {
         let role = role_named(&args.queue)?;
         let native = device.queues().native(role);
         let value = args.value.unwrap_or_else(|| device.last_submitted(native));
-        let timeout = NanoDuration(u64::from(args.timeout_ms).saturating_mul(NS_PER_MS));
+        let timeout = NanoDuration::from_millis(u64::from(args.timeout_ms));
         result.reached = match device.wait_until(TimelinePoint { role, value }, timeout) {
             Ok(()) => true,
             Err(GpuError::WaitTimedOut { .. }) => false,

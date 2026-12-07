@@ -7,8 +7,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use t3dd_alloc::AllocatorChoice;
+use t3dd_base::ShippedOutput;
 use t3dd_project::{
-    BUILD_MARK_FORMAT, BuildMarkSettings, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output,
+    BUILD_MARK_FORMAT, BuildMarkSettings, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn,
     ProjectSettings, TEST_FEATURE, allocator_for_target, allocator_line, codes,
 };
 
@@ -19,7 +20,7 @@ use crate::support::{DiskWriter, Fixture, Outcome, TestDirectory};
 fn build_with(
     fixture: &Fixture,
     game: &Path,
-    output: Output,
+    output: ShippedOutput,
     features: &[&str],
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let target_directory = fixture.directory.path().join("target");
@@ -32,9 +33,9 @@ fn build_with(
         .current_dir(game);
     let mut asked: Vec<&str> = features.to_vec();
     match output {
-        Output::Development => asked.push(DEVELOPMENT_FEATURE),
-        Output::Test => asked.push(TEST_FEATURE),
-        Output::Production => {}
+        ShippedOutput::Development => asked.push(DEVELOPMENT_FEATURE),
+        ShippedOutput::Test => asked.push(TEST_FEATURE),
+        ShippedOutput::Production => {}
     }
     if !asked.is_empty() {
         command.arg("--features").arg(asked.join(","));
@@ -61,13 +62,13 @@ fn build_with(
 fn build(
     fixture: &Fixture,
     game: &Path,
-    output: Output,
+    output: ShippedOutput,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     build_with(fixture, game, output, &[])
 }
 
 /// The modules of the mark of `output`.
-fn modules_of(marks: &[BuildMarkText], output: Output) -> Vec<String> {
+fn modules_of(marks: &[BuildMarkText], output: ShippedOutput) -> Vec<String> {
     marks
         .iter()
         .find(|mark| mark.output == Some(output))
@@ -96,15 +97,15 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
     let marks = &created.list.list.marks;
     assert_eq!(marks.len(), 3, "one variant per output");
     assert_eq!(
-        modules_of(marks, Output::Development),
+        modules_of(marks, ShippedOutput::Development),
         ["link", "net", "renderer", "scene"]
     );
     assert_eq!(
-        modules_of(marks, Output::Test),
+        modules_of(marks, ShippedOutput::Test),
         ["link", "net", "renderer", "scene"]
     );
     assert_eq!(
-        modules_of(marks, Output::Production),
+        modules_of(marks, ShippedOutput::Production),
         ["net", "renderer", "scene"]
     );
     let text = &created.list.list.text;
@@ -120,16 +121,19 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
     project.check()?;
 
     // Without the sky: absent from each output, proved on each binary.
-    for output in Output::ALL {
+    for output in ShippedOutput::ALL {
         let binary = build(&fixture, &game, output)?;
         let proved = project.check_presence(&binary)?;
         assert_eq!(proved.mark.output, Some(output));
         assert_eq!(proved.present, modules_of(marks, output));
         assert!(proved.absent.contains(&String::from("sky")));
-        assert_eq!(proved.mark.command_texts, output != Output::Production);
+        assert_eq!(
+            proved.mark.command_texts,
+            output != ShippedOutput::Production
+        );
         assert_eq!(
             proved.present.contains(&String::from("link")),
-            output != Output::Production
+            output != ShippedOutput::Production
         );
     }
 
@@ -140,30 +144,30 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
     assert_eq!(added.added.len(), 1);
     let marks = added.list.ok_or("the list generated again")?.list.marks;
     assert_eq!(
-        modules_of(&marks, Output::Development),
+        modules_of(&marks, ShippedOutput::Development),
         ["inspector", "link", "net", "renderer", "scene", "sky"]
     );
     assert_eq!(
-        modules_of(&marks, Output::Test),
+        modules_of(&marks, ShippedOutput::Test),
         ["link", "net", "renderer", "scene", "sky"]
     );
     assert_eq!(
-        modules_of(&marks, Output::Production),
+        modules_of(&marks, ShippedOutput::Production),
         ["net", "renderer", "scene", "sky"]
     );
-    for output in [Output::Development, Output::Production] {
+    for output in [ShippedOutput::Development, ShippedOutput::Production] {
         let binary = build(&fixture, &game, output)?;
         let proved = project.check_presence(&binary)?;
         assert!(proved.present.contains(&String::from("sky")));
         assert_eq!(
             proved.present.contains(&String::from("inspector")),
-            output == Output::Development
+            output == ShippedOutput::Development
         );
     }
 
     // A binary whose mark no longer matches its graph is refused: the graph of the mark
     // itself is changed, not another text of the binary.
-    let binary = build(&fixture, &game, Output::Production)?;
+    let binary = build(&fixture, &game, ShippedOutput::Production)?;
     let mut bytes = std::fs::read(&binary)?;
     let mark = find_bytes(&bytes, format!("{BUILD_MARK_FORMAT};output=").as_bytes(), 0)
         .ok_or("the mark in the binary")?;
@@ -199,7 +203,7 @@ fn binary_with(
 fn production(marks: &[BuildMarkText]) -> Result<BuildMarkText, &'static str> {
     marks
         .iter()
-        .find(|mark| mark.output == Some(Output::Production))
+        .find(|mark| mark.output == Some(ShippedOutput::Production))
         .cloned()
         .ok_or("a production variant")
 }
@@ -473,7 +477,7 @@ fn renamed_module_built_with_two_sets_of_options() -> Outcome {
     );
     // Each entry compiles under its own `cfg`, and each build proves its mark.
     for features in [&[][..], &["quick"][..]] {
-        let binary = build_with(&fixture, &game, Output::Development, features)?;
+        let binary = build_with(&fixture, &game, ShippedOutput::Development, features)?;
         let proved = project.check_presence(&binary)?;
         assert_eq!(
             proved.mark.features.contains(&String::from("quick")),
@@ -683,7 +687,7 @@ fn a_compiler_that_cannot_run_is_not_another_target() -> Outcome {
 }
 
 /// Whether the mark of `output` among `marks` says the explanations of the commands are in.
-fn texts_of(marks: &[BuildMarkText], output: Output) -> Result<bool, &'static str> {
+fn texts_of(marks: &[BuildMarkText], output: ShippedOutput) -> Result<bool, &'static str> {
     marks
         .iter()
         .find(|mark| mark.output == Some(output))
@@ -701,22 +705,22 @@ fn test_output_without_descriptions_reads_absent() -> Outcome {
     let line = "\"t3dd_engine/descriptions\",";
     assert!(text.contains(line), "{text}");
     let marks = &created.list.list.marks;
-    assert!(texts_of(marks, Output::Development)?);
-    assert!(texts_of(marks, Output::Test)?);
-    assert!(!texts_of(marks, Output::Production)?);
+    assert!(texts_of(marks, ShippedOutput::Development)?);
+    assert!(texts_of(marks, ShippedOutput::Test)?);
+    assert!(!texts_of(marks, ShippedOutput::Production)?);
     // Without it, the output "test" is said without its texts: the mark reads the option in
     // the graph, it does not suppose it from the output.
     std::fs::write(&manifest, text.replace(line, ""))?;
     let marks = fixture.project(&game)?.generated_list()?.marks;
-    assert!(!texts_of(&marks, Output::Test)?);
-    assert!(!texts_of(&marks, Output::Development)?);
+    assert!(!texts_of(&marks, ShippedOutput::Test)?);
+    assert!(!texts_of(&marks, ShippedOutput::Development)?);
     // Taking a module writes it again.
     let added =
         fixture
             .project(&game)?
             .add_module("sky", None, false, &mut DiskWriter::default())?;
     let marks = added.list.ok_or("the list generated again")?.list.marks;
-    assert!(texts_of(&marks, Output::Test)?);
+    assert!(texts_of(&marks, ShippedOutput::Test)?);
     assert!(std::fs::read_to_string(&manifest)?.contains(line));
     Ok(())
 }
@@ -751,7 +755,7 @@ fn a_game_made_before_the_texts_is_told_and_given_them() -> Outcome {
     let generated = project.generate(&mut DiskWriter::default())?;
     assert!(generated.manifest_written && generated.written);
     assert!(generated.list.descriptions_missing().is_empty());
-    assert!(texts_of(&generated.list.marks, Output::Test)?);
+    assert!(texts_of(&generated.list.marks, ShippedOutput::Test)?);
     assert!(std::fs::read_to_string(&manifest)?.contains(line));
     project.check()?;
     // Once there, generating again writes nothing.

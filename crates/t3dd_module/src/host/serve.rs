@@ -27,7 +27,7 @@ use super::recipe::GraphRecipe;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
-use super::waiting::{Waiting, micros, millis, sweep};
+use super::waiting::{Waiting, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
 use crate::commands::{ChangeSaid, name_head};
@@ -1836,9 +1836,9 @@ impl ModuleHost {
     /// `module.start_wait_look_us` from `values`, the set of the settings of the host.
     fn take_grace(&mut self, values: &dyn t3dd_settings::SettingSetValue) {
         if let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values) {
-            self.grace = millis(u64::from(own.thread_stop_grace_ms));
-            self.min_gap = own.service_min_gap_us.map(micros);
-            self.wait_look = own.start_wait_look_us.map(micros);
+            self.grace = NanoDuration::from_millis(u64::from(own.thread_stop_grace_ms));
+            self.min_gap = own.service_min_gap_us.map(NanoDuration::from_micros);
+            self.wait_look = own.start_wait_look_us.map(NanoDuration::from_micros);
         }
     }
 
@@ -1857,7 +1857,7 @@ impl ModuleHost {
         if let Some(key) = module.stop_wait_key
             && let Some(SettingValue::Unsigned(ms)) = registry.effective(key, Address::Common)
         {
-            module.stop_wait = millis(*ms);
+            module.stop_wait = NanoDuration::from_millis(*ms);
         }
     }
 

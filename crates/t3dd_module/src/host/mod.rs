@@ -509,7 +509,7 @@ impl ModuleHost {
             heads,
             left_by_acts: LeftOver::default(),
             torn_by_acts: 0,
-            grace: waiting::millis(u64::from(grace)),
+            grace: NanoDuration::from_millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
             settings_owed: false,

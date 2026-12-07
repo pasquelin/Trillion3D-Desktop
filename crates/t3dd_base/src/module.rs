@@ -110,6 +110,51 @@ impl fmt::Display for HostProfile {
     }
 }
 
+/// Which output of the preparation of a game a build is (DEC-113), given by the two features
+/// it is built with: what the build mark of a game writes and what a host says of itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum ShippedOutput {
+    /// A build for development: `t3dd-development`, hence `t3dd-test`.
+    Development,
+    /// The output "test" of a shipped game: `t3dd-test` alone; the link to the tools is
+    /// present and off at launch, the explanations of the commands kept.
+    Test,
+    /// The output "production": neither feature; no link, no explanations.
+    Production,
+}
+
+impl ShippedOutput {
+    /// Fixed (structure): every output, in the order the generated list writes them, each
+    /// variant of the enumeration once.
+    pub const ALL: [ShippedOutput; 3] = [Self::Development, Self::Test, Self::Production];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Test => "test",
+            Self::Production => "production",
+        }
+    }
+
+    /// The output of a build whose game turns on `development` and `test`.
+    pub const fn of_features(development: bool, test: bool) -> Self {
+        if development {
+            Self::Development
+        } else if test {
+            Self::Test
+        } else {
+            Self::Production
+        }
+    }
+}
+
+impl fmt::Display for ShippedOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A set of hosts, a bit per `HostKind`: the `hosts` of the manifest of a module.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct HostSet(u8);
@@ -191,6 +236,31 @@ mod tests {
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
+    }
+
+    #[test]
+    fn the_output_of_a_build_reads_its_two_features() {
+        assert_eq!(
+            ShippedOutput::of_features(true, true),
+            ShippedOutput::Development
+        );
+        assert_eq!(
+            ShippedOutput::of_features(true, false),
+            ShippedOutput::Development
+        );
+        assert_eq!(ShippedOutput::of_features(false, true), ShippedOutput::Test);
+        assert_eq!(
+            ShippedOutput::of_features(false, false),
+            ShippedOutput::Production
+        );
+        let texts: Vec<String> = ShippedOutput::ALL
+            .iter()
+            .map(ShippedOutput::to_string)
+            .collect();
+        assert_eq!(texts, ["development", "test", "production"]);
+        for output in ShippedOutput::ALL {
+            assert_eq!(output.to_string(), output.as_str());
+        }
     }
 
     #[test]

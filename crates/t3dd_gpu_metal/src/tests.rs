@@ -122,11 +122,6 @@ pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
         .unwrap_or_else(|| panic!("the realization is Metal"))
 }
 
-/// `duration` as the deadline of a wait of the realization.
-fn nanos(duration: Duration) -> NanoDuration {
-    NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
-}
-
 /// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
 pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
     let deadline = Instant::now() + PATIENCE;
@@ -1654,7 +1649,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
         queue,
         value: value + 1_000,
     }];
-    let short = nanos(SHORT_DEADLINE);
+    let short = NanoDuration::from_duration(SHORT_DEADLINE);
     let (late, took) = loop {
         let start = Instant::now();
         let outcome = metal.wait_any(&never, short);
@@ -1676,7 +1671,7 @@ fn posed_from_another_thread(
     armed: &[NativeWait],
     pose: &(dyn Fn() + Sync),
 ) -> (WaitOutcome, Option<Duration>) {
-    let long = nanos(CUT_DEADLINE);
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
     let ended = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             let outcome = metal.wait_any(armed, long);
@@ -1726,7 +1721,7 @@ fn a_cut_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let long = nanos(CUT_DEADLINE);
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
     metal.cut_wait();
     let started = Instant::now();
     for _ in 0..2 {
@@ -1757,7 +1752,7 @@ fn a_wake_wait_returns_at_once() {
     };
     let metal = self::metal(&device);
     let armed = never_reached(&device);
-    let short = nanos(SHORT_DEADLINE);
+    let short = NanoDuration::from_duration(SHORT_DEADLINE);
     metal.wake_wait();
     assert_eq!(metal.wait_any(&armed, short), WaitOutcome::Woken);
     let started = Instant::now();
@@ -1806,7 +1801,7 @@ fn metal_watch_wakes_on_first_queue() {
         },
     ];
     let watch = &metal.watch;
-    let deadline = nanos(PATIENCE);
+    let deadline = NanoDuration::from_duration(PATIENCE);
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -1895,7 +1890,7 @@ fn a_late_feedback_never_spins_the_watcher() {
             watch.turns.store(0, Ordering::Relaxed);
             started.wait();
             let outcome = loop {
-                let outcome = metal.wait_any(&armed, nanos(hang));
+                let outcome = metal.wait_any(&armed, NanoDuration::from_duration(hang));
                 if outcome != WaitOutcome::Woken {
                     break outcome;
                 }

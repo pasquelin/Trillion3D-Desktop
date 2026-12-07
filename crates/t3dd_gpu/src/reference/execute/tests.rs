@@ -130,7 +130,7 @@ fn the_reference_wait_any_times_out_only_at_its_deadline() {
     }];
     // A wake given beforehand: a wake without cause of the sleep that follows.
     thread::current().unpark();
-    let timeout = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let timeout = NanoDuration::from_duration(DEADLINE);
     let started = Instant::now();
     assert_eq!(reference.wait_any(&armed, timeout), WaitOutcome::TimedOut);
     assert!(
@@ -146,7 +146,7 @@ fn a_value_reached_wakes_the_wait() {
     let reference = reference(&device);
     let value = reference.simulate_submission(MAIN);
     let armed = [NativeWait { queue: MAIN, value }];
-    let patience = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
+    let patience = NanoDuration::from_duration(PATIENCE);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
@@ -178,7 +178,7 @@ fn a_cut_wait_returns_at_once() {
         queue: MAIN,
         value: never,
     }];
-    let timeout = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let timeout = NanoDuration::from_duration(CUT_DEADLINE);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
@@ -215,8 +215,8 @@ fn a_woken_wait_returns_once_and_is_not_final() {
         queue: MAIN,
         value: never,
     }];
-    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
-    let short = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
+    let short = NanoDuration::from_duration(DEADLINE);
     // A wake posed while no wait is in progress is kept: the next wait returns at once, once.
     reference.wake_wait();
     let started = Instant::now();

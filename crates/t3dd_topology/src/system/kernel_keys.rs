@@ -2,7 +2,7 @@
 //! tvOS, visionOS), read by the kernel keys of each level (spec 6.9: the keys of a level,
 //! never the unqualified ones). iOS, iPadOS, tvOS and visionOS: designed, not measured.
 
-use sysctl::{Ctl, CtlValue, Sysctl};
+use t3dd_alloc::system_reads::{kernel_integer, kernel_text};
 
 use crate::description::{
     AbsentFact, CapacitySource, DomainDescription, LevelDescription, LevelLabel,
@@ -21,35 +21,6 @@ const NO_CAPACITY: &str =
 const NO_LEVEL_KEYS: &str = "the keys of the levels of cores are missing (a processor without \
      levels, or a virtual machine): one level of every unit the process may use";
 
-/// The value of an integer kernel key, whatever width the kernel gives it.
-fn integer_of(value: &CtlValue) -> Option<u64> {
-    match *value {
-        CtlValue::Int(v) | CtlValue::S32(v) => u64::try_from(v).ok(),
-        CtlValue::Uint(v) | CtlValue::U32(v) => Some(u64::from(v)),
-        CtlValue::Long(v) | CtlValue::S64(v) => u64::try_from(v).ok(),
-        CtlValue::Ulong(v) | CtlValue::U64(v) => Some(v),
-        CtlValue::U16(v) => Some(u64::from(v)),
-        CtlValue::U8(v) => Some(u64::from(v)),
-        CtlValue::S16(v) => u64::try_from(v).ok(),
-        CtlValue::S8(v) => u64::try_from(v).ok(),
-        _ => None,
-    }
-}
-
-/// An integer kernel key, when present.
-fn integer_key(name: &str) -> Option<u64> {
-    let value = Ctl::new(name).ok()?.value().ok()?;
-    integer_of(&value)
-}
-
-/// A text kernel key, when present.
-fn text_key(name: &str) -> Option<String> {
-    match Ctl::new(name).ok()?.value().ok()? {
-        CtlValue::String(text) => Some(text),
-        _ => None,
-    }
-}
-
 /// A key of level `rank`.
 fn level_key(rank: u64, key: &str) -> String {
     format!("hw.perflevel{rank}.{key}")
@@ -57,7 +28,7 @@ fn level_key(rank: u64, key: &str) -> String {
 
 /// One level read from its keys; `None` when its count of units is missing.
 fn read_level(rank: u64) -> Option<LevelDescription> {
-    let at = |key: &str| integer_key(&level_key(rank, key));
+    let at = |key: &str| kernel_integer(&level_key(rank, key)).ok();
     let logical = u16::try_from(at("logicalcpu")?).ok()?;
     let physical = at("physicalcpu")
         .and_then(|v| u16::try_from(v).ok())
@@ -70,7 +41,7 @@ fn read_level(rank: u64) -> Option<LevelDescription> {
     let threads = u8::try_from(logical.div_ceil(physical.max(1)))
         .unwrap_or(1)
         .max(1);
-    let label = text_key(&level_key(rank, "name")).map_or_else(
+    let label = kernel_text(&level_key(rank, "name")).map_or_else(
         || LevelLabel::ranked(u8::try_from(rank).unwrap_or(u8::MAX)),
         |name| LevelLabel::from_system_name(&name),
     );
@@ -96,7 +67,7 @@ fn read_level(rank: u64) -> Option<LevelDescription> {
 /// cores sharing a cache of the second level; one memory node. `None` when the keys of the
 /// levels are missing.
 fn read_levels(line_bytes: u32, page_bytes: u32) -> Option<TopologyDescription> {
-    let count = integer_key(LEVELS_KEY).filter(|&count| count > 0)?;
+    let count = kernel_integer(LEVELS_KEY).ok().filter(|&count| count > 0)?;
     let mut levels = Vec::new();
     for rank in 0..count {
         levels.push(read_level(rank)?);

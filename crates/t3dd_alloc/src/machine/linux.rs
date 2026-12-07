@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
-use super::psi::{
-    GroupHierarchy, allowed_under_group, group_folders, legacy_memory_group_path,
-    memory_stat_value, parse_stall_shares, unified_group_path, working_free_bytes,
-};
+use super::psi::{allowed_under_group, memory_stat_value, parse_stall_shares, working_free_bytes};
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
+use crate::system_reads::{
+    GroupHierarchy, GroupMount, MEMORY_CONTROLLER, group_folders, group_mounts, process_groups,
+};
 
 /// The kernel file of the cache line of the first core's first cache.
 const CACHE_LINE_FILE: &str = "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size";
@@ -84,9 +84,11 @@ pub(crate) struct PressureProbe {
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
+        // The mounts read and parsed once, for the two searches of a file of the group.
+        let mounts = own_mounts();
         Self {
-            stall_file: find_stall_file(),
-            stat_file: find_stat_file(),
+            stall_file: find_stall_file(&mounts),
+            stat_file: find_stat_file(&mounts),
             ..Self::for_allowance()
         }
     }
@@ -172,7 +174,7 @@ impl PressureProbe {
                     };
                 }
                 // The file went away (the group moved): look again next time.
-                None => self.stall_file = find_stall_file(),
+                None => self.stall_file = find_stall_file(&own_mounts()),
             }
         }
         // In a container, the host's free memory says nothing of the container's limit:
@@ -199,31 +201,43 @@ impl PressureProbe {
     }
 }
 
+/// The mounts of control groups the process sees, read and parsed once per search.
+fn own_mounts() -> Vec<GroupMount> {
+    group_mounts(&std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default())
+}
+
 /// The `memory.stat` of the process's group and the key of its inactive file cache:
 /// `total_inactive_file` (its subtree included) under the memory controller of the first
 /// hierarchy, which holds the limit when it exists; else `inactive_file` under the unified
 /// hierarchy. The group's folder is found through the mounts the process sees, as the
 /// reading of the limits finds it, else at the usual mount points (`group_folders`).
-fn find_stat_file() -> Option<(PathBuf, &'static str)> {
-    let groups = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
-    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
-    let legacy = legacy_memory_group_path(&groups)
+fn find_stat_file(mounts: &[GroupMount]) -> Option<(PathBuf, &'static str)> {
+    let text = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
+    let groups = process_groups(&text);
+    let legacy = groups
+        .memory
         .map(|group| {
             group_folders(
-                &mounts,
-                GroupHierarchy::LegacyMemory,
+                mounts,
+                GroupHierarchy::Legacy(MEMORY_CONTROLLER),
                 group,
                 LEGACY_MEMORY_ROOT,
             )
         })
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| (folder.join(GROUP_STAT_FILE), LEGACY_INACTIVE_FILE_KEY));
-    let unified = unified_group_path(&groups)
-        .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
+        .map(|found| (found.folder.join(GROUP_STAT_FILE), LEGACY_INACTIVE_FILE_KEY));
+    let unified = groups
+        .unified
+        .map(|group| group_folders(mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| (folder.join(GROUP_STAT_FILE), UNIFIED_INACTIVE_FILE_KEY));
+        .map(|found| {
+            (
+                found.folder.join(GROUP_STAT_FILE),
+                UNIFIED_INACTIVE_FILE_KEY,
+            )
+        });
     legacy.chain(unified).find(|(path, key)| {
         std::fs::read_to_string(path)
             .ok()
@@ -235,14 +249,14 @@ fn find_stat_file() -> Option<(PathBuf, &'static str)> {
 /// The pressure file to read: the control group's, found through the mounts the process
 /// sees as `memory.stat` is (`group_folders`), else the system's; none without pressure
 /// stall information.
-fn find_stall_file() -> Option<PathBuf> {
-    let groups = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
-    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
-    unified_group_path(&groups)
-        .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
+fn find_stall_file(mounts: &[GroupMount]) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
+    process_groups(&text)
+        .unified
+        .map(|group| group_folders(mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
         .unwrap_or_default()
         .into_iter()
-        .map(|folder| folder.join(GROUP_PRESSURE_FILE))
+        .map(|found| found.folder.join(GROUP_PRESSURE_FILE))
         .chain([PathBuf::from(SYSTEM_PRESSURE_FILE)])
         .find(|path| readable(path))
 }

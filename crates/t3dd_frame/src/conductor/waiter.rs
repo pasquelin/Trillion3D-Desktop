@@ -636,10 +636,12 @@ mod tests {
         // The token the wake left, taken by another park of the same thread.
         std::thread::park_timeout(TOKEN_TAKER);
         let began = std::time::Instant::now();
-        let deadline =
-            Nanos(clock.now().0.saturating_add(
-                u64::try_from(TOKEN_TAKEN_DEADLINE.as_nanos()).unwrap_or(u64::MAX),
-            ));
+        let deadline = Nanos(
+            clock
+                .now()
+                .0
+                .saturating_add(t3dd_base::NanoDuration::from_duration(TOKEN_TAKEN_DEADLINE).0),
+        );
         let cause = waiter.wait_until(Some(deadline));
         let waited = began.elapsed();
         assert_eq!(cause, WakeCause::Woken);
