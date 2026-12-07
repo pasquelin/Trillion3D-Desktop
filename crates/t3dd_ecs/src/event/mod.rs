@@ -203,9 +203,7 @@ impl<E: Reflected> EventQueue<E> {
 
     /// Pushes `value`; returns its rank.
     pub(crate) fn push(&mut self, value: E) -> Result<u32, EcsError> {
-        let rank = u32::try_from(self.rows.len()).map_err(|_| EcsError::Full)?;
-        self.rows.push(Some(value));
-        Ok(rank)
+        crate::registry::detached::push_ranked(&mut self.rows, Some(value))
     }
 }
 
