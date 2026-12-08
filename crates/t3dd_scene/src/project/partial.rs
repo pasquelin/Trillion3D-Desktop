@@ -76,10 +76,16 @@ pub struct PartialLoad {
 ///
 /// `WrongTrack`: the document is not edited in this world.
 pub(crate) fn snapshot(
-    world: &World,
+    world: &mut World,
     track: TrackId,
     request: &AddRequest,
 ) -> Result<LoadRequest, ProjectionError> {
+    // The types a rekeying of the world gave since the last are shared in their turn: copied
+    // once per rekeying, never per loading.
+    if world.resource::<SceneWorld>()?.types.stamp() != world.types().stamp() {
+        let types = Arc::new(world.types().clone());
+        world.resource_mut::<SceneWorld>()?.types = types;
+    }
     let state = world.resource::<SceneWorld>()?;
     let Some(Projected {
         sources: Some(sources),

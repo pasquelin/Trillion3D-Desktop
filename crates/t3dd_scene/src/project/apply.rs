@@ -1084,12 +1084,16 @@ fn remove_slices(
             removal.unexpanded.dedup();
         }
         let done = {
+            // Cannot fail once the removal has begun: the state of the scene was found when it
+            // began, and only this node, one work at a time, takes it away.
             let mut state = world.resource_mut::<SceneWorld>()?;
             match state.find_mut(removal.end.document()) {
                 None => true,
                 Some(projected) => {
                     let list = alone(&mut projected.expanded);
-                    let compaction = removal.deferring.get_or_insert_default();
+                    let compaction = removal
+                        .deferring
+                        .get_or_insert_with(|| Compaction::new(list, &removal.unexpanded));
                     by_steps(passage, || compaction.step(list, &removal.unexpanded))
                 }
             }
@@ -1305,7 +1309,14 @@ fn install_slices(
     if let InstallStage::Merging(mut merge) = install.stage {
         // Only the roots the world holds now are projected on demand: one refused is not. The
         // roots come sorted from the job; those refused are taken out of them as they are read.
+        debug_assert!(
+            merge != Merge::new() || install.prepared.roots.is_sorted_by(|a, b| a < b),
+            "the roots of a partial projection come sorted, without a double"
+        );
         let merged = {
+            // Cannot fail once the installation has begun: the state of the scene and the
+            // document were found by its earlier stage, and only this node, one work at a
+            // time, changes them.
             let mut state = world.resource_mut::<SceneWorld>()?;
             let projected = state
                 .find_mut(install.prepared.document)

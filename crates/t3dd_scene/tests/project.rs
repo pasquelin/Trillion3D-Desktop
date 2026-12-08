@@ -23,7 +23,7 @@ use t3dd_ecs::spatial::{
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle, FingerprintForm,
-    OnTargetDestroyed, RelationDecl, RelationTargets, Role, TypeRegistry, World,
+    FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role, TypeRegistry, World,
 };
 use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_reflect::value_as;
@@ -118,8 +118,8 @@ static RENDER_TYPES: ComponentSet = ComponentSet {
     components: &[Mesh::DECL],
 };
 
-/// A world of the test types, the spatial ones and `sets`, with the state of the scene.
-fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error::Error>> {
+/// The test types, the spatial ones and `sets`, with the resources of the scene, frozen.
+fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, Box<dyn std::error::Error>> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
     registry.declare(&TEST_TYPES);
@@ -128,7 +128,12 @@ fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error:
     }
     registry.declare_resources(&SPATIAL_RESOURCES);
     registry.declare_resources(&SCENE_RESOURCES);
-    let mut world = World::new(&registry.freeze()?, &test_rules())?;
+    Ok(registry.freeze()?)
+}
+
+/// A world of the test types, the spatial ones and `sets`, with the state of the scene.
+fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error::Error>> {
+    let mut world = World::new(&types_of(sets)?, &test_rules())?;
     // As a world of the engine: its hierarchy kept, so that a parent can be given again.
     world.keep_hierarchy()?;
     install(&mut world)?;
@@ -1557,6 +1562,27 @@ fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
     assert_eq!(lock(&service.heard).cancelled.len(), 1);
     assert!(world.find_stable(id(0x11)).is_none());
     assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+#[test]
+fn an_addition_after_a_rekeying_takes_the_new_types() -> Outcome {
+    // The world takes a module more after the document is open: the objects asked then are
+    // planned under the types of the day.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
+    let types = types_of(&[&RENDER_TYPES, &LINK_TYPES])?;
+    world.rekey(&types)?;
+    add(&mut world, &service, &[id(0x11)])?;
+    let crate_box = world.find_stable(id(0x11)).ok_or("the box, added")?;
+    assert_eq!(crate_of(&world, crate_box)?.label, "box");
+    assert!(world.find_stable(id(0x14)).is_some(), "the lid under it");
     Ok(())
 }
 

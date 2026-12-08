@@ -284,8 +284,8 @@ pub(crate) struct SceneWorld {
     pub(crate) under_way: crate::project::apply::Current,
     /// The number the next work deposited takes.
     pub(crate) next_work: u64,
-    /// The types of the world, frozen, taken once when the scene is installed: what a loading
-    /// of objects is given, by a counted reference.
+    /// The types of the world, frozen, taken when the scene is installed and again after a
+    /// rekeying of the world: what a loading of objects is given, by a counted reference.
     pub(crate) types: Arc<FrozenTypes>,
 }
 
@@ -325,7 +325,8 @@ pub fn install(world: &mut World) -> Result<(), EcsError> {
     if world.resource::<SceneWorld>().is_ok() {
         return Ok(());
     }
-    // The types never change once the world is made: shared from here on, never copied again.
+    // Shared from here on; a rekeying of the world changes them, and the next loading of
+    // objects takes the new ones (`snapshot`).
     let types = Arc::new(world.types().clone());
     world.insert_resource(SceneWorld::new(types))
 }
