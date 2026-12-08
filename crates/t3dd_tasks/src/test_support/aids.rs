@@ -6,12 +6,14 @@ use core::num::NonZeroUsize;
 
 use t3dd_base::ModuleName;
 use t3dd_collections::BoundedQueue;
+use t3dd_command::JobPriority;
 use t3dd_topology::CpuTopology;
 
 use crate::{
     BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot, GraphSpec,
-    NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
-    TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider,
+    JobHandle, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport, Scheduler,
+    SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind,
+    TaskPayload, ThreadProvider,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -52,6 +54,23 @@ pub fn start_without_workers(
     threads: Box<dyn ThreadProvider>,
 ) -> Result<Scheduler, TaskError> {
     Scheduler::start_with(&SchedulerConfig::for_tests(0, 0), topology, threads)
+}
+
+/// Starts `job`, a job in steps, as the job of a command of `priority`: in a place of the jobs
+/// of the commands, its steps blocking as those of a store that answers at once. What the steps
+/// of a command declared `interactive` do to the scheduler (`ordonnanceur.md` amendment 42),
+/// without a registry, so that a test of the waited workers counts the allocations of the
+/// scheduler alone. Its handle reads by `Scheduler::job_spawner`.
+///
+/// # Errors
+///
+/// `task.job_table_full`, `task.stopping`.
+pub fn spawn_command_steps(
+    scheduler: &Scheduler,
+    job: Box<dyn SteppedJob>,
+    priority: JobPriority,
+) -> Result<JobHandle, TaskError> {
+    crate::job::spawn_in_command_place(&scheduler.shared, job, priority)
 }
 
 /// An exclusive node that finishes at once, doing nothing.

@@ -14,6 +14,7 @@ use core::ops::RangeInclusive;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{HostKind, KIB, MIB, NanoDuration};
+use t3dd_command::settings::bounds::JOB_WAIT_MAX_MS_MOST;
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
 use t3dd_settings::fact_names::{
@@ -1047,6 +1048,31 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
+    /// The class of the waited workers, which play the steps of the commands a person waits for
+    /// (declared `interactive`); taken at the next wake of each.
+    #[setting(default = DedicatedClass::Prompt, machine = none,
+              origin = "reasoning: the class the scheduler gives to the work whose result the user waits for; default taken until TM-14 (bench/ordonnanceur, waited part, prompt against standard)",
+              sources = "project", writer = author)]
+    pub waited_class: DedicatedClass,
+
+    /// The waited workers of the service family, apart from its other workers: each holds a
+    /// place of participant of its own, reserved at the start beside those of
+    /// `task.max_participants`; 0 runs the steps of the commands a person waits for on the
+    /// workers of service.
+    #[reflect(range(0..=4095), unit = "count(workers)")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: one thread at a class that is not held back is enough for a write a person waits for; when it is held, the workers of service take the work",
+              sources = "project", writer = author)]
+    pub waited_workers: u32,
+
+    /// The time a job a person waits for spends on the waited workers before its next steps go
+    /// back to the workers of service, until its end; read at each step.
+    #[reflect(range(1..=JOB_WAIT_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = 2_000, machine = none,
+              origin = "measure: the largest write of persist (commandes.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
+              sources = "project", writer = author)]
+    pub waited_job_budget_ms: u32,
+
     /// The cap of the spinning before sleep, a fraction of the period of the image aimed at.
     #[reflect(range(0.0..=0.0625), unit = "ratio")]
     #[setting(default = 1.0 / 256.0, machine = none,
@@ -1402,8 +1428,9 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the attached threads and the two places kept (`KEPT_PLACES`): that of the
-/// conductor's player and that of the timekeeper. What names a place in a word holds it.
+/// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
+/// the attached threads and the two places kept (`KEPT_PLACES`): that of the conductor's player
+/// and that of the timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1415,7 +1442,10 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     } else {
         frame + service
     };
-    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + KEPT_PLACES as u64
+    workers
+        + *TaskSettings::WAITED_WORKERS_RANGE.end() as u64
+        + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+        + KEPT_PLACES as u64
 };
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
@@ -2465,6 +2495,9 @@ impl TaskSettingSets {
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
             timekeeper_class: task.timekeeper_class.class(),
+            waited_workers: task.waited_workers,
+            waited_class: task.waited_class.class(),
+            waited_job_budget_ms: task.waited_job_budget_ms,
             // The class the registry resolved, authored or not.
             service_class: Some(task.service_class.class()),
             dedicated_class: self.dedicated_class.link.class(),
