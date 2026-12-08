@@ -71,7 +71,7 @@ pub const ENCODING_SHAPES: &[&str] = &["buffer", "rows"];
 
 /// Setting default (bench.gpu_copies.mainline): the branch the lots of the engine start from and
 /// merge into. The reference is the last commit of it the head took (their merge base).
-const DEFAULT_MAINLINE: &str = "develop";
+pub const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.gpu_copies.bands): the bands of an image, 8: each its own pass of
 /// copies, as the bands of the image the design names (« N copies par bande », docs/design/gpu.md
 /// amendment 34, line 1 (f)).

@@ -48,7 +48,7 @@ pub const STAGES: &[&str] = &["plan", "parts", "submit"];
 
 /// Setting default (bench.gpu_plan.mainline): the branch the lots of the engine start from and
 /// merge into. The reference is the last commit of it the head took (their merge base).
-const DEFAULT_MAINLINE: &str = "develop";
+pub const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.gpu_plan.bands): the bands of an image, 64: the image the design names
 /// for this bench (docs/design/gpu.md, amendment 34, line 7 (c)).
 pub const DEFAULT_BANDS: u64 = 64;
