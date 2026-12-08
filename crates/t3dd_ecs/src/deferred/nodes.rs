@@ -187,8 +187,12 @@ fn store_nodes(
 }
 
 /// The world of the owned input of a run, checked against the world the node was compiled
-/// for.
-fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, TaskFault> {
+/// for, entered at the version of the node (`enter`).
+fn entered_world<'a>(
+    input: &'a mut dyn RunInput,
+    world: WorldId,
+    ctx: &TaskContext<'_>,
+) -> Result<&'a mut World, TaskFault> {
     let found = input
         .as_any_mut()
         .downcast_mut::<World>()
@@ -200,6 +204,7 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
             code: codes::RUN_WRONG_WORLD,
         });
     }
+    enter(found, ctx)?;
     Ok(found)
 }
 
@@ -249,8 +254,7 @@ impl ExclusiveTask for PlanNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.plan_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
@@ -276,8 +280,7 @@ impl ExclusiveTask for EntitiesNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.finish_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
