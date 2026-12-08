@@ -11,16 +11,16 @@
 //! compiles and never enters a program; `dev.crate_graph.check` refuses a game that reaches it
 //! otherwise.
 //!
-//! [`word_named`], [`word_of`], [`word_value`] and [`set_once`] are generic in a public
-//! interface between crates: the rule that forbids it serves the rebuilds of the engine and of
-//! a game, which this crate never touches; one copy per type of value would multiply the
-//! functions for nothing.
+//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`] and [`set_once`] are generic in
+//! a public interface between crates: the rule that forbids it serves the rebuilds of the
+//! engine and of a game, which this crate never touches; one copy per type of value would
+//! multiply the functions for nothing.
 
 use proc_macro2::{Span, TokenTree};
 use syn::meta::ParseNestedMeta;
 use syn::parse::discouraged::Speculative;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Ident, Lit, Token};
+use syn::{Attribute, Expr, Ident, Lit, LitStr, Token};
 
 /// Fixed (format): the refusal of a key given a second time, in every attribute of every
 /// macro.
@@ -51,6 +51,12 @@ pub fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
         .map_or("", |(word, _)| word)
 }
 
+/// The value the word `text`, written at `span`, names among `words`; refused with the list
+/// `expected`, in the one message of an unknown word.
+fn known_word<T: Copy>(text: &str, span: Span, words: Words<T>, expected: &str) -> syn::Result<T> {
+    word_named(words, text).ok_or_else(|| syn::Error::new(span, format!("this is {expected}")))
+}
+
 /// Reads `= <word>` among `words`, with where the word is written; refused with the list
 /// `expected` otherwise.
 pub fn word_value<T: Copy>(
@@ -59,9 +65,14 @@ pub fn word_value<T: Copy>(
     expected: &str,
 ) -> syn::Result<(T, Span)> {
     let ident: Ident = meta.value()?.parse()?;
-    word_named(words, &ident.to_string())
-        .map(|value| (value, ident.span()))
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
+    let span = ident.span();
+    known_word(&ident.to_string(), span, words, expected).map(|value| (value, span))
+}
+
+/// The value a word written between quotes (`storage = "dense"`) names among `words`; refused
+/// with the list `expected` otherwise, in the words of [`word_value`].
+pub fn quoted_word<T: Copy>(text: &LitStr, words: Words<T>, expected: &str) -> syn::Result<T> {
+    known_word(&text.value(), text.span(), words, expected)
 }
 
 /// Refuses the key of `meta` when it is already `given`. Called before the value is read, it

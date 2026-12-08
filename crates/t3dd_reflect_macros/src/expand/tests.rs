@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 17] = [
+    let cases: [(DeriveInput, &str); 21] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -203,6 +203,47 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
                 }
             },
             "beside `skip`, only `default`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(display = "color", hidden))]
+                    tint: u32,
+                }
+            },
+            "`display` and `hidden` both say how the editor shows the value",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden))]
+                    #[reflect(editor(display = "angle"))]
+                    tint: u32,
+                }
+            },
+            "`display` and `hidden` both say how the editor shows the value",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden, hidden))]
+                    tint: u32,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(display = "bold"))]
+                    tint: u32,
+                }
+            },
+            "this is a display: `color`, `angle`, `length`, `slider` or `hidden`",
         ),
     ];
     for (input, expected) in &cases {

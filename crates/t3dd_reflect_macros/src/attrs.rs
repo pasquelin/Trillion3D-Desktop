@@ -7,7 +7,7 @@ use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
-use t3dd_macro_support::{GIVEN_TWICE, Words, doc_of, flag, refuse_value, set_once, word_named};
+use t3dd_macro_support::{Words, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -79,6 +79,37 @@ pub(crate) struct Editor {
     pub(crate) order: Option<u32>,
     pub(crate) display: Option<Display>,
     pub(crate) multi_edit: Option<bool>,
+    /// The key that gave `display`: [`DISPLAY_KEY`] or [`HIDDEN_KEY`].
+    display_key: Option<&'static str>,
+}
+
+/// Fixed (format): the key of the editor that names a form of display.
+const DISPLAY_KEY: &str = "display";
+
+/// Fixed (format): the key of the editor that hides the value, the form `display = "hidden"`.
+const HIDDEN_KEY: &str = "hidden";
+
+impl Editor {
+    /// Sets the form of display once, from `key`: the same key twice is given twice; the other
+    /// key after it is refused by a message that names both.
+    fn set_display(
+        &mut self,
+        display: Display,
+        key: &'static str,
+        meta: &ParseNestedMeta,
+    ) -> syn::Result<()> {
+        if let Some(given) = self.display_key
+            && given != key
+        {
+            return Err(meta.error(format!(
+                "`{DISPLAY_KEY}` and `{HIDDEN_KEY}` both say how the editor shows the value: \
+                 keep one (`{HIDDEN_KEY}` is `{DISPLAY_KEY} = \"{HIDDEN_KEY}\"`)"
+            )));
+        }
+        set_once(&mut self.display, display, meta)?;
+        self.display_key = Some(key);
+        Ok(())
+    }
 }
 
 /// What the attributes of a type say.
@@ -367,18 +398,16 @@ fn editor_value(
             set_once(&mut editor.title, text_value(&inner)?, &inner)
         } else if inner.path.is_ident("category") && not_variant {
             set_once(&mut editor.category, text_value(&inner)?, &inner)
-        } else if inner.path.is_ident("display") && not_variant {
-            let word = text_value(&inner)?;
-            let display = word_named(Display::WORDS, &word.value()).ok_or_else(|| {
-                syn::Error::new(
-                    word.span(),
-                    "a display is `color`, `angle`, `length`, `slider` or `hidden`",
-                )
-            })?;
-            set_once(&mut editor.display, display, &inner)
-        } else if inner.path.is_ident("hidden") && not_variant {
+        } else if inner.path.is_ident(DISPLAY_KEY) && not_variant {
+            let display = quoted_word(
+                &text_value(&inner)?,
+                Display::WORDS,
+                "a display: `color`, `angle`, `length`, `slider` or `hidden`",
+            )?;
+            editor.set_display(display, DISPLAY_KEY, &inner)
+        } else if inner.path.is_ident(HIDDEN_KEY) && not_variant {
             refuse_value(&inner)?;
-            set_once(&mut editor.display, Display::Hidden, &inner)
+            editor.set_display(Display::Hidden, HIDDEN_KEY, &inner)
         } else if inner.path.is_ident("group") && field_only {
             set_once(&mut editor.group, text_value(&inner)?, &inner)
         } else if inner.path.is_ident("order") && field_only {
@@ -516,18 +545,16 @@ impl FieldAttrs {
     /// twice, or both keys, is refused.
     fn set_trust(&mut self, trust: Trust, meta: &ParseNestedMeta) -> syn::Result<()> {
         refuse_value(meta)?;
-        match self.trust {
-            None => {
-                self.trust = Some(trust);
-                Ok(())
-            }
-            Some(given) if given == trust => Err(meta.error(GIVEN_TWICE)),
-            Some(_) => Err(meta.error(
+        refuse_twice(self.trust == Some(trust), meta)?;
+        if self.trust.is_some() {
+            return Err(meta.error(
                 "a text comes from a document, a client or a player (`untrusted`), or from the \
                  engine itself (`trusted`), not both: keep `untrusted` when any part of it can \
                  come from outside the engine",
-            )),
+            ));
         }
+        self.trust = Some(trust);
+        Ok(())
     }
 }
 

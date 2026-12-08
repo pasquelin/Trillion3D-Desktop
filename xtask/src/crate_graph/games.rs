@@ -127,7 +127,8 @@ pub fn check(
     let mut resolved = resolved.into_iter();
     for (label, manifest) in &present {
         let mut found = Vec::new();
-        // Once per game: the path seen on the first system is kept, whatever the others see.
+        // Once per game: the path of the first system, in the order of `PLATFORM_TARGETS`,
+        // that sees one is kept, whatever the others see.
         let mut macro_support_path = None;
         for graph in resolved.by_ref().take(PLATFORM_TARGETS.len()) {
             let graph = graph?;
@@ -207,34 +208,27 @@ fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
             .ok_or_else(|| RESOLVED.error("package of a dependency"))
     };
 
-    // One walk from the game, breadth first, over each crate and whether the way to it goes
-    // through a crate of procedural macros: every crate it reaches is linked, and the first
-    // time it reaches the helpers of the crates of macros by no such crate, the way is the
-    // shortest one there (their dependencies are built for the machine that compiles, never
-    // linked into the program). A crate is walked at most twice: once on each kind of way,
-    // and never behind a crate of macros once it is reached without one.
-    let mut came_from: BTreeMap<(&str, bool), (&str, bool)> = BTreeMap::new();
+    // One walk from the game, breadth first, each crate once. The dependencies of a crate of
+    // procedural macros are not walked: they are built for the machine that compiles and never
+    // enter the program. Every crate the walk reaches is linked; when it reaches the helpers of
+    // the crates of macros, the way there is the shortest one.
+    let mut came_from: BTreeMap<&str, &str> = BTreeMap::new();
     let mut reached = BTreeSet::new();
-    let mut pending = VecDeque::from([(game, false)]);
+    let mut pending = VecDeque::from([game]);
     let mut macro_support = None;
-    while let Some(step @ (id, behind_macros)) = pending.pop_front() {
-        let next_behind_macros = behind_macros || {
-            let package = package_of(id)?;
-            if macro_support.is_none() && RESOLVED.string(package, "name")? == MACRO_SUPPORT_CRATE {
-                macro_support = Some(id);
-            }
-            id != game && is_proc_macro(package)?
-        };
+    while let Some(id) = pending.pop_front() {
+        let package = package_of(id)?;
+        if macro_support.is_none() && RESOLVED.string(package, "name")? == MACRO_SUPPORT_CRATE {
+            macro_support = Some(id);
+        }
+        if id != game && is_proc_macro(package)? {
+            continue;
+        }
         for &next in links.get(id).into_iter().flatten() {
-            let ahead = (next, next_behind_macros);
-            let walked = came_from.contains_key(&ahead)
-                || (next_behind_macros && came_from.contains_key(&(next, false)));
-            if next == game || walked {
-                continue;
+            if next != game && reached.insert(next) {
+                came_from.insert(next, id);
+                pending.push_back(next);
             }
-            came_from.insert(ahead, step);
-            reached.insert(next);
-            pending.push_back(ahead);
         }
     }
 
@@ -242,9 +236,9 @@ fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
         None => None,
         Some(id) => {
             let mut path = vec![id];
-            let mut at = (id, false);
-            while let Some(&before) = came_from.get(&at) {
-                path.push(before.0);
+            let mut at = id;
+            while let Some(&before) = came_from.get(at) {
+                path.push(before);
                 at = before;
             }
             Some(
@@ -582,10 +576,11 @@ mod tests {
     }
 
     /// A workspace where the helpers of the crates of macros are taken by `t3dd_derive`, a
-    /// crate of procedural macros the scene takes, and by `t3dd_helpers`, an ordinary library
-    /// `t3dd_tools` takes. The game `client` takes the scene; `leaky` takes the library, and
-    /// the helpers themselves on Windows only; `mixed` takes the crate of macros, which
-    /// reaches the helpers first, and the tools, which reach them later.
+    /// crate of procedural macros the scene takes, which also takes `t3dd_codegen`, a crate of
+    /// the tools; and by `t3dd_helpers`, an ordinary library `t3dd_tools` takes. The game
+    /// `client` takes the scene; `leaky` takes the library, and the helpers themselves on
+    /// Windows only; `mixed` takes the crate of macros, which reaches the helpers first, and
+    /// the tools, which reach them later; `on_windows` takes the library on Windows only.
     fn write_macro_workspace(directory: &TemporaryDirectory) -> Result<()> {
         directory.write(
             "Cargo.toml",
@@ -598,9 +593,14 @@ mod tests {
             (
                 "t3dd_derive",
                 format!(
-                    "[lib]\nproc-macro = true\n[dependencies]\n{}",
-                    taken(MACRO_SUPPORT_CRATE, "../")
+                    "[lib]\nproc-macro = true\n[dependencies]\n{}{}",
+                    taken(MACRO_SUPPORT_CRATE, "../"),
+                    taken("t3dd_codegen", "../")
                 ),
+            ),
+            (
+                "t3dd_codegen",
+                "[package.metadata.t3dd]\nkind = \"tool\"\n".to_owned(),
             ),
             (
                 "t3dd_scene",
@@ -644,6 +644,13 @@ mod tests {
                     taken("t3dd_tools", crates_folder)
                 ),
             ),
+            (
+                "on_windows",
+                format!(
+                    "[target.'cfg(windows)'.dependencies]\n{}",
+                    taken("t3dd_helpers", crates_folder)
+                ),
+            ),
         ];
         for (game, tables) in &games {
             directory.write(
@@ -663,14 +670,19 @@ mod tests {
         let mut violations = Vec::new();
         check(
             &root,
-            &[PathBuf::from("games/leaky"), PathBuf::from("games/mixed")],
+            &[
+                PathBuf::from("games/leaky"),
+                PathBuf::from("games/mixed"),
+                PathBuf::from("games/on_windows"),
+            ],
             &members,
             &mut violations,
         )?;
         let path = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
-        // Once per game, though every system sees it: the path of the first system, though
-        // Windows sees a shorter one. Behind the crate of macros, the helpers reached first
-        // do not hide the way that reaches them later without one.
+        // Once per game, though every system sees it: the path of the first system that sees
+        // one, though Windows sees a shorter one; and Windows's when it alone sees one. Behind
+        // the crate of macros, the helpers reached first do not hide the way that reaches them
+        // later without one.
         assert_eq!(
             violations,
             [
@@ -681,6 +693,10 @@ mod tests {
                 Violation::MacroSupportInGame {
                     game: "games/mixed".to_owned(),
                     path: path(&["mixed", "t3dd_tools", "t3dd_helpers", MACRO_SUPPORT_CRATE]),
+                },
+                Violation::MacroSupportInGame {
+                    game: "games/on_windows".to_owned(),
+                    path: path(&["on_windows", "t3dd_helpers", MACRO_SUPPORT_CRATE]),
                 },
             ]
         );
@@ -699,6 +715,8 @@ mod tests {
             &members,
             &mut violations,
         )?;
+        // Nor the tool the crate of macros takes: built for the machine that compiles, it never
+        // enters the program.
         assert_eq!(violations, []);
         Ok(())
     }

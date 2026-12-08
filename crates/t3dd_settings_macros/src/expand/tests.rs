@@ -884,15 +884,16 @@ fn reflection_takes_no_second_default_nor_skip() -> Result<(), String> {
     )
 }
 
-/// What follows `skip` or `default` in `#[reflect(…)]` is the reflection's to refuse: this
-/// derivation passes over it without a word and says its own refusal, once.
+/// What follows `skip` or `default` in `#[reflect(…)]`, and a `rename` that is no text, are
+/// the reflection's to refuse: this derivation passes over them without a word and says its
+/// own refusal, once.
 #[test]
 fn reflection_keys_are_refused_once_whatever_follows_them() -> Result<(), String> {
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
-            /// Out of the reflection, with a value it does not take.
-            #[reflect(skip true)]
+            /// Out of the reflection, with a value it does not take, and a name that is no text.
+            #[reflect(rename = 3, skip true)]
             #[setting(default = 1, machine = none, origin = "reasoning: a test",
                       sources = "project", writer = author)]
             hidden: u8,

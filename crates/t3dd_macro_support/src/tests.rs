@@ -2,8 +2,8 @@
 //! is the inside of `#[attribute(…)]`, read by `syn::meta::parser`.
 
 use super::*;
-use syn::LitInt;
 use syn::parse::Parser;
+use syn::{LitInt, LitStr};
 
 /// The messages of every error `list` gives when each key is read by `read`.
 fn refusals(list: &str, read: impl FnMut(ParseNestedMeta) -> syn::Result<()>) -> Vec<String> {
@@ -118,4 +118,16 @@ fn a_word_value_is_read_among_its_list() {
         .map(|_| ())),
         ["this is `left` or `right`"]
     );
+}
+
+/// A word between quotes is refused in the words of a bare one.
+#[test]
+fn a_quoted_word_is_refused_as_a_bare_one() -> syn::Result<()> {
+    let written: LitStr = syn::parse_str("\"right\"")?;
+    assert_eq!(quoted_word(&written, SIDES, "`left` or `right`")?, 1);
+    let unknown: LitStr = syn::parse_str("\"up\"")?;
+    let refused =
+        quoted_word(&unknown, SIDES, "`left` or `right`").map_err(|error| error.to_string());
+    assert_eq!(refused, Err("this is `left` or `right`".to_owned()));
+    Ok(())
 }

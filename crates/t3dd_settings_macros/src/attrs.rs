@@ -5,6 +5,7 @@
 
 use proc_macro2::{Span, TokenTree};
 use syn::meta::ParseNestedMeta;
+use syn::parse::discouraged::Speculative;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
@@ -620,7 +621,8 @@ impl SettingAttrs {
 impl ReflectFieldAttrs {
     /// Reads, in the `#[reflect(…)]` of a field, its `rename`, `skip`, `default`, `range` and
     /// `length` (the last two for the constants of its bounds and the texts of its
-    /// declaration); every other key is the reflection's, and passed over.
+    /// declaration); every other key is the reflection's, and passed over. What does not read
+    /// is passed over too, without a word: the reflection refuses it, once.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
         for attr in attrs
@@ -629,10 +631,15 @@ impl ReflectFieldAttrs {
         {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename") {
-                    read.rename = Some(text_value(&meta)?);
-                    return Ok(());
-                }
-                if meta.path.is_ident("skip") {
+                    // Read on a copy, taken only when it is `= "…"`.
+                    let ahead = meta.input.fork();
+                    if ahead.parse::<Token![=]>().is_ok()
+                        && let Ok(text) = ahead.parse::<LitStr>()
+                    {
+                        meta.input.advance_to(&ahead);
+                        read.rename = Some(text);
+                    }
+                } else if meta.path.is_ident("skip") {
                     read.skip = Some(meta.path.span());
                 } else if meta.path.is_ident("default") {
                     read.default = Some(meta.path.span());
