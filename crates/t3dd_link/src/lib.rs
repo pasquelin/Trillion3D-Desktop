@@ -48,5 +48,10 @@ pub use settings::{
 };
 pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 
+/// Fixed (format): the name a project takes the module under, as its manifest writes it
+/// (`[package.metadata.t3dd.module]` of `t3dd_link`); its channel of the journal, `CHANNEL`,
+/// is another name that happens to be the same word.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
+
 /// Fixed (format): the channel of the journal of the module `link`.
 pub const CHANNEL: &str = "link";
