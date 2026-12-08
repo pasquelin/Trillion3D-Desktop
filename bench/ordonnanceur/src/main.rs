@@ -52,7 +52,7 @@ const RUN_PREFIX: &str = "run-";
 const RUN_MARKER: &str = ".ordonnanceur-run";
 
 /// The result file of each part, in the order of `Part::ALL`: its published file with the
-/// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for « fire »); otherwise named after the
+/// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for `fire`); otherwise named after the
 /// paths played and the settings that change the figures (`settings::variant_parts`).
 static OUTPUTS: [VariantOutput; Part::ALL.len()] = [
     VariantOutput::new(Part::Fire.published()),
@@ -101,7 +101,7 @@ fn changes_the_build(name: &str) -> bool {
 /// The machines the design names that this run does not measure (DEC-142, DEC-148), each said
 /// blocked here and why. `arch` is that of the machine read, so that the same bench run on one
 /// of them leaves it out.
-fn designed_not_measured_here(arch: &str) -> Vec<Value> {
+fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
         blocked.push(json!({
@@ -109,6 +109,13 @@ fn designed_not_measured_here(arch: &str) -> Vec<Value> {
             "status": "blocked here",
             "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
+        }));
+    }
+    if let Some(why) = part.not_measured() {
+        blocked.push(json!({
+            "case": part.name(),
+            "status": "not measured",
+            "why": why,
         }));
     }
     blocked
@@ -316,7 +323,7 @@ impl Bench for Ordonnanceur {
             "launch_order": "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next",
             "scheduler_config": rules::scheduler_configs(&launches),
             "launches": written,
-            "designed_not_measured_here": designed_not_measured_here(&cpu.arch),
+            "designed_not_measured_here": designed_not_measured_here(&cpu.arch, s.part),
         }))
     }
 }
@@ -346,7 +353,9 @@ mod tests {
 
     #[test]
     fn only_another_architecture_is_said_blocked() {
-        assert_eq!(designed_not_measured_here("aarch64").len(), 1);
-        assert!(designed_not_measured_here("x86_64").is_empty());
+        assert_eq!(designed_not_measured_here("aarch64", Part::Fire).len(), 1);
+        assert!(designed_not_measured_here("x86_64", Part::Fire).is_empty());
+        // The rule of the last batches on is said not measured for grain.
+        assert_eq!(designed_not_measured_here("x86_64", Part::Grain).len(), 1);
     }
 }

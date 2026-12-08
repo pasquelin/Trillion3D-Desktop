@@ -1,16 +1,20 @@
-//! The part « steal » (audit of 2026-12-05, finding C1; docs/design/ordonnanceur.md, amendment 43
+//! The part `steal` (audit of 2026-12-05, finding C1; docs/design/ordonnanceur.md, amendment 43
 //! point 3): a burst of tasks taken from a global shelf by the workers, their own queues empty.
 //! A worker of frame looks for a task band by band, from the highest: its own queue, then the
 //! global shelf of the band, then the thieves' turn. A take from an empty shelf pays a full
 //! barrier today; C1 looks first (`is_empty`, two reads in the total order) and pays the barrier
 //! only on a shelf that holds something — at the price of that look on a shelf that does.
 //!
-//! Two paths, each on a scheduler of its own, `workers` workers of frame, none of service:
+//! Three paths, each on a scheduler of its own, `workers` workers of frame, none of service:
 //!
 //! - `burst-urgent`: the K tasks on the shelf of the band `Urgent`, the highest: each take finds
 //!   its task at the first shelf it looks at. The full case alone: what the look costs C1 there.
 //! - `burst-frame`: the K tasks on the shelf of the band `Frame`: each take first looks at the
 //!   shelf `Urgent`, empty, then takes from `Frame`. The empty case and the full case together.
+//! - `burst-stolen`: the K tasks in the own queue of one worker, posted by it from inside a gate,
+//!   every global shelf empty; the other workers steal them, while that worker stays held. Each
+//!   thief looks at the empty shelves `Urgent` and `Frame` before the thieves' turn: the main case
+//!   of C1, the empty case alone, paid on the way to a steal.
 //!
 //! A lot: the workers each held in a task of the bench (a gate) until every worker holds one;
 //! the K tasks posted on the shelf from the thread of the program, which does not take part; the
@@ -39,12 +43,39 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 const ALL_OPEN: u64 = u64::MAX;
 /// The gates entered, in this lot: outside the time of the lot only.
 static GATES_IN: AtomicU64 = AtomicU64::new(0);
+/// The lots whose tasks the filler of `burst-stolen` has posted in its own queue.
+static FILLED: AtomicU64 = AtomicU64::new(0);
+/// The posts the filler saw refused: the lot is refused.
+static FILL_REFUSED: AtomicU64 = AtomicU64::new(0);
+/// The lots whose filler may leave its gate: it stays held while the others steal its queue.
+static FILLER_FREE: AtomicU64 = AtomicU64::new(0);
 
 /// A gate of the lot the first word of its payload names: it holds its worker until the gates
-/// of that lot open.
-fn gate(_ctx: &TaskContext<'_>, payload: TaskPayload) {
-    GATES_IN.fetch_add(1, Ordering::AcqRel);
-    while OPENED.load(Ordering::Acquire) <= payload.0[0] {
+/// of that lot open. For `burst-stolen` (the second word, K, not zero), the first worker to enter
+/// is the filler: once every gate is held (the third word, the workers), it posts the K tasks in
+/// its own queue, then stays held until the burst is over, so that the others steal them all.
+fn gate(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    let [lot, fill, workers, _] = payload.0;
+    let rank = GATES_IN.fetch_add(1, Ordering::AcqRel);
+    if fill > 0 && rank == 0 {
+        while GATES_IN.load(Ordering::Acquire) < workers {
+            core::hint::spin_loop();
+        }
+        for _ in 0..fill {
+            if ctx
+                .spawn_fixed(&COUNT_TAKEN, TaskPayload::default(), Band::Frame)
+                .is_err()
+            {
+                FILL_REFUSED.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        FILLED.store(lot + 1, Ordering::Release);
+        while FILLER_FREE.load(Ordering::Acquire) <= lot {
+            core::hint::spin_loop();
+        }
+        return;
+    }
+    while OPENED.load(Ordering::Acquire) <= lot {
         core::hint::spin_loop();
     }
 }
@@ -65,20 +96,23 @@ static COUNT_TAKEN: TaskKind = TaskKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Path {
     /// The burst on the shelf of the highest band.
-    BurstUrgent,
+    OnUrgent,
     /// The burst on the shelf of the band of a frame, below an empty one.
-    BurstFrame,
+    OnFrame,
+    /// The burst in the own queue of one worker, stolen by the others, every shelf empty.
+    Stolen,
 }
 
 impl Path {
     /// Every path, in the order a launch plays them.
-    pub const ALL: &[Path] = &[Path::BurstUrgent, Path::BurstFrame];
+    pub const ALL: &[Path] = &[Path::OnUrgent, Path::OnFrame, Path::Stolen];
 
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Path::BurstUrgent => "burst-urgent",
-            Path::BurstFrame => "burst-frame",
+            Path::OnUrgent => "burst-urgent",
+            Path::OnFrame => "burst-frame",
+            Path::Stolen => "burst-stolen",
         }
     }
 
@@ -89,8 +123,8 @@ impl Path {
     /// The band of the shelf the burst is posted on.
     fn band(self) -> Band {
         match self {
-            Path::BurstUrgent => Band::Urgent,
-            Path::BurstFrame => Band::Frame,
+            Path::OnUrgent => Band::Urgent,
+            Path::OnFrame | Path::Stolen => Band::Frame,
         }
     }
 }
@@ -135,9 +169,11 @@ fn burst_end(
     }
 }
 
-/// The settings of the scheduler: `workers` workers of frame, none of service, the probe off;
-/// the global shelves and the reserve of tasks of fixed payload room for the burst and the gates.
-fn config(steal: &Steal) -> Result<SchedulerConfig, String> {
+/// The settings of the scheduler of `path`: `workers` workers of frame, none of service, the
+/// probe off; the global shelves and the reserve of tasks of fixed payload room for the burst and
+/// the gates; for `burst-stolen`, the own queue of a participant room for the burst (a power of
+/// two, within the bounds of `task.local_queue_slots`), so that none of it spills on a shelf.
+fn config(path: Path, steal: &Steal) -> Result<SchedulerConfig, String> {
     let mut config = common::config(steal.workers);
     let room = steal.tasks.saturating_add(steal.workers);
     let shelves = TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE;
@@ -150,6 +186,18 @@ fn config(steal: &Steal) -> Result<SchedulerConfig, String> {
     }
     config.global_queue_slots = Count::Set(room.max(*shelves.start()));
     config.fixed_task_slots = Count::Set(room.max(*fixed.start()));
+    if path == Path::Stolen {
+        let local = TaskSettings::LOCAL_QUEUE_SLOTS_RANGE;
+        let slots = steal.tasks.checked_next_power_of_two().unwrap_or(u32::MAX);
+        if slots > *local.end() {
+            return Err(format!(
+                "{}: {} tasks a lot, past the own queue of a participant ({local:?})",
+                path.name(),
+                steal.tasks
+            ));
+        }
+        config.local_queue_slots = slots.max(*local.start());
+    }
     Ok(config)
 }
 
@@ -160,12 +208,30 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
     if steal.workers == 0 {
         return Err(format!("{}: no worker takes the burst", path.name()));
     }
-    let config = config(steal)?;
+    let stolen = path == Path::Stolen;
+    // One worker fills its queue, another at least steals it.
+    if stolen && steal.workers <= 1 {
+        return Err(format!(
+            "{}: one worker fills its queue, another at least steals it",
+            path.name()
+        ));
+    }
+    let config = config(path, steal)?;
     let scheduler = common::started(&config, topology, steal.workers, path.name())?;
     let scheduler_config = format!("{config:?}");
     let units = u64::from(steal.tasks);
     let places = scheduler.participant_slots();
     OPENED.store(0, Ordering::Release);
+    FILLED.store(0, Ordering::Release);
+    FILLER_FREE.store(0, Ordering::Release);
+    FILL_REFUSED.store(0, Ordering::Release);
+    // For `burst-stolen`, the gates carry the burst their filler posts, and the workers it waits
+    // for.
+    let (fill, workers) = if stolen {
+        (units, u64::from(steal.workers))
+    } else {
+        (0, 0)
+    };
     let played = (|| {
         if units == 0 {
             return Err(format!(
@@ -179,7 +245,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
             GATES_IN.store(0, Ordering::Release);
             for _ in 0..steal.workers {
                 scheduler
-                    .spawn_fixed(&GATE, TaskPayload([lot, 0, 0, 0]), Band::Frame)
+                    .spawn_fixed(&GATE, TaskPayload([lot, fill, workers, 0]), Band::Frame)
                     .map_err(|e| format!("a gate: {e}"))?;
             }
             // A post wakes a worker only when the wake seems worth it: a worker held by a gate
@@ -205,10 +271,24 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
                 ));
             }
             let before = counted(places).0;
-            for _ in 0..steal.tasks {
-                scheduler
-                    .spawn_fixed(&COUNT_TAKEN, TaskPayload::default(), path.band())
-                    .map_err(|e| format!("a task of the burst: {e}"))?;
+            if stolen {
+                // Posted by the filler in its own queue, outside the time.
+                let filled = spin_until(steal.lots.wait_limit, || {
+                    FILLED.load(Ordering::Acquire) > lot
+                });
+                let cut = FILL_REFUSED.load(Ordering::Acquire);
+                if !filled || cut > 0 {
+                    return Err(format!(
+                        "{}, lot {lot}: the filler did not post its burst ({cut} posts refused)",
+                        path.name()
+                    ));
+                }
+            } else {
+                for _ in 0..steal.tasks {
+                    scheduler
+                        .spawn_fixed(&COUNT_TAKEN, TaskPayload::default(), path.band())
+                        .map_err(|e| format!("a task of the burst: {e}"))?;
+                }
             }
             let start = Instant::now();
             OPENED.store(lot + 1, Ordering::Release);
@@ -216,6 +296,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
                 counted(places).0.wrapping_sub(before) >= units
             });
             let ran = counted(places).0.wrapping_sub(before);
+            FILLER_FREE.store(lot + 1, Ordering::Release);
             // Past the wait limit, the lot is refused whatever a later count reads.
             let Some(took) = took else {
                 refused = Some(RefusedLot {
@@ -241,12 +322,14 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
                 "tasks_per_lot": steal.tasks,
                 "workers": steal.workers,
                 "band": format!("{:?}", path.band()),
+                "posted": if stolen { "in the own queue of one worker, stolen by the others" } else { "on the global shelf of the band" },
             }),
             scheduler_config,
         })
     })();
     // Every gate open before the stop, which waits for its workers.
     OPENED.store(ALL_OPEN, Ordering::Release);
+    FILLER_FREE.store(ALL_OPEN, Ordering::Release);
     scheduler.stop();
     played
 }

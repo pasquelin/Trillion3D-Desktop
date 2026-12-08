@@ -64,8 +64,8 @@ pub const DEFAULT_EXECUTIONS: u64 = 10;
 /// four of them (point 30 (e)).
 pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
-/// far longer than a round of « fire », a drain of the inbox of « bound » or a chain of
-/// « retake »; a call never stops on it here, its search finding nothing after its work.
+/// far longer than a round of `fire`, a drain of the inbox of `bound` or a chain of
+/// `retake`; a call never stops on it here, its search finding nothing after its work.
 pub const DEFAULT_PUMP_BUDGET_NS: u64 = 1_000_000_000;
 /// Setting default (bench.ordonnanceur.cycle_mhz): the highest frequency of the fast cores of the
 /// measuring machine of the moment, an M2 Max, 3 696 MHz (README.md for its two sources): one
@@ -147,7 +147,7 @@ fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
     })
 }
 
-/// What the resolution `step` of a lot (the step of the clock, or the sweep of « steal » when
+/// What the resolution `step` of a lot (the step of the clock, or the sweep of `steal` when
 /// coarser) is worth on one unit of the path `path`, whose lot holds `units` units, against one
 /// cycle at `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` resolutions
 /// divided by N, which must stay under the cycle for one instruction of gap to be seen.
@@ -256,7 +256,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     if !trial && !coarse.is_empty() {
         return Err(Stop::Usage(format!(
             "N is too small for the resolution of a lot (the step of this clock, {step} ns, or the \
-             sweep of « steal » when coarser): {ONE_STEP_FACTOR} resolutions divided by N must stay \
+             sweep of `steal` when coarser): {ONE_STEP_FACTOR} resolutions divided by N must stay \
              under one cycle at {cycle_mhz} MHz; raise the units of a lot \
              of the part {} (README.md, « Réglages »): {}",
             part.part.name(),

@@ -1,12 +1,12 @@
 //! What the parts of the bench share (README.md of the bench): the topology of the machine, the
 //! lot refused, the path as the command reads it, the base settings of a scheduler of the bench;
-//! and, for « bound », « grain », « steal » and « retake », the counters each participant writes
+//! and, for `bound`, `grain`, `steal` and `retake`, the counters each participant writes
 //! alone, the settings of the part read from `--params` and the checks of a scheduler started.
 //!
 //! A task of the bench counts itself on the counter of the participant that runs it: a line of its
 //! own, written by that participant only, one relaxed read and one relaxed write, never a
 //! read-modify-write on a line another thread writes. The count of a lot is the sum of every
-//! counter, read by the thread that times the lot, outside its time but for « steal », which sweeps
+//! counter, read by the thread that times the lot, outside its time but for `steal`, which sweeps
 //! them once a sweep to see the end of a burst: a lot whose units are not all there is refused,
 //! and the path stops on it.
 
@@ -45,6 +45,8 @@ pub struct Lane {
     calls: AtomicU64,
     /// The units they ran: the blocks of a batch, one for a task.
     units: AtomicU64,
+    /// The tasks of another participant it ran (`retake`: the links of another poster's chain).
+    foreign: AtomicU64,
 }
 
 /// The counters of every participant.
@@ -52,6 +54,7 @@ static LANES: [Lane; COUNT_PLACES] = [const {
     Lane {
         calls: AtomicU64::new(0),
         units: AtomicU64::new(0),
+        foreign: AtomicU64::new(0),
     }
 }; COUNT_PLACES];
 
@@ -84,6 +87,23 @@ pub fn counted(places: usize) -> (u64, u64) {
                 units + lane.units.load(Ordering::Relaxed),
             )
         })
+}
+
+/// Counts a task of another participant run by the participant of `ctx`, on its own line, as
+/// `count` does.
+#[inline]
+pub fn count_foreign(ctx: &TaskContext<'_>) {
+    if let Some(lane) = LANES.get(ctx.participant().0) {
+        lane.foreign
+            .store(lane.foreign.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    }
+}
+
+/// The tasks of another participant the place `place` ran.
+pub fn foreign_at(place: usize) -> u64 {
+    LANES
+        .get(place)
+        .map_or(0, |lane| lane.foreign.load(Ordering::Relaxed))
 }
 
 /// The calls counted on the place `place` alone.
@@ -343,7 +363,7 @@ pub fn clock_step_changes(params: &ParamsReader) -> Result<u64, String> {
 }
 
 /// The field of a path whose lot's time is read no finer than this many ns, besides the step of
-/// the clock (the sweep of « steal »).
+/// the clock (the sweep of `steal`).
 pub const READ_WITHIN_NS: &str = "read_within_ns";
 
 /// The printed result of a part: its paths, each with its resolution (`resolution_ns`: the

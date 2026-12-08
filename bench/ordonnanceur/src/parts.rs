@@ -1,8 +1,7 @@
-//! The parts of the bench, one played by a run (README.md, « Les parties »): « fire »
-//! (`fire`, the round of the timers), « nœuds liés » (`bound`, the wait of the conductor while
-//! tasks are posted to its inbox), « grain fin » (`grain`, a batch of a node of fine grain),
-//! « vol en rafale » (`steal`, a burst taken from a global shelf) and « poser puis reprendre »
-//! (`retake`, a task of fixed payload posted in the own queue then taken back). Each part has its
+//! The parts of the bench, one played by a run (README.md, « Les parties »): `fire` (the round
+//! of the timers), `bound` (the wait of the conductor while tasks are posted to its inbox),
+//! `grain` (a batch of a node of fine grain), `steal` (a burst taken from a global shelf) and
+//! `retake` (a task of fixed payload posted in the own queue then taken back). Each part has its
 //! paths, its settings with their defaults, the units N a lot of each path is divided by, the
 //! settings that name a variant, its published result file, the change it measures and the paths
 //! that prove that change. Every setting of every part is read and checked at each run, before
@@ -14,7 +13,7 @@ use serde_json::{Map, Value, json};
 /// The part played (bench.ordonnanceur.part).
 pub const PART: &str = "T3DD_ORDONNANCEUR_PART";
 
-/// The paths of « fire » played (bench.ordonnanceur.fire.paths).
+/// The paths of `fire` played (bench.ordonnanceur.fire.paths).
 const FIRE_PATHS: &str = "T3DD_ORDONNANCEUR_FIRE_PATHS";
 /// K (bench.ordonnanceur.fire.timers).
 const FIRE_TIMERS: &str = "T3DD_ORDONNANCEUR_FIRE_TIMERS";
@@ -24,9 +23,9 @@ const FIRE_ROUNDS: &str = "T3DD_ORDONNANCEUR_FIRE_ROUNDS";
 const FIRE_PERIOD_NS: &str = "T3DD_ORDONNANCEUR_FIRE_PERIOD_NS";
 /// The tolerance given (bench.ordonnanceur.fire.tolerance_ns).
 const FIRE_TOLERANCE_NS: &str = "T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS";
-/// The workers of frame of « bound », « grain » and « steal » (bench.ordonnanceur.workers).
+/// The workers of frame of `bound`, `grain` and `steal` (bench.ordonnanceur.workers).
 const WORKERS: &str = "T3DD_ORDONNANCEUR_WORKERS";
-/// The paths of « bound » played (bench.ordonnanceur.bound.paths).
+/// The paths of `bound` played (bench.ordonnanceur.bound.paths).
 const BOUND_PATHS: &str = "T3DD_ORDONNANCEUR_BOUND_PATHS";
 /// C, the pairs of the graph of `bound-nodes` (bench.ordonnanceur.bound.nodes).
 const BOUND_NODES: &str = "T3DD_ORDONNANCEUR_BOUND_NODES";
@@ -38,40 +37,43 @@ const BOUND_POSTS: &str = "T3DD_ORDONNANCEUR_BOUND_POSTS";
 const GRAIN_BLOCKS: &str = "T3DD_ORDONNANCEUR_GRAIN_BLOCKS";
 /// R, the runs of a lot of `fine-grain` (bench.ordonnanceur.grain.rounds).
 const GRAIN_ROUNDS: &str = "T3DD_ORDONNANCEUR_GRAIN_ROUNDS";
-/// The paths of « steal » played (bench.ordonnanceur.steal.paths).
+/// The paths of `steal` played (bench.ordonnanceur.steal.paths).
 const STEAL_PATHS: &str = "T3DD_ORDONNANCEUR_STEAL_PATHS";
 /// K, the tasks of a burst (bench.ordonnanceur.steal.tasks).
 const STEAL_TASKS: &str = "T3DD_ORDONNANCEUR_STEAL_TASKS";
 /// The time between two sweeps of the counters while a burst runs
 /// (bench.ordonnanceur.steal.sweep_ns).
 const STEAL_SWEEP_NS: &str = "T3DD_ORDONNANCEUR_STEAL_SWEEP_NS";
-/// The counts of posters of « retake », one path each (bench.ordonnanceur.retake.posters).
+/// The counts of posters of `retake`, one path each (bench.ordonnanceur.retake.posters).
 const RETAKE_POSTERS: &str = "T3DD_ORDONNANCEUR_RETAKE_POSTERS";
 /// N, the tasks of a chain (bench.ordonnanceur.retake.chain).
 const RETAKE_CHAIN: &str = "T3DD_ORDONNANCEUR_RETAKE_CHAIN";
 /// The most a wait outside the time of a lot lasts (bench.ordonnanceur.wait_limit_ms).
 const WAIT_LIMIT_MS: &str = "T3DD_ORDONNANCEUR_WAIT_LIMIT_MS";
 
-/// The paths of « fire », in the order a launch plays them: the names of the measured program
+/// The paths of `fire`, in the order a launch plays them: the names of the measured program
 /// (`timed/src/fire.rs`, `Path::name`).
 pub const FIRE: &[&str] = &["periodic-given", "one-shot", "periodic-derived"];
-/// The path of « fire » whose lot is one round: a timer of one due fires once.
+/// The path of `fire` whose lot is one round: a timer of one due fires once.
 pub const ONE_SHOT: &str = "one-shot";
-/// The paths of « bound » (`timed/src/bound.rs`).
+/// The paths of `bound` (`timed/src/bound.rs`).
 pub const BOUND: &[&str] = &["bound-nodes", "inbox-waiting", "inbox-away"];
-/// The path of « bound » whose lot is R runs of the graph.
+/// The path of `bound` whose lot is R runs of the graph.
 const BOUND_NODES_PATH: &str = "bound-nodes";
-/// The path of « bound » whose posts reach a conductor that waits.
+/// The path of `bound` whose posts reach a conductor that waits.
 const INBOX_WAITING: &str = "inbox-waiting";
-/// The path of « bound » whose posts reach a conductor away.
+/// The path of `bound` whose posts reach a conductor away.
 const INBOX_AWAY: &str = "inbox-away";
-/// The one path of « grain » (`timed/src/grain.rs`).
+/// The one path of `grain` (`timed/src/grain.rs`).
 pub const GRAIN: &[&str] = &["fine-grain"];
-/// The paths of « steal » (`timed/src/steal.rs`).
-pub const STEAL: &[&str] = &["burst-urgent", "burst-frame"];
-/// The path of « steal » that holds the empty case, whose gain C1 is for.
+/// The paths of `steal` (`timed/src/steal.rs`).
+pub const STEAL: &[&str] = &["burst-urgent", "burst-frame", "burst-stolen"];
+/// The path of `steal` that holds the empty case, whose gain C1 is for.
 const BURST_FRAME: &str = "burst-frame";
-/// The name of a path of « retake » before its posters (`timed/src/retake.rs`).
+/// The path of `steal` whose burst is stolen from the own queue of a worker, every shelf empty:
+/// the main case of C1.
+const BURST_STOLEN: &str = "burst-stolen";
+/// The name of a path of `retake` before its posters (`timed/src/retake.rs`).
 pub const RETAKE_PREFIX: &str = "retake-";
 
 /// Setting default (bench.ordonnanceur.fire.timers): K, the timers due at each round, 1 024: the
@@ -103,7 +105,7 @@ pub const DEFAULT_WORKERS: u64 = 4;
 /// a run, which are no bound node, divide by 64.
 pub const DEFAULT_BOUND_NODES: u64 = 64;
 /// Setting default (bench.ordonnanceur.bound.rounds): R, the runs of a lot of `bound-nodes`, 16:
-/// N = 16 × 64 = 1 024 bound nodes, as many as the fires of the path of one due of « fire », whose
+/// N = 16 × 64 = 1 024 bound nodes, as many as the fires of the path of one due of `fire`, whose
 /// N puts the step of the clock under a cycle.
 pub const DEFAULT_BOUND_ROUNDS: u64 = 16;
 /// Setting default (bench.ordonnanceur.bound.posts): K, the posts of a lot of an inbox path,
@@ -120,11 +122,14 @@ pub const DEFAULT_GRAIN_ROUNDS: u64 = 16;
 /// Setting default (bench.ordonnanceur.steal.tasks): K, the tasks of a burst, 16 384: about four
 /// thousand takes per worker at the default workers, so that the opening of the gates and the
 /// end of the burst, which are no take, divide by 16 384; the N of a lot of a periodic path of
-/// « fire ».
+/// `fire`.
 pub const DEFAULT_STEAL_TASKS: u64 = 16_384;
 /// Setting bound (bench.ordonnanceur.steal.tasks): the high bound of `task.global_queue_slots`
 /// (`GLOBAL_QUEUE_SLOTS_MOST`, 1 048 576): the shelf holds the burst and the gates.
 pub const MOST_SHELF_PLACES: u64 = 1_048_576;
+/// Setting bound (bench.ordonnanceur.steal.tasks): the high bound of `task.local_queue_slots`,
+/// 65 536: the own queue of the worker that fills `burst-stolen` holds the burst.
+pub const MOST_OWN_QUEUE_PLACES: u64 = 65_536;
 /// Setting default (bench.ordonnanceur.steal.sweep_ns): the time between two sweeps of the
 /// counters while a burst runs, 1 000 ns: a line of a worker is read at most once a microsecond
 /// — once every few tens of its takes — and the end of a burst of 16 384 takes is seen within a
@@ -145,7 +150,7 @@ pub const DEFAULT_RETAKE_POSTERS: &str = "1,4,8";
 /// with, and the units of the machine at each launch.
 pub const MOST_POSTERS: u64 = 64;
 /// Setting default (bench.ordonnanceur.retake.chain): N, the tasks of a chain, 16 384: as many as
-/// the fires of a lot of a periodic path of « fire », whose N puts the step of the clock far under
+/// the fires of a lot of a periodic path of `fire`, whose N puts the step of the clock far under
 /// a cycle (amendment 34 point 10 (2)).
 pub const DEFAULT_RETAKE_CHAIN: u64 = 16_384;
 /// Setting default (bench.ordonnanceur.wait_limit_ms): the most a wait of the bench outside the
@@ -157,15 +162,15 @@ pub const DEFAULT_WAIT_LIMIT_MS: u64 = 10_000;
 /// A part of the bench: its name is written once, here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
-    /// « tir »: the round of the timers.
+    /// `fire`: the round of the timers.
     Fire,
-    /// « nœuds liés »: the wait of the conductor while tasks are posted to its inbox.
+    /// `bound`: the wait of the conductor while tasks are posted to its inbox.
     Bound,
-    /// « grain fin »: a batch of a node of fine grain.
+    /// `grain`: a batch of a node of fine grain.
     Grain,
-    /// « vol en rafale »: a burst taken from a global shelf.
+    /// `steal`: a burst taken from a global shelf.
     Steal,
-    /// « poser puis reprendre »: a task of fixed payload posted then taken back.
+    /// `retake`: a task of fixed payload posted then taken back.
     Retake,
 }
 
@@ -180,7 +185,7 @@ impl Part {
         Part::Retake,
     ];
 
-    /// Setting default (bench.ordonnanceur.part): « fire », the first part the bench had: a run
+    /// Setting default (bench.ordonnanceur.part): `fire`, the first part the bench had: a run
     /// that names no part plays it, as before the other parts were written.
     pub const DEFAULT: Part = Part::Fire;
 
@@ -211,7 +216,7 @@ impl Part {
         }
     }
 
-    /// The change it measures, as the words of the rule name it; none for « fire », whose words
+    /// The change it measures, as the words of the rule name it; none for `fire`, whose words
     /// are its own.
     pub fn change(self) -> Option<&'static str> {
         match self {
@@ -220,9 +225,10 @@ impl Part {
                 "the inbox read without its borrow by its owner (docs/design/ordonnanceur.md, \
                  amendment 40 point 5)",
             ),
-            Part::Grain => {
-                Some("one read-modify-write per batch on the line of a node (amendment 40 point 6)")
-            }
+            Part::Grain => Some(
+                "one read-modify-write per batch on the line of a node, with the rule of the \
+                     last batches off (amendment 40 point 6)",
+            ),
             Part::Steal => {
                 Some("the look before a take from a global shelf (audit C1, amendment 43 point 3)")
             }
@@ -230,6 +236,33 @@ impl Part {
                 "the free places of the reserve of tasks of fixed payload (audit C3, amendment \
                  43 points 1 and 2)",
             ),
+        }
+    }
+
+    /// What is said when the head is neither slower nor faster: a change that exists only on a
+    /// branch of a lot stays off `develop`; one not coded stays written, not coded.
+    pub fn no_gain(self) -> &'static str {
+        match self {
+            Part::Grain | Part::Steal => {
+                "it stays off develop (its code is on lot/P1-audit-ordonnanceur-mesure)"
+            }
+            Part::Fire | Part::Bound | Part::Retake => {
+                "it stays written, not coded (amendment 43 point 3)"
+            }
+        }
+    }
+
+    /// What this run cannot measure of the part, as `designed_not_measured_here` writes it: for
+    /// `grain`, the rule of the last batches on, which needs a worker of service helping the
+    /// frame on a machine of two levels.
+    pub fn not_measured(self) -> Option<&'static str> {
+        match self {
+            Part::Grain => Some(
+                "the rule of the last batches on (a worker of service helping the frame, two \
+                 levels of cores), where point 6 takes one read-modify-write off a batch, not two: \
+                 the verdict of grain holds with the rule off",
+            ),
+            Part::Fire | Part::Bound | Part::Steal | Part::Retake => None,
         }
     }
 
@@ -242,7 +275,7 @@ impl Part {
             Part::Fire => false,
             Part::Bound => path == BOUND_NODES_PATH || path == INBOX_WAITING,
             Part::Grain => GRAIN.contains(&path),
-            Part::Steal => path == BURST_FRAME,
+            Part::Steal => path == BURST_FRAME || path == BURST_STOLEN,
             Part::Retake => path.starts_with(RETAKE_PREFIX),
         }
     }
@@ -253,13 +286,13 @@ impl Part {
             Part::Fire => String::new(),
             Part::Bound => format!("{BOUND_NODES_PATH}, {INBOX_WAITING}"),
             Part::Grain => GRAIN.join(", "),
-            Part::Steal => BURST_FRAME.to_owned(),
+            Part::Steal => format!("{BURST_FRAME}, {BURST_STOLEN}"),
             Part::Retake => format!("{RETAKE_PREFIX}<posters>"),
         }
     }
 
-    /// The pairs of paths it compares in one build (`rules::contrasts`): « bound » compares the
-    /// posts while the conductor waits with the posts while it is away; « retake » compares each
+    /// The pairs of paths it compares in one build (`rules::contrasts`): `bound` compares the
+    /// posts while the conductor waits with the posts while it is away; `retake` compares each
     /// count of posters with the smallest, the first of its paths.
     pub fn contrasts(self, paths: &[String]) -> Vec<(String, String)> {
         match self {
@@ -297,7 +330,7 @@ pub struct PartSettings {
     /// short name: they name a variant.
     pub differing: Vec<String>,
     /// The finest a lot's time is read to besides the step of the clock, in ns: the sweep of
-    /// « steal », 0 elsewhere. The check of N at the start reads it; the rule reads what the
+    /// `steal`, 0 elsewhere. The check of N at the start reads it; the rule reads what the
     /// measured program writes (`resolution_ns`).
     pub read_within_ns: u64,
 }
@@ -334,7 +367,7 @@ pub fn paths(name: &str, known: &[&str], text: Option<String>) -> Result<Vec<Str
     Ok(named)
 }
 
-/// N: the fires of a lot of the path `path` of « fire », at `timers` timers and `rounds` rounds.
+/// N: the fires of a lot of the path `path` of `fire`, at `timers` timers and `rounds` rounds.
 pub fn fires_per_lot(path: &str, timers: u64, rounds: u64) -> u64 {
     if path == ONE_SHOT {
         timers
@@ -398,7 +431,7 @@ pub fn read() -> Result<AllParts, Stop> {
             ))
         })?,
     };
-    // « fire ».
+    // `fire`.
     let fire_paths = paths(FIRE_PATHS, FIRE, setting_text(FIRE_PATHS)?)?;
     let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
     if timers > MOST_TIMERS {
@@ -428,6 +461,12 @@ pub fn read() -> Result<AllParts, Stop> {
     let grain_rounds = whole_setting(GRAIN_ROUNDS, DEFAULT_GRAIN_ROUNDS, 1)?;
     let steal_paths = paths(STEAL_PATHS, STEAL, setting_text(STEAL_PATHS)?)?;
     let steal_tasks = whole_setting(STEAL_TASKS, DEFAULT_STEAL_TASKS, 1)?;
+    if steal_paths.iter().any(|p| p == BURST_STOLEN) && steal_tasks > MOST_OWN_QUEUE_PLACES {
+        return Err(Stop::Usage(format!(
+            "{STEAL_TASKS} must be at most {MOST_OWN_QUEUE_PLACES} (the own queue of a \
+             participant) for {BURST_STOLEN}, not {steal_tasks}"
+        )));
+    }
     if steal_tasks.saturating_add(workers) > MOST_SHELF_PLACES {
         return Err(Stop::Usage(format!(
             "{STEAL_TASKS} and {WORKERS} together must be at most {MOST_SHELF_PLACES} (the \
@@ -715,6 +754,10 @@ mod tests {
         assert_eq!(
             range_of("attached_participants_max"),
             Some(format!("#[reflect(range(0..={MOST_POSTERS}").as_str())
+        );
+        assert_eq!(
+            range_of("local_queue_slots"),
+            Some(format!("#[reflect(range(64..={MOST_OWN_QUEUE_PLACES}").as_str())
         );
         let shelves = format!("pub const GLOBAL_QUEUE_SLOTS_MOST: u32 = {};", {
             // Written with a separator of thousands in the crate.

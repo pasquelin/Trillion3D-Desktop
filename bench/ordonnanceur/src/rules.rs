@@ -6,7 +6,7 @@
 //! tail is read in the tail itself, from one launch to the next. The interquartile range is
 //! always that of the quantity compared. Between the two builds, the noise rule of bench/shared
 //! (DEC-103, `noise_gap`), the resolution of the path (`resolution_ns`, the finest a lot's time
-//! is read to: the step of the clock, or the sweep of « steal » when coarser, as the measured
+//! is read to: the step of the clock, or the sweep of `steal` when coarser, as the measured
 //! program writes it) divided by N: a lot's value is one such reading divided by N, so the case
 //! below the resolution is read at that scale. No relative threshold on top (DEC-130). The quantiles are interpolated between the two
 //! nearest ranks (`bench_runner::quantile`).
@@ -771,8 +771,8 @@ fn not_slower_words(part: Part, faster: &[String]) -> String {
         ),
         Some(change) => format!(
             "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
-             path, at p50 nor at p99: {change} gains nothing measured on this machine; it stays \
-             written, not coded (amendment 43 point 3)"
+             path, at p50 nor at p99: {change} gains nothing measured on this machine; {}",
+            part.no_gain()
         ),
     }
 }
@@ -843,8 +843,8 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
 pub fn noise_rule() -> String {
     format!(
         "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
-         clock, or the sweep of « steal » when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
-         poster for « retake »); the head is first, the reference second; at p50, the \
+         clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
+         poster for `retake`); the head is first, the reference second; at p50, the \
          median of all the values of a build with their interquartile range; at p99, the median \
          of the 99th percentiles of the executions of a build, each from its own lots, with the \
          interquartile range of those percentiles; no relative threshold (DEC-130)",
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(path["below_the_clock"], json!(true));
     }
 
-    /// A path read no finer than a sweep (« steal ») is judged at its resolution, not at the step
+    /// A path read no finer than a sweep (`steal`) is judged at its resolution, not at the step
     /// of the clock: a gap that passes the step divided by N stays under the sweep divided by N.
     #[test]
     fn a_path_is_judged_at_its_own_resolution() {
@@ -1475,7 +1475,7 @@ mod tests {
         assert_eq!(read[1]["p50"]["first_slower"], json!(true), "{}", read[1]);
     }
 
-    /// A part other than « fire » says whether its change pays: faster beyond the noise, or in
+    /// A part other than `fire` says whether its change pays: faster beyond the noise, or in
     /// the noise, which leaves it written and not coded; a loss names its paths.
     #[test]
     fn a_part_says_whether_its_change_pays() {
@@ -1512,7 +1512,7 @@ mod tests {
         assert!(
             decision["words"]
                 .as_str()
-                .is_some_and(|w| w.contains("not coded"))
+                .is_some_and(|w| w.contains("stays off develop"))
         );
         let slower = run(
             |e| lots(MIDDLE + 1.0, tail_share(e, 1)),
