@@ -2,7 +2,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
@@ -24,10 +23,7 @@ impl ExclusiveTask for HeldOpen {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let since = Instant::now();
-        while !self.0.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-            std::thread::yield_now();
-        }
+        let _ = crate::poll::until_within(LIMIT, || self.0.load(Ordering::Acquire));
         Ok(ExclusiveOutcome::Continue)
     }
 }
