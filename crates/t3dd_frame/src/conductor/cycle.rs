@@ -4429,11 +4429,13 @@ impl FrameConductor {
                         // A hidden stage closes its run, and costs nothing more.
                         let lost = entry.ring.take_skipped();
                         if let Some(&stage) = self.ring_stages.get(usize::from(in_ring)) {
-                            let stage = usize::from(stage);
-                            let hidden = self.stages.get(stage).is_some_and(|stage| {
-                                stage_hidden(stage, now, self.settings.hidden_after_ms)
-                            });
-                            lost_by(entry, stage, hidden, lost);
+                            let stages = SkippingStages {
+                                stages: &self.stages,
+                                ring_stages: &self.ring_stages,
+                                order: self.ring_order,
+                                rule: hidden_rule(&self.settings, now),
+                            };
+                            lost_by(entry, usize::from(stage), stages, lost);
                         }
                         slot
                     }),
@@ -4491,18 +4493,12 @@ impl FrameConductor {
         // hidden stages lost it (amendment 38 point 2 (f)).
         let mut carries_owed = false;
         if let Some(owed) = entry.owed {
-            let after_ms = self.settings.hidden_after_ms;
-            if a_skipping_stage_shows(
-                &self.stages,
-                &self.ring_stages,
-                self.ring_order,
-                now,
-                after_ms,
-            ) {
+            let rule = hidden_rule(&self.settings, now);
+            if a_skipping_stage_shows(&self.stages, &self.ring_stages, self.ring_order, rule) {
                 lot.resume = Some(PublishCursor::merge(lot.resume, owed));
                 carries_owed = true;
             } else {
-                let_go(entry, &self.stages, now, after_ms);
+                let_go(entry, &self.stages, rule);
             }
         }
         core::mem::swap(&mut lot.queue, &mut sim.queue);
@@ -4783,10 +4779,6 @@ impl FrameConductor {
         let in_ring = self.ring_rank(output);
         let rank = usize::from(output.0);
         let skips = self.ring_order.skips(in_ring);
-        let returning = self
-            .stages
-            .get(rank)
-            .is_some_and(|stage| stage_hidden(stage, now, self.settings.hidden_after_ms));
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
         let period = self.target_period;
@@ -4802,6 +4794,8 @@ impl FrameConductor {
         let mut skipped = 0_u64;
         // Whether it takes the slots of a track in lockstep.
         let mut turns_taken = false;
+        // Whether it takes a slot: an image that takes none shows nothing new.
+        let mut takes_any = false;
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
@@ -4811,13 +4805,6 @@ impl FrameConductor {
                 let Some(entry) = entry_in(&mut self.entries, id) else {
                     continue;
                 };
-                // A stage back from hidden opens its runs again by a complete publication.
-                if skips
-                    && returning
-                    && let Some(run) = entry.read.get_mut(rank)
-                {
-                    *run = StageRun::default();
-                }
                 // A stage that may skip takes every slot of a track that plays no step, and of
                 // a track that published where its run has not opened yet: it loses nothing
                 // there. A track that never published has no run to open.
@@ -4854,6 +4841,7 @@ impl FrameConductor {
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
+            takes_any = !input.taken.is_empty();
         }
         // Left or refused, its counts change.
         self.touched.stage(rank);
@@ -4872,7 +4860,11 @@ impl FrameConductor {
                 stage.system_asked = false;
                 stage.reason = Some(reason);
                 stage.last_image = Some(now);
-                stage.shown_at = now;
+                // Shown only by an image that takes a slot: a stage starved of slots, or with
+                // nothing to draw, counts as hidden (amendment 38 point 11 (c)).
+                if takes_any {
+                    stage.shown_at = now;
+                }
                 // A time of display held is served only by the image aimed at it: one that
                 // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
                 if stage
@@ -4933,10 +4925,16 @@ impl FrameConductor {
         // What the image read of the runs moves them once it left; refused, nothing of them
         // moves, and what the slots freed published is lost all the same.
         if skips {
+            let stages = SkippingStages {
+                stages: &self.stages,
+                ring_stages: &self.ring_stages,
+                order: self.ring_order,
+                rule: hidden_rule(&self.settings, now),
+            };
             settle_runs(
                 (&mut self.tracks, &mut self.entries),
                 (&mut self.rest, &mut self.touched),
-                now,
+                stages,
                 left,
             );
         }
@@ -5141,6 +5139,9 @@ struct RunRead {
     /// Whether a slot freed unread had published past where the run held: lost even when the
     /// image is refused.
     lost: bool,
+    /// Whether a slot freed unread held a complete publication: lost to every stage that waits
+    /// for one, even when the image is refused.
+    lost_complete: bool,
 }
 
 /// Whether what slots freed unread published (`skipped`) goes past `held`, where a run holds: a
@@ -5198,6 +5199,7 @@ fn read_run(
         broken,
         pays,
         lost,
+        lost_complete: skipped.complete,
     })
 }
 
@@ -5252,7 +5254,7 @@ fn refuse_run(entry: &mut TrackEntry, read: RunRead) -> bool {
 fn settle_runs(
     (tracks, entries): (&mut TrackTable, &mut [Option<TrackEntry>]),
     (rest, touched): (&mut Rest, &mut TouchedMarks),
-    now: Nanos,
+    stages: SkippingStages<'_>,
     left: bool,
 ) {
     for (id, sim) in tracks.iter_mut() {
@@ -5267,8 +5269,10 @@ fn settle_runs(
         } else {
             refuse_run(entry, read)
         };
-        if publish && matches!(sim.state, TrackState::Asleep { .. }) {
-            rest.wake(sim, now);
+        // After what the slots taken paid: a complete publication freed is owed anew.
+        let asked = read.lost_complete && complete_lost(entry, stages);
+        if (publish || asked) && matches!(sim.state, TrackState::Asleep { .. }) {
+            rest.wake(sim, stages.rule.now);
             touched.track(id);
         }
     }
@@ -5276,77 +5280,129 @@ fn settle_runs(
 
 /// The slot of `entry` that `stage` waited for was taken back by a lot of steps, which `lost`
 /// says what it published: the stage, and those after it, lose what goes past where the run of
-/// the stage holds (amendment 38 point 2 (c), point 5). A stage `hidden` closes its run instead,
-/// and costs nothing more: it receives a complete publication when it draws again (point 2
-/// (f)). A stage whose run never opened owes nothing (point 7); when the slot held the complete
-/// publication it waited for, the lot that takes it back publishes complete again, once.
+/// the stage holds (amendment 38 point 2 (c), point 5). A stage hidden by `rule` (`stage_hidden`,
+/// read only on such a loss) closes its run instead, and costs nothing more: it receives a
+/// complete publication when it draws again (point 2 (f), point 11 (c)). A stage whose run never
+/// opened owes nothing (point 7); a complete publication lost is asked again for the stages
+/// that wait for one (`complete_lost`).
 #[cold]
 #[inline(never)]
-fn lost_by(entry: &mut TrackEntry, stage: usize, hidden: bool, lost: SkippedRun) {
-    let Some(run) = entry.read.get_mut(stage) else {
+fn lost_by(entry: &mut TrackEntry, index: usize, stages: SkippingStages<'_>, lost: SkippedRun) {
+    if lost.complete {
+        complete_lost(entry, stages);
+    }
+    let Some(run) = entry.read.get_mut(index) else {
         return;
     };
-    if hidden {
+    let Some(held) = run.held.filter(|&held| lost_past(lost, Some(held))) else {
+        return;
+    };
+    if stages
+        .stages
+        .get(index)
+        .is_some_and(|stage| stage_hidden(stage, stages.rule))
+    {
         *run = StageRun::default();
         return;
     }
-    match run.held {
-        Some(held) if lost_past(lost, Some(held)) => {
-            owe(entry, held);
-        }
-        Some(_) => {}
-        None if lost.through.is_some() && run.awaits => {
-            entry.resume = Some(PublishCursor::NEVER);
-        }
-        None => {}
+    owe(entry, held);
+}
+
+/// Slots freed unread held a complete publication of `entry`: a stage that may skip, not hidden,
+/// that waits for one (its run not open) is owed it (« never »), carried by every lot until a
+/// stage that may skip takes a complete slot. A stage before it in the rings that skips at each
+/// image would free a publication asked once before it reached it (amendment 38 point 11 (a)).
+/// Whether it was asked.
+#[cold]
+#[inline(never)]
+fn complete_lost(entry: &mut TrackEntry, stages: SkippingStages<'_>) -> bool {
+    let waits = stages
+        .ring_stages
+        .iter()
+        .skip(usize::from(stages.order.kept()))
+        .map(|&stage| usize::from(stage))
+        .any(|index| {
+            entry
+                .read
+                .get(index)
+                .is_some_and(|run| run.held.is_none() && run.awaits)
+                && stages
+                    .stages
+                    .get(index)
+                    .is_some_and(|stage| !stage_hidden(stage, stages.rule))
+        });
+    waits && owe(entry, PublishCursor::NEVER)
+}
+
+/// The stages, their order in the rings, and the rule that says one hidden: what the runs of
+/// the stages that may skip are read against.
+#[derive(Clone, Copy)]
+struct SkippingStages<'a> {
+    stages: &'a [StageEntry],
+    ring_stages: &'a [u16],
+    order: RingOrder,
+    rule: HiddenRule,
+}
+
+/// What says a stage that may skip hidden at an instant (amendment 38 point 2 (f), point 10
+/// (c)): no image launched for `frame.output.hidden_after_ms`, nor for
+/// `frame.output.hidden_after_periods` of its own periods.
+#[derive(Clone, Copy, Debug)]
+struct HiddenRule {
+    now: Nanos,
+    after_ms: u32,
+    after_periods: u32,
+}
+
+/// What says a stage that may skip hidden at `now` under `settings`.
+#[inline]
+fn hidden_rule(settings: &FrameSettings, now: Nanos) -> HiddenRule {
+    HiddenRule {
+        now,
+        after_ms: settings.hidden_after_ms,
+        after_periods: settings.hidden_after_periods,
     }
 }
 
-/// Fixed (structure): the periods of its own a stage that may skip launches no image for, at
-/// least, before it counts as hidden (`frame.md` amendment 38 point 10 (c)): one image late is
-/// a stage that lags, two in a row one that no longer draws at its cadence.
-const HIDDEN_PERIODS: u64 = 2;
-
-/// Whether `stage` launched no image for `after_ms` milliseconds, nor for two of its own periods
-/// at least, by `now`: hidden (amendment 38 point 2 (f)). A stage that draws slowly is never
-/// hidden while it draws.
+/// Whether `stage` is hidden by `rule`. A stage that draws slowly is never hidden while it
+/// draws.
 #[inline]
-fn stage_hidden(stage: &StageEntry, now: Nanos, after_ms: u32) -> bool {
-    let periods = stage
-        .stage
-        .rate()
-        .map_or(0, |rate| period_of(rate).0.saturating_mul(HIDDEN_PERIODS));
-    let window = u64::from(after_ms)
+fn stage_hidden(stage: &StageEntry, rule: HiddenRule) -> bool {
+    let periods = stage.stage.rate().map_or(0, |rate| {
+        period_of(rate)
+            .0
+            .saturating_mul(u64::from(rule.after_periods))
+    });
+    let window = u64::from(rule.after_ms)
         .saturating_mul(t3dd_base::NS_PER_MS)
         .max(periods);
-    now.0.saturating_sub(stage.shown_at.0) >= window
+    rule.now.0.saturating_sub(stage.shown_at.0) >= window
 }
 
 /// Whether a stage that may skip, in the order `order` of the rings (`ring_stages`), is not
-/// hidden at `now`: only such a stage is paid what a track owes.
+/// hidden by `rule`: only such a stage is paid what a track owes.
 fn a_skipping_stage_shows(
     stages: &[StageEntry],
     ring_stages: &[u16],
     order: RingOrder,
-    now: Nanos,
-    after_ms: u32,
+    rule: HiddenRule,
 ) -> bool {
     ring_stages
         .iter()
         .skip(usize::from(order.kept()))
         .filter_map(|&stage| stages.get(usize::from(stage)))
-        .any(|stage| !stage_hidden(stage, now, after_ms))
+        .any(|stage| !stage_hidden(stage, rule))
 }
 
 /// `entry` owes what only hidden stages lost: it lets it go, and the run of each hidden stage
 /// closes (amendment 38 point 2 (f)).
 #[cold]
 #[inline(never)]
-fn let_go(entry: &mut TrackEntry, stages: &[StageEntry], now: Nanos, after_ms: u32) {
+fn let_go(entry: &mut TrackEntry, stages: &[StageEntry], rule: HiddenRule) {
     entry.owed = None;
     entry.owed_from = None;
     for (stage, run) in stages.iter().zip(entry.read.iter_mut()) {
-        if stage_hidden(stage, now, after_ms) {
+        if stage_hidden(stage, rule) {
             *run = StageRun::default();
         }
     }

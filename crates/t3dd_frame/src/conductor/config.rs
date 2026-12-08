@@ -107,6 +107,9 @@ pub struct FrameSettings {
     /// `frame.output.hidden_after_ms`: how long a stage that may skip launches no image, at
     /// least two of its periods, before it counts as hidden.
     pub hidden_after_ms: u32,
+    /// `frame.output.hidden_after_periods`: the periods of its own a stage that may skip
+    /// launches no image for, at least, before it counts as hidden.
+    pub hidden_after_periods: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -359,6 +362,7 @@ impl FrameSettings {
             external_timeout_periods: sets.clock_source.external_timeout_periods,
             phase_master: sets.output.phase_master,
             hidden_after_ms: sets.output.hidden_after_ms,
+            hidden_after_periods: sets.output.hidden_after_periods,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -466,6 +470,11 @@ impl FrameSettings {
             FrameOutputSettings::HIDDEN_AFTER_MS,
             self.hidden_after_ms,
             &FrameOutputSettings::HIDDEN_AFTER_MS_RANGE,
+        )?;
+        within(
+            FrameOutputSettings::HIDDEN_AFTER_PERIODS,
+            self.hidden_after_periods,
+            &FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE,
         )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,

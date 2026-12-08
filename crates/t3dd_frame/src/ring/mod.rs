@@ -737,12 +737,12 @@ impl FrameRing {
         self.take_for_image_of(stage, true, true, take)
     }
 
-    /// Every slot waiting for the stage of rank `stage`, in their order, none skipped and none
-    /// left behind, even for a stage that may skip: when its track plays no step (paused or
-    /// asleep, it never waits for a slot), or when the stage has not opened its run of
-    /// publications yet and must not skip the complete publication that opens it (`frame.md`
-    /// amendment 38 point 2 (g)). `master_spares` as `take_for_image_of` says. Gives no step
-    /// skipped.
+    /// Every slot waiting for the stage of rank `stage`, in their order, none skipped, even for a
+    /// stage that may skip: when its track plays no step (paused or asleep), or when the stage has
+    /// not opened its run of publications yet and must not skip the complete publication that
+    /// opens it (`frame.md` amendment 38 point 2 (g)). The newest still stays behind when the
+    /// track would have no slot left, as `take_for_image` says (amendment 38 point 11 (d));
+    /// `master_spares` as `take_for_image_of` says. Gives no step skipped.
     #[inline]
     pub(crate) fn take_all_for_image(
         &mut self,
@@ -803,7 +803,9 @@ impl FrameRing {
         } else {
             0
         };
-        let spare = (skips || (stage == 0 && master_spares))
+        // The newest slot stays behind for a stage that may skip even when it takes every slot,
+        // so that the track keeps one to write (amendment 9 point 28).
+        let spare = (order.skips(stage) || (stage == 0 && master_spares))
             && self.free.is_empty()
             && self.lent_count == 0
             && !self
@@ -1527,5 +1529,35 @@ mod tests {
         assert_eq!(ring.free_slots(), 0);
         assert_eq!(image(&mut ring, 0), vec![1, 5]);
         assert!(ring.take_back_for_steps(TickIndex(6)).is_some());
+    }
+
+    /// A stage that may skip, taking every slot before its run opens, still leaves its newest
+    /// one when the track would have none to write in: the track takes it back if it must, and
+    /// the master is never held (`frame.md` amendment 9 point 28, amendment 38 point 11 (d)).
+    #[test]
+    fn taking_every_slot_still_spares_the_last() {
+        let mut ring = ring_of(3, SKIPPING);
+        // Three lots read by the master, steps that do not follow: all wait for the second
+        // stage, nothing free.
+        for first in [0, 5, 9] {
+            publish_lot(&mut ring, first, 1);
+            assert_eq!(image(&mut ring, 0), vec![first]);
+        }
+        assert_eq!(ring.free_slots(), 0);
+        let mut taken = Vec::new();
+        let skipped = ring.take_all_for_image(1, true, |slot| {
+            taken.push(slot);
+            Ok(())
+        });
+        assert_eq!(skipped, 0, "nothing skipped");
+        assert_eq!(
+            taken.iter().map(|slot| slot.first().0).collect::<Vec<_>>(),
+            vec![0, 5],
+            "the newest stays behind"
+        );
+        assert!(
+            ring.take_back_for_steps(TickIndex(10)).is_some(),
+            "the track still finds a slot"
+        );
     }
 }

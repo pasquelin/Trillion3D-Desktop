@@ -49,7 +49,7 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
-use l2_common::{MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -173,6 +173,8 @@ struct View {
     graph: GraphSlot,
     stalled: Arc<AtomicBool>,
     state: Arc<Mutex<ViewState>>,
+    /// What holds its images out, and counts them ended (`hold`, `done`).
+    probe: Arc<ImageProbe>,
 }
 
 impl View {
@@ -216,7 +218,12 @@ fn add_view_drawn(
 ) -> View {
     let state = Arc::new(Mutex::new(ViewState::default()));
     let held = Arc::clone(&state);
+    let probe = Arc::new(ImageProbe::default());
+    let holds = Arc::clone(&probe);
     let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
+        while holds.hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let image = l2_common::image(input);
         image.apply_settings();
         let mut state = locked(&held);
@@ -236,6 +243,7 @@ fn add_view_drawn(
                 state.records.insert(step.clock.tick.0, records);
             }
         }
+        holds.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
     let slot = rig.install(graph);
@@ -249,14 +257,20 @@ fn add_view_drawn(
         graph: slot,
         stalled,
         state,
+        probe,
     }
 }
 
+/// The scene of `scene_from`, its jumps from `FIRST_HOP`.
+fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
+    scene_from(hops, FIRST_HOP)
+}
+
 /// A world that publishes: `STILL` entities that never move, then `hops` entities that jump
-/// once each, one per step from `FIRST_HOP`. Each entity starts at its rank on the first axis.
+/// once each, one per step from `first`. Each entity starts at its rank on the first axis.
 /// Gives the world, what it holds once every jump is played (the first coordinate of each
 /// entity, by its index), and its entities.
-fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
+fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
@@ -296,7 +310,7 @@ fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
             ]))
         } else {
             let hop = Hop {
-                at: FIRST_HOP + u64::from(rank - STILL),
+                at: first + u64::from(rank - STILL),
             };
             world.create_now(&mut ReflectedValues(&[
                 (Placement::DECL, &placed),
@@ -677,9 +691,9 @@ fn a_hidden_stage_makes_nothing_published_again() {
             .collect();
         assert!(records.range(settled..end).count() > 100);
         assert_eq!(again, [], "steps that published again for the hidden stage");
-        // Back, it holds the whole scene: a complete publication, one image later.
+        // Back, it holds the whole scene: a complete publication, a few images later.
         hidden.stalled.store(false, Ordering::Release);
-        play(&mut rig, start, end + 4, end + 8);
+        play(&mut rig, start, end + 4, end + 16);
         assert_eq!(hidden.rows(), truth, "the stage back holds the whole scene");
         assert_eq!(hidden.completes(), 2);
         assert_eq!(master.rows(), truth);
@@ -943,16 +957,21 @@ fn a_slot_taken_back_before_a_run_opens_owes_nothing() {
     within(|| {
         let hops = 40;
         let (world, _, _) = scene(hops);
-        // Two slots a track: the slots of the wall, which never draws, are taken back at once.
+        // Two slots a track: the slots of the wall, which never draws, are taken back at once,
+        // partial ones past its first publication, complete or not. Hidden past the patience,
+        // it waits for no complete publication any more.
         let settings = FrameSettings {
             pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
             ..FrameSettings::default()
         };
         let (mut rig, track, start) = rig_of(&settings, world, &systems());
         let _master = add_view(&mut rig, "suite_master", 120, true, start);
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         wall.stalled.store(true, Ordering::Release);
-        let owed = play_owing(&mut rig, track, start, 0, FIRST_HOP + u64::from(hops));
+        let hidden = 2 * u64::from(HIDDEN_AFTER_MS) * MS / STEP_120;
+        play(&mut rig, start, 0, hidden);
+        let owed = play_owing(&mut rig, track, start, hidden, FIRST_HOP + u64::from(hops));
         assert!(rig.conductor.steps_skipped(wall.output).unwrap_or(0) > 0);
         assert!(!owed, "nothing owed to a stage whose run never opened");
     });
@@ -990,5 +1009,139 @@ fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
         play(&mut rig, start, end, end + 10);
         assert_eq!(wall.rows(), truth, "the wall back holds the whole scene");
         assert!(asleep(&rig), "and the track sleeps again");
+    });
+}
+
+#[test]
+fn a_stage_waits_no_more_for_a_complete_publication_another_skipped() {
+    within(|| {
+        let hops = 80;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let slow = add_view(&mut rig, "suite_slow", 15, false, start);
+        play(&mut rig, start, 0, FIRST_HOP + 10);
+        // Added after the slow view, it reads its slots after it: the slow view frees the slot
+        // of the complete publication that opens the run of the late view before it reaches it.
+        let late = add_view(&mut rig, "suite_late", 120, false, start);
+        play(
+            &mut rig,
+            start,
+            FIRST_HOP + 10,
+            FIRST_HOP + u64::from(hops) + 60,
+        );
+        assert_eq!(slow.rows(), truth);
+        assert_eq!(late.rows(), truth, "the late view holds the whole scene");
+    });
+}
+
+#[test]
+fn partial_slots_taken_back_ask_no_complete_publication() {
+    within(|| {
+        let hops = 80;
+        let (world, truth, _) = scene(hops);
+        // The default slots, and a view at 30 images a second added in the middle of the
+        // jumps: its slots are taken back between its images, most of them partial.
+        let settings = FrameSettings {
+            pipeline_slots: 5,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        play(&mut rig, start, 0, FIRST_HOP + 10);
+        let late = add_view(&mut rig, "suite_late", 30, false, start);
+        play(
+            &mut rig,
+            start,
+            FIRST_HOP + 10,
+            FIRST_HOP + u64::from(hops) + 60,
+        );
+        assert!(rig.conductor.steps_skipped(late.output).unwrap_or(0) > 0);
+        assert_eq!(late.rows(), truth);
+        assert_eq!(
+            master.completes(),
+            2,
+            "one complete publication for the late view, whatever was taken back"
+        );
+    });
+}
+
+#[test]
+fn a_view_with_nothing_to_draw_is_not_given_the_whole_scene_again() {
+    within(|| {
+        // Still for half a second, then a jump: a view that draws only on news draws nothing
+        // meanwhile, and is not taken for hidden on its next image.
+        let quiet = 60_u64;
+        let (world, truth, _) = scene_from(1, quiet);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let on_news = add_view_drawn(
+            &mut rig,
+            "suite_on_news",
+            120,
+            false,
+            OutputRedraw::OnDemand,
+            start,
+        );
+        play(&mut rig, start, 0, quiet + 20);
+        assert_eq!(on_news.rows(), truth);
+        assert_eq!(
+            master.completes(),
+            1,
+            "no complete publication after the first"
+        );
+        assert_eq!(on_news.completes(), 1);
+    });
+}
+
+#[test]
+fn a_view_added_never_holds_the_slots_of_the_master() {
+    within(|| {
+        let hops = 40;
+        let (world, truth, _) = scene(hops);
+        // The default slots: a view that may skip, added while the track plays, takes every
+        // slot until its run opens, but leaves one to the track.
+        let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        play(&mut rig, start, 0, FIRST_HOP);
+        let late = add_view(&mut rig, "suite_late", 120, false, start);
+        // It draws nothing at first: its slots wait for it, its run unopened. Then its first
+        // images are held out for some steps, as a long image would be: the slots it took stay
+        // out with them.
+        late.stalled.store(true, Ordering::Release);
+        play(&mut rig, start, FIRST_HOP, FIRST_HOP + 4);
+        late.stalled.store(false, Ordering::Release);
+        late.probe.hold.store(true, Ordering::Release);
+        let held_until = FIRST_HOP + 16;
+        for step in FIRST_HOP + 4..held_until {
+            let now = start.saturating_add(NanoDuration(step * STEP_120));
+            l2_common::settle_but_held(&mut rig, now, late.output, &late.probe);
+        }
+        late.probe.hold.store(false, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops) + 20;
+        play(&mut rig, start, held_until, end);
+        assert_eq!(
+            rig.conductor.status().slot_blocked,
+            0,
+            "no lot waited for a slot"
+        );
+        let records = master.records();
+        let missing: Vec<u64> = (0..end - 4)
+            .filter(|tick| !records.contains_key(tick))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the master missed the steps {missing:?}"
+        );
+        assert_eq!(late.rows(), truth);
     });
 }

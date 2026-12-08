@@ -354,6 +354,15 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub hidden_after_ms: u32,
+    /// The periods of its own a stage that may skip launches no image for, at least, before it
+    /// counts as hidden, beside `hidden_after_ms`: one image late is a stage that lags, a few in
+    /// a row one that no longer draws at its cadence (`frame.md` amendment 38 point 10 (c)).
+    #[reflect(range(1..=1000), unit = "count(periods)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub hidden_after_periods: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
@@ -548,7 +557,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The eleven settings the conductor reads when it is made take effect when the host starts,
+    /// The twelve settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
     /// share a trim keeps at the next trim.
@@ -586,7 +595,7 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 11,
+            at_start, 12,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
