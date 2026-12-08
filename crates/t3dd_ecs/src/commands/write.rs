@@ -1,7 +1,7 @@
 //! The bodies of the commands that write the world: at node 1 of the boundary, on the world
-//! itself, one after the other, out of a step. Each checks everything before its first write,
-//! so that a refusal leaves the world as it was, and says in its result what it replaced, so
-//! that calling it again with that puts the world back (docs/design/ecs.md amendment 32).
+//! itself, one after the other, out of a step. Each checks everything it can refuse before its
+//! first write, and says in its result what it replaced, so that calling it again with that
+//! puts the world back (docs/design/ecs.md amendment 32).
 
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
@@ -267,23 +267,18 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
     })
 }
 
-/// `world.types.reload`: a freeze of the declarations that gives every type of the world its
-/// key, its names and its declaration again changes nothing and renumbers nothing.
+/// `world.types.reload`: a freeze that holds, rank by rank, the very declarations of the world
+/// changes nothing and renumbers nothing.
 pub(crate) fn types_reload(
     world: &mut World,
     declared: &TypeRegistry,
 ) -> Result<TypesReloadResult, CommandError> {
     let frozen = declared.freeze().map_err(refused)?;
-    // A freeze in which every type keeps its key, its stable name and its former names, none
-    // added, none forgotten, and no declaration refused: nothing to renumber. Any other goes to
-    // `rekey`, which renumbers (a type renamed) or refuses (a declaration changed at the same
-    // shape: `DeclarationChanged`).
-    if world.types().same_names(&frozen)
-        && world
-            .types()
-            .key_map_to(&frozen)
-            .is_ok_and(|map| map.is_identity())
-    {
+    // The same declarations and descriptions at every rank, none added, none forgotten: every
+    // key and everything a type says are the world's already, nothing to renumber. Any other
+    // freeze goes to `rekey`, which renumbers (a type renamed, a range changed) or refuses (a
+    // declaration changed at the same shape: `DeclarationChanged`).
+    if world.types().same_declarations(&frozen) {
         return Ok(TypesReloadResult {
             rekeyed: false,
             types: u32::try_from(world.types().len()).unwrap_or(u32::MAX),
@@ -302,7 +297,7 @@ pub(crate) fn types_reload(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+    use t3dd_reflect::{FieldDesc, NumericRange, Reflect, Reflected, TypeDesc};
 
     use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
     use crate::registry::frozen::TypeRegistry;
@@ -313,6 +308,63 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
     #[reflect(name = "test.health")]
     struct Health(u32);
+
+    /// A gauge, its level bounded.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "test.gauge")]
+    struct Gauge {
+        #[reflect(range(0..=100))]
+        level: u32,
+    }
+
+    /// The module of the tests, its gauge as written.
+    static GAUGED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Gauge::DECL],
+    };
+
+    /// The field of the gauge, its range widened: the same shape, another description.
+    static WIDER_FIELDS: [FieldDesc; 1] = [FieldDesc {
+        range: Some(NumericRange::Unsigned { min: 0, max: 200 }),
+        ..<Gauge as Reflected>::TYPE_DESC.fields[0]
+    }];
+
+    /// The gauge, its range widened.
+    static WIDER_DESC: TypeDesc = TypeDesc {
+        fields: &WIDER_FIELDS,
+        ..*<Gauge as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of the gauge widened.
+    static WIDER_DECL: ComponentDecl = Gauge::DECL.described_as(&WIDER_DESC);
+
+    /// The module of the tests, its gauge widened.
+    static WIDER: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[&WIDER_DECL],
+    };
+
+    /// A range changed at the same name and the same shape is no reload of nothing: the world
+    /// takes the new freeze, and its description says the new range.
+    #[test]
+    fn a_range_changed_is_a_reload_of_something() -> Result<(), Box<dyn std::error::Error>> {
+        let mut before = TypeRegistry::new();
+        before.declare(&GAUGED);
+        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
+        let mut after = TypeRegistry::new();
+        after.declare(&WIDER);
+        let reloaded = super::types_reload(&mut world, &after)?;
+        assert!(
+            reloaded.rekeyed,
+            "never `rekeyed: false` for a range changed"
+        );
+        let key = world.types().type_by_name("test.gauge")?;
+        let described = crate::commands::observe::component_describe(&world.cells, key)
+            .map_err(|refused| refused.to_string())?;
+        assert_eq!(described.fields[0].range, "0..=200");
+        Ok(())
+    }
 
     /// The module of the tests, its type under its first name.
     static NAMED: ComponentSet = ComponentSet {

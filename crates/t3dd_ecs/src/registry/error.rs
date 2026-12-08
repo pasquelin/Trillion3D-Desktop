@@ -248,7 +248,7 @@ pub enum RekeyRefusal {
 
 impl RekeyRefusal {
     /// What to do, in messages.
-    const fn remedy(self) -> &'static str {
+    pub(crate) const fn remedy(self) -> &'static str {
         match self {
             Self::SharesAlive { .. } => {
                 "let go of the graphs bound to the world and of their nodes first"

@@ -239,7 +239,8 @@ pub(crate) fn destruction(
 /// more entities go than `destroyed` names. What the plan says; the write counts the cascade as
 /// it goes.
 fn may_cascade(cells: &WorldCells, destroyed: &[EntityHandle]) -> Result<bool, CommandError> {
-    let mut found = false;
+    // The entities destroyed already, by index: a source among them goes by itself.
+    let mut gone: Option<BitSet> = None;
     for &key in cells.relations_by_name.iter() {
         let destroys = cells
             .types
@@ -250,10 +251,27 @@ fn may_cascade(cells: &WorldCells, destroyed: &[EntityHandle]) -> Result<bool, C
         if !destroys {
             continue;
         }
+        // The pairs of the type borrowed once; a type without a pair is passed.
+        let pairs = cells
+            .pairs(key)
+            .map_err(refused)?
+            .shared()
+            .map_err(refused)?;
+        if pairs.len() == 0 {
+            continue;
+        }
+        let gone = gone.get_or_insert_with(|| {
+            let mut gone = BitSet::with_capacity(0);
+            for &entity in destroyed {
+                gone.insert(index_of(entity));
+            }
+            gone
+        });
+        let mut found = false;
         for &entity in destroyed {
-            cells
-                .pairs_of(key, entity, Side::Target, &mut |_| found = true)
-                .map_err(refused)?;
+            pairs.sources_of(entity, &mut |source, _| {
+                found |= !gone.contains(index_of(source));
+            });
             if found {
                 return Ok(true);
             }
@@ -952,12 +970,18 @@ pub(crate) fn fingerprint(
         FingerprintForm::Layout
     };
     // Every name checked first, by component or not: a name the world does not know is
-    // refused before any walk.
-    let names = args
-        .components
-        .iter()
-        .map(|name| type_of(cells, name).map(|key| cells.types.name_of(key)))
-        .collect::<Result<Vec<&str>, _>>()?;
+    // refused before any walk. Kept as a list only for the fingerprints by component.
+    let names = if args.by_component {
+        args.components
+            .iter()
+            .map(|name| type_of(cells, name).map(|key| cells.types.name_of(key)))
+            .collect::<Result<Vec<&str>, _>>()?
+    } else {
+        for name in &args.components {
+            type_of(cells, name)?;
+        }
+        Vec::new()
+    };
     let whole = cells.fingerprint(form).map_err(refused)?;
     let mut components = Vec::new();
     if args.by_component {

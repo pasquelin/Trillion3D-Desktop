@@ -143,21 +143,6 @@ impl KeyMap {
         }
     }
 
-    /// Whether every type keeps its key, none is added and none forgotten: a freeze that gives
-    /// the world nothing new (`world.types.reload`).
-    pub(crate) fn is_identity(&self) -> bool {
-        fn same<K: Copy>(to: &[Option<K>], from: &[Option<K>], index: fn(K) -> usize) -> bool {
-            to.len() == from.len()
-                && to
-                    .iter()
-                    .enumerate()
-                    .all(|(at, key)| key.is_some_and(|key| index(key) == at))
-        }
-        same(&self.components, &self.components_from, ComponentKey::index)
-            && same(&self.resources, &self.resources_from, ResourceKey::index)
-            && same(&self.events, &self.events_from, EventKey::index)
-    }
-
     /// The new key of the type of component of the old key `old`; `None` for a type forgotten,
     /// or a key the old freeze did not give.
     pub fn component(&self, old: ComponentKey) -> Option<ComponentKey> {

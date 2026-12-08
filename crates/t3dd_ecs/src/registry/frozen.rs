@@ -561,36 +561,38 @@ impl FrozenTypes {
 }
 
 impl FrozenTypes {
-    /// Whether `other` gives each type, resource and event, rank by rank, the stable name and
-    /// the former names this freeze gives it: with a key map that is the identity, what says a
-    /// freeze gives the world nothing new (`world.types.reload`); a type renamed, its old name
-    /// kept as a former one, keeps its rank but not its name. Compared as they are read, without
-    /// a list of either.
-    pub(crate) fn same_names(&self, other: &FrozenTypes) -> bool {
-        fn named(
-            frozen: &FrozenTypes,
-        ) -> impl Iterator<Item = (&'static str, &'static [&'static str])> + '_ {
-            let resources = frozen.resources();
-            let events = frozen.events();
-            frozen
-                .entries
-                .iter()
-                .map(|entry| entry.decl.desc)
-                .chain(
-                    resources
-                        .keys()
-                        .filter_map(|key| resources.decl(key))
-                        .map(|decl| decl.desc),
-                )
-                .chain(
-                    events
-                        .keys()
-                        .filter_map(|key| events.decl(key))
-                        .map(|decl| decl.desc),
-                )
-                .map(|desc| (desc.stable_name, desc.aliases))
-        }
-        named(self).eq(named(other))
+    /// Whether `other` holds, rank by rank, the very declarations and descriptions this freeze
+    /// holds — the same addresses — for each type, resource and event: what says a freeze gives
+    /// the world nothing new (`world.types.reload`). Anything else a declaration or a description
+    /// says (a name, a former name, a range, a length, a pattern, a starting value, the texts,
+    /// a flag) is then the same. A declaration equal in all but its address gives a renumbering
+    /// more, at a reload only. Compared as they are read, without a list of either.
+    pub(crate) fn same_declarations(&self, other: &FrozenTypes) -> bool {
+        let components = self.entries.len() == other.entries.len()
+            && self.entries.iter().zip(&other.entries).all(|(was, is)| {
+                core::ptr::eq(was.decl, is.decl) && core::ptr::eq(was.decl.desc, is.decl.desc)
+            });
+        let (resources, new_resources) = (self.resources(), other.resources());
+        let same_resources = resources.len() == new_resources.len()
+            && resources.keys().zip(new_resources.keys()).all(|(was, is)| {
+                match (resources.decl(was), new_resources.decl(is)) {
+                    (Some(was), Some(is)) => {
+                        core::ptr::eq(was, is) && core::ptr::eq(was.desc, is.desc)
+                    }
+                    _ => false,
+                }
+            });
+        let (events, new_events) = (self.events(), other.events());
+        let same_events = events.len() == new_events.len()
+            && events.keys().zip(new_events.keys()).all(|(was, is)| {
+                match (events.decl(was), new_events.decl(is)) {
+                    (Some(was), Some(is)) => {
+                        core::ptr::eq(was, is) && core::ptr::eq(was.desc, is.desc)
+                    }
+                    _ => false,
+                }
+            });
+        components && same_resources && same_events
     }
 
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,

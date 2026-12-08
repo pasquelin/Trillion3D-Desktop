@@ -81,7 +81,7 @@ A name of `components` the world does not know is refused, with `by_component` o
 | `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
-| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that give every type its key, its name, its former names and its declaration again change nothing (`rekeyed: false`); a type renamed takes its new name; a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
+| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that hold, type by type, the very declarations of the world change nothing (`rekeyed: false`); any change, a name or a range included, gives new keys; a type renamed takes its new name; a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
 
 Every one of them takes `dry_run`: the answer is then the plan of what the call would do, and
 nothing changes; the plan refuses what the call would refuse, and never holds the world from

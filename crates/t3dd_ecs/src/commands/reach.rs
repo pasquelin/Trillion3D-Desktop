@@ -65,17 +65,7 @@ pub(crate) fn refused(error: EcsError) -> CommandError {
             error.code(),
             message!("this parent is refused: not live, the entity itself, one of its descendants, or a tree too deep; nothing changed"; hint_command = "entity.relation.list"),
         ),
-        EcsError::RekeyRefused { ty, reason } => CommandError::new(
-            error.code(),
-            message!("the types keep their keys, nothing changed: {why} `{ty}`", why = match reason {
-                RekeyRefusal::SharesAlive { .. } => "shares of the storage live, a graph is bound",
-                RekeyRefusal::DeferredPending => "deferred changes wait for their application",
-                RekeyRefusal::LayoutChanged => "another shape, version or type of value for",
-                RekeyRefusal::DeclarationChanged => "declared otherwise in the new types:",
-                RekeyRefusal::TypeGone => "absent from the new types and held by the world:",
-            }, ty = ty.unwrap_or("");
-            hint_command = "component.describe"),
-        ),
+        EcsError::RekeyRefused { ty, reason } => rekey_refused(error.code(), ty, reason),
         EcsError::Busy => CommandError::new(
             codes::BUSY,
             message!("a part of the world is in use by a node of the step; call again at the next boundary"),
@@ -86,6 +76,53 @@ pub(crate) fn refused(error: EcsError) -> CommandError {
             message!("the world refused: {reason}", reason = other.to_string(); hint_command = "world.status"),
         ),
     }
+}
+
+/// The refusal of new keys for the types of the world, the world as it was: why, the type when
+/// one is named, what to do, and the command that shows what is in the way.
+fn rekey_refused(
+    code: t3dd_base::ErrorCode,
+    ty: Option<&'static str>,
+    reason: RekeyRefusal,
+) -> CommandError {
+    let remedy = reason.remedy();
+    let message = match (reason, ty) {
+        (RekeyRefusal::SharesAlive { shares }, _) => message!(
+            "the types keep their keys, nothing changed: {shares} shares of the storage live; {remedy}",
+            shares = shares,
+            remedy = remedy;
+            hint_command = "world.status"
+        ),
+        (RekeyRefusal::DeferredPending, _) => message!(
+            "the types keep their keys, nothing changed: deferred changes wait; {remedy}",
+            remedy = remedy;
+            hint_command = "world.status"
+        ),
+        (RekeyRefusal::LayoutChanged, Some(ty)) => message!(
+            "the types keep their keys, nothing changed: `{ty}` has another shape, version or type of value; {remedy}",
+            ty = ty,
+            remedy = remedy;
+            hint_command = "component.describe"
+        ),
+        (RekeyRefusal::DeclarationChanged, Some(ty)) => message!(
+            "the types keep their keys, nothing changed: `{ty}` is declared otherwise in the new types; {remedy}",
+            ty = ty,
+            remedy = remedy;
+            hint_command = "component.describe"
+        ),
+        (RekeyRefusal::TypeGone, Some(ty)) => message!(
+            "the types keep their keys, nothing changed: `{ty}` is absent from the new types and held by the world; {remedy}",
+            ty = ty,
+            remedy = remedy;
+            hint_command = "component.describe"
+        ),
+        (_, None) => message!(
+            "the types keep their keys, nothing changed: a type of the world is refused; {remedy}",
+            remedy = remedy;
+            hint_command = "component.list"
+        ),
+    };
+    CommandError::new(code, message)
 }
 
 /// The refusal of a reference to an entity that no longer exists.
