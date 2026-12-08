@@ -690,10 +690,7 @@ fn answer(
                 give_back_batch(
                     world,
                     &mut filled.batch,
-                    (
-                        core::mem::take(&mut filled.handles),
-                        filled.prepared.options.reserve_chunk,
-                    ),
+                    (&filled.handles, filled.prepared.options.reserve_chunk),
                 ),
                 Vec::new(),
                 end,
@@ -797,12 +794,13 @@ fn answer(
 
 /// Gives back to the world the handles of the batch of `filled` never applied, whole (the
 /// creation batch of the world has no giving back by slices: amendment 27 point 10). What is
-/// left to give back: nothing, or, on a fault of the world, said, `handles`, by slices of
-/// `slice` — the world gives back only those still reserved.
+/// left to give back: nothing, or, on a fault of the world, said, a copy of `handles`, by
+/// slices of `slice` — the world gives back only those still reserved. The copy is made on a
+/// fault only.
 fn give_back_batch(
     world: &mut World,
     batch: &mut CreationBatch,
-    (handles, slice): (Vec<EntityHandle>, u32),
+    (handles, slice): (&[EntityHandle], u32),
 ) -> GiveBack {
     match world.cancel_creation_batch(batch) {
         Ok(_) => GiveBack::default(),
@@ -811,7 +809,7 @@ fn give_back_batch(
                 &error,
                 "the handles of a batch of the scene could not be given back",
             );
-            GiveBack::of(handles, slice)
+            GiveBack::of(handles.to_vec(), slice)
         }
     }
 }
@@ -821,12 +819,14 @@ fn give_back_batch(
 /// or, when the world could not take the batch back, given back by slices too: the world gives
 /// back only those still reserved, and destroys only those that live.
 fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: RemovalEnd) -> UnderWay {
-    // The handles are both destroyed (those that live) and, on a fault, given back (those
-    // still reserved): the one copy of a cancellation or a fault during the application.
-    let handles = core::mem::take(&mut filled.handles);
-    let slice = filled.prepared.options.reserve_chunk;
-    let give_back = give_back_batch(world, &mut filled.batch, (handles.clone(), slice));
-    removing(give_back, handles, end)
+    // The handles are destroyed (those that live) and, on a fault only, given back too (those
+    // still reserved).
+    let give_back = give_back_batch(
+        world,
+        &mut filled.batch,
+        (&filled.handles, filled.prepared.options.reserve_chunk),
+    );
+    removing(give_back, core::mem::take(&mut filled.handles), end)
 }
 
 /// Writes a fault of the world met by a removal, once per removal (`said`): the next ones are
@@ -992,19 +992,16 @@ fn remove_slices(
     removal: &mut Removal,
     passage: &mut Passage,
 ) -> Result<(), ProjectionError> {
-    while !removal.give_back.handles.is_empty() {
-        let keep = removal
-            .give_back
+    const NOT_GIVEN_BACK: &str = "handles of the scene could not be given back";
+    let (give_back, said) = (&mut removal.give_back, &mut removal.fault_said);
+    while !give_back.handles.is_empty() {
+        let keep = give_back
             .handles
             .len()
-            .saturating_sub(removal.give_back.slice.max(1) as usize);
-        let slice = removal.give_back.handles.get(keep..).unwrap_or_default();
+            .saturating_sub(give_back.slice.max(1) as usize);
+        let slice = give_back.handles.get(keep..).unwrap_or_default();
         if let Err(error) = world.cancel_reserved(slice) {
-            said_once(
-                &mut removal.fault_said,
-                &error,
-                "handles of the scene could not be given back",
-            );
+            said_once(said, &error, NOT_GIVEN_BACK);
             // The table of the entities held elsewhere: the slice is kept, and tried again at
             // the next passage (a handle already given back is no longer reserved, and is
             // skipped then).
@@ -1016,15 +1013,11 @@ fn remove_slices(
                 match world.cancel_reserved(handle) {
                     Ok(_) => {}
                     Err(EcsError::Busy) => return Ok(()),
-                    Err(again) => said_once(
-                        &mut removal.fault_said,
-                        &again,
-                        "handles of the scene could not be given back",
-                    ),
+                    Err(again) => said_once(said, &again, NOT_GIVEN_BACK),
                 }
             }
         }
-        removal.give_back.handles.truncate(keep);
+        give_back.handles.truncate(keep);
         if passage.spent() {
             return Ok(());
         }
@@ -1261,9 +1254,17 @@ fn install_slices(
         mut child,
     } = install.stage
     {
+        // The map of the document, found once per passage; held while the world gives parents,
+        // which does not change it.
+        let map = world
+            .resource::<SceneWorld>()?
+            .find(install.prepared.document)
+            .map(|projected| Arc::clone(&projected.map));
         while let Some(&revived) = install.revived.get(next) {
-            let step = relink_step(world, install.prepared.document, revived, child)?;
-            match step {
+            match map
+                .as_deref()
+                .and_then(|map| relink_step(map, revived, child))
+            {
                 Some((parent, under, after)) => {
                     if let Some(under) = under
                         && let Err(error) =
@@ -1297,23 +1298,13 @@ fn install_slices(
 /// `child` (`None`: its first child): its new entity, the entity of that child when it lives,
 /// and the child after it. `None` once nothing is left under it. Constant work.
 fn relink_step(
-    world: &World,
-    document: DocumentKey,
+    map: &ProjectionMap,
     revived: StableId,
     child: Option<StableId>,
-) -> Result<Option<RelinkStep>, ProjectionError> {
-    let state = world.resource::<SceneWorld>()?;
-    let Some(projected) = state.find(document) else {
-        return Ok(None);
-    };
-    let map = &projected.map;
-    let (Some(parent), Some(at)) = (
-        map.entity(revived),
-        child.or_else(|| map.first_child_of(revived)),
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some((parent, map.entity(at), map.next_of(at))))
+) -> Option<RelinkStep> {
+    let parent = map.entity(revived)?;
+    let at = child.or_else(|| map.first_child_of(revived))?;
+    Some((parent, map.entity(at), map.next_of(at)))
 }
 
 /// Merges the sorted `added`, without a double, into the sorted `into`, in place, from the

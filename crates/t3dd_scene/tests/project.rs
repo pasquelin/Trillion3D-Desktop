@@ -851,18 +851,8 @@ fn deferred_subtree_not_projected_until_added() -> Outcome {
     let floor = world.find_stable(id(0x10)).ok_or("the floor")?;
     let crate_box = world.find_stable(id(0x11)).ok_or("the box, added")?;
     let lid = world.find_stable(id(0x14)).ok_or("the lid, under it")?;
-    let parent_key = world
-        .types()
-        .key_of::<ParentLink>()
-        .ok_or("spatial.parent")?;
-    let parent_of = |entity| {
-        world
-            .read_reflected(entity, parent_key)
-            .ok()
-            .and_then(|value| value_as::<ParentLink>(&*value).map(|link| link.parent))
-    };
-    assert_eq!(parent_of(crate_box), Some(floor));
-    assert_eq!(parent_of(lid), Some(crate_box));
+    assert_eq!(parent_of(&world, crate_box)?, Some(floor));
+    assert_eq!(parent_of(&world, lid)?, Some(crate_box));
     // The box names the lamp, projected before it.
     assert_eq!(
         crate_of(&world, crate_box)?.target,
