@@ -1045,7 +1045,7 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use t3dd_base::{HostKind, HostProfile, NS_PER_US, TrackId};
+    use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
         OutputId, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
@@ -2207,7 +2207,7 @@ mod tests {
         harness.write_post_retry(SHORT_RETRY_US);
         assert_eq!(
             harness.services.retry_delay.load(Ordering::Relaxed),
-            SHORT_RETRY_US * NS_PER_US
+            NanoDuration::from_micros(SHORT_RETRY_US).0
         );
         harness.recipe_for(AuthorityCheck::Remote);
         harness.services.trial.posts_refused = 1;

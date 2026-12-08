@@ -265,7 +265,7 @@ fn install_the_hash_seed() {
         t3dd_journal::journal!(
             warn,
             "engine",
-            "{}: {} seeded tables were made before the seed of the tables was put; each keeps a seed of its own, less protected against keys chosen to collide",
+            "{}: {}: seeded tables made before the seed of the tables was put, each with a seed of its own, less protected against keys chosen to collide",
             error::HASH_SEED_LATE.as_str(),
             late
         );
