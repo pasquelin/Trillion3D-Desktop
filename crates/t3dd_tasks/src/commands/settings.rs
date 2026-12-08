@@ -318,23 +318,32 @@ fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
     let service = service_retained(view, plan);
     let frame = resolved_count(view, "task.frame_workers")
         .unwrap_or_else(|| frame_workers_within(plan().frame, service));
+    let waited = whole_setting(
+        view,
+        "task.waited_workers",
+        TaskSettings::WAITED_WORKERS_DEFAULT,
+    );
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
         frame,
         service,
+        waited,
     )))
 }
 
 /// The participants the rule of `task.max_participants` gives for `units` units possible,
-/// `frame` frame workers and `service` service workers resolved: the largest of the units,
-/// of one more than the frame workers (`frame_workers_valid`) and of the workers of the two
-/// families (`workers_valid`), within the range of the setting: a value derived is never
+/// `frame` frame workers, `service` service workers resolved and `waited` waited workers asked:
+/// the largest of the units, of one more than the frame workers (`frame_workers_valid`) and of
+/// the workers of the two families with the waited workers — none without a worker of service
+/// — (`workers_valid`; `ordonnanceur.md` amendment 46: each waited worker holds a place of its
+/// own, never taken from the units), within the range of the setting: a value derived is never
 /// refused by either. The registry and the scheduler read it here.
-pub(crate) fn participants_within(units: u32, frame: u32, service: u32) -> u32 {
+pub(crate) fn participants_within(units: u32, frame: u32, service: u32, waited: u32) -> u32 {
     let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
+    let waited = if service == 0 { 0 } else { waited };
     units
         .max(frame.saturating_add(1))
-        .max(frame.saturating_add(service))
+        .max(frame.saturating_add(service).saturating_add(waited))
         .clamp(*range.start(), *range.end())
 }
 
@@ -939,9 +948,10 @@ pub struct TaskSettings {
     pub service_workers: u32,
 
     /// The workers that may ever exist: the most hardware threads of every level, at least
-    /// one more than the frame workers, and at least the workers of the two families.
+    /// one more than the frame workers, and at least the workers of the two families with the
+    /// waited workers.
     #[reflect(range(2..=4096), unit = "count(participants)")]
-    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers"]),
+    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers", "task.waited_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
@@ -2969,13 +2979,20 @@ mod tests {
             frame_workers_within(past, *frame.end()),
             participants.end() - frame.end()
         );
-        assert_eq!(participants_within(past, past, past), *participants.end());
+        assert_eq!(
+            participants_within(past, past, past, 0),
+            *participants.end()
+        );
         // At the bottom: none told, the least participants.
-        assert_eq!(participants_within(0, 0, 0), *participants.start());
+        assert_eq!(participants_within(0, 0, 0, 0), *participants.start());
         // One more than the frame workers, past the units.
-        assert_eq!(participants_within(4, 8, 1), 9);
+        assert_eq!(participants_within(4, 8, 1, 0), 9);
         // The workers of the two families past the units and one more than the frame workers.
-        assert_eq!(participants_within(4, 2, 4), 6);
+        assert_eq!(participants_within(4, 2, 4, 0), 6);
+        // A waited worker holds a place of its own beside them; none without a worker of
+        // service.
+        assert_eq!(participants_within(4, 2, 4, 1), 7);
+        assert_eq!(participants_within(4, 2, 0, 1), 4);
         // On a machine past the most places, the frame workers of the rule leave their places
         // to the service workers of the rule (amendment 26 point 22 (g)).
         let wide = facts(vec![level("performance", past, past)], "linux");

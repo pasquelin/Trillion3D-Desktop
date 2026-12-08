@@ -617,7 +617,12 @@ fn per_place(
 fn participants_of(config: &SchedulerConfig, topology: &CpuTopology, counts: WorkerCounts) -> u32 {
     resolve(
         config.max_participants,
-        crate::commands::participants_within(topology.units_max(), counts.frame, counts.service),
+        crate::commands::participants_within(
+            topology.units_max(),
+            counts.frame,
+            counts.service,
+            config.waited_workers,
+        ),
     )
 }
 
