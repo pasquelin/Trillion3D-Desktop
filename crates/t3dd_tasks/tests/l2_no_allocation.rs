@@ -8,7 +8,6 @@ mod machine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::mpsc;
 use std::time::Instant;
 
 use machine::{one_level, quiet_config};
@@ -49,14 +48,9 @@ const COUNTED_ROUNDS: u64 = 1_000;
 
 #[test]
 fn a_warm_scheduler_allocates_nothing() {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(run());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(Ok(allocated)) => assert_eq!(allocated, 0, "bytes allocated in steady state"),
-        Ok(Err(error)) => panic!("{error}"),
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
+    match t3dd_base::test_support::within_limit(LIMIT, run) {
+        Ok(allocated) => assert_eq!(allocated, 0, "bytes allocated in steady state"),
+        Err(error) => panic!("{error}"),
     }
 }
 

@@ -3,8 +3,8 @@
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
 //! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
 //! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
-//! walk, the check of a crate's list of error codes, what a program of the system prints, and a
-//! file written with its folders.
+//! walk, the check of a crate's list of error codes, what a program of the system prints, a file
+//! written with its folders, and the run of a test body on a thread of its own under a bound.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -173,5 +173,28 @@ pub fn write_file(path: &std::path::Path, text: &str) {
     }
     if let Err(error) = std::fs::write(path, text) {
         panic!("{} is written: {error}", path.display());
+    }
+}
+
+/// Runs `body` on a thread of its own, and fails if it does not end within `limit`; failed on
+/// that thread, it fails with the same message. The bound of a whole test, past which a fault is
+/// said, never a time the test measures.
+pub fn within_limit<T: Send + 'static>(
+    limit: core::time::Duration,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _ = sender.send(body());
+    });
+    match receiver.recv_timeout(limit) {
+        Ok(value) => value,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("the test ended without its result"),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the test did not end within {limit:?}")
+        }
     }
 }

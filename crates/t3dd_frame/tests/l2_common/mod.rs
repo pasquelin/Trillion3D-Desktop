@@ -11,7 +11,6 @@ pub mod source;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
@@ -108,25 +107,15 @@ pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 
 /// Runs `body` on a thread of its own, alone or beside the others, within `LIMIT`.
 fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let value = if alone {
+    t3dd_base::test_support::within_limit(LIMIT, move || {
+        if alone {
             let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
             body()
         } else {
             let _beside = REAL_TIME.read().unwrap_or_else(PoisonError::into_inner);
             body()
-        };
-        let _ = sender.send(value);
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
+        }
+    })
 }
 
 /// A window of `count` wakes for the precision of a wait: never none.
