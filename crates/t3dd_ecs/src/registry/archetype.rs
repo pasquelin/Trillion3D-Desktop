@@ -317,7 +317,6 @@ mod tests {
     use super::*;
     use crate::registry::decl::ComponentSet;
     use crate::registry::frozen::TypeRegistry;
-    use crate::registry::rules::test_facts;
 
     #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
     #[reflect(name = "graph.mark0")]
@@ -338,7 +337,7 @@ mod tests {
         let mut registry = TypeRegistry::new();
         registry.declare(&MARKS);
         let types = registry.freeze()?;
-        let rules = EcsRules::with_rules(test_facts());
+        let rules = crate::test_support::test_rules();
         let keys: Vec<ComponentKey> = types.keys().collect();
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
         // Each set of the three types: eight archetypes, the empty one first.

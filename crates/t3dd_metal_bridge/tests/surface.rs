@@ -1365,16 +1365,39 @@ mod apple {
             opaque: false,
             ..COPY_LAYER
         };
-        let Some(mut made) = made_with(main, api, &see_through)? else {
+        switch_follows_configure(
+            (main, api),
+            &see_through,
+            |layer| layer.isOpaque(),
+            [
+                "a layer made not opaque",
+                "configure, opaque",
+                "a layer set opaque",
+                "configure, not opaque",
+                "a layer set not opaque again",
+            ],
+        )
+    }
+
+    /// A switch of a layer, read by `read`: off on a layer made with `off`; on once `configure`
+    /// is given `COPY_LAYER`, which has it on; off again once given `off`. `said`: the five
+    /// steps, in this order, for the messages of a failure. On the path `api`.
+    fn switch_follows_configure(
+        (main, api): (MainThreadMarker, ApiPath),
+        off: &LayerDesc,
+        read: fn(&CAMetalLayer) -> bool,
+        said: [&str; 5],
+    ) -> Ran {
+        let Some(mut made) = made_with(main, api, off)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let layer = layer_of(&made.parent)?;
-        check(!layer.isOpaque(), "a layer made not opaque")?;
+        check(!read(&layer), said[0])?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        must(surface.configure(&COPY_LAYER), "configure, opaque")?;
-        check(layer.isOpaque(), "a layer set opaque")?;
-        must(surface.configure(&see_through), "configure, not opaque")?;
-        check(!layer.isOpaque(), "a layer set not opaque again")?;
+        must(surface.configure(&COPY_LAYER), said[1])?;
+        check(read(&layer), said[2])?;
+        must(surface.configure(off), said[3])?;
+        check(!read(&layer), said[4])?;
         Ok(Outcome::Passed)
     }
 
@@ -1632,23 +1655,18 @@ mod apple {
             display_sync: false,
             ..COPY_LAYER
         };
-        let Some(mut made) = made_with(main, api, &immediate)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
-        };
-        let layer = layer_of(&made.parent)?;
-        check(
-            !layer.displaySyncEnabled(),
-            "a layer made without the synchronisation",
-        )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        must(surface.configure(&COPY_LAYER), "configure, synchronised")?;
-        check(layer.displaySyncEnabled(), "a layer set synchronised")?;
-        must(surface.configure(&immediate), "configure, immediate")?;
-        check(
-            !layer.displaySyncEnabled(),
-            "a layer set without the synchronisation again",
-        )?;
-        Ok(Outcome::Passed)
+        switch_follows_configure(
+            (main, api),
+            &immediate,
+            |layer| layer.displaySyncEnabled(),
+            [
+                "a layer made without the synchronisation",
+                "configure, synchronised",
+                "a layer set synchronised",
+                "configure, immediate",
+                "a layer set without the synchronisation again",
+            ],
+        )
     }
 
     /// `present_output_follows_the_layer_path` (F21): on a layer of the path `copy`, a

@@ -3131,10 +3131,9 @@ mod store_walk_tests {
     use crate::deferred::{DeferredWriter, SystemId};
     use crate::entity::EntityHandle;
     use crate::registry::ComponentKey;
-    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, OnTargetDestroyed,
-        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, ReflectedValues,
+        RelationDecl, RelationTargets, Storage, World,
     };
 
     /// A place: what every entity of the tests holds.
@@ -3210,10 +3209,7 @@ mod store_walk_tests {
     /// A world of the types of `set`, on a machine of a cache of 128 KiB, with the key of
     /// `Ties`.
     fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(set);
-        let facts = test_facts();
-        let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let world = crate::test_support::world_of_sets(&[set])?;
         let ties = world
             .types()
             .key_of_decl(Ties::DECL)
@@ -3334,7 +3330,6 @@ mod tests {
 
     use super::*;
     use crate::deferred::lanes::WriterId;
-    use crate::registry::rules::test_facts;
     use crate::{Component, ComponentSet, ReflectedValues, TypeRegistry};
 
     /// A position, which brings its companion `Mark`.
@@ -3364,10 +3359,7 @@ mod tests {
     /// A world of the module `plan`, one lane, and `writers` writers in the order of their
     /// systems.
     fn plan_world(writers: u32) -> Result<(World, Vec<WriterId>), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&PLAN_TYPES);
-        let facts = test_facts();
-        let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let mut world = crate::test_support::world_of_sets(&[&PLAN_TYPES])?;
         world.set_lanes(1)?;
         let writers = (1..=writers)
             .map(|rank| world.add_writer(SystemId(t3dd_tasks::NodeRank(rank))))
@@ -3406,38 +3398,47 @@ mod tests {
     /// A point of application whose plan stops in the first lane of `writer`, its log read
     /// elsewhere.
     fn plan_stopped_in(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
-        let cells = Arc::clone(&world.cells);
-        let table = cells
-            .deferred
-            .writers
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        let _read = table
-            .live(writer)?
-            .lanes
-            .first()
-            .ok_or(EcsError::NoSuchRow)?
-            .log
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        Ok(())
+        plan_stopped_while(world, writer, |live, plan| {
+            let _read = live
+                .lanes
+                .first()
+                .ok_or(EcsError::NoSuchRow)?
+                .log
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            plan();
+            Ok(())
+        })
     }
 
     /// A point of application whose plan stops before `writer`, its cases written elsewhere.
     fn plan_stopped_before(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        plan_stopped_while(world, writer, |live, plan| {
+            let _written = live.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            plan();
+            Ok(())
+        })
+    }
+
+    /// A point of application refused busy while `hold` holds a part of `writer`: `hold` takes
+    /// it, then calls the plan it is given, which must be refused.
+    fn plan_stopped_while(
+        world: &mut World,
+        writer: WriterId,
+        hold: impl FnOnce(&crate::deferred::lanes::Writer, &mut dyn FnMut()) -> Result<(), EcsError>,
+    ) -> Result<(), EcsError> {
         let cells = Arc::clone(&world.cells);
         let table = cells
             .deferred
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let _written = table
-            .live(writer)?
-            .cases
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?;
-        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        let mut planned = false;
+        hold(table.live(writer)?, &mut || {
+            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+            planned = true;
+        })?;
+        assert!(planned, "the plan is tried while the part is held");
         Ok(())
     }
 

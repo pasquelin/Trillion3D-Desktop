@@ -3,9 +3,10 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a registry of the tests, the topics a test hears with their sorter, the result an answer
-//! carries and the runner that holds the background jobs for the test to step (amendment 50 point
-//! 2 (c)), each written once.
+//! terminal, a call answered at once and one that waits (`call_now`, `queued`), a registry of the
+//! tests, the topics a test hears with their sorter, the result an answer carries and the runner
+//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
+//! once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -53,6 +54,15 @@ pub fn call_now(
     match registry.call(source, request).ready() {
         Some(envelope) => envelope,
         None => panic!("{name} answers at once"),
+    }
+}
+
+/// The invocation of a call that waits: an answer at once fails the test, with its envelope.
+#[track_caller]
+pub fn queued(ticket: CallTicket) -> crate::InvocationId {
+    match ticket {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => panic!("answered at once: {envelope:?}"),
     }
 }
 

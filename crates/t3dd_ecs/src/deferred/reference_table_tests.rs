@@ -7,10 +7,10 @@ use super::reference_table::{DESCRIPTIONS_WALKED, STACK_LOWEST, TABLE_WALKED, TA
 use super::values::{deepest_frames, map_entity_references};
 use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
-use crate::test_support::{test_facts, test_world, types_of};
+use crate::test_support::{test_world, types_of};
 use crate::{
-    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, EcsRules,
-    ExtractMode, ExtractSelection, FrozenTypes, ReflectedValues, SystemId, TypeRegistry, World,
+    BatchOrigin, Component, ComponentDecl, ComponentKey, ComponentSet, CreationBatch, ExtractMode,
+    ExtractSelection, FrozenTypes, ReflectedValues, SystemId, TypeRegistry, World,
 };
 
 /// The handle of index `index`.
@@ -398,7 +398,7 @@ fn a_world_makes_no_table_at_its_creation_nor_at_a_rekey() -> Result<(), EcsErro
     TABLES_MADE.take();
     let types = table_types()?;
     assert_eq!(TABLES_MADE.take(), 1, "one table at the freeze");
-    let mut world = World::new(&types, &EcsRules::with_rules(test_facts()))?;
+    let mut world = World::new(&types, &crate::test_support::test_rules())?;
     assert_eq!(TABLES_MADE.take(), 0, "none at the creation of a world");
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
     world.begin_writes(writer, 1)?;

@@ -6,9 +6,7 @@
 use std::sync::Arc;
 
 use t3dd_base::TrackId;
-use t3dd_command::{
-    CallRecordEntry, CallRequest, CallSource, CallTicket, InvocationId, Registry, Status,
-};
+use t3dd_command::{CallRecordEntry, CallRequest, CallSource, InvocationId, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
@@ -85,10 +83,9 @@ pub(crate) fn calls_source() -> CallSource {
 /// track.
 fn add_global(registry: &Registry, source: &mut CallSource, digit: u32) -> InvocationId {
     let args = format!(r#"{{"digit": {digit}}}"#);
-    match registry.call(source, CallRequest::json("tally.global.add", &args)) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => panic!("answered at once: {:?}", envelope.status),
-    }
+    t3dd_command::test_support::queued(
+        registry.call(source, CallRequest::json("tally.global.add", &args)),
+    )
 }
 
 /// The entries of the global ring for `invocation`.

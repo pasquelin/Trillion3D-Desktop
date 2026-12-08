@@ -24,7 +24,7 @@ use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
     AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
-    ComponentSet, EcsError, EcsRules, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
+    ComponentSet, EcsError, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
     StructureRecord, TypeRegistry, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
@@ -163,7 +163,7 @@ fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&ORBIT_TYPES);
     let types = registry.freeze()?;
-    let rules = EcsRules::with_rules(t3dd_ecs::test_support::test_facts());
+    let rules = t3dd_ecs::test_support::test_rules();
     let mut world = World::new(&types, &rules)?;
     let census = Census::default();
     world.add_structure_observer(Box::new(census.clone()));

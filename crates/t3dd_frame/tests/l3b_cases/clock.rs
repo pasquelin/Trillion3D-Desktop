@@ -34,7 +34,7 @@ use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
 use super::commands::{project_write, project_writes};
 use super::service::{
-    home_service, pause, served, service_held, service_with_node, two_tracks_of, two_tracks_served,
+    pause, served, service_held, service_with_node, two_tracks_of, two_tracks_served,
     two_tracks_with,
 };
 use super::trial::{
@@ -493,7 +493,7 @@ fn reloads_allocate_nothing(
     // reserved by node S6, on a worker; the conductor only keeps the rings it retires.
     for round in 0..RELOADS_COUNTED {
         let (pending, substeps) = if round % 2 == 0 { (6, 2) } else { (5, 3) };
-        let service = home_service(rig);
+        let service = super::home_settings::home_settings(rig);
         let entry = project_writes(
             service.registry().decl_index(),
             [
@@ -585,10 +585,9 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         rig.settle(at);
         assert!(!rig.conductor.in_flight_of(main));
         for (&track, name) in tracks[2..].iter().zip(&names) {
-            let copies =
-                home_service(&mut rig)
-                    .registry_mut()
-                    .track_born(track, Some(key(name)), None);
+            let copies = super::home_settings::home_settings(&mut rig)
+                .registry_mut()
+                .track_born(track, Some(key(name)), None);
             install_copies(&mut rig, track, copies);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
@@ -953,7 +952,11 @@ fn written_while_out(values: [u32; 2]) -> Written {
         });
         for value in values {
             let write = session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
-            assert!(home_service(&mut rig).push(write).is_ok());
+            assert!(
+                super::home_settings::home_settings(&mut rig)
+                    .push(write)
+                    .is_ok()
+            );
             serve_main(&mut rig, main, at);
             assert!(rig.conductor.in_flight_of(other), "still out");
         }
@@ -1011,7 +1014,7 @@ fn a_pending_clock_value_changed_reloads_the_last() {
 /// Writes `value` to `name` in the `made`-th file of the project, in the settings service of
 /// `rig`, at home.
 fn write_project(rig: &mut Rig, name: &str, value: u64, made: u64) {
-    let service = home_service(rig);
+    let service = super::home_settings::home_settings(rig);
     let index = service.registry().decl_index();
     let entry = project_write(index, name, SettingValue::Unsigned(value), made);
     assert!(service.push(entry).is_ok());
@@ -1122,7 +1125,7 @@ fn reload_said_while_the_main_lot_is_out(
         rig.cycle(at);
         service_lots(rig, track) > track_lots && rig.conductor.in_flight_of(track)
     });
-    before_out(home_service(rig));
+    before_out(super::home_settings::home_settings(rig));
     let main_lots = service_lots(rig, main);
     said.main_hold.store(true, Ordering::Release);
     rig.ask_service(main);

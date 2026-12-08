@@ -4,15 +4,12 @@
 //! 87).
 
 use t3dd_base::HostKind;
-use t3dd_ecs::EcsRules;
 use t3dd_settings::{
     EntryValue, SettingSetDecl, SettingValue, SettingsEntry, SettingsRegistry, Source,
 };
 
 /// The rules of a test world.
-pub fn test_rules() -> EcsRules {
-    EcsRules::with_rules(t3dd_ecs::test_support::test_facts())
-}
+pub use t3dd_ecs::test_support::test_rules;
 
 /// A registry of settings of `sets`, each with the module that declares it.
 pub fn registry_of(sets: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegistry {

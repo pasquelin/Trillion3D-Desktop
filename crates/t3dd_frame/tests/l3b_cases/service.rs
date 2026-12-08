@@ -220,18 +220,6 @@ fn user_save_never_spins_the_service() {
     });
 }
 
-/// The settings service of the main track of `rig`, at home.
-pub(crate) fn home_service(rig: &mut Rig) -> &mut SettingsService {
-    match rig
-        .conductor
-        .main_service_load()
-        .and_then(|load| load.settings.as_deref_mut())
-    {
-        Some(service) => service,
-        None => panic!("the settings service is home"),
-    }
-}
-
 /// One lot of service of `main`, on the clock of the engine, taken back.
 fn serve_now(rig: &mut Rig, main: TrackId) {
     rig.ask_service(main);
@@ -294,12 +282,14 @@ fn setting_due_opens_the_pass_on_time() {
         // A fact that gives cores back settles: its lot of service leaves when it is posed.
         let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
         assert!(
-            home_service(&mut rig)
+            super::home_settings::home_settings(&mut rig)
                 .push(SettingsEntry::Facts(more))
                 .is_ok()
         );
         serve_now(&mut rig, main);
-        let posed = home_service(&mut rig).registry().next_fact_due();
+        let posed = super::home_settings::home_settings(&mut rig)
+            .registry()
+            .next_fact_due();
         let due = rig
             .conductor
             .main_service_load()
@@ -307,11 +297,16 @@ fn setting_due_opens_the_pass_on_time() {
         assert!(posed.is_some());
         assert_eq!(due, posed);
         opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
-        assert_eq!(home_service(&mut rig).registry().next_fact_due(), None);
+        assert_eq!(
+            super::home_settings::home_settings(&mut rig)
+                .registry()
+                .next_fact_due(),
+            None
+        );
         // A file of the player changes: its lot of service leaves when it is due.
-        home_service(&mut rig).mark_user_changed(None);
+        super::home_settings::home_settings(&mut rig).mark_user_changed(None);
         serve_now(&mut rig, main);
-        let saved = home_service(&mut rig)
+        let saved = super::home_settings::home_settings(&mut rig)
             .user_saves()
             .first()
             .map(|save| save.due);
@@ -499,7 +494,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         // and the next lot of service reads it again.
         let played = rig.conductor.track_steps(main);
         pause(&mut rig, main);
-        write(home_service(&mut rig), 16, 2);
+        write(super::home_settings::home_settings(&mut rig), 16, 2);
         let at = start.saturating_add(NanoDuration(10 * STEP_120));
         rig.ask_service(main);
         rig.settle(at);

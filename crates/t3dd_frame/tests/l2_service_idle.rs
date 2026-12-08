@@ -18,6 +18,10 @@
 )]
 mod l2_common;
 
+/// The settings service of the main track at home, shared with the cases of l3b.
+#[path = "l3b_cases/home_settings.rs"]
+mod home_settings;
+
 /// The host and the commands of the tests of the graph of a step, shared whole.
 #[expect(
     dead_code,
@@ -53,8 +57,8 @@ use std::time::Instant;
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, JobPoll, Registry, ServiceWaker, Status,
-    command_args, command_result, command_set,
+    CallRequest, CallSource, InvocationId, JobPoll, Registry, ServiceWaker, Status, command_args,
+    command_result, command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TypeRegistry, World};
@@ -289,10 +293,7 @@ impl Outside {
             track,
             ..CallRequest::json(name, args)
         };
-        match self.registry.call(&mut locked(&self.source), request) {
-            CallTicket::Queued(invocation) => invocation,
-            CallTicket::Ready(envelope) => panic!("{name} answered at once: {:?}", envelope.status),
-        }
+        t3dd_command::test_support::queued(self.registry.call(&mut locked(&self.source), request))
     }
 
     /// The last status given back to `invocation`, if any.
@@ -590,15 +591,7 @@ impl Bench {
 
     /// The settings service of the main track, at home.
     fn service(&mut self) -> &mut SettingsService {
-        match self
-            .rig
-            .conductor
-            .main_service_load()
-            .and_then(|load| load.settings.as_deref_mut())
-        {
-            Some(service) => service,
-            None => panic!("the settings service is home"),
-        }
+        home_settings::home_settings(&mut self.rig)
     }
 
     /// The lots of service of the main track that came back having done nothing.
