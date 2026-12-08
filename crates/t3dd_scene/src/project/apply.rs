@@ -851,22 +851,36 @@ fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: Remova
 /// the builds with assertions; were one to hold it still, it would be copied, never shared
 /// changed.
 fn alone<T: Clone>(shared: &mut Arc<T>) -> &mut T {
-    debug_assert_eq!(
-        Arc::strong_count(shared),
-        1,
-        "a version of the scene still shared"
-    );
+    assert_alone(shared);
     Arc::make_mut(shared)
 }
 
 /// The version `shared` of the state of the module, taken whole (`alone`).
 fn taken_alone<T: Clone>(shared: Arc<T>) -> T {
+    assert_alone(&shared);
+    Arc::unwrap_or_clone(shared)
+}
+
+/// Checks, in the builds with assertions, that no job holds the version `shared` still.
+fn assert_alone<T>(shared: &Arc<T>) {
     debug_assert_eq!(
-        Arc::strong_count(&shared),
+        Arc::strong_count(shared),
         1,
         "a version of the scene still shared"
     );
-    Arc::unwrap_or_clone(shared)
+}
+
+/// Takes `step` until it says it is done, or the budget of the passage is spent: whether it is
+/// done.
+fn by_steps(passage: &Passage, mut step: impl FnMut() -> bool) -> bool {
+    loop {
+        if step() {
+            return true;
+        }
+        if passage.spent() {
+            return false;
+        }
+    }
 }
 
 /// Writes a fault of the world met by a removal, once per removal (`said`): the next ones are
@@ -1076,14 +1090,7 @@ fn remove_slices(
                 Some(projected) => {
                     let list = alone(&mut projected.expanded);
                     let compaction = removal.deferring.get_or_insert_default();
-                    loop {
-                        if compaction.step(list, &removal.unexpanded) {
-                            break true;
-                        }
-                        if passage.spent() {
-                            break false;
-                        }
-                    }
+                    by_steps(passage, || compaction.step(list, &removal.unexpanded))
                 }
             }
         };
@@ -1297,7 +1304,7 @@ fn install_slices(
     }
     if let InstallStage::Merging(mut merge) = install.stage {
         // Only the roots the world holds now are projected on demand: one refused is not. The
-        // roots come sorted from the job.
+        // roots come sorted from the job; those refused are taken out of them as they are read.
         let merged = {
             let mut state = world.resource_mut::<SceneWorld>()?;
             let projected = state
@@ -1305,15 +1312,10 @@ fn install_slices(
                 .ok_or(ProjectionError::WrongTrack)?;
             let expanded = alone(&mut projected.expanded);
             let made = &install.made;
-            let goes_in = |id| made.entity(id).is_some();
-            loop {
-                if merge.step(expanded, &install.prepared.roots, &goes_in) {
-                    break true;
-                }
-                if node.passage.spent() {
-                    break false;
-                }
-            }
+            let roots = &mut install.prepared.roots;
+            by_steps(&node.passage, || {
+                merge.step(expanded, roots, |id| made.entity(id).is_some())
+            })
         };
         if !merged {
             install.stage = InstallStage::Merging(merge);

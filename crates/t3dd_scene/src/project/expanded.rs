@@ -6,12 +6,17 @@
 use t3dd_base::StableId;
 
 /// The merge of sorted roots, without a double, into the sorted list, in place: first the
-/// roots that go in counted, then the list grown once, then each element moved once, from the
-/// back.
+/// roots that go in kept at the front and counted, then the list grown once, then each element
+/// moved once, from the back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Merge {
-    /// The roots counted up to `next`: `fresh` go in.
-    Counting { next: usize, fresh: usize },
+    /// The roots read up to `next`, those that go in kept up to `kept`: `fresh` of them are not
+    /// in the list yet.
+    Counting {
+        next: usize,
+        kept: usize,
+        fresh: usize,
+    },
     /// The list read down from `read`, written down from `write`, the roots taken down from
     /// `from`.
     Moving {
@@ -19,109 +24,122 @@ pub(crate) enum Merge {
         write: usize,
         from: usize,
     },
-    /// Merged.
-    Done,
 }
 
 impl Merge {
     /// A merge not begun.
     pub(crate) fn new() -> Self {
-        Self::Counting { next: 0, fresh: 0 }
+        Self::Counting {
+            next: 0,
+            kept: 0,
+            fresh: 0,
+        }
     }
 
     /// One step of the merge of `added` — sorted, without a double — into the sorted `into`,
-    /// the roots `goes_in` refuses left out. Whether it is done. Constant work, but for the
-    /// growing of the list once, by the roots that go in.
+    /// the roots `goes_in` refuses taken out of `added` first, each asked once. Whether it is
+    /// done. Constant work, but for the growing of the list once, by the roots that go in.
     pub(crate) fn step(
         &mut self,
         into: &mut Vec<StableId>,
-        added: &[StableId],
-        goes_in: &dyn Fn(StableId) -> bool,
+        added: &mut Vec<StableId>,
+        goes_in: impl Fn(StableId) -> bool,
     ) -> bool {
         match *self {
-            Self::Counting { next, fresh } => {
-                *self = match added.get(next) {
-                    Some(&id) => Self::Counting {
+            Self::Counting { next, kept, fresh } => {
+                let Some(&id) = added.get(next) else {
+                    added.truncate(kept);
+                    if fresh == 0 {
+                        return true;
+                    }
+                    let old = into.len();
+                    into.resize(old + fresh, StableId::from_bits(0));
+                    *self = Self::Moving {
+                        read: old,
+                        write: old + fresh,
+                        from: kept,
+                    };
+                    return false;
+                };
+                *self = if goes_in(id) {
+                    if let Some(slot) = added.get_mut(kept) {
+                        *slot = id;
+                    }
+                    Self::Counting {
                         next: next + 1,
-                        fresh: fresh + usize::from(goes_in(id) && into.binary_search(&id).is_err()),
-                    },
-                    None if fresh == 0 => Self::Done,
-                    None => {
-                        let old = into.len();
-                        into.resize(old + fresh, StableId::from_bits(0));
-                        Self::Moving {
-                            read: old,
-                            write: old + fresh,
-                            from: added.len(),
-                        }
+                        kept: kept + 1,
+                        fresh: fresh + usize::from(into.binary_search(&id).is_err()),
+                    }
+                } else {
+                    Self::Counting {
+                        next: next + 1,
+                        kept,
+                        fresh,
                     }
                 };
             }
             Self::Moving { read, write, from } => {
-                *self = match from
+                let Some((at, id)) = from
                     .checked_sub(1)
                     .and_then(|at| Some((at, *added.get(at)?)))
-                {
-                    None => Self::Done,
-                    Some((at, id)) if !goes_in(id) => Self::Moving {
+                else {
+                    return true;
+                };
+                *self = match read.checked_sub(1).and_then(|last| into.get(last).copied()) {
+                    // Every identity above `id` is moved already: one equal to it is the last
+                    // kept.
+                    Some(last) if last == id => Self::Moving {
                         read,
                         write,
                         from: at,
                     },
-                    Some((at, id)) => {
-                        match read.checked_sub(1).and_then(|last| into.get(last).copied()) {
-                            // Every identity above `id` is moved already: one equal to it is
-                            // the last kept.
-                            Some(last) if last == id => Self::Moving {
-                                read,
-                                write,
-                                from: at,
-                            },
-                            Some(last) if last > id => {
-                                into.swap(read - 1, write - 1);
-                                Self::Moving {
-                                    read: read - 1,
-                                    write: write - 1,
-                                    from,
-                                }
-                            }
-                            _ => {
-                                if let Some(slot) = into.get_mut(write - 1) {
-                                    *slot = id;
-                                }
-                                Self::Moving {
-                                    read,
-                                    write: write - 1,
-                                    from: at,
-                                }
-                            }
+                    Some(last) if last > id => {
+                        into.swap(read - 1, write - 1);
+                        Self::Moving {
+                            read: read - 1,
+                            write: write - 1,
+                            from,
+                        }
+                    }
+                    _ => {
+                        if let Some(slot) = into.get_mut(write - 1) {
+                            *slot = id;
+                        }
+                        Self::Moving {
+                            read,
+                            write: write - 1,
+                            from: at,
                         }
                     }
                 };
             }
-            Self::Done => {}
         }
-        matches!(self, Self::Done)
+        false
     }
 }
 
 /// The objects `taken` — sorted — taken out of the sorted list, in place: each element read
-/// once, those kept written down at `write`, the list cut at the end.
+/// once, those kept written down at `write`, `taken` walked along at `at`, the list cut at the
+/// end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Compaction {
     read: usize,
     write: usize,
+    at: usize,
 }
 
 impl Compaction {
-    /// One step of the taking of `taken` out of `list`. Whether it is done. Constant work, but
-    /// for a search in `taken`.
+    /// One step of the taking of `taken` out of `list`. Whether it is done. Constant work,
+    /// amortized over the walk of `taken`.
     pub(crate) fn step(&mut self, list: &mut Vec<StableId>, taken: &[StableId]) -> bool {
         let Some(&id) = list.get(self.read) else {
             list.truncate(self.write);
             return true;
         };
-        if taken.binary_search(&id).is_err() {
+        while taken.get(self.at).is_some_and(|&next| next < id) {
+            self.at += 1;
+        }
+        if taken.get(self.at) != Some(&id) {
             if let Some(slot) = list.get_mut(self.write) {
                 *slot = id;
             }
@@ -143,12 +161,12 @@ mod tests {
     /// Merges `added` into `into` step by step: the count of steps.
     fn merge(
         into: &mut Vec<StableId>,
-        added: &[StableId],
-        goes_in: &dyn Fn(StableId) -> bool,
+        mut added: Vec<StableId>,
+        goes_in: impl Fn(StableId) -> bool + Copy,
     ) -> usize {
         let mut merge = Merge::new();
         let mut steps = 1;
-        while !merge.step(into, added, goes_in) {
+        while !merge.step(into, &mut added, goes_in) {
             steps += 1;
         }
         steps
@@ -156,21 +174,19 @@ mod tests {
 
     #[test]
     fn a_merge_by_steps_keeps_the_order_and_each_identity_once() {
-        let every = |_| true;
+        let every = |_: StableId| true;
         let mut into = ids(&[2, 5, 9]);
-        let steps = merge(&mut into, &ids(&[1, 5, 6, 10]), &every);
+        let steps = merge(&mut into, ids(&[1, 5, 6, 10]), every);
         assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
         assert!(steps <= 4 + 1 + 4 + 3 + 1, "{steps} steps");
-        merge(&mut into, &ids(&[2, 9]), &every);
+        merge(&mut into, ids(&[2, 9]), every);
         assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
         let mut empty = Vec::new();
-        merge(&mut empty, &ids(&[3, 4]), &every);
+        merge(&mut empty, ids(&[3, 4]), every);
         assert_eq!(empty, ids(&[3, 4]));
         // A root left out does not go in.
         let mut some = ids(&[4]);
-        merge(&mut some, &ids(&[1, 2, 3]), &|id| {
-            id != StableId::from_bits(2)
-        });
+        merge(&mut some, ids(&[1, 2, 3]), |id| id != StableId::from_bits(2));
         assert_eq!(some, ids(&[1, 3, 4]));
     }
 
