@@ -409,11 +409,7 @@ impl WorkerStart {
 
     /// The class it poses on itself: that of its family, or `task.waited_class`.
     fn class(&self, shared: &Shared) -> t3dd_topology::ThreadClass {
-        if self.waited {
-            shared.tunables.waited_class()
-        } else {
-            shared.tunables.class_of(self.family)
-        }
+        class_of_worker(shared, self.family, self.waited)
     }
 }
 
@@ -423,6 +419,15 @@ pub(crate) const WAITED_ROLE: &str = "waited";
 /// The role of a worker of `family`, or of a waited worker.
 const fn role_of(family: Family, waited: bool) -> &'static str {
     if waited { WAITED_ROLE } else { family.name() }
+}
+
+/// The class a worker of `family` poses on itself, or a waited worker: `task.waited_class`.
+fn class_of_worker(shared: &Shared, family: Family, waited: bool) -> t3dd_topology::ThreadClass {
+    if waited {
+        shared.tunables.waited_class()
+    } else {
+        shared.tunables.class_of(family)
+    }
 }
 
 /// Starts a worker of `family` in place `place`, through the provider; `waited`: a waited
@@ -437,11 +442,7 @@ pub(crate) fn spawn_worker(
     placed_on: Option<WorkerPlacement>,
     waited: bool,
 ) -> Result<(), super::TaskError> {
-    let class = if waited {
-        shared.tunables.waited_class()
-    } else {
-        shared.tunables.class_of(family)
-    };
+    let class = class_of_worker(shared, family, waited);
     let stack = lock(&shared.creation).stack_bytes[family.index()];
     let name = format!("t3dd-{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
@@ -3000,7 +3001,7 @@ mod waited_tests {
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, WAITED_ROLE,
     };
     use crate::queue::Band;
     use crate::test_support::spawn_command_steps;
@@ -3009,13 +3010,24 @@ mod waited_tests {
     /// What ran: the name of the job of each step, and the role of its thread, in order.
     type Log = Arc<Mutex<Vec<(&'static str, &'static str)>>>;
 
-    /// The role of the calling thread, by its name: `waited`, `service`, or `other`.
+    /// The role of the calling thread, by its name (`t3dd-<role>-<place>`, as `spawn_worker`
+    /// writes it): `waited`, `service`, or `other`.
     fn role_of_thread() -> &'static str {
-        match std::thread::current().name() {
-            Some(name) if name.starts_with("t3dd-waited-") => "waited",
-            Some(name) if name.starts_with("t3dd-service-") => "service",
-            _ => "other",
-        }
+        let thread = std::thread::current();
+        let role = thread
+            .name()
+            .and_then(|name| name.strip_prefix("t3dd-"))
+            .and_then(|rest| rest.rsplit_once('-'))
+            .map(|(role, _)| role);
+        [WAITED_ROLE, Family::Service.name()]
+            .into_iter()
+            .find(|known| role == Some(*known))
+            .unwrap_or("other")
+    }
+
+    /// The count of the free waited workers of `scheduler` reaches `wanted`.
+    fn waited_free_reaches(scheduler: &Scheduler, wanted: u32) -> bool {
+        until(|| scheduler.shared.waited_free.load(Ordering::Acquire) == wanted)
     }
 
     /// The steps of `name` in `log`, by the role of their thread.
@@ -3101,11 +3113,7 @@ mod waited_tests {
         change(&mut config);
         let scheduler = Scheduler::start(&config, &topology)?;
         let wanted = scheduler.worker_counts().waited;
-        assert!(until(|| scheduler
-            .shared
-            .waited_free
-            .load(Ordering::Acquire)
-            == wanted));
+        assert!(waited_free_reaches(&scheduler, wanted));
         Ok((scheduler, config, topology))
     }
 
@@ -3368,11 +3376,7 @@ mod waited_tests {
         assert_eq!(absent(&scheduler), "none_asked");
         config.waited_workers = 1;
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| scheduler
-            .shared
-            .waited_free
-            .load(Ordering::Acquire)
-            == 1));
+        assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(absent(&scheduler), "");
         let log = Log::default();
         let job = spawn_command_steps(
@@ -3425,11 +3429,7 @@ mod waited_tests {
         assert_eq!(waited_place(&scheduler), None);
         assert_eq!(absent(&scheduler), "waiting_for_a_higher_creator");
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| scheduler
-            .shared
-            .waited_free
-            .load(Ordering::Acquire)
-            == 1));
+        assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(absent(&scheduler), "");
         Ok(())
     }
@@ -3523,13 +3523,9 @@ mod waited_tests {
     {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
-        let first = waited_place(&scheduler);
+        assert!(waited_place(&scheduler).is_some());
         // The class the system would read back: `idle`, that of the workers of service.
-        let idle = ThreadClass::ALL
-            .iter()
-            .position(|class| *class == ThreadClass::Idle)
-            .and_then(|at| u8::try_from(at + 1).ok())
-            .unwrap_or(0);
+        let idle = crate::participant::class_index(ThreadClass::Idle) + 1;
         shared.waited_test.read_back.store(idle, Ordering::Release);
         config.waited_class = ThreadClass::Economy;
         scheduler.apply(&config, &topology)?;
@@ -3538,9 +3534,8 @@ mod waited_tests {
         shared.waited_test.read_back.store(0, Ordering::Release);
         config.waited_class = ThreadClass::Prompt;
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| shared.waited_free.load(Ordering::Acquire) == 1));
+        assert!(waited_free_reaches(&scheduler, 1));
         assert!(waited_place(&scheduler).is_some());
-        assert!(first.is_some());
         Ok(())
     }
 

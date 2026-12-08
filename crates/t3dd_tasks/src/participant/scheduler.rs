@@ -325,14 +325,9 @@ impl SchedulerControl {
         kept
     }
 
-    /// Asks `count` workers of `family` to leave: each finishes its task, leaves its queues
-    /// to the thieves, and leaves at its next rest.
-    fn shrink(&self, family: Family, count: u32) {
-        self.shrink_occupied(Occupant::of_family(family), count);
-    }
-
-    /// Asks `count` workers occupied by `occupant` to leave, from the last place.
-    fn shrink_occupied(&self, occupant: Occupant, count: u32) {
+    /// Asks `count` workers occupied by `occupant` to leave, from the last place: each finishes
+    /// its task, leaves its queues to the thieves, and leaves at its next rest.
+    fn shrink(&self, occupant: Occupant, count: u32) {
         let shared = &self.shared;
         let mut asked = 0;
         for place in (0..shared.worker_places).rev() {
@@ -408,7 +403,7 @@ impl SchedulerControl {
             }
         } else {
             if wanted < have {
-                self.shrink_occupied(Occupant::WaitedWorker, have - wanted);
+                self.shrink(Occupant::WaitedWorker, have - wanted);
             }
             wanted
         };
@@ -550,7 +545,7 @@ impl SchedulerControl {
                 }
             } else {
                 if wanted < have {
-                    self.shrink(family, have - wanted);
+                    self.shrink(Occupant::of_family(family), have - wanted);
                 }
                 wanted
             };

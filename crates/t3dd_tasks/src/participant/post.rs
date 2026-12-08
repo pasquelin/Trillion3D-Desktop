@@ -7,12 +7,12 @@
 
 use core::sync::atomic::Ordering;
 
-use super::take::helper_takes_after_post;
+use super::take::{cap_has_room, helper_takes_after_post, wake_for_waited_token};
 use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, Shelf, TaskRef};
-use crate::sleep::{notify, wake_waited, wake_worker};
+use crate::sleep::{notify, wake_worker};
 
 /// Who posts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,17 +129,11 @@ fn wake_for_waited(shared: &Shared, start: usize) {
     // P3. The count of P2 before the reads below, as T2 orders T1 before T3 and T4.
     core::sync::atomic::fence(Ordering::SeqCst);
     // P4.
-    let room = shared.running_blocking.load(Ordering::SeqCst)
-        < shared.tunables.max_blocking.load(Ordering::Relaxed);
-    if !room {
+    if !cap_has_room(shared) {
         return;
     }
     // P5.
-    if shared.waited_free.load(Ordering::SeqCst) > 0 {
-        wake_waited(shared, start);
-    } else {
-        notify(shared, Family::Service, start);
-    }
+    wake_for_waited_token(shared, start);
 }
 
 /// Where a reference of a task went (`route`).

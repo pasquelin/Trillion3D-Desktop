@@ -325,7 +325,7 @@ fn take_cap_place(shared: &Shared, held_back: u32) -> Option<()> {
 
 /// Whether a place of the cap of the blocking tasks is free now.
 #[inline]
-fn cap_has_room(shared: &Shared) -> bool {
+pub(crate) fn cap_has_room(shared: &Shared) -> bool {
     shared.running_blocking.load(Ordering::SeqCst)
         < shared.tunables.max_blocking.load(Ordering::Relaxed)
 }
@@ -357,23 +357,12 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         &shared.waited_test.hold_in_take,
         &shared.waited_test.held_in_take,
     );
-    // T3.
-    let found = if shared.globals.is_empty(Shelf::Waited) || take_cap_place(shared, 0).is_none() {
-        None
-    } else if let Some(task) = crate::job::take_shelf(shared, Shelf::Waited) {
-        Some(task)
-    } else {
-        // The place taken for a token another took first: given back by the rule of (R).
-        release_blocking_place(shared, true);
-        None
-    };
-    let Some(task) = found else {
+    // T3. The place taken for a token another took first is given back by the rule of (R).
+    let Some(found) = take_waited_token(shared, true) else {
         // `SeqCst`: counted free again before its sleep (S) announces itself.
         shared.waited_free.fetch_add(1, Ordering::SeqCst);
         return None;
     };
-    // `SeqCst`: one of the counts the barriers of the posts and the releases order.
-    shared.waited_pending.fetch_sub(1, Ordering::SeqCst);
     // T4. After the barrier of T2: a token posted before T1 is counted here.
     if shared.waited_pending(Ordering::SeqCst) > 0
         && cap_has_room(shared)
@@ -381,6 +370,25 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
     {
         notify(shared, Family::Service, 0);
     }
+    Some(found)
+}
+
+/// A token of the shelf of the waited steps, a place of the cap taken first — its list of
+/// resumes first, by `take_shelf` —, then the count of the waited tokens down by one. A place
+/// taken for a token another took first is given back by `release_blocking_place`, `by_waited`
+/// saying who gives it back.
+#[inline]
+fn take_waited_token(shared: &Shared, by_waited: bool) -> Option<Found> {
+    if shared.globals.is_empty(Shelf::Waited) {
+        return None;
+    }
+    take_cap_place(shared, 0)?;
+    let Some(task) = crate::job::take_shelf(shared, Shelf::Waited) else {
+        release_blocking_place(shared, by_waited);
+        return None;
+    };
+    // `SeqCst`: one of the counts the barriers of the posts and the releases order.
+    shared.waited_pending.fetch_sub(1, Ordering::SeqCst);
     Some(Found {
         task,
         band: Band::Service,
@@ -394,21 +402,10 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
 /// of service, after its blocking tasks of service.
 fn waited_for_service(shared: &Shared) -> Option<Found> {
     // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
-    if shared.waited_free.load(Ordering::SeqCst) > 0 || shared.globals.is_empty(Shelf::Waited) {
+    if shared.waited_free.load(Ordering::SeqCst) > 0 {
         return None;
     }
-    take_cap_place(shared, 0)?;
-    let Some(task) = crate::job::take_shelf(shared, Shelf::Waited) else {
-        release_blocking_place(shared, false);
-        return None;
-    };
-    // `SeqCst`: one of the counts the barriers of the posts and the releases order.
-    shared.waited_pending.fetch_sub(1, Ordering::SeqCst);
-    Some(Found {
-        task,
-        band: Band::Service,
-        blocking: true,
-    })
+    take_waited_token(shared, false)
 }
 
 /// Gives back a place of the cap of the blocking tasks (amendment 42 point 5 (h), (R)): R1, the
@@ -431,16 +428,24 @@ pub(crate) fn release_blocking_place(shared: &Shared, by_waited: bool) {
         if by_waited {
             return;
         }
-        if shared.waited_free.load(Ordering::SeqCst) > 0 {
-            wake_waited(shared, 0);
-        } else {
-            notify(shared, Family::Service, 0);
-        }
+        wake_for_waited_token(shared, 0);
     } else if by_waited
         && (!shared.globals.is_empty(Shelf::Blocking(Band::Service))
             || !shared.globals.is_empty(Shelf::Blocking(Band::Deferred)))
     {
         notify(shared, Family::Service, 0);
+    }
+}
+
+/// Wakes who takes a waited token, from `start`: a waited worker asleep while one is free —
+/// one that searches sees the token itself —, a sleeper of service while none is.
+#[inline]
+pub(crate) fn wake_for_waited_token(shared: &Shared, start: usize) {
+    // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
+    if shared.waited_free.load(Ordering::SeqCst) > 0 {
+        wake_waited(shared, start);
+    } else {
+        notify(shared, Family::Service, start);
     }
 }
 
@@ -464,11 +469,7 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
     shared.waited_live.fetch_sub(1, Ordering::AcqRel);
     fence(Ordering::SeqCst);
     if waited_has_work(shared) {
-        if shared.waited_free.load(Ordering::SeqCst) > 0 {
-            wake_waited(shared, 0);
-        } else {
-            notify(shared, Family::Service, 0);
-        }
+        wake_for_waited_token(shared, 0);
     }
 }
 
