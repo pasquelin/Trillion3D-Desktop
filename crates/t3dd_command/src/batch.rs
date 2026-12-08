@@ -535,6 +535,8 @@ fn run_step(
         spawned: None,
         dry_run: false,
         prepared: None,
+        grants: ctx.site.grants,
+        ending: crate::context::EndingSlot::Closed,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(

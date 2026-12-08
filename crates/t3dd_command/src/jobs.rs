@@ -667,10 +667,25 @@ pub struct Waiting {
     pub deadline_ns: u64,
     /// What it waits for.
     pub on: WaitOn,
-    /// A wait of events counts itself among the waits on each of its topics while it lives,
-    /// for the sorter of the events (`Registry::sort_events`): given back when it goes, however
-    /// it goes (answered, dropped, its source ended or dropped).
+    /// A wait of events or of an end counts itself among the waits on each of its topics while
+    /// it lives, for the sorter of the events (`Registry::sort_events`): given back when it
+    /// goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
+    /// A wait of an end also counts itself among the readers of its topics, and owes its
+    /// module the word that it ended: both given back when it goes, however it goes.
+    ending: Option<EndingHold>,
+}
+
+/// What a wait of an end holds while it lives: its place among the readers of its topics, and
+/// the list where it says that it ended.
+#[derive(Debug)]
+struct EndingHold {
+    readers: std::sync::Arc<[AtomicU32]>,
+    owed: std::sync::Arc<EndingsOwed>,
+    /// Whether its end, owed as it goes, wakes the service: yes when it goes without the
+    /// registry at hand (`CallSource::drop_wait`, a source dropped without `end_source`); no
+    /// when the registry lets it go and tells its module at once (`Waiting::let_go`).
+    wakes: bool,
 }
 
 impl Waiting {
@@ -684,23 +699,203 @@ impl Waiting {
     ) -> Self {
         let counted = match &on {
             WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
-            WaitOn::Job { .. } | WaitOn::Prepared(_) => None,
+            WaitOn::Job { .. } | WaitOn::Prepared(_) | WaitOn::Ending(_) => None,
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
+            ending: None,
+        }
+    }
+
+    /// The wait of the end `wait` until `deadline_ns`, registered on `registry` in the order of
+    /// its side of the protocol (docs/design/commandes.md, amendment 44 point 2 (b)): counted
+    /// among the waits of the sorter and among the readers of its topics, then the fence; the
+    /// level it looked up to is read after (`EndingWait::looked`), and only then the outcome.
+    fn ending(registry: &Registry, deadline_ns: u64, mut wait: EndingWait) -> Self {
+        let counted = WaitCounts::enter(&registry.events.waited, wait.topics());
+        registry.count_ending_reader(wait.topics());
+        wait.looked = registry.events_level();
+        Self {
+            invocation: wait.ending.invocation,
+            deadline_ns,
+            on: WaitOn::Ending(wait),
+            counted: Some(counted),
+            ending: Some(EndingHold {
+                readers: std::sync::Arc::clone(&registry.events.readers),
+                owed: std::sync::Arc::clone(&registry.endings_owed),
+                wakes: true,
+            }),
+        }
+    }
+}
+
+impl Waiting {
+    /// The registry lets this wait go and tells its module at once (`end_owed_endings`): its end,
+    /// owed as it goes, wakes no service.
+    pub(crate) fn let_go(&mut self) {
+        if let Some(hold) = &mut self.ending {
+            hold.wakes = false;
         }
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        if let (Some(counted), WaitOn::Events { topics, .. }) = (&self.counted, &self.on) {
-            counted.leave(topics);
+        match (&self.counted, &self.on) {
+            (Some(counted), WaitOn::Events { topics, .. }) => counted.leave(topics),
+            (Some(counted), WaitOn::Ending(wait)) => counted.leave(wait.topics()),
+            _ => {}
+        }
+        if let (Some(hold), WaitOn::Ending(wait)) = (&self.ending, &self.on) {
+            for topic in wait.topics() {
+                if let Some(count) = hold.readers.get(usize::from(topic.0)) {
+                    crate::events::release_count(count);
+                }
+            }
+            if let Some(ending) = wait.decl.ending {
+                hold.owed.owe(ending, wait.ending, hold.wakes);
+            }
         }
     }
+}
+
+/// The waits of an end gone whose module is still to be told (`EndingAnswer::ended`): a wait
+/// goes wherever its source drops it (`CallSource::drop_wait`, a source dropped without
+/// `end_source`), the registry not at hand. An end owed is work of node S2: it wakes the
+/// service as any work of node S2 does, and the next pass tells each module, before it reads
+/// its lists. The service of the waits, the end of a source and the gate tell them too, whichever
+/// comes first: never later than the next pass of node S2 of a host whose service is woken.
+pub(crate) struct EndingsOwed {
+    /// How many wait in `owed`: the registry takes its lock only then.
+    count: core::sync::atomic::AtomicUsize,
+    owed: std::sync::Mutex<Vec<(&'static crate::decl::EndingDecl, crate::decl::Ending)>>,
+    /// The list the registry exchanges with `owed` to tell the modules, kept with its places
+    /// from one turn to the next: told out of every lock.
+    spare: std::sync::Mutex<Vec<(&'static crate::decl::EndingDecl, crate::decl::Ending)>>,
+    /// The waker of the service and its mark of the work of node S2, those of the registry.
+    waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
+    asked: std::sync::Arc<AtomicBool>,
+}
+
+impl core::fmt::Debug for EndingsOwed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EndingsOwed")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EndingsOwed {
+    /// The list of a registry whose service `waker` wakes through the mark `asked`.
+    pub(crate) fn new(
+        waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
+        asked: std::sync::Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            count: core::sync::atomic::AtomicUsize::new(0),
+            owed: std::sync::Mutex::new(Vec::new()),
+            spare: std::sync::Mutex::new(Vec::new()),
+            waker,
+            asked,
+        }
+    }
+
+    /// The wait of `ending` ended: its module is owed the word, and, when `wake`, the service is
+    /// woken for it (the wait went without the registry at hand).
+    fn owe(&self, decl: &'static crate::decl::EndingDecl, ending: crate::decl::Ending, wake: bool) {
+        {
+            let mut owed = self
+                .owed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owed.push((decl, ending));
+            self.count.fetch_add(1, Ordering::Release);
+        }
+        if wake {
+            crate::registry::wake_by_mark(&self.waker, &self.asked);
+        }
+    }
+
+    /// Whether an end is owed: one atomic read.
+    pub(crate) fn owes(&self) -> bool {
+        self.count.load(Ordering::Acquire) > 0
+    }
+}
+
+/// The wait of the end of a call whose end is an event (`WaitOn::Ending`).
+#[derive(Clone, Debug)]
+pub struct EndingWait {
+    /// The command, for the envelope of its answer.
+    pub(crate) command: crate::decl::CommandId,
+    /// Its declaration: its result, its `ending`.
+    pub(crate) decl: &'static CommandDecl,
+    /// What its handler noted.
+    pub(crate) ending: crate::decl::Ending,
+    /// The track of the call: its answer of end is of the same track as its `pending`.
+    pub(crate) track: TrackId,
+    /// The topics of its end, `done` then `failed` when it has one.
+    topics: [crate::events::TopicId; crate::events::ENDING_TOPICS],
+    /// How many of `topics` it reads.
+    topic_count: usize,
+    /// How far it looked, finding nothing of its end: the level of the sorter at its
+    /// registration, then where its last read went up to. Only what the sorter numbers past it
+    /// can be its end.
+    pub(crate) looked: u64,
+}
+
+impl EndingWait {
+    /// The wait of `ending`, of the command `command` of `decl` called on `track`, on `topics`.
+    pub(crate) fn new(
+        (command, decl, track): (crate::decl::CommandId, &'static CommandDecl, TrackId),
+        ending: crate::decl::Ending,
+        topics: crate::registry::EndingTopics,
+    ) -> Self {
+        let failed = topics.failed;
+        Self {
+            command,
+            decl,
+            ending,
+            track,
+            topics: [topics.done, failed.unwrap_or(topics.done)],
+            // `done`, and `failed` when it has one.
+            topic_count: 1 + usize::from(failed.is_some()),
+            looked: 0,
+        }
+    }
+
+    /// The topics it reads.
+    pub(crate) fn topics(&self) -> &[crate::events::TopicId] {
+        self.topics.get(..self.topic_count).unwrap_or(&self.topics)
+    }
+
+    /// Whether `event` ends this wait: it carries its invocation and its subject.
+    fn is_its_end(&self, event: &crate::events::EventRecord) -> bool {
+        let invocation = self.ending.invocation;
+        event.invocation == (invocation.source.to_word(), invocation.seq)
+            && event.payload[0] == self.ending.subject
+    }
+}
+
+impl PartialEq for EndingWait {
+    /// One wait per call.
+    fn eq(&self, other: &Self) -> bool {
+        self.ending.invocation == other.ending.invocation
+    }
+}
+
+impl Eq for EndingWait {}
+
+/// What the gate does with a call whose end is an event, once its handler noted it.
+pub(crate) enum EndingStart {
+    /// The outcome was written already: the final answer, and its result.
+    Answered(crate::decl::HandlerResult, Option<Box<dyn Reflect>>),
+    /// A wait of its source holds the call: `pending`, an answer to follow.
+    Waits,
+    /// Nothing waits: `pending`, which names the command that reads the outcome again.
+    Pending(&'static str),
 }
 
 /// The counts of the waits of events on each topic of a registry, by rank, as a wait of events
@@ -761,14 +956,22 @@ pub enum WaitOn {
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
+    /// The end of a request a command deposited, its end an event (docs/design/commandes.md,
+    /// amendment 44 point 2): answered from the outcome its module wrote, found at the
+    /// registration, at an event of its end, after a gap, or at the deadline; `pending`
+    /// otherwise, which names the command that reads the outcome again.
+    Ending(EndingWait),
 }
 
 impl WaitOn {
     /// Whether the answer of end of its call comes from a service of the waits alone (events,
-    /// the report of a job): dropped, nothing answers its call any more. A job started or a
-    /// prepared call answers through the outbound queue all the same.
+    /// the report of a job, an end): dropped, nothing answers its call any more. A job started
+    /// or a prepared call answers through the outbound queue all the same.
     pub(crate) fn answers_its_end(&self) -> bool {
-        matches!(self, Self::Events { .. } | Self::Job { report: true, .. })
+        matches!(
+            self,
+            Self::Events { .. } | Self::Job { report: true, .. } | Self::Ending(_)
+        )
     }
 }
 
@@ -1690,6 +1893,8 @@ impl Registry {
                     spawned: Some(&mut task.envelope.spawned),
                     dry_run: task.envelope.dry_run,
                     prepared: task.envelope.prepared.as_deref_mut(),
+                    grants: task.envelope.grants,
+                    ending: crate::context::EndingSlot::Closed,
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
@@ -3404,11 +3609,44 @@ impl Registry {
                     answered.push(envelope);
                     false
                 }
+                WaitOn::Ending(wait) => {
+                    // Nothing numbered past where it looked: it sleeps on, reading nothing.
+                    if !late && self.events_level() <= wait.looked {
+                        return true;
+                    }
+                    let (event, lost) = self.look_for_end(wait);
+                    let ended = event.is_some()
+                        || ((lost || late)
+                            && wait
+                                .decl
+                                .ending
+                                .is_some_and(|decl| decl.answer.answered(self, &wait.ending)));
+                    if !ended && !late {
+                        return true;
+                    }
+                    let mut envelope = answer(waiting.invocation, Status::Pending);
+                    envelope.command = Some(wait.command);
+                    envelope.track = wait.track;
+                    if ended {
+                        let (outcome, result) =
+                            self.answer_ending(wait.decl, &wait.ending, event.as_ref());
+                        envelope.result = result;
+                        crate::gate::finish(&mut envelope, outcome);
+                    } else {
+                        envelope.after_pending = wait.decl.ending.map(|decl| decl.after_pending);
+                    }
+                    answered.push(envelope);
+                    // Its module is told below, at the end of this service: no wake for it.
+                    waiting.let_go();
+                    false
+                }
             }
         });
         if let Some(nearest) = &source.nearest {
             nearest.set(&source.waits);
         }
+        // The waits of an end gone, here or since the last turn, are told to their modules.
+        self.end_owed_endings();
         // An answer born of a wait carries the key of request its call holds in flight, whatever
         // the route that hands it back: it is kept under it. Nothing when no wait answered, nor for
         // a source that holds none.
@@ -3429,21 +3667,13 @@ impl Registry {
         deadline_ns: u64,
         on: WaitOn,
     ) -> bool {
-        let max = usize::try_from(LiveSettings::get(&self.live.max_waiting_calls)).unwrap_or(0);
-        if source.waits.len() >= max {
+        if !self.wait_has_room(source) {
             return false;
         }
-        source.waits.push(Waiting::new(
-            invocation,
-            deadline_ns,
-            on,
-            &self.events.waited,
-        ));
-        if let Some(nearest) = &source.nearest
-            && nearest.lower(deadline_ns)
-        {
-            source.nearest_advanced = true;
-        }
+        Self::hold_wait(
+            source,
+            Waiting::new(invocation, deadline_ns, on, &self.events.waited),
+        );
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something;
         // finding nothing, it keeps how far it looked, so no service reads that again.
@@ -3458,6 +3688,162 @@ impl Registry {
             }
         }
         true
+    }
+
+    /// Whether `source` holds one more wait (`command.max_waiting_calls`).
+    fn wait_has_room(&self, source: &crate::endpoint::CallSource) -> bool {
+        let max = usize::try_from(LiveSettings::get(&self.live.max_waiting_calls)).unwrap_or(0);
+        source.waits.len() < max
+    }
+
+    /// `source` holds `waiting`, its nearest deadline lowered to it.
+    fn hold_wait(source: &mut crate::endpoint::CallSource, waiting: Waiting) {
+        let deadline_ns = waiting.deadline_ns;
+        source.waits.push(waiting);
+        if let Some(nearest) = &source.nearest
+            && nearest.lower(deadline_ns)
+        {
+            source.nearest_advanced = true;
+        }
+    }
+
+    /// The gate waits for the end of a call of the command `command` whose handler noted it
+    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/design/commandes.md, amendment
+    /// 44 point 2). The wait is registered in the order of its side of the protocol
+    /// (`Waiting::ending`); an outcome written already answers now. Otherwise the wait holds the
+    /// call, which answers `pending` with an answer to follow. A caller that cannot wait, a wait
+    /// of no length, or a source whose waits are full, gets `pending` now, with the command that
+    /// reads the outcome; its module is told the end at once.
+    pub(crate) fn wait_for_ending(
+        &self,
+        (command, decl, track): (crate::decl::CommandId, &'static CommandDecl, TrackId),
+        ending: crate::decl::Ending,
+        source: Option<&mut crate::endpoint::CallSource>,
+        wait_ms: u32,
+    ) -> EndingStart {
+        let Some(ending_decl) = decl.ending else {
+            return EndingStart::Answered(Err(crate::gate::internal()), None);
+        };
+        let topics = self
+            .commands
+            .get(command.index())
+            .and_then(|known| known.ending);
+        let held = match (topics, self.wait_deadline(wait_ms), source) {
+            (Some(topics), Some(deadline), Some(source)) if self.wait_has_room(source) => {
+                Some((topics, deadline, source))
+            }
+            _ => None,
+        };
+        let Some((topics, deadline, source)) = held else {
+            ending_decl.answer.ended(self, &ending);
+            return EndingStart::Pending(ending_decl.after_pending);
+        };
+        let mut waiting = Waiting::ending(
+            self,
+            deadline,
+            EndingWait::new((command, decl, track), ending, topics),
+        );
+        if ending_decl.answer.answered(self, &ending) {
+            let (outcome, result) = self.answer_ending(decl, &ending, None);
+            waiting.let_go();
+            drop(waiting);
+            self.end_owed_endings();
+            return EndingStart::Answered(outcome, result);
+        }
+        Self::hold_wait(source, waiting);
+        EndingStart::Waits
+    }
+
+    /// Looks for the end of `wait` past where it looked, up to the level of the sorter: the
+    /// event of its end when it came, and whether events of its topics were lost meanwhile.
+    fn look_for_end(&self, wait: &mut EndingWait) -> (Option<crate::events::EventRecord>, bool) {
+        let mut lost = false;
+        // The records read at a time, those of a page of `event.read`: it reads on until it
+        // found its end or reached the level of the sorter. One atomic read.
+        let page = usize::try_from(LiveSettings::get(&self.live.event_read_limit))
+            .unwrap_or(usize::MAX)
+            .max(1);
+        loop {
+            let read = self.read_events(wait.topics(), wait.looked, page);
+            lost |= !read.gaps.is_empty();
+            let found = read
+                .events
+                .iter()
+                .find(|event| wait.is_its_end(event))
+                .copied();
+            // A page full of records, marks of losses counted: more wait past it.
+            let more = read.more;
+            wait.looked = if more {
+                read.last.max(wait.looked)
+            } else {
+                read.level.max(read.last).max(wait.looked)
+            };
+            if found.is_some() || !more {
+                return (found, lost);
+            }
+        }
+    }
+
+    /// The final answer of the end `ending` of a command of `decl`, built by its module from
+    /// the outcome it wrote (`EndingAnswer::answer`), with its result.
+    fn answer_ending(
+        &self,
+        decl: &'static CommandDecl,
+        ending: &crate::decl::Ending,
+        event: Option<&crate::events::EventRecord>,
+    ) -> (crate::decl::HandlerResult, Option<Box<dyn Reflect>>) {
+        let (Some(ending_decl), Some(make)) = (decl.ending, decl.result.default_value) else {
+            return (Err(crate::gate::internal()), None);
+        };
+        let mut result = make();
+        let outcome = match ending_decl
+            .answer
+            .answer(self, ending, event, result.as_mut())
+        {
+            // A final answer is never `pending` again: nothing would answer the call after it.
+            Ok(crate::decl::Applied::Pending) => Err(crate::gate::internal()),
+            outcome => outcome,
+        };
+        (outcome, Some(result))
+    }
+
+    /// Tells the modules the waits of an end gone since the last turn
+    /// (`EndingAnswer::ended`): one atomic read when none is owed; the lock of the list only
+    /// when one is. Called by the gate, the service of the waits, the end of a source, and at the
+    /// head of each pass of node S2, never by a step of a track.
+    pub(crate) fn end_owed_endings(&self) {
+        let owing = &self.endings_owed;
+        if !owing.owes() {
+            return;
+        }
+        let lock = |list: &'_ std::sync::Mutex<_>| {
+            core::mem::take(
+                &mut *list
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
+        // The kept list, taken out of its lock; exchanged with the owed list under that one;
+        // the modules told out of every lock; the list, emptied, kept again with its places.
+        let mut told: Vec<_> = lock(&owing.spare);
+        {
+            let mut owed = owing
+                .owed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owing.count.fetch_sub(owed.len(), Ordering::AcqRel);
+            core::mem::swap(&mut *owed, &mut told);
+        }
+        for (decl, ending) in told.drain(..) {
+            decl.answer.ended(self, &ending);
+        }
+        let mut spare = owing
+            .spare
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if spare.capacity() < told.capacity() {
+            *spare = told;
+        }
     }
 
     /// The deadline of a wait of events of `wait_ms`, bounded by `event.read_wait_max_ms`.
