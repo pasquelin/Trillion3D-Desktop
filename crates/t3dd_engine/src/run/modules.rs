@@ -7,7 +7,7 @@
 
 use std::num::NonZeroUsize;
 
-use t3dd_base::{EngineError, HostProfile, ModuleName, MonotonicClock, NS_PER_MS, NanoDuration};
+use t3dd_base::{EngineError, HostProfile, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_module::{ModuleHost, ModuleHostValues, ModuleStateSettings};
 use t3dd_reflect::{NumericRange, Unit, desc_of};
 use t3dd_settings::{DeclaredKey, Lookup, SettingSetDecl, SettingsBuilder, SettingsRegistry};
@@ -47,9 +47,7 @@ fn host_values(
     let values = ModuleHostValues {
         history_records: count("module.history_records", module.history_records)?,
         install_budget_fraction: module.install_budget_fraction,
-        prepare_warn: NanoDuration(
-            u64::from(engine.module_prepare_warn_ms).saturating_mul(NS_PER_MS),
-        ),
+        prepare_warn: NanoDuration::from_millis(u64::from(engine.module_prepare_warn_ms)),
         max_dedicated_threads: usize::try_from(max_dedicated_threads).unwrap_or(usize::MAX),
         switch_requests_per_module: state.switch_requests_per_module,
         switch_outcomes_kept: count("module.switch_outcomes_kept", state.switch_outcomes_kept)?,

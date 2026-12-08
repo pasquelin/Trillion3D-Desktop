@@ -121,8 +121,9 @@ impl SchedulerFacts {
 }
 
 /// The energy state passed to the scheduler last: passed again only when the facts of the
-/// power change, simulated facts included. A lot where they do not change reads two facts and
-/// allocates nothing.
+/// power change, simulated facts included. A lot where no fact changed compares the generation
+/// of the facts and reads none; one where another fact changed reads two facts; neither
+/// allocates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnergyFollower {
     /// The low power mode passed.
@@ -131,30 +132,44 @@ pub struct EnergyFollower {
     thermal: Option<ThermalLevel>,
     /// The state the start read: the reasons of the facts absent.
     read: EnergyState,
+    /// The generation of the facts of the registry last read (`facts_generation`).
+    facts_generation: u64,
 }
 
 impl EnergyFollower {
-    /// Passes the state the facts give at the start.
-    pub fn started(scheduler: &Scheduler, facts: &FactSet, read: EnergyState) -> Self {
-        let state = energy_of(facts, &read);
+    /// Passes the state the facts of `registry` give at the start.
+    pub fn started(scheduler: &Scheduler, registry: &SettingsRegistry, read: EnergyState) -> Self {
+        let state = energy_of(registry.facts(), &read);
         scheduler.set_energy_state(&state);
         Self {
             low_power: state.low_power,
             thermal: state.thermal,
             read,
+            facts_generation: registry.facts_generation(),
         }
     }
 
-    /// Passes the state the facts give when it changed.
-    pub fn follow(&mut self, scheduler: &Scheduler, facts: &FactSet) {
-        if let Some(state) = self.changed(facts) {
+    /// Passes the state the facts of `registry` give when it changed.
+    pub fn follow(&mut self, scheduler: &Scheduler, registry: &SettingsRegistry) {
+        if let Some(state) = self.changed(registry) {
             scheduler.set_energy_state(&state);
         }
     }
 
-    /// The state the facts give, when it changed since the last call: two reads of facts, no
-    /// allocation when nothing changed. Who calls it passes the state to the scheduler.
-    pub fn changed(&mut self, facts: &FactSet) -> Option<EnergyState> {
+    /// The state the facts of `registry` give, when it changed since the last call: nothing
+    /// read when the generation of the facts did not move, two reads of facts when it did, no
+    /// allocation when the state did not change. Who calls it passes the state to the
+    /// scheduler.
+    pub fn changed(&mut self, registry: &SettingsRegistry) -> Option<EnergyState> {
+        self.changed_at(registry.facts_generation(), registry.facts())
+    }
+
+    /// `changed`, on the facts `facts` of the generation `generation`.
+    fn changed_at(&mut self, generation: u64, facts: &FactSet) -> Option<EnergyState> {
+        if generation == self.facts_generation {
+            return None;
+        }
+        self.facts_generation = generation;
         let (low_power, thermal) = power_of(facts);
         if (low_power, thermal) == (self.low_power, self.thermal) {
             return None;
@@ -162,5 +177,45 @@ impl EnergyFollower {
         self.low_power = low_power;
         self.thermal = thermal;
         Some(energy_of(facts, &self.read))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::fact_names::POWER_LOW_POWER_MODE;
+    use t3dd_settings::{FactSet, FactValue};
+    use t3dd_topology::EnergyState;
+
+    use super::EnergyFollower;
+
+    /// Fixed (structure): the generation of the facts the follower of the test last read.
+    const READ_GENERATION: u64 = 3;
+
+    /// A follower that passed the low power mode off, at `READ_GENERATION`.
+    fn follower() -> EnergyFollower {
+        EnergyFollower {
+            low_power: Some(false),
+            thermal: None,
+            read: EnergyState::unread("a test"),
+            facts_generation: READ_GENERATION,
+        }
+    }
+
+    /// While the generation of the facts does not move, the follower reads no fact: facts that
+    /// say the low power mode on, at the generation it read, give no state; at the next
+    /// generation they give it, once.
+    #[test]
+    fn the_energy_follower_reads_no_fact_at_rest() {
+        let mut facts = FactSet::new();
+        facts.set(POWER_LOW_POWER_MODE, FactValue::Bool(true));
+        let mut following = follower();
+        assert_eq!(
+            following.changed_at(READ_GENERATION, &facts),
+            None,
+            "no fact read while the generation does not move"
+        );
+        let moved = following.changed_at(READ_GENERATION + 1, &facts);
+        assert_eq!(moved.and_then(|state| state.low_power), Some(true));
+        assert_eq!(following.changed_at(READ_GENERATION + 1, &facts), None);
     }
 }

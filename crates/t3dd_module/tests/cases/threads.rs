@@ -5,7 +5,7 @@
 //! time. The host never waits for a thread, and a stop allocates nothing while its room
 //! suffices.
 
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -53,6 +53,8 @@ struct Lingers {
     unreleased: AtomicUsize,
     /// A watch of the thread its last preparation started: what the host reads of it.
     last: Mutex<Option<ThreadWatch>>,
+    /// The threads of its earlier lives still running, as its last preparation read them.
+    earlier_alive: AtomicU32,
 }
 
 impl Lingers {
@@ -63,6 +65,7 @@ impl Lingers {
             ended: AtomicUsize::new(0),
             unreleased: AtomicUsize::new(0),
             last: Mutex::new(None),
+            earlier_alive: AtomicU32::new(0),
         }
     }
 
@@ -111,6 +114,8 @@ impl ModuleDefinition for Lingering {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let seen = self.seen;
         seen.prepared.fetch_add(1, Ordering::Relaxed);
+        seen.earlier_alive
+            .store(context.opener().earlier_threads_alive(), Ordering::Relaxed);
         let closed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&closed);
         let thread = open_thread(
@@ -782,6 +787,70 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0, "{counted:?}");
     SECOND_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static AGAIN_SEEN: Lingers = Lingers::new();
+static AGAIN: Lingering = Lingering {
+    seen: &AGAIN_SEEN,
+    stop_wait: false,
+    trim_panics: false,
+};
+static P_AGAIN: PresentModule = present("again_after_outlived", &[], &AGAIN);
+
+/// A module switched on again once the thread of its earlier life outlived its time, was said
+/// and left the watch: its preparation runs while that thread still runs, and reads it among
+/// the threads of its earlier lives (`ModuleOpener::earlier_threads_alive`); its first
+/// preparation read none.
+#[test]
+fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_AGAIN], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = service(grace_ms)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "again_after_outlived",
+        ModuleState::On
+    ));
+    assert_eq!(AGAIN_SEEN.earlier_alive.load(Ordering::Relaxed), 0);
+    ask(&host, "again_after_outlived", false, 61)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    let stopped = Instant::now();
+    assert!(past(stopped, grace_ms));
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(&mut host, &mut ctx, &mut service);
+    }
+    assert_eq!(outlived(&mut heard, &commands), 1, "the thread is said");
+    assert_eq!(watched(&commands)?, 0, "and left the watch");
+    ask(&host, "again_after_outlived", true, 62)?;
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "again_after_outlived",
+        ModuleState::On
+    ));
+    assert_eq!(AGAIN_SEEN.prepared(), 2);
+    assert_eq!(
+        AGAIN_SEEN.earlier_alive.load(Ordering::Relaxed),
+        1,
+        "the second preparation reads the thread of the first life"
+    );
+    AGAIN_SEEN.release();
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    drop(service);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }

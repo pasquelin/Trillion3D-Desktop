@@ -161,7 +161,7 @@ impl RunningModule for TimedRunning {
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.seen.served.fetch_add(1, Ordering::Relaxed);
-        let after = |delay: NanoDuration| Nanos(self.clock.now().0.saturating_add(delay.0));
+        let after = |delay: NanoDuration| self.clock.now().saturating_add(delay);
         self.due = match self.rule {
             DueRule::Counted(delay) => self
                 .seen

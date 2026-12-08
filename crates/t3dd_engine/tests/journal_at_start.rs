@@ -11,24 +11,10 @@
 mod common;
 
 use self::common::Project;
+use t3dd_journal::test_support::TextSearch;
 
 /// The text of the record the test writes before the start.
 const BEFORE_THE_START: &str = "a record written before the start";
-
-/// Counts the records of a read of the history that say `BEFORE_THE_START`.
-struct Found(usize);
-
-impl t3dd_journal::JournalSink for Found {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut line = String::new();
-        let _written = entry.write_line(&mut line);
-        if line.contains(BEFORE_THE_START) {
-            self.0 += 1;
-        }
-    }
-
-    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-}
 
 /// Started without a worker of service, which would drain the journal at its own turn, a host
 /// returns from its start with the record written before it already in the history.
@@ -42,11 +28,11 @@ fn the_start_makes_the_history_of_the_journal() {
     );
     let project = Project::named("journal-at-start", None);
     let host = project.launch(&["--set=task.service_workers=0"], &[]);
-    let mut found = Found(0);
-    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut found);
+    let mut search = TextSearch::new(BEFORE_THE_START);
+    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut search);
     drop(host);
     assert_eq!(
-        found.0, 1,
+        search.found, 1,
         "the history holds the record written before the start once it returns"
     );
 }
