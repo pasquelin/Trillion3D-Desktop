@@ -3,7 +3,10 @@
 //! « Réglages »). The machine side's own settings are `bench-runner`'s.
 
 use bench_runner::pair::{self, PairSettings, Session};
-use bench_runner::{Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting};
+use bench_runner::{
+    Stop, bench_folder, bounded_whole_setting, given_folder, known_names_in, setting_text,
+    whole_setting,
+};
 use serde_json::json;
 use std::path::Path;
 
@@ -209,21 +212,6 @@ fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
     pair::parts_fit((BANDS, bands), (PARTS, parts), units)
 }
 
-/// Refuses a whole setting `name` past `most`.
-fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
-    if value > most {
-        return Err(Stop::Usage(format!(
-            "{name} must be at most {most}, not {value}"
-        )));
-    }
-    Ok(value)
-}
-
-/// A whole setting `name`, its default `default` when unset, from `least` to `most`.
-fn bounded_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, Stop> {
-    at_most(name, whole_setting(name, default, least)?, most)
-}
-
 /// Refuses a destination of the shape `buffer`, the bytes of a copy times the bands times the
 /// copies, past what 64 bits hold: its bytes are a count of the layer (`BufferDesc::bytes`).
 fn bytes_fit(copy_bytes: u64, bands: u64, copies: u64) -> Result<(), Stop> {
@@ -281,19 +269,20 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .filter(|name| given.iter().any(|g| g == *name))
         .map(|name| (*name).to_owned())
         .collect();
-    let bands = bounded_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS, MOST_COUNT)?;
-    let copies = bounded_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
+    let bands = bounded_whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS, MOST_COUNT)?;
+    let copies = bounded_whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
     rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
     parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
-    let copy_bytes = whole_words(bounded_setting(
+    let copy_bytes = whole_words(bounded_whole_setting(
         COPY_BYTES,
         DEFAULT_COPY_BYTES,
         LEAST_COPY_BYTES,
         MOST_COUNT,
     )?)?;
     bytes_fit(copy_bytes, bands, copies)?;
-    let row_texels = bounded_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
+    let row_texels =
+        bounded_whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
@@ -308,9 +297,9 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         trial,
     )?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
-    let side = bounded_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE, MOST_COUNT)?;
-    let rate_hz = bounded_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ, MOST_RATE_HZ)?;
-    let link_latency = bounded_setting(
+    let side = bounded_whole_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE, MOST_COUNT)?;
+    let rate_hz = bounded_whole_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ, MOST_RATE_HZ)?;
+    let link_latency = bounded_whole_setting(
         LINK_LATENCY,
         DEFAULT_LINK_LATENCY,
         LEAST_LINK_LATENCY,
@@ -321,7 +310,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         DEFAULT_UPDATE_LIMIT_MS,
         LEAST_UPDATE_LIMIT_MS,
     )?;
-    let most_link_calls = bounded_setting(
+    let most_link_calls = bounded_whole_setting(
         MOST_LINK_CALLS,
         DEFAULT_MOST_LINK_CALLS,
         LEAST_MOST_LINK_CALLS,
@@ -461,7 +450,6 @@ mod tests {
     fn copies_of_part_of_a_word_and_settings_past_their_most_are_refused() {
         assert!(whole_words(256).is_ok());
         assert!(matches!(whole_words(6), Err(Stop::Usage(_))));
-        assert!(at_most(LINK_LATENCY, MOST_LINK_LATENCY, MOST_LINK_LATENCY).is_ok());
         assert!(rows_fit(8, 64).is_ok());
         assert!(rows_fit(1, MOST_COUNT).is_ok());
         assert!(matches!(rows_fit(2, MOST_COUNT), Err(Stop::Usage(_))));
@@ -469,10 +457,6 @@ mod tests {
         assert!(bytes_fit(256, 8, 64).is_ok());
         assert!(matches!(
             bytes_fit(MOST_COUNT, MOST_COUNT, MOST_COUNT),
-            Err(Stop::Usage(_))
-        ));
-        assert!(matches!(
-            at_most(LINK_LATENCY, MOST_LINK_LATENCY + 1, MOST_LINK_LATENCY),
             Err(Stop::Usage(_))
         ));
     }

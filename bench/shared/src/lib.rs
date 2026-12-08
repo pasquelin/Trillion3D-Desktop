@@ -861,8 +861,15 @@ fn bounded_whole_in(
     at_most(name, whole_setting_in(lookup, name, default, least)?, most)
 }
 
-/// The value `value` of the setting `name`, at most `most`.
-fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
+/// A whole-number setting of a bench, its default when unset, from `least` to `most`: the one
+/// reading of a setting bounded on both sides, for every bench.
+pub fn bounded_whole_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, Stop> {
+    bounded_whole_in(&setting_text, name, default, least, most)
+}
+
+/// The value `value` of the setting `name`, at most `most`: the one refusal of a setting past its
+/// bound, for every bench.
+pub fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
     if value > most {
         return Err(Stop::Usage(format!(
             "{name} must be at most {most}, not {value}"
