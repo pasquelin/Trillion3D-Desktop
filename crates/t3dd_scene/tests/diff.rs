@@ -780,9 +780,7 @@ label = "box"
     fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
         let (types, migrations) = (types()?, migrations()?);
         let document = open_document(text, &types, &migrations)?.0;
-        let mut out = String::new();
-        DocumentWriter::new().write_text(&document, &mut out)?;
-        Ok(out)
+        crate::documents::written(&document)
     }
 
     fn validate(

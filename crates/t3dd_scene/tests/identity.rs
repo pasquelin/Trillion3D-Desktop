@@ -204,13 +204,7 @@ fn open(text: &str) -> Result<(Document, ReadReport), Box<dyn std::error::Error>
     open_with(text, &types(true)?)
 }
 
-/// The canonical text of `document`.
-fn written(document: &Document) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    let report = DocumentWriter::new().write_text(document, &mut out)?;
-    assert_eq!(report.unknown_not_written, 0);
-    Ok(out)
-}
+use documents::written;
 
 /// The text the syntax alone writes for `text`: the canonical form.
 fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {

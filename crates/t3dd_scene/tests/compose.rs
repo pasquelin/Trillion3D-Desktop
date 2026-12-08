@@ -23,8 +23,8 @@ use t3dd_scene::compose::{
     ResolveContext, ResolveLimits, Resolver, ValueScratch, codes, each_link,
 };
 use t3dd_scene::document::{
-    Document, DocumentError, DocumentKey, DocumentWriter, InstanceLink, KeysReplaced,
-    OverrideAddress, OverrideEdit, Removed, Replaced,
+    Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, OverrideAddress,
+    OverrideEdit, Removed, Replaced,
 };
 use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, SceneError};
@@ -429,12 +429,7 @@ impl EntityIds for Handles {
     }
 }
 
-/// The canonical text of `document`.
-fn written(document: &Document) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    DocumentWriter::new().write_text(document, &mut out)?;
-    Ok(out)
-}
+use documents::written;
 
 // ---- three levels: a board with its nail, a shelf of boards, a room with a shelf ----
 
