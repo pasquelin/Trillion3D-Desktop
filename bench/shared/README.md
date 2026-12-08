@@ -47,7 +47,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   qui compare un résultat à cette machine ; `mode_setting(nom, essai, mesure, en_essai,
   plancher)`, un réglage entier dont le défaut dépend du mode, une mesure ou un essai
   (`prep-reglages-formats`, `prep-scene-formats`).
-  Servent : `ordonnanceur` (sa commande et son programme `timed/`) ; `quantile`, la seule
+  Servent : `ordonnanceur` et `gpu-plan` (leurs commandes par `pair`, qui les appelle pour
+  les deux, et leurs programmes `timed/`) ; `quantile`, la seule
   écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
   `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
   commande et sa sonde), `prep-pistes`, `prep-reglages-formats`, `prep-reglages-lecture`
@@ -73,17 +74,19 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   arguments d'un build (`--config` devant chacun), une écriture pour tous les bancs. Servent : `prep-commandes-common` (et
   les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,
   `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
-  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
-  construit le profil `game-release` (qui se déroule), garde le sien.
+  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `PINNED_GAME_RELEASE`,
+  le profil `game-release` du moteur (le `release`, mais une panique qui se déroule, DEC-204),
+  épinglé de même, qu'un essai tient égal à la racine (`the_pinned_game_release_is_the_engine_s`) :
+  servent `ordonnanceur` et `gpu-plan`, par leur `Frame` (`pair` le donne à leurs builds).
 - **Les aides des essais des bancs** (`src/test_support.rs`, derrière deux barrières : l'option
   `test-support`, qu'un banc demande dans ses `[dev-dependencies]`, et les assertions de
   débogage, qu'aucun build d'une mesure n'a) :
   `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
-  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins), que l'essai
-  de chaque banc appelle sur le manifeste de son programme mesuré ; `profile_table`, les
-  lignes d'une table de profil, dont `ordonnanceur` compose le profil effectif de
-  `game-release` (ses lignes sur celles de `release`, dont il hérite) ; `cpu_level(hôte, niveau, arch,
+  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins ; un profil qui
+  hérite, `inherits = "release"`, est lu effectif : ses lignes sur celles qu'il hérite), que
+  l'essai de chaque banc appelle sur le manifeste de son programme mesuré (`ordonnanceur` et
+  `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
   extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
   défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
@@ -222,7 +225,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   courbes d'une passe, le plus grossier des deux cas), `prep-commandes-recherche` (`src/main.rs`,
   `synonyms_cost` : les médianes des recherches sans et avec synonymes, le pas que publie son
   programme mesuré), et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
-  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`).
+  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`) ; et
+  `pair` (`src/pair/reading.rs`, `gap_at`), qui l'appelle pour `ordonnanceur` et `gpu-plan`, au
+  pas de chaque chemin (`TickRule`), et pour les contrastes d'`ordonnanceur`.
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -323,7 +328,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `rust_build_environment_or_stop`, le même pour un banc qui ne construit que du Rust (refusées
   par `changes_a_build`, enregistrées par `situates_a_build`). Chaque banc n'y ajoute que ce que
   changeraient les variables refusées, en ses mots, et ses propres tests de variables pour
-  `prep-memoire` et `ordonnanceur` : les refusées
+  `prep-memoire`, et `pair` (`Pair::build_environment`) pour `ordonnanceur` et `gpu-plan` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
@@ -378,7 +383,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   au-delà, une pression thermique au-delà de la limite ou dont la lecture a échoué, un
   compilateur, Cargo ou un autre banc qui tourne ; une pression que le système ne donne pas ne
   compte pas, comme pour le lancement). Servent : `prep-ordonnanceur` (ses démarrages calmes)
-  et `ordonnanceur` (chaque lancement de son programme mesuré), jamais par une copie ;
+  et `pair` (`Pair::launches`, chaque lancement des programmes mesurés d'`ordonnanceur` et de
+  `gpu-plan`), jamais par une copie ;
   `prep-memoire` prend dans `SETTINGS` les réglages qu'il refuse pour ses compléments, et
   leurs défauts. Les copies et les tests qui lisaient le texte de cette bibliothèque sont
   retirés avec elles.
@@ -447,8 +453,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-frame-attente`, `prep-temps-rationnel`, `prep-pistes` rien de plus ;
   `prep-reglages-lecture`, une ligne de cache lue au départ qui tient dans l'alignement que le
   programme mesuré dit donner à ses sources (`lines_hold`, comme `prep-memoire`) ;
-  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `ordonnanceur`,
-  un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
+  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `pair`
+  (`Frame::built_as_asked`), pour `ordonnanceur` et `gpu-plan`, un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
   (`written`) et si le contrôle du build distingue `native` du défaut
   (`level_checked_against_default`, `features_differing_from_default`, les extensions décrites
   que `described_differing_from_default` trouve posées autrement par les deux) : le
@@ -488,7 +494,7 @@ bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
   dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en
   est : **jamais un dossier du banc qui existait avant** (effacer la cible d'un lien de ce nom
   casserait le lien, et le refus d'un lien cassé bloquerait les lancements suivants). Sert :
-  `ordonnanceur`, `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
+  `pair` (`Pair::build`, pour `ordonnanceur` et `gpu-plan`), `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
   fois ; `prep-scene-formats` effaçait avant tout dossier `run-*`, marqué ou non).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers

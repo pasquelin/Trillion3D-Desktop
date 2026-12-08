@@ -368,7 +368,10 @@ la période, la tolérance, les lots, les lots d'échauffement ou les lancements
 `warmup<n>`, `executions<n>` : ils ne changent que la précision des chiffres, mais une mesure à
 d'autres nombres ne prend pas pour autant le nom publié), prend un autre nom que le nom publié
 (`ordonnanceur-tir-<chemins>-timers<K>-rounds<R>….json`) : une mesure plus étroite ne prend jamais le
-nom publié. Un contrôle « A contre A » (la même crate des deux côtés) prend en plus la partie
+nom publié. **Depuis le cadre commun** (`bench_runner::pair::differing`), chaque réglage entre dans
+le nom avec sa valeur (`timers2048`, et non plus `timers`), et les lots, l'échauffement et les
+lancements y entrent aussi : ces noms remplacent l'ancienne forme, qu'aucun résultat versé ne
+portait. Un contrôle « A contre A » (la même crate des deux côtés) prend en plus la partie
 `control` (`ordonnanceur-tir-control.json` aux défauts). Pour rejouer la mesure publiée sur une
 autre tête, donner `--output`. Les autres parties suivent la même règle à partir de leur nom
 publié : leurs chemins quand une partie ne les joue pas tous, puis leurs réglages qui changent

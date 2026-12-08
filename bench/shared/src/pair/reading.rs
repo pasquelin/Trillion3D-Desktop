@@ -44,7 +44,7 @@ pub struct Summary {
 
 impl Summary {
     /// The summary of `values`; of none, every figure but the count not a number (`null`).
-    pub fn of(values: &[f64]) -> Summary {
+    pub(crate) fn of(values: &[f64]) -> Summary {
         let mut sorted = values.to_vec();
         sorted.sort_by(f64::total_cmp);
         let q = |p| quantile(&sorted, p);
@@ -61,7 +61,7 @@ impl Summary {
     }
 
     /// As a result writes it, in ns.
-    pub fn written(&self) -> Value {
+    pub(crate) fn written(&self) -> Value {
         json!({
             "count": self.count,
             "p50_ns": self.p50,
@@ -92,7 +92,7 @@ pub const SUMMARY: &str = "summary";
 
 impl Launch {
     /// The reading of `path` in this launch.
-    pub fn path(&self, path: &str) -> Option<&Value> {
+    pub(crate) fn path(&self, path: &str) -> Option<&Value> {
         self.output["result"]["paths"]
             .as_array()?
             .iter()
@@ -100,7 +100,7 @@ impl Launch {
     }
 
     /// The values of `path` in this launch.
-    pub fn values(&self, path: &str) -> Vec<f64> {
+    pub(crate) fn values(&self, path: &str) -> Vec<f64> {
         self.path(path)
             .and_then(|p| p["values"].as_array())
             .map(|v| v.iter().filter_map(Value::as_f64).collect())
@@ -144,7 +144,7 @@ pub struct Side {
     /// The values of every lot kept, over every launch of the build: read at p50.
     pub all: Summary,
     /// The 99th percentile of each launch of the build, from its own lots, in launch order.
-    pub tails: Vec<f64>,
+    pub(crate) tails: Vec<f64>,
     /// Those percentiles: their median and their interquartile range are read at p99.
     pub tail: Summary,
 }
@@ -179,24 +179,58 @@ impl Side {
     }
 }
 
-/// What the rule reads between the two builds at one percentile, each a value and the
-/// interquartile range of the quantity it is read from, at the step `tick`: the gap, and as
-/// written.
-fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> (Gap, Value) {
-    let gap = noise_gap(head, reference, Some(tick));
-    let written = json!({
-        "head_ns": head.0,
-        "head_iqr_ns": head.1,
-        "reference_ns": reference.0,
-        "reference_iqr_ns": reference.1,
-        "threshold_ns": noise_threshold(head.1, reference.1),
-        "tick_ns": tick,
-        "verdict": gap.words("the head is faster", "the head is slower"),
-        "head_slower": gap == Gap::SecondLower,
-        "head_faster": gap == Gap::FirstLower,
-        "below_the_clock": gap == Gap::BelowTheClock,
-    });
-    (gap, written)
+/// The names of the two quantities a gap compares, as a result writes them: the first and the
+/// second (the keys `<first>_ns`, `<second>_ns`…), and the words of the first faster and slower.
+pub struct Sides {
+    /// The first, its keys.
+    pub first: &'static str,
+    /// The second, its keys.
+    pub second: &'static str,
+    /// The words of the first faster beyond the noise.
+    pub faster: &'static str,
+    /// The words of the first slower beyond the noise.
+    pub slower: &'static str,
+}
+
+/// The head against the reference.
+const HEAD_AGAINST_REFERENCE: Sides = Sides {
+    first: "head",
+    second: "reference",
+    faster: "the head is faster",
+    slower: "the head is slower",
+};
+
+/// What the rule reads between two quantities at one percentile, `first` and `second`, each a
+/// value and the interquartile range of the quantity it is read from, at the step `tick`: the
+/// gap, and as written under the names of `sides`.
+pub fn gap_at(first: (f64, f64), second: (f64, f64), tick: f64, sides: &Sides) -> (Gap, Value) {
+    let gap = noise_gap(first, second, Some(tick));
+    let (a, b) = (sides.first, sides.second);
+    let mut written = serde_json::Map::new();
+    for (key, value) in [
+        (format!("{a}_ns"), json!(first.0)),
+        (format!("{a}_iqr_ns"), json!(first.1)),
+        (format!("{b}_ns"), json!(second.0)),
+        (format!("{b}_iqr_ns"), json!(second.1)),
+        (
+            "threshold_ns".to_owned(),
+            json!(noise_threshold(first.1, second.1)),
+        ),
+        ("tick_ns".to_owned(), json!(tick)),
+        (
+            "verdict".to_owned(),
+            json!(gap.words(sides.faster, sides.slower)),
+        ),
+        (format!("{a}_slower"), json!(gap == Gap::SecondLower)),
+        (format!("{a}_faster"), json!(gap == Gap::FirstLower)),
+        (
+            "below_the_clock".to_owned(),
+            json!(gap == Gap::BelowTheClock),
+        ),
+    ] {
+        written.insert(key, value);
+    }
+    (gap, Value::Object(written))
 }
 
 /// How the step of a path is read from what its launches wrote: always from the largest
@@ -219,13 +253,13 @@ pub struct Reading {
     /// Why it cannot be read; empty when it can.
     pub blocked: Vec<String>,
     /// N.
-    pub units: Option<u64>,
+    pub(crate) units: Option<u64>,
     /// The resolution.
-    pub resolution: Option<f64>,
+    pub(crate) resolution: Option<f64>,
     /// The readings a value sums.
-    pub readings: Option<u64>,
+    pub(crate) readings: Option<u64>,
     /// How its step is read.
-    pub rule: TickRule,
+    pub(crate) rule: TickRule,
 }
 
 impl Reading {
@@ -365,11 +399,13 @@ pub fn read_path(launches: &[Launch], path: &str, rule: TickRule) -> Value {
                 (head.all.p50, head.all.iqr),
                 (reference.all.p50, reference.all.iqr),
                 tick,
+                &HEAD_AGAINST_REFERENCE,
             );
             let (at_p99, p99) = gap_at(
                 (head.tail.p50, head.tail.iqr),
                 (reference.tail.p50, reference.tail.iqr),
                 tick,
+                &HEAD_AGAINST_REFERENCE,
             );
             let gaps = [at_p50, at_p99];
             written["p50"] = p50;

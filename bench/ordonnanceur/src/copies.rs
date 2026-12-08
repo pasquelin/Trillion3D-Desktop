@@ -4,6 +4,7 @@
 //! build must be described with, `unwind`; its variables and its words. The copies, the builds,
 //! their check and the launches in turn are the common frame's.
 
+use bench_runner::PINNED_GAME_RELEASE;
 use bench_runner::pair::Frame;
 
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
@@ -18,18 +19,6 @@ pub const PROFILE: &str = "game-release";
 /// The measured program, as `ps` names it.
 pub const TIMED_PROGRAM: &str = "ordonnanceur-timed";
 
-/// The profile `game-release` of `timed/Cargo.toml` — the release profile of the engine, which
-/// unwinds — given again by `--config`, so that a Cargo configuration file cannot change it.
-const PINNED_PROFILE: &[&str] = &[
-    "profile.game-release.opt-level=3",
-    "profile.game-release.lto=\"fat\"",
-    "profile.game-release.codegen-units=1",
-    "profile.game-release.panic=\"unwind\"",
-    "profile.game-release.debug-assertions=false",
-    "profile.game-release.overflow-checks=false",
-    "profile.game-release.incremental=false",
-];
-
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
     bench: "ordonnanceur",
@@ -37,7 +26,7 @@ pub static FRAME: Frame = Frame {
     timed: TIMED,
     program: TIMED_PROGRAM,
     profile: PROFILE,
-    pinned: PINNED_PROFILE,
+    pinned: &PINNED_GAME_RELEASE,
     panic: Some("unwind"),
     run_marker: ".ordonnanceur-run",
     head: HEAD,
@@ -74,27 +63,9 @@ mod tests {
     #[test]
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
-        let section =
-            |name: &str| test_support::profile_table(manifest, &format!("[profile.{name}]"));
-        let game = section(PROFILE);
-        assert!(game.contains(&("inherits".to_owned(), "\"release\"".to_owned())));
-        let mut effective = section("release");
-        for (key, value) in game {
-            effective.retain(|(k, _)| *k != key);
-            effective.push((key, value));
-        }
-        let mut checked = 0;
-        for (key, value) in &effective {
-            // `strip` removes the symbols once the program is built: no instruction changes.
-            if key == "strip" || key == "inherits" {
-                continue;
-            }
-            let pinned = PINNED_PROFILE
-                .iter()
-                .find_map(|s| s.strip_prefix(&format!("profile.{PROFILE}.{key}=")));
-            assert_eq!(pinned, Some(value.as_str()), "{key}");
-            checked += 1;
-        }
-        assert_eq!(checked, 4, "{effective:?}");
+        assert_eq!(
+            test_support::pinned_profile_mismatch(manifest, PROFILE, &PINNED_GAME_RELEASE),
+            None
+        );
     }
 }

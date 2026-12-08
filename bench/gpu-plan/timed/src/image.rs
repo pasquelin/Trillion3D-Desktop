@@ -5,11 +5,12 @@
 //! of every image is taken whole by its submission, the case the plan of the next one starts from
 //! (docs/design/gpu.md, amendment 34, line 7).
 //!
-//! The node that encodes is the crate's own, wrapped: its plan (`FrameTask::plan`, the plan of
-//! the image, `ImageWork::plan`) and each call of its parts (`FrameTask::run`) are timed, an
-//! instant before and one after, nothing between them but the crate's call. Nothing else of the
-//! image is timed: neither the recording of its tapes, nor the claim of its cases, nor its
-//! submission, nor the wait for its value.
+//! The two nodes are the crate's own, wrapped: the plan of the node that encodes
+//! (`FrameTask::plan`, the plan of the image, `ImageWork::plan`), each call of its parts
+//! (`FrameTask::run`) and the node that submits (`ExclusiveTask::run`, `submit_image`, whose
+//! taking of the cases of the round line 7 changes) are timed, an instant before and one after,
+//! nothing between them but the crate's call. Nothing else of the image is timed: neither the
+//! recording of its tapes, nor the claim of its cases, nor the wait for its value.
 //!
 //! Two shapes, each a device and a scheduler of its own:
 //!
@@ -22,8 +23,8 @@
 //!   call reaches; the reads of line 8 are the same instructions whether the form is chosen or
 //!   not (README.md, « Ce que le banc ne mesure pas »).
 //!
-//! A lot is R images; its value is the time of their plans (or of their parts), summed, divided by
-//! R: ns per image. A lot whose image did not run as asked (a plan that did not run once, a plan
+//! A lot is R images; its value is the time of their plans (or of their parts, or of their
+//! submissions), summed, divided by R: ns per image. A lot whose image did not run as asked (a plan that did not run once, a plan
 //! of another count of blocks than the parts asked, a refused claim, a value not submitted or not
 //! reached) is refused, and the shape stops on it.
 
@@ -45,9 +46,10 @@ use t3dd_gpu::{
     SubmitTask, TimelinePoint,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, FrameTask,
-    GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskFault, ThrottleConfig, VersionBase, WorkPlan,
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveOutcome,
+    ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunInput,
+    RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, ThrottleConfig,
+    VersionBase, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
 
@@ -68,7 +70,8 @@ const ADAPTER: AdapterId = AdapterId(1);
 const WORD_BYTES: u64 = 4;
 /// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
 const FIRST_PASS: u32 = 1;
-/// Fixed (structure): one plan per image: the graph runs its node once.
+/// Fixed (structure): one plan and one submission per image: the graph runs each node once; one
+/// reading of the clock for the value of a plan or of a submission.
 const ONE_PLAN: u64 = 1;
 /// Fixed (structure): the thread of the program, attached while the workers of frame run; a
 /// shape refuses more busy threads than the units of the machine.
@@ -168,6 +171,8 @@ struct Clocks {
     participants: AtomicU64,
     parts_ns: AtomicU64,
     part_calls: AtomicU64,
+    submit_ns: AtomicU64,
+    submits: AtomicU64,
 }
 
 /// What one image gave.
@@ -179,6 +184,8 @@ struct Reading {
     participants: u64,
     parts_ns: u64,
     part_calls: u64,
+    submit_ns: u64,
+    submits: u64,
 }
 
 impl Clocks {
@@ -192,6 +199,8 @@ impl Clocks {
             participants: self.participants.swap(0, Ordering::Acquire),
             parts_ns: self.parts_ns.swap(0, Ordering::Acquire),
             part_calls: self.part_calls.swap(0, Ordering::Acquire),
+            submit_ns: self.submit_ns.swap(0, Ordering::Acquire),
+            submits: self.submits.swap(0, Ordering::Acquire),
         }
     }
 }
@@ -242,6 +251,30 @@ impl FrameTask for TimedEncode {
     }
 }
 
+/// The crate's node that submits, its run timed.
+struct TimedSubmit {
+    inner: SubmitTask,
+    clocks: Arc<Clocks>,
+}
+
+impl ExclusiveTask for TimedSubmit {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let start = Instant::now();
+        let ran = self.inner.run(ctx, input);
+        let took = start.elapsed();
+        // Release: read by the thread of the program after the end of the image.
+        self.clocks
+            .submit_ns
+            .fetch_add(nanos(took), Ordering::Release);
+        self.clocks.submits.fetch_add(1, Ordering::Release);
+        ran
+    }
+}
+
 /// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
 /// the engine reads: the line read, else the alignment the engine is compiled with.
 fn machine() -> Result<CpuTopology, String> {
@@ -283,10 +316,14 @@ struct Refused {
     why: String,
 }
 
-/// Why `reading` is not an image of the shape as asked: `expected` blocks and one plan.
+/// Why `reading` is not an image of the shape as asked: `expected` blocks, one plan and one
+/// submission.
 fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
     if reading.plans != ONE_PLAN {
         return Some(format!("{} plans, not one", reading.plans));
+    }
+    if reading.submits != ONE_PLAN {
+        return Some(format!("{} submissions, not one", reading.submits));
     }
     if reading.blocks != expected {
         return Some(format!(
@@ -305,6 +342,8 @@ struct Lots {
     plan: Vec<f64>,
     /// The values of the lots kept, of the parts.
     parts: Vec<f64>,
+    /// The values of the lots kept, of the submissions.
+    submit: Vec<f64>,
     /// The most calls of the parts in one image of a lot kept: the readings a value of `parts`
     /// sums, per image.
     most_part_calls: u64,
@@ -460,7 +499,10 @@ fn install(
         inner: NativeEncodeTask::new(device),
         clocks: Arc::clone(clocks),
     };
-    let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
+    let submit: Box<dyn ExclusiveTask> = Box::new(TimedSubmit {
+        inner: SubmitTask::new(device),
+        clocks: Arc::clone(clocks),
+    });
     let nodes = vec![
         NodeSpec::new("encode", MODULE, NodeKind::Parallel(Box::new(encode))),
         NodeSpec::new("submit", MODULE, NodeKind::Exclusive(submit)),
@@ -656,7 +698,7 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
         return Ok(out);
     }
     for lot in 0..all {
-        let (mut plan_ns, mut parts_ns, mut calls) = (0_u64, 0_u64, 0_u64);
+        let (mut plan_ns, mut parts_ns, mut submit_ns, mut calls) = (0_u64, 0_u64, 0_u64, 0_u64);
         for image in 0..setup.images {
             let reading = match stage.image()? {
                 Ok(reading) => reading,
@@ -679,12 +721,14 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
             }
             plan_ns = plan_ns.saturating_add(reading.plan_ns);
             parts_ns = parts_ns.saturating_add(reading.parts_ns);
+            submit_ns = submit_ns.saturating_add(reading.submit_ns);
             calls = calls.max(reading.part_calls);
             out.participants = reading.participants;
         }
         if lot >= setup.warmup_lots {
             out.plan.push(plan_ns as f64 / setup.images as f64);
             out.parts.push(parts_ns as f64 / setup.images as f64);
+            out.submit.push(submit_ns as f64 / setup.images as f64);
             out.most_part_calls = out.most_part_calls.max(calls);
         }
     }
@@ -722,6 +766,7 @@ impl Played {
         vec![
             path("plan", &lots.plan, ONE_PLAN),
             path("parts", &lots.parts, lots.most_part_calls),
+            path("submit", &lots.submit, ONE_PLAN),
         ]
     }
 }
@@ -758,9 +803,12 @@ mod tests {
             participants: 8,
             parts_ns: 1,
             part_calls: 8,
+            submit_ns: 1,
+            submits: 1,
         };
         assert_eq!(not_as_asked(&good, 8), None);
         assert!(not_as_asked(&Reading { plans: 2, ..good }, 8).is_some());
+        assert!(not_as_asked(&Reading { submits: 0, ..good }, 8).is_some());
         assert!(not_as_asked(&Reading { blocks: 0, ..good }, 8).is_some());
         assert!(not_as_asked(&Reading { blocks: 7, ..good }, 8).is_some());
     }

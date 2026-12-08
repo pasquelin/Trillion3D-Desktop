@@ -33,9 +33,12 @@ use settings::still_the_bench_commit;
 
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
-pub use reading::{Launch, Reading, SUMMARY, Side, Summary, TickRule, blocked_on, read_path};
+pub use reading::{
+    Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
+};
 pub use settings::{
-    Revision, bench_commit, differing, enough_for_a_tail, revisions, variant_parts,
+    CHECKED_BY_THE_TAIL, Revision, Session, bench_commit, differing, enough_for_a_tail, revisions,
+    variant_parts,
 };
 
 /// The build folder, at the root of a copy.
@@ -282,16 +285,6 @@ pub struct Pair {
     compiled: Map<String, Value>,
 }
 
-/// The commits a pair is built from.
-pub struct Commits<'a> {
-    /// The bench's commit: the tree of both copies.
-    pub bench: &'a str,
-    /// The commit of the crate of the head.
-    pub head: &'a str,
-    /// The commit of the crate of the reference.
-    pub reference: &'a str,
-}
-
 impl Pair {
     /// The pair of `frame`, nothing made yet.
     pub fn new(frame: &'static Frame) -> Pair {
@@ -320,13 +313,31 @@ impl Pair {
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))
     }
 
-    /// Makes the two copies of `commits` in a run folder of `work` and builds the measured
-    /// program in each, for the host and at the CPU level of the machine, both read on it; checks
-    /// what each was compiled for. The bench's commit is read again first, under the machine's
-    /// lock: a commit in the measured tree since the settings stops the bench.
-    pub fn build(&mut self, root: &Path, work: &Resolved, commits: &Commits) -> Result<(), Stop> {
+    /// The environment of the builds, as a result writes it, read once before the lock: refused
+    /// when a variable would change the build behind its level and profile (a variable of Cargo
+    /// or of the compiler, or one of the C tools the build scripts of the engine's dependencies
+    /// run).
+    pub fn build_environment() -> Result<Map<String, Value>, Stop> {
+        crate::build_environment_or_stop(
+            changes_the_build,
+            crate::situates_a_build,
+            "the build behind the bench's level and profile",
+        )
+    }
+
+    /// Makes the two copies of the `session` in a run folder of its work folder and builds the
+    /// measured program in each, for the host and at the CPU level of the machine, both read on
+    /// it; checks what each was compiled for. The bench's commit is read again first, under the
+    /// machine's lock: a commit in the measured tree since the settings stops the bench.
+    pub fn build(&mut self, root: &Path, session: &Session) -> Result<(), Stop> {
         let frame = self.frame;
-        still_the_bench_commit(commits.bench, &bench_commit(root)?)?;
+        let commits = (
+            session.bench_commit.as_str(),
+            session.head.commit.as_str(),
+            session.reference.commit.as_str(),
+        );
+        let work: &Resolved = &session.work;
+        still_the_bench_commit(commits.0, &bench_commit(root)?)?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
         let (folder, removed) =
@@ -336,21 +347,21 @@ impl Pair {
         self.run_folder = Some(folder);
         for &build in Build::BOTH {
             let commit = match build {
-                Build::Reference => commits.reference,
-                Build::Head => commits.head,
+                Build::Reference => commits.2,
+                Build::Head => commits.1,
             };
             eprintln!(
                 "{}: the copy of the {}, {} at {} and {} at {commit}",
                 frame.bench,
                 build.name(),
                 frame.program,
-                commits.bench,
+                commits.0,
                 frame.crate_dir
             );
             let copy = make_copy(
                 frame,
                 root,
-                commits.bench,
+                commits.0,
                 build,
                 commit,
                 run.join(build.name()),
@@ -575,6 +586,12 @@ fn insert(
     for (key, value) in fields {
         result.insert(key.to_owned(), value);
     }
+}
+
+/// Whether the variable `name` would change what a bench builds: a variable of Cargo or of the
+/// compiler, or one of the C tools that the build scripts of the engine's dependencies run.
+fn changes_the_build(name: &str) -> bool {
+    crate::changes_a_build(name) || crate::C_BUILD_VARIABLES.contains(&name)
 }
 
 /// The largest step of the clock the launches wrote (`result.clock_step_ns`).

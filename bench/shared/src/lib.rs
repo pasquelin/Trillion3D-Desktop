@@ -103,9 +103,9 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line, config_args,
-    named_level_config, pinned_release_stripped, release_build_args, release_build_args_with,
-    released_program, replay_in,
+    PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
+    config_args, named_level_config, pinned_release_stripped, release_build_args,
+    release_build_args_with, released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;

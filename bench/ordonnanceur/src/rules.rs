@@ -10,12 +10,19 @@
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::{
-    Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, TickRule, Words, blocked_on,
+    Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, Sides, TickRule, Words, blocked_on, gap_at,
 };
-use bench_runner::{Gap, noise_gap, noise_threshold};
 use serde_json::{Value, json};
 
 use crate::parts::Part;
+
+/// The first path of a contrast against the second.
+const FIRST_AGAINST_SECOND: Sides = Sides {
+    first: "first",
+    second: "second",
+    faster: "the first is faster",
+    slower: "the first is slower",
+};
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
@@ -150,21 +157,8 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
             match ticks {
                 (Some(ta), Some(tb)) if blocked.is_empty() => {
                     let tick = ta.max(tb);
-                    let at = |x: (f64, f64), y: (f64, f64)| {
-                        let gap = noise_gap(x, y, Some(tick));
-                        json!({
-                            "first_ns": x.0,
-                            "first_iqr_ns": x.1,
-                            "second_ns": y.0,
-                            "second_iqr_ns": y.1,
-                            "threshold_ns": noise_threshold(x.1, y.1),
-                            "tick_ns": tick,
-                            "verdict": gap.words("the first is faster", "the first is slower"),
-                            "first_slower": gap == Gap::SecondLower,
-                            "first_faster": gap == Gap::FirstLower,
-                            "below_the_clock": gap == Gap::BelowTheClock,
-                        })
-                    };
+                    let at =
+                        |x: (f64, f64), y: (f64, f64)| gap_at(x, y, tick, &FIRST_AGAINST_SECOND).1;
                     written["p50"] = at((a.all.p50, a.all.iqr), (b.all.p50, b.all.iqr));
                     written["p99"] = at((a.tail.p50, a.tail.iqr), (b.tail.p50, b.tail.iqr));
                 }
@@ -195,9 +189,7 @@ pub fn noise_rule() -> String {
 mod tests {
     use super::*;
     use crate::copies::FRAME;
-    use crate::settings::{CONTROL, HEAD, REFERENCE};
-    use bench_runner::hide_personal;
-    use bench_runner::pair::{self, Control, Measure, UNDECIDED};
+    use bench_runner::pair::{self, Control, UNDECIDED};
 
     /// The reading of one path over every launch, by the rule of this bench.
     fn read_path(launches: &[Launch], path: &str) -> Value {
@@ -284,368 +276,12 @@ mod tests {
         }
     }
 
-    fn decision(launches: &[Launch], control: &Control) -> Value {
-        let paths = vec![read_path(launches, "one-shot")];
-        decide(Part::Fire, &paths, launches, control)
-    }
-
-    fn decided(launches: &[Launch]) -> u64 {
-        decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
-    }
-
-    /// Both builds drawn from the same rule: the middle of the lots equal, and in each execution
-    /// 1 % of the lots lengthened by a share from 0 to 2 %, different from one execution to the
-    /// next and between the builds. The tail's noise is read from the tail: issue 1.
-    #[test]
-    fn a_tail_noise_shared_by_both_builds_is_not_a_loss() {
-        let launches = run(
-            |e| lots(MIDDLE, tail_share(e, 1)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        let path = read_path(&launches, "one-shot");
-        assert_eq!(path["p50"]["verdict"], json!("in the noise"), "{path}");
-        assert_eq!(path["p99"]["verdict"], json!("in the noise"), "{path}");
-        assert_eq!(
-            path["head"]["p99_of_each_execution_ns"]
-                .as_array()
-                .map(Vec::len),
-            Some(10)
-        );
-        assert_eq!(decided(&launches), NOT_SLOWER);
-    }
-
-    /// The middle equal; in each execution of the head, the tail lengthened by far more than the
-    /// factor of the noise times the interquartile range of the 99th percentiles: issue 2.
-    #[test]
-    fn a_head_slower_at_p99_only_is_issue_2() {
-        let launches = run(
-            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        let path = read_path(&launches, "one-shot");
-        assert_eq!(path["p50"]["head_slower"], json!(false), "{path}");
-        assert_eq!(path["p99"]["head_slower"], json!(true), "{path}");
-        assert_eq!(decided(&launches), SLOWER);
-    }
-
-    /// The same crate on both sides is the control: the same values pass it, issue 3; the tail
-    /// of one side lengthened fails it on the path, named, issue 3, never 2.
-    #[test]
-    fn a_control_of_the_noise_tells_whether_the_rule_holds() {
-        let same = run(
-            |e| lots(MIDDLE, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        let held = decision(&same, &Control::ThisRun);
-        assert_eq!(held["issue"], json!(UNDECIDED), "{held}");
-        assert_eq!(held["control"]["passed"], json!(true), "{held}");
-        let longer = run(
-            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        let failed = decision(&longer, &Control::ThisRun);
-        assert_eq!(failed["issue"], json!(UNDECIDED), "{failed}");
-        assert_eq!(failed["control"]["passed"], json!(false), "{failed}");
-        assert_eq!(
-            failed["control"]["failed_on"],
-            json!(["one-shot (the head slower)"])
-        );
-    }
-
-    /// The settings of a measure by variable, its reference `reference`.
-    fn measure(reference: &str) -> Value {
-        json!({
-            HEAD: "h",
-            REFERENCE: reference,
-            CONTROL: "control.json",
-            "T3DD_ORDONNANCEUR_LOTS": 500,
-        })
-    }
-
-    /// Fixed (test): the commit of the bench of the measure.
-    const BENCH_COMMIT: &str = "b";
-    /// Fixed (test): the start of the measure.
-    const NOW: &str = "2026-12-03T10:00:00Z";
-
-    /// The settings of the machine side, the same for the measure and its control.
-    fn machine() -> Value {
-        json!({ "noise_iqr_permille": 2000 })
-    }
-
-    /// The machine the measure runs on, as `machine_facts` reads it.
-    fn facts() -> Value {
-        json!({ "model": "Mac14,6", "chip": "Apple M2 Max", "os": { "version": "27.0" } })
-    }
-
-    /// `envelope` of a control judged against the measure of reference `r` run at the commit of
-    /// the bench `commit` on `facts`.
-    fn judged_at(envelope: &Value, commit: &str, facts: &Value) -> Control {
-        let (settings, machine) = (measure("r"), machine());
-        let measure = Measure {
-            commit,
-            settings: &settings,
-            machine: &machine,
-            machine_facts: facts,
-            now: NOW,
-        };
-        Control::judged(&FRAME, "control.json", envelope, &measure)
-    }
-
-    /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
-    fn judged_on(envelope: &Value, facts: &Value) -> Control {
-        judged_at(envelope, BENCH_COMMIT, facts)
-    }
-
-    /// `envelope` of a control judged against the measure of reference `r`, on its machine.
-    fn judged(envelope: &Value) -> Control {
-        judged_on(envelope, &facts())
-    }
-
-    /// Whether the control `envelope` lets the net loss decide: issue 2 when it serves, 3 when
-    /// it does not.
-    fn issue_after(envelope: &Value) -> Value {
-        let control = judged(envelope);
-        decision(&loss(), &control)["issue"].clone()
-    }
-
     /// The net loss the measures of these tests read: issue 2 when a control serves.
     fn loss() -> Vec<Launch> {
         run(
             |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
             |e| lots(MIDDLE, tail_share(e, 0)),
         )
-    }
-
-    /// The result of a control of the head `head`, passed or not, of the day `date`, at the
-    /// commit of the bench of the measure.
-    fn control_file(head: &str, passed: bool, date: &str) -> Value {
-        json!({
-            "bench": "ordonnanceur",
-            "commit": BENCH_COMMIT,
-            "integrity_problems": [],
-            "machine_at_rest": true,
-            "date_utc": date,
-            "settings": machine(),
-            "machine": facts(),
-            "bench_settings": { "settings_by_variable": {
-                HEAD: head,
-                REFERENCE: head,
-                CONTROL: Value::Null,
-                "T3DD_ORDONNANCEUR_LOTS": 500,
-            }},
-            "result": {
-                "decision": { "control": { "passed": passed }, "words": "" },
-                "paths": [{
-                    "path": "one-shot",
-                    "p50": { "verdict": "in the noise" },
-                    "p99": { "verdict": "in the noise" },
-                    "head": {},
-                }],
-            },
-        })
-    }
-
-    /// A net loss decides nothing without a passed control of the same head and settings, the
-    /// reference set aside: issue 3; after one, issue 2.
-    #[test]
-    fn a_measure_without_a_passed_control_does_not_decide() {
-        let loss = loss();
-        assert_eq!(
-            decision(&loss, &Control::unset(&FRAME))["issue"],
-            json!(UNDECIDED)
-        );
-        let failed = judged(&control_file("h", false, "2026-12-03T08:00:00Z"));
-        assert_eq!(decision(&loss, &failed)["issue"], json!(UNDECIDED));
-        let other_head = judged(&control_file("g", true, "2026-12-03T08:00:00Z"));
-        assert_eq!(decision(&loss, &other_head)["issue"], json!(UNDECIDED));
-        let other_day = judged(&control_file("h", true, "2026-12-02T23:00:00Z"));
-        assert_eq!(decision(&loss, &other_day)["issue"], json!(UNDECIDED));
-        let good = judged(&control_file("h", true, "2026-12-03T08:00:00Z"));
-        assert!(matches!(good, Control::Passed { .. }), "{good:?}");
-        let decided = decision(&loss, &good);
-        assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
-    }
-
-    /// Why a control is missing is said once: the variable unset named once in the decision;
-    /// a file without settings by variable gives one reason, not one per setting.
-    #[test]
-    fn a_missing_control_is_said_once() {
-        let words = decision(&loss(), &Control::unset(&FRAME))["words"].to_string();
-        assert_eq!(
-            words.matches("T3DD_ORDONNANCEUR_CONTROL").count(),
-            1,
-            "{words}"
-        );
-        let mut bare = control_file("h", true, "2026-12-03T08:00:00Z");
-        bare["bench_settings"] = json!({});
-        let Control::Missing { why, .. } = judged(&bare) else {
-            panic!("a control without settings by variable served");
-        };
-        assert_eq!(why, ["it writes no settings by variable"]);
-    }
-
-    /// A measure's result holds what its control said, not only the name of a file that goes
-    /// with the raw folder: the control's date, commit, decision and readings by path.
-    #[test]
-    fn a_measure_keeps_its_control_whole() {
-        let date = "2026-12-03T08:00:00Z";
-        let good = judged(&control_file("h", true, date));
-        let written = decision(&loss(), &good)["control"].clone();
-        assert_eq!(written["accepted"], json!(true), "{written}");
-        let kept = &written["control"];
-        assert_eq!(kept["date_utc"], json!(date), "{written}");
-        assert_eq!(kept["commit"], json!(BENCH_COMMIT));
-        assert_eq!(kept["decision"]["control"]["passed"], json!(true));
-        assert_eq!(
-            kept["paths"],
-            json!([{
-                "path": "one-shot",
-                "p50": { "verdict": "in the noise" },
-                "p99": { "verdict": "in the noise" },
-            }])
-        );
-    }
-
-    /// A control that ran at another commit of the bench checked another rule: it does not
-    /// serve, issue 3.
-    #[test]
-    fn a_control_of_another_commit_of_the_bench_does_not_serve() {
-        let mut other = control_file("h", true, "2026-12-03T08:00:00Z");
-        other["commit"] = json!("a");
-        let control = judged(&other);
-        assert_eq!(
-            decision(&loss(), &control)["issue"],
-            json!(UNDECIDED),
-            "{control:?}"
-        );
-    }
-
-    /// A good control with `field` (a path of keys) set to `value`.
-    fn control_with(field: &[&str], value: Value) -> Value {
-        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
-        let mut at = &mut control;
-        for key in field {
-            at = &mut at[*key];
-        }
-        *at = value;
-        control
-    }
-
-    /// (3) The result of another bench has neither this rule nor these paths: it does not
-    /// serve, issue 3.
-    #[test]
-    fn a_result_of_another_bench_does_not_serve() {
-        let other = control_with(&["bench"], json!("prep-ordonnanceur"));
-        assert_eq!(issue_after(&other), json!(UNDECIDED));
-    }
-
-    /// (7) A control whose run the machine side says was not at rest decides nothing, even
-    /// « passed »: issue 3.
-    #[test]
-    fn a_control_not_at_rest_does_not_serve() {
-        let busy = control_with(&["machine_at_rest"], json!(false));
-        assert_eq!(issue_after(&busy), json!(UNDECIDED));
-    }
-
-    /// (9) A run whose reference is another commit than its head is not a control for a
-    /// measure, even with the measure's head: issue 3.
-    #[test]
-    fn a_control_whose_reference_is_not_its_head_does_not_serve() {
-        let other = control_with(
-            &["bench_settings", "settings_by_variable", REFERENCE],
-            json!("r"),
-        );
-        assert_eq!(issue_after(&other), json!(UNDECIDED));
-    }
-
-    /// (10) A control at another setting than the measure's, the head the same, checked another
-    /// rule: issue 3.
-    #[test]
-    fn a_control_at_another_setting_does_not_serve() {
-        let other = control_with(
-            &[
-                "bench_settings",
-                "settings_by_variable",
-                "T3DD_ORDONNANCEUR_LOTS",
-            ],
-            json!(400),
-        );
-        assert_eq!(issue_after(&other), json!(UNDECIDED));
-    }
-
-    /// (11) A control at other settings of the machine side (a wider noise factor) checked
-    /// another rule: issue 3.
-    #[test]
-    fn a_control_at_other_machine_side_settings_does_not_serve() {
-        let wider = control_with(&["settings", "noise_iqr_permille"], json!(3000));
-        assert_eq!(issue_after(&wider), json!(UNDECIDED));
-    }
-
-    /// (13) A control that ran on another machine proves the rule holds there, not here: it
-    /// does not serve, issue 3.
-    #[test]
-    fn a_control_of_another_machine_does_not_serve() {
-        let good = control_file("h", true, "2026-12-03T08:00:00Z");
-        assert_eq!(issue_after(&good), json!(SLOWER));
-        let mut other = good.clone();
-        other["machine"]["chip"] = json!("Apple M4 Pro");
-        assert_eq!(issue_after(&other), json!(UNDECIDED));
-    }
-
-    /// (13) The machine the measure reads in clear is compared under the mask the control's
-    /// envelope was written with: a value that holds the home folder serves, masked on one side
-    /// and in clear on the other.
-    #[test]
-    fn the_machine_is_compared_under_the_mask_of_the_result() {
-        let Ok(home) = std::env::var("HOME") else {
-            panic!("HOME is not set: the mask of the result cannot be tried");
-        };
-        let mut here = facts();
-        here["model"] = json!(format!("{home}/Mac14,6"));
-        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
-        control["machine"] = serde_json::from_str(&hide_personal(&here.to_string()))
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert_ne!(control["machine"], here, "the mask hid nothing");
-        let judged = judged_on(&control, &here);
-        assert_eq!(
-            decision(&loss(), &judged)["issue"],
-            json!(SLOWER),
-            "{judged:?}"
-        );
-    }
-
-    /// (3), (4), (12) A user's name made of hexadecimal letters stands in a commit: the envelope
-    /// of the control writes that commit masked, the measure reads it in clear; compared under
-    /// the same mask, the control of the same commit serves.
-    #[test]
-    fn a_commit_that_holds_the_user_s_name_is_compared_under_the_mask() {
-        let Ok(user) = std::env::var("USER") else {
-            panic!("USER is not set: the mask of the result cannot be tried");
-        };
-        let commit = format!("0a{user}f1");
-        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
-        control["commit"] = json!(hide_personal(&commit));
-        assert_ne!(control["commit"], json!(commit), "the mask hid nothing");
-        let judged = judged_at(&control, &commit, &facts());
-        assert_eq!(
-            decision(&loss(), &judged)["issue"],
-            json!(SLOWER),
-            "{judged:?}"
-        );
-    }
-
-    /// A control the machine side set aside (`failed.json`: the commit or the tree changed
-    /// during its run) decides nothing, even passed and at rest: issue 3.
-    #[test]
-    fn a_control_set_aside_by_the_machine_side_does_not_serve() {
-        let mut set_aside = control_file("h", true, "2026-12-03T08:00:00Z");
-        set_aside["integrity_problems"] = json!(["the working tree changed during the run"]);
-        let control = judged(&set_aside);
-        assert_eq!(
-            decision(&loss(), &control)["issue"],
-            json!(UNDECIDED),
-            "{control:?}"
-        );
     }
 
     /// The settings in force of the scheduler of each build are written, once each, and whether
@@ -662,91 +298,6 @@ mod tests {
             written["paths"][0]["scheduler_config"],
             json!("reference build")
         );
-    }
-
-    /// The same values on both sides: in the noise, issue 1.
-    #[test]
-    fn the_same_figures_on_both_sides_are_issue_1() {
-        let launches = run(
-            |e| lots(MIDDLE, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        assert_eq!(decided(&launches), NOT_SLOWER);
-    }
-
-    /// The head faster beyond the noise: issue 1 too.
-    #[test]
-    fn a_faster_head_is_issue_1() {
-        let launches = run(
-            |e| lots(MIDDLE, tail_share(e, 0)),
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
-        );
-        let path = read_path(&launches, "one-shot");
-        assert_eq!(path["p50"]["verdict"], json!("the head is faster"));
-        assert_eq!(decided(&launches), NOT_SLOWER);
-    }
-
-    /// The head slower beyond the noise in the middle: issue 2.
-    #[test]
-    fn a_slower_head_is_issue_2() {
-        let launches = run(
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        assert_eq!(decided(&launches), SLOWER);
-        let path = read_path(&launches, "one-shot");
-        assert_eq!(path["p50"]["verdict"], json!("the head is slower"));
-    }
-
-    /// A lot refused, or a launch not at rest, decides nothing, even beside a loss: issue 3.
-    #[test]
-    fn a_lot_refused_or_a_launch_not_at_rest_is_issue_3() {
-        let mut refused = run(
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        refused.push(launch(99, Build::Head, &lots(MIDDLE, 0.0), true));
-        assert_eq!(decided(&refused), UNDECIDED);
-        let mut busy = run(
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        busy[0].not_at_rest.push("the load".to_owned());
-        assert_eq!(decided(&busy), UNDECIDED);
-        assert_eq!(
-            decided(&[launch(0, Build::Head, &lots(MIDDLE, 0.0), false)]),
-            UNDECIDED
-        );
-    }
-
-    /// Both ranges zero and the values under 1.5 steps of N apart: below the clock, issue 3.
-    #[test]
-    fn a_gap_below_the_clock_is_issue_3() {
-        let launches = run(|_| vec![30.05; 100], |_| vec![30.0; 100]);
-        // 41.67 ns over 1 000 fires: 0.042 ns a step; 0.05 is under 1.5 steps.
-        assert_eq!(decided(&launches), UNDECIDED);
-        let path = read_path(&launches, "one-shot");
-        assert_eq!(path["below_the_clock"], json!(true));
-    }
-
-    /// A path read no finer than a sweep (`steal`) is judged at its resolution, not at the step
-    /// of the clock: a gap that passes the step divided by N stays under the sweep divided by N.
-    #[test]
-    fn a_path_is_judged_at_its_own_resolution() {
-        // 1 ns a unit apart, both ranges zero: read beyond the noise at the step of the clock.
-        let at_the_clock = run(|_| vec![31.0; 100], |_| vec![30.0; 100]);
-        assert_eq!(
-            read_path(&at_the_clock, "one-shot")["head_slower"],
-            json!(true)
-        );
-        // Read within 1 ms a lot of 1 000 units: 1 000 ns a unit; the same gap is below it.
-        let mut swept = at_the_clock;
-        for launch in &mut swept {
-            launch.output["result"]["paths"][0]["resolution_ns"] = json!(1e6);
-        }
-        let path = read_path(&swept, "one-shot");
-        assert_eq!(path["below_the_clock"], json!(true), "{path}");
-        assert_eq!(path["resolution_ns"], json!(1e6));
     }
 
     /// A launch of `build` that played two paths, `slow` and `fast`, with their values.

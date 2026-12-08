@@ -2,10 +2,8 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
 //! side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, Control, Revision};
-use bench_runner::{
-    Resolved, Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting,
-};
+use bench_runner::pair::{self, Control, Session};
+use bench_runner::{Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -46,7 +44,7 @@ pub const WORK_FOLDER: &str = "t3dd-gpu-plan";
 pub const SHAPE_NAMES: &[&str] = &["plain", "kept"];
 /// The stages of a shape whose time is read: each shape gives one path per stage,
 /// `<shape>-<stage>`.
-pub const STAGES: &[&str] = &["plan", "parts"];
+pub const STAGES: &[&str] = &["plan", "parts", "submit"];
 
 /// Setting default (bench.gpu_plan.mainline): the branch the lots of the engine start from and
 /// merge into. The reference is the last commit of it the head took (their merge base).
@@ -98,12 +96,8 @@ pub const LEAST_WAIT_LIMIT_MS: u64 = 1;
 
 /// The settings, as read.
 pub struct Settings {
-    /// The bench's commit: the tree of both copies, and the commit a control must have run at.
-    pub bench_commit: String,
-    pub head: Revision,
-    pub reference: Revision,
-    /// The bench's own folder in the work folder, resolved and outside the repository.
-    pub work: Resolved,
+    /// The bench's commit, the head, the reference and the work folder.
+    pub session: Session,
     /// The launches of each build.
     pub executions: u64,
     /// The paths played, in the order the measured program plays them.
@@ -126,6 +120,10 @@ pub fn paths_of(shapes: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Fixed (structure): the thread of the measured program, attached to its scheduler beside the
+/// parts, busy while they run.
+const PROGRAM_THREADS: u64 = 1;
+
 /// Refuses parts that do not divide the bands, or more busy threads — the parts and the thread
 /// of the measured program — than the units the system lets this process run on, `units`: the
 /// plan shares equal bands in as many blocks as parts only when they divide them, and a thread
@@ -138,7 +136,7 @@ fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
              many blocks as parts only then, which each image of the bench checks"
         )));
     }
-    let busy = parts.saturating_add(1);
+    let busy = parts.saturating_add(PROGRAM_THREADS);
     if busy > units {
         return Err(Stop::Usage(format!(
             "{PARTS} ({parts}): {busy} busy threads (the parts and the thread of the measured \
@@ -176,10 +174,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
+    let lots = whole_setting(LOTS, DEFAULT_LOTS, pair::CHECKED_BY_THE_TAIL)?;
     let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
     let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 0)?;
+    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, pair::CHECKED_BY_THE_TAIL)?;
     enough_for_a_tail(lots, executions, trial)?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
     let control_named = setting_text(CONTROL)?;
@@ -254,10 +252,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         },
     });
     Ok(Settings {
-        bench_commit,
-        head,
-        reference,
-        work,
+        session: Session {
+            bench_commit,
+            head,
+            reference,
+            work,
+        },
         executions,
         paths: paths_of(&shapes),
         params,
@@ -324,7 +324,14 @@ mod tests {
         let shapes = vec!["plain".to_owned(), "kept".to_owned()];
         assert_eq!(
             paths_of(&shapes),
-            vec!["plain-plan", "plain-parts", "kept-plan", "kept-parts"]
+            vec![
+                "plain-plan",
+                "plain-parts",
+                "plain-submit",
+                "kept-plan",
+                "kept-parts",
+                "kept-submit"
+            ]
         );
     }
 }

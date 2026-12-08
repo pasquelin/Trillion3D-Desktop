@@ -160,86 +160,258 @@ pub fn decide(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pair::tests::FRAME;
     use crate::pair::{Build, TickRule, read_path};
 
-    /// Fixed (test): the launches of each build.
-    const EXECUTIONS: u64 = 10;
+    /// Words of the tests, the issue first: the frame says the rest.
+    pub(crate) fn words() -> Words {
+        Words {
+            loss: Box::new(|slower| format!("issue {SLOWER}: slower on {}", slower.join(", "))),
+            not_slower: Box::new(|faster| {
+                format!("issue {NOT_SLOWER}: faster on {}", faster.join(", "))
+            }),
+            extra: Vec::new(),
+        }
+    }
 
-    /// The launches of both builds, `head` and `reference` the middle of their lots, which
-    /// spread over ten levels and move from one launch to the next.
-    fn run(head: f64, reference: f64) -> Vec<Launch> {
-        let lots = |around: f64, e: u64| -> Vec<f64> {
-            (0..100)
-                .map(|i| around + f64::from(i % 10) + e as f64)
-                .collect()
-        };
-        let launch = |rank, build, values: Vec<f64>| Launch {
+    /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
+    pub(crate) const STEP: f64 = 41.67;
+    /// Fixed (test): N, the fires of a lot.
+    pub(crate) const FIRES: u64 = 1000;
+    /// Fixed (test): the launches of each build.
+    pub(crate) const EXECUTIONS: u64 = 10;
+    /// Fixed (test): the middle of the lots, in ns per fire.
+    pub(crate) const MIDDLE: f64 = 30.0;
+    /// Fixed (test): the step between the ten levels of the middle of the lots: an
+    /// interquartile range of all the lots of five of them.
+    pub(crate) const LEVEL: f64 = 1e-5;
+    /// Fixed (test): the most a lot of the tail is lengthened by, a share of the middle: 2 %.
+    pub(crate) const MOST_TAIL: f64 = 0.02;
+
+    /// A launch of `build` that played `one-shot` with `values`, refused or not.
+    pub(crate) fn launch(rank: u64, build: Build, values: &[f64], refused: bool) -> Launch {
+        Launch {
             rank,
             build,
-            output: json!({ "result": { "paths": [{
-                "path": "p", "units_per_lot": 1, "resolution_ns": 1.0, "values": values,
-                "refused": null,
-            }]}}),
+            output: json!({ "result": {
+                "clock_step_ns": STEP,
+                "paths": [{
+                    "path": "one-shot",
+                    "units_per_lot": FIRES,
+                    "resolution_ns": STEP,
+                    "values": values,
+                    "refused": if refused { json!({ "lot": 0, "expected": FIRES, "counted": FIRES - 1 }) } else { Value::Null },
+                    "table": {},
+                    "scheduler_config": format!("{} build", build.name()),
+                }],
+            }}),
             not_at_rest: Vec::new(),
-        };
+        }
+    }
+
+    /// The 100 lots of one launch: the middle at `around`, on ten levels; the last lot, 1 % of
+    /// them, lengthened by the share `tail` of the middle (none at 0).
+    pub(crate) fn lots(around: f64, tail: f64) -> Vec<f64> {
+        (0..100)
+            .map(|i| {
+                if i == 99 {
+                    around * (1.0 + tail)
+                } else {
+                    around + f64::from(i % 10) * LEVEL
+                }
+            })
+            .collect()
+    }
+
+    /// The launches of a run, the two builds in turn: launch `e` of the head plays
+    /// `head(e)`, launch `e` of the reference `reference(e)`.
+    pub(crate) fn run(
+        head: impl Fn(u64) -> Vec<f64>,
+        reference: impl Fn(u64) -> Vec<f64>,
+    ) -> Vec<Launch> {
         (0..EXECUTIONS)
             .flat_map(|e| {
                 [
-                    launch(2 * e, Build::Reference, lots(reference, e)),
-                    launch(2 * e + 1, Build::Head, lots(head, e)),
+                    launch(2 * e, Build::Reference, &reference(e), false),
+                    launch(2 * e + 1, Build::Head, &head(e), false),
                 ]
             })
             .collect()
     }
 
-    fn issue(launches: &[Launch], control: &Control) -> Value {
-        let paths = [read_path(launches, "p", TickRule::DividedByUnits)];
-        let words = Words {
-            loss: Box::new(|_| "loss".to_owned()),
-            not_slower: Box::new(|_| "kept".to_owned()),
-            extra: vec![("part", json!("x"))],
-        };
-        decide(&FRAME, &paths, launches, control, &words)
+    /// The share execution `e` lengthens its tail by, from 0 to `MOST_TAIL`, `shift` tenths of
+    /// the range further: the same deterministic rule, a different share in each execution.
+    pub(crate) fn tail_share(e: u64, shift: u64) -> f64 {
+        MOST_TAIL * (e + shift) as f64 / EXECUTIONS as f64
     }
 
-    fn passed() -> Control {
+    pub(crate) fn passed() -> Control {
         Control::Passed {
-            file: "f".to_owned(),
+            file: "control.json".to_owned(),
             kept: Value::Null,
         }
     }
 
-    /// Issue 1 in the noise or faster, 2 slower, 3 without a control or for the control itself;
-    /// the bench's words and fields where they stand.
+    pub(crate) fn decision(launches: &[Launch], control: &Control) -> Value {
+        let paths = vec![read_path(launches, "one-shot", TickRule::DividedByUnits)];
+        decide(&FRAME, &paths, launches, control, &words())
+    }
+
+    pub(crate) fn decided(launches: &[Launch]) -> u64 {
+        decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
+    }
+
+    /// The net loss the measures of these tests read: issue 2 when a control serves.
+    pub(crate) fn loss() -> Vec<Launch> {
+        run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        )
+    }
+
+    /// Both builds drawn from the same rule: the middle of the lots equal, and in each execution
+    /// 1 % of the lots lengthened by a share from 0 to 2 %, different from one execution to the
+    /// next and between the builds. The tail's noise is read from the tail: issue 1.
     #[test]
-    fn the_issues_follow_the_rule() {
-        let same = issue(&run(100.0, 100.0), &passed());
-        assert_eq!(same["issue"], json!(NOT_SLOWER), "{same}");
-        assert_eq!(same["words"], json!("kept"));
-        let keys: Vec<&String> = same
-            .as_object()
-            .map(|o| o.keys().collect())
-            .unwrap_or_default();
+    fn a_tail_noise_shared_by_both_builds_is_not_a_loss() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let path = read_path(&launches, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["p50"]["verdict"], json!("in the noise"), "{path}");
+        assert_eq!(path["p99"]["verdict"], json!("in the noise"), "{path}");
         assert_eq!(
-            keys,
-            ["issue", "words", "control", "part", "head_faster_on"]
+            path["head"]["p99_of_each_execution_ns"]
+                .as_array()
+                .map(Vec::len),
+            Some(10)
         );
-        let faster = issue(&run(50.0, 100.0), &passed());
-        assert_eq!(faster["head_faster_on"], json!(["p"]));
-        let slower = issue(&run(150.0, 100.0), &passed());
-        assert_eq!(slower["issue"], json!(SLOWER));
-        let unset = issue(&run(150.0, 100.0), &Control::unset(&FRAME));
-        assert_eq!(unset["issue"], json!(UNDECIDED));
-        let control = issue(&run(100.0, 100.0), &Control::ThisRun);
-        assert_eq!(control["issue"], json!(UNDECIDED));
-        assert_eq!(control["control"]["passed"], json!(true));
-        assert!(
-            control["words"]
-                .as_str()
-                .is_some_and(|w| w.contains("same crate t3dd_tasks"))
+        assert_eq!(decided(&launches), NOT_SLOWER);
+    }
+
+    /// The middle equal; in each execution of the head, the tail lengthened by far more than the
+    /// factor of the noise times the interquartile range of the 99th percentiles: issue 2.
+    #[test]
+    fn a_head_slower_at_p99_only_is_issue_2() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
+            |e| lots(MIDDLE, tail_share(e, 0)),
         );
+        let path = read_path(&launches, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["p50"]["head_slower"], json!(false), "{path}");
+        assert_eq!(path["p99"]["head_slower"], json!(true), "{path}");
+        assert_eq!(decided(&launches), SLOWER);
+    }
+
+    /// The same crate on both sides is the control: the same values pass it, issue 3; the tail
+    /// of one side lengthened fails it on the path, named, issue 3, never 2.
+    #[test]
+    fn a_control_of_the_noise_tells_whether_the_rule_holds() {
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let held = decision(&same, &Control::ThisRun);
+        assert_eq!(held["issue"], json!(UNDECIDED), "{held}");
+        assert_eq!(held["control"]["passed"], json!(true), "{held}");
+        let longer = run(
+            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let failed = decision(&longer, &Control::ThisRun);
+        assert_eq!(failed["issue"], json!(UNDECIDED), "{failed}");
+        assert_eq!(failed["control"]["passed"], json!(false), "{failed}");
+        assert_eq!(
+            failed["control"]["failed_on"],
+            json!(["one-shot (the head slower)"])
+        );
+    }
+
+    /// The same values on both sides: in the noise, issue 1.
+    #[test]
+    fn the_same_figures_on_both_sides_are_issue_1() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        assert_eq!(decided(&launches), NOT_SLOWER);
+    }
+
+    /// The head faster beyond the noise: issue 1 too.
+    #[test]
+    fn a_faster_head_is_issue_1() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+        );
+        let path = read_path(&launches, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["p50"]["verdict"], json!("the head is faster"));
+        assert_eq!(decided(&launches), NOT_SLOWER);
+    }
+
+    /// The head slower beyond the noise in the middle: issue 2.
+    #[test]
+    fn a_slower_head_is_issue_2() {
+        let launches = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        assert_eq!(decided(&launches), SLOWER);
+        let path = read_path(&launches, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["p50"]["verdict"], json!("the head is slower"));
+    }
+
+    /// A lot refused, or a launch not at rest, decides nothing, even beside a loss: issue 3.
+    #[test]
+    fn a_lot_refused_or_a_launch_not_at_rest_is_issue_3() {
+        let mut refused = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        refused.push(launch(99, Build::Head, &lots(MIDDLE, 0.0), true));
+        assert_eq!(decided(&refused), UNDECIDED);
+        let mut busy = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        busy[0].not_at_rest.push("the load".to_owned());
+        assert_eq!(decided(&busy), UNDECIDED);
+        assert_eq!(
+            decided(&[launch(0, Build::Head, &lots(MIDDLE, 0.0), false)]),
+            UNDECIDED
+        );
+    }
+
+    /// Both ranges zero and the values under 1.5 steps of N apart: below the clock, issue 3.
+    #[test]
+    fn a_gap_below_the_clock_is_issue_3() {
+        let launches = run(|_| vec![30.05; 100], |_| vec![30.0; 100]);
+        // 41.67 ns over 1 000 fires: 0.042 ns a step; 0.05 is under 1.5 steps.
+        assert_eq!(decided(&launches), UNDECIDED);
+        let path = read_path(&launches, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["below_the_clock"], json!(true));
+    }
+
+    /// A path read no finer than a sweep (`steal`) is judged at its resolution, not at the step
+    /// of the clock: a gap that passes the step divided by N stays under the sweep divided by N.
+    #[test]
+    fn a_path_is_judged_at_its_own_resolution() {
+        // 1 ns a unit apart, both ranges zero: read beyond the noise at the step of the clock.
+        let at_the_clock = run(|_| vec![31.0; 100], |_| vec![30.0; 100]);
+        assert_eq!(
+            read_path(&at_the_clock, "one-shot", TickRule::DividedByUnits)["head_slower"],
+            json!(true)
+        );
+        // Read within 1 ms a lot of 1 000 units: 1 000 ns a unit; the same gap is below it.
+        let mut swept = at_the_clock;
+        for launch in &mut swept {
+            launch.output["result"]["paths"][0]["resolution_ns"] = json!(1e6);
+        }
+        let path = read_path(&swept, "one-shot", TickRule::DividedByUnits);
+        assert_eq!(path["below_the_clock"], json!(true), "{path}");
+        assert_eq!(path["resolution_ns"], json!(1e6));
     }
 }

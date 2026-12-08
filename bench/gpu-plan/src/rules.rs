@@ -80,8 +80,7 @@ pub fn noise_rule() -> String {
 mod tests {
     use super::*;
     use crate::copies::FRAME;
-    use crate::settings::{HEAD, REFERENCE};
-    use bench_runner::pair::{self, Build, Control, Launch, Measure, UNDECIDED};
+    use bench_runner::pair::{self, Build, Control, Launch, UNDECIDED};
     use serde_json::{Value, json};
 
     /// The reading of one path over every launch, by the rule of this bench.
@@ -192,50 +191,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_measure_without_a_passed_control_does_not_decide() {
-        let launches = run(MIDDLE + 100.0, MIDDLE);
-        let decision = decided(&launches, &Control::unset(&FRAME));
-        assert_eq!(decision["issue"], json!(UNDECIDED));
-        assert!(
-            decision["words"]
-                .as_str()
-                .is_some_and(|w| w.contains("T3DD_GPU_PLAN_CONTROL"))
-        );
-    }
-
-    #[test]
-    fn a_control_of_the_noise_tells_whether_the_rule_holds() {
-        let same = run(MIDDLE, MIDDLE);
-        let decision = decided(&same, &Control::ThisRun);
-        assert_eq!(decision["issue"], json!(UNDECIDED));
-        assert_eq!(decision["control"]["passed"], json!(true), "{decision}");
-        assert!(
-            decision["words"]
-                .as_str()
-                .is_some_and(|w| w.contains("same crate t3dd_gpu"))
-        );
-        let apart = run(MIDDLE - 100.0, MIDDLE);
-        let decision = decided(&apart, &Control::ThisRun);
-        assert_eq!(decision["control"]["passed"], json!(false));
-        assert_eq!(
-            decision["control"]["failed_on"],
-            json!([format!("{PATH} (the head faster)")])
-        );
-    }
-
-    #[test]
-    fn a_lot_refused_or_a_launch_not_at_rest_is_issue_3() {
-        let mut refused = run(MIDDLE - 100.0, MIDDLE);
-        refused.push(launch(99, Build::Head, &lots(MIDDLE, 0), true));
-        assert_eq!(decided(&refused, &passed())["issue"], json!(UNDECIDED));
-        let mut busy = run(MIDDLE - 100.0, MIDDLE);
-        if let Some(first) = busy.first_mut() {
-            first.not_at_rest = vec!["load".to_owned()];
-        }
-        assert_eq!(decided(&busy, &passed())["issue"], json!(UNDECIDED));
-    }
-
     /// Both interquartile ranges nil and the medians within 1.5 steps of one image's value: below
     /// the clock, issue 3; the step is that of the clock times the readings one value sums.
     #[test]
@@ -265,54 +220,5 @@ mod tests {
         }
         let read = read_path(&launches, PATH);
         assert!(read["not_read_because"].is_array(), "{read}");
-    }
-
-    fn envelope(head: &str, reference: &str, passed: bool, date: &str) -> Value {
-        json!({
-            "bench": "gpu-plan",
-            "commit": "c",
-            "date_utc": date,
-            "machine_at_rest": true,
-            "integrity_problems": [],
-            "settings": { "machine": 1 },
-            "machine": { "chip": "x" },
-            "bench_settings": {
-                "head": { "commit": head },
-                "settings_by_variable": { HEAD: head, REFERENCE: reference, "OTHER": 1 },
-            },
-            "result": { "decision": { "control": { "passed": passed }, "words": "w" }, "paths": [] },
-        })
-    }
-
-    fn judged(envelope: &Value, settings: &Value) -> Control {
-        let measure = Measure {
-            commit: "c",
-            settings,
-            machine: &json!({ "machine": 1 }),
-            machine_facts: &json!({ "chip": "x" }),
-            now: "2026-12-08T10:00:00Z",
-        };
-        Control::judged(&FRAME, "control.json", envelope, &measure)
-    }
-
-    /// A control serves only a measure of this bench, of its head and settings, of its day.
-    #[test]
-    fn a_control_serves_only_its_measure() {
-        let settings = json!({ HEAD: "h", REFERENCE: "r", "OTHER": 1 });
-        let good = envelope("h", "h", true, "2026-12-08T09:00:00Z");
-        assert!(matches!(judged(&good, &settings), Control::Passed { .. }));
-        let not_a_control = envelope("h", "r", true, "2026-12-08T09:00:00Z");
-        assert!(
-            judged(&not_a_control, &settings)
-                .missing_because()
-                .is_some()
-        );
-        let old = envelope("h", "h", true, "2026-12-07T09:00:00Z");
-        assert!(judged(&old, &settings).missing_because().is_some());
-        let other = json!({ HEAD: "g", REFERENCE: "r", "OTHER": 1 });
-        assert!(judged(&good, &other).missing_because().is_some());
-        let mut elsewhere = good.clone();
-        elsewhere["bench"] = json!("ordonnanceur");
-        assert!(judged(&elsewhere, &settings).missing_because().is_some());
     }
 }

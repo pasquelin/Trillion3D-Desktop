@@ -346,47 +346,294 @@ pub fn of_the_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pair::decide::tests::{decision, loss};
+    use crate::pair::decide::{SLOWER, UNDECIDED};
     use crate::pair::tests::FRAME;
 
-    fn envelope(reference: &str, day: &str) -> Value {
+    /// Fixed (test): the variable of the head of the frame of the tests.
+    const HEAD: &str = "T3DD_TEST_HEAD";
+    /// Fixed (test): the variable of its reference.
+    const REFERENCE: &str = "T3DD_TEST_REFERENCE";
+    /// Fixed (test): the variable of its control.
+    const CONTROL: &str = "T3DD_TEST_CONTROL";
+
+    /// The settings of a measure by variable, its reference `reference`.
+    fn measure(reference: &str) -> Value {
         json!({
-            "bench": "test",
-            "commit": "c",
-            "date_utc": day,
-            "machine_at_rest": true,
-            "integrity_problems": [],
-            "settings": {},
-            "machine": {},
-            "bench_settings": { "settings_by_variable": {
-                "T3DD_TEST_HEAD": "h", "T3DD_TEST_REFERENCE": reference,
-            }},
-            "result": { "decision": { "control": { "passed": true } }, "paths": [] },
+            HEAD: "h",
+            REFERENCE: reference,
+            CONTROL: "control.json",
+            "T3DD_TEST_LOTS": 500,
         })
     }
 
-    fn judged(envelope: &Value) -> Control {
-        let settings = json!({ "T3DD_TEST_HEAD": "h", "T3DD_TEST_REFERENCE": "r" });
-        let measure = Measure {
-            commit: "c",
-            settings: &settings,
-            machine: &json!({}),
-            machine_facts: &json!({}),
-            now: "2026-12-08T10:00:00Z",
-        };
-        Control::judged(&FRAME, "f", envelope, &measure)
+    /// Fixed (test): the commit of the bench of the measure.
+    const BENCH_COMMIT: &str = "b";
+    /// Fixed (test): the start of the measure.
+    const NOW: &str = "2026-12-03T10:00:00Z";
+
+    /// The settings of the machine side, the same for the measure and its control.
+    fn machine() -> Value {
+        json!({ "noise_iqr_permille": 2000 })
     }
 
-    /// A control of the bench, its reference its head, of the measure's day, serves; another
-    /// reference or another day does not.
+    /// The machine the measure runs on, as `machine_facts` reads it.
+    fn facts() -> Value {
+        json!({ "model": "Mac14,6", "chip": "Apple M2 Max", "os": { "version": "27.0" } })
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r` run at the commit of
+    /// the bench `commit` on `facts`.
+    fn judged_at(envelope: &Value, commit: &str, facts: &Value) -> Control {
+        let (settings, machine) = (measure("r"), machine());
+        let measure = Measure {
+            commit,
+            settings: &settings,
+            machine: &machine,
+            machine_facts: facts,
+            now: NOW,
+        };
+        Control::judged(&FRAME, "control.json", envelope, &measure)
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
+    fn judged_on(envelope: &Value, facts: &Value) -> Control {
+        judged_at(envelope, BENCH_COMMIT, facts)
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r`, on its machine.
+    fn judged(envelope: &Value) -> Control {
+        judged_on(envelope, &facts())
+    }
+
+    /// Whether the control `envelope` lets the net loss decide: issue 2 when it serves, 3 when
+    /// it does not.
+    fn issue_after(envelope: &Value) -> Value {
+        let control = judged(envelope);
+        decision(&loss(), &control)["issue"].clone()
+    }
+
+    /// The result of a control of the head `head`, passed or not, of the day `date`, at the
+    /// commit of the bench of the measure.
+    fn control_file(head: &str, passed: bool, date: &str) -> Value {
+        json!({
+            "bench": "test",
+            "commit": BENCH_COMMIT,
+            "integrity_problems": [],
+            "machine_at_rest": true,
+            "date_utc": date,
+            "settings": machine(),
+            "machine": facts(),
+            "bench_settings": { "settings_by_variable": {
+                HEAD: head,
+                REFERENCE: head,
+                CONTROL: Value::Null,
+                "T3DD_TEST_LOTS": 500,
+            }},
+            "result": {
+                "decision": { "control": { "passed": passed }, "words": "" },
+                "paths": [{
+                    "path": "one-shot",
+                    "p50": { "verdict": "in the noise" },
+                    "p99": { "verdict": "in the noise" },
+                    "head": {},
+                }],
+            },
+        })
+    }
+
+    /// A good control with `field` (a path of keys) set to `value`.
+    fn control_with(field: &[&str], value: Value) -> Value {
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        let mut at = &mut control;
+        for key in field {
+            at = &mut at[*key];
+        }
+        *at = value;
+        control
+    }
+
+    /// A net loss decides nothing without a passed control of the same head and settings, the
+    /// reference set aside: issue 3; after one, issue 2.
     #[test]
-    fn a_control_serves_its_measure_only() {
-        assert!(matches!(
-            judged(&envelope("h", "2026-12-08T09:00:00Z")),
-            Control::Passed { .. }
-        ));
-        let other_reference = judged(&envelope("r", "2026-12-08T09:00:00Z"));
-        assert!(other_reference.missing_because().is_some());
-        let other_day = judged(&envelope("h", "2026-12-07T09:00:00Z"));
-        assert!(other_day.missing_because().is_some());
+    fn a_measure_without_a_passed_control_does_not_decide() {
+        let loss = loss();
+        assert_eq!(
+            decision(&loss, &Control::unset(&FRAME))["issue"],
+            json!(UNDECIDED)
+        );
+        let failed = judged(&control_file("h", false, "2026-12-03T08:00:00Z"));
+        assert_eq!(decision(&loss, &failed)["issue"], json!(UNDECIDED));
+        let other_head = judged(&control_file("g", true, "2026-12-03T08:00:00Z"));
+        assert_eq!(decision(&loss, &other_head)["issue"], json!(UNDECIDED));
+        let other_day = judged(&control_file("h", true, "2026-12-02T23:00:00Z"));
+        assert_eq!(decision(&loss, &other_day)["issue"], json!(UNDECIDED));
+        let good = judged(&control_file("h", true, "2026-12-03T08:00:00Z"));
+        assert!(matches!(good, Control::Passed { .. }), "{good:?}");
+        let decided = decision(&loss, &good);
+        assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
+    }
+
+    /// Why a control is missing is said once: the variable unset named once in the decision;
+    /// a file without settings by variable gives one reason, not one per setting.
+    #[test]
+    fn a_missing_control_is_said_once() {
+        let words = decision(&loss(), &Control::unset(&FRAME))["words"].to_string();
+        assert_eq!(words.matches(FRAME.control).count(), 1, "{words}");
+        let mut bare = control_file("h", true, "2026-12-03T08:00:00Z");
+        bare["bench_settings"] = json!({});
+        let Control::Missing { why, .. } = judged(&bare) else {
+            panic!("a control without settings by variable served");
+        };
+        assert_eq!(why, ["it writes no settings by variable"]);
+    }
+
+    /// A measure's result holds what its control said, not only the name of a file that goes
+    /// with the raw folder: the control's date, commit, decision and readings by path.
+    #[test]
+    fn a_measure_keeps_its_control_whole() {
+        let date = "2026-12-03T08:00:00Z";
+        let good = judged(&control_file("h", true, date));
+        let written = decision(&loss(), &good)["control"].clone();
+        assert_eq!(written["accepted"], json!(true), "{written}");
+        let kept = &written["control"];
+        assert_eq!(kept["date_utc"], json!(date), "{written}");
+        assert_eq!(kept["commit"], json!(BENCH_COMMIT));
+        assert_eq!(kept["decision"]["control"]["passed"], json!(true));
+        assert_eq!(
+            kept["paths"],
+            json!([{
+                "path": "one-shot",
+                "p50": { "verdict": "in the noise" },
+                "p99": { "verdict": "in the noise" },
+            }])
+        );
+    }
+
+    /// A control that ran at another commit of the bench checked another rule: it does not
+    /// serve, issue 3.
+    #[test]
+    fn a_control_of_another_commit_of_the_bench_does_not_serve() {
+        let mut other = control_file("h", true, "2026-12-03T08:00:00Z");
+        other["commit"] = json!("a");
+        let control = judged(&other);
+        assert_eq!(
+            decision(&loss(), &control)["issue"],
+            json!(UNDECIDED),
+            "{control:?}"
+        );
+    }
+
+    /// (3) The result of another bench has neither this rule nor these paths: it does not
+    /// serve, issue 3.
+    #[test]
+    fn a_result_of_another_bench_does_not_serve() {
+        let other = control_with(&["bench"], json!("prep-ordonnanceur"));
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (7) A control whose run the machine side says was not at rest decides nothing, even
+    /// « passed »: issue 3.
+    #[test]
+    fn a_control_not_at_rest_does_not_serve() {
+        let busy = control_with(&["machine_at_rest"], json!(false));
+        assert_eq!(issue_after(&busy), json!(UNDECIDED));
+    }
+
+    /// (9) A run whose reference is another commit than its head is not a control for a
+    /// measure, even with the measure's head: issue 3.
+    #[test]
+    fn a_control_whose_reference_is_not_its_head_does_not_serve() {
+        let other = control_with(
+            &["bench_settings", "settings_by_variable", REFERENCE],
+            json!("r"),
+        );
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (10) A control at another setting than the measure's, the head the same, checked another
+    /// rule: issue 3.
+    #[test]
+    fn a_control_at_another_setting_does_not_serve() {
+        let other = control_with(
+            &["bench_settings", "settings_by_variable", "T3DD_TEST_LOTS"],
+            json!(400),
+        );
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (11) A control at other settings of the machine side (a wider noise factor) checked
+    /// another rule: issue 3.
+    #[test]
+    fn a_control_at_other_machine_side_settings_does_not_serve() {
+        let wider = control_with(&["settings", "noise_iqr_permille"], json!(3000));
+        assert_eq!(issue_after(&wider), json!(UNDECIDED));
+    }
+
+    /// (13) A control that ran on another machine proves the rule holds there, not here: it
+    /// does not serve, issue 3.
+    #[test]
+    fn a_control_of_another_machine_does_not_serve() {
+        let good = control_file("h", true, "2026-12-03T08:00:00Z");
+        assert_eq!(issue_after(&good), json!(SLOWER));
+        let mut other = good.clone();
+        other["machine"]["chip"] = json!("Apple M4 Pro");
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (13) The machine the measure reads in clear is compared under the mask the control's
+    /// envelope was written with: a value that holds the home folder serves, masked on one side
+    /// and in clear on the other.
+    #[test]
+    fn the_machine_is_compared_under_the_mask_of_the_result() {
+        let Ok(home) = std::env::var("HOME") else {
+            panic!("HOME is not set: the mask of the result cannot be tried");
+        };
+        let mut here = facts();
+        here["model"] = json!(format!("{home}/Mac14,6"));
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        control["machine"] = serde_json::from_str(&hide_personal(&here.to_string()))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(control["machine"], here, "the mask hid nothing");
+        let judged = judged_on(&control, &here);
+        assert_eq!(
+            decision(&loss(), &judged)["issue"],
+            json!(SLOWER),
+            "{judged:?}"
+        );
+    }
+
+    /// (3), (4), (12) A user's name made of hexadecimal letters stands in a commit: the envelope
+    /// of the control writes that commit masked, the measure reads it in clear; compared under
+    /// the same mask, the control of the same commit serves.
+    #[test]
+    fn a_commit_that_holds_the_user_s_name_is_compared_under_the_mask() {
+        let Ok(user) = std::env::var("USER") else {
+            panic!("USER is not set: the mask of the result cannot be tried");
+        };
+        let commit = format!("0a{user}f1");
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        control["commit"] = json!(hide_personal(&commit));
+        assert_ne!(control["commit"], json!(commit), "the mask hid nothing");
+        let judged = judged_at(&control, &commit, &facts());
+        assert_eq!(
+            decision(&loss(), &judged)["issue"],
+            json!(SLOWER),
+            "{judged:?}"
+        );
+    }
+
+    /// A control the machine side set aside (`failed.json`: the commit or the tree changed
+    /// during its run) decides nothing, even passed and at rest: issue 3.
+    #[test]
+    fn a_control_set_aside_by_the_machine_side_does_not_serve() {
+        let mut set_aside = control_file("h", true, "2026-12-03T08:00:00Z");
+        set_aside["integrity_problems"] = json!(["the working tree changed during the run"]);
+        let control = judged(&set_aside);
+        assert_eq!(
+            decision(&loss(), &control)["issue"],
+            json!(UNDECIDED),
+            "{control:?}"
+        );
     }
 }

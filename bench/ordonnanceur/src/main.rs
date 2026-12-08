@@ -28,7 +28,7 @@ mod parts;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{Commits, Fields, Pair, Run};
+use bench_runner::pair::{Fields, Pair, Run};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
 use parts::Part;
@@ -86,12 +86,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut Ordonnanceur::default())
 }
 
-/// Whether the variable `name` would change what the bench builds: a variable of Cargo or of the
-/// compiler, or one of the C tools that the build scripts of the engine's dependencies run.
-fn changes_the_build(name: &str) -> bool {
-    bench_runner::changes_a_build(name) || bench_runner::C_BUILD_VARIABLES.contains(&name)
-}
-
 /// The machines the design names that this run does not measure (DEC-142, DEC-148), each said
 /// blocked here and why. `arch` is that of the machine read, so that the same bench run on one
 /// of them leaves it out.
@@ -139,11 +133,7 @@ impl Bench for Ordonnanceur {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(root, trial)?;
-        self.environment = bench_runner::build_environment_or_stop(
-            changes_the_build,
-            bench_runner::situates_a_build,
-            "the build behind the bench's level and profile",
-        )?;
+        self.environment = Pair::build_environment()?;
         result_file_of(s.part).name(&s.variant);
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
@@ -153,12 +143,7 @@ impl Bench for Ordonnanceur {
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let s = bench_runner::read_before(&self.settings)?;
-        let commits = Commits {
-            bench: &s.bench_commit,
-            head: &s.head.commit,
-            reference: &s.reference.commit,
-        };
-        self.pair.build(&context.root, &s.work, &commits)
+        self.pair.build(&context.root, &s.session)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -172,7 +157,7 @@ impl Bench for Ordonnanceur {
             control: &s.control,
             words: &words,
             launch_fields: rules::LAUNCH_FIELDS,
-            bench_commit: &s.bench_commit,
+            bench_commit: &s.session.bench_commit,
             noise_rule: rules::noise_rule(),
         };
         let part = s.part;

@@ -1,9 +1,10 @@
 //! The data of this bench in the frame of its two builds (`bench_runner::pair`): the crate
-//! measured, `t3dd_gpu`; its measured program; its profile, the release profile of the engine,
-//! pinned (`bench_runner::PINNED_RELEASE`), any panic strategy; its variables and its words. The
-//! copies, the builds, their check and the launches in turn are the common frame's.
+//! measured, `t3dd_gpu`; its measured program; its profile, `game-release`, the profile of a
+//! shipped game, which unwinds (DEC-204), pinned (`bench_runner::PINNED_GAME_RELEASE`); the panic
+//! strategy a build must be described with, `unwind`; its variables and its words. The copies,
+//! the builds, their check and the launches in turn are the common frame's.
 
-use bench_runner::PINNED_RELEASE;
+use bench_runner::PINNED_GAME_RELEASE;
 use bench_runner::pair::Frame;
 
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
@@ -12,8 +13,9 @@ use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
 pub const GPU_CRATE: &str = "crates/t3dd_gpu";
 /// The measured program, relative to the root.
 pub const TIMED: &str = "bench/gpu-plan/timed";
-/// The profile the measured program is built with: the release profile of the engine.
-pub const PROFILE: &str = "release";
+/// The profile the measured program is built with: that of a shipped game, which unwinds
+/// (DEC-204): the code of the plan and of the parts a game ships, its cleanup pads included.
+pub const PROFILE: &str = "game-release";
 /// The measured program, as `ps` names it.
 pub const TIMED_PROGRAM: &str = "gpu-plan-timed";
 
@@ -24,8 +26,8 @@ pub static FRAME: Frame = Frame {
     timed: TIMED,
     program: TIMED_PROGRAM,
     profile: PROFILE,
-    pinned: &PINNED_RELEASE,
-    panic: None,
+    pinned: &PINNED_GAME_RELEASE,
+    panic: Some("unwind"),
     run_marker: ".gpu-plan-run",
     head: HEAD,
     reference: REFERENCE,
@@ -43,12 +45,12 @@ mod tests {
     use super::*;
     use bench_runner::test_support::pinned_profile_mismatch;
 
-    /// The pinned profile is the release profile of the measured program's manifest.
+    /// The pinned profile is the effective `game-release` of the measured program's manifest.
     #[test]
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
         assert_eq!(
-            pinned_profile_mismatch(manifest, PROFILE, &PINNED_RELEASE),
+            pinned_profile_mismatch(manifest, PROFILE, &PINNED_GAME_RELEASE),
             None
         );
     }

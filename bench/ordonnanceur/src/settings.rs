@@ -2,9 +2,9 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, Control, Revision};
+use bench_runner::pair::{self, Control, Session};
 use bench_runner::{
-    ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes, clock_step_ns, given_folder,
+    ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, given_folder,
     setting_text, text, whole_setting,
 };
 use serde_json::{Value, json};
@@ -82,12 +82,8 @@ const NS_PER_US: f64 = 1000.0;
 
 /// The settings, as read.
 pub struct Settings {
-    /// The bench's commit: the tree of both copies, and the commit a control must have run at.
-    pub bench_commit: String,
-    pub head: Revision,
-    pub reference: Revision,
-    /// The bench's own folder in the work folder, resolved and outside the repository.
-    pub work: Resolved,
+    /// The bench's commit, the head, the reference and the work folder.
+    pub session: Session,
     /// The launches of each build.
     pub executions: u64,
     /// The part played.
@@ -132,10 +128,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let all = parts::read()?;
     let part = &all.played;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
+    let lots = whole_setting(LOTS, DEFAULT_LOTS, pair::CHECKED_BY_THE_TAIL)?;
     let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
     let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 0)?;
+    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, pair::CHECKED_BY_THE_TAIL)?;
     enough_for_a_tail(lots, executions, trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
@@ -241,10 +237,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "defaults": defaults,
     });
     Ok(Settings {
-        bench_commit,
-        head,
-        reference,
-        work,
+        session: Session {
+            bench_commit,
+            head,
+            reference,
+            work,
+        },
         executions,
         part: part.part,
         paths: part.paths.clone(),

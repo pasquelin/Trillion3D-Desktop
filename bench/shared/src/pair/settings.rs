@@ -12,6 +12,21 @@ use crate::{Stop, git, setting_text};
 /// same crate): never the published name, which its measure takes.
 const CONTROL_PART: &str = "control";
 
+/// What a run of a pair is built from: the bench's commit, the tree of both copies and the commit
+/// a control must have run at; the head and the reference; the bench's own folder in the work
+/// folder, resolved and outside the repository.
+#[derive(Clone, Debug)]
+pub struct Session {
+    /// The bench's commit.
+    pub bench_commit: String,
+    /// The head.
+    pub head: Revision,
+    /// The reference.
+    pub reference: Revision,
+    /// The bench's own folder in the work folder.
+    pub work: crate::Resolved,
+}
+
 /// A revision named, and the commit it is.
 #[derive(Clone, Debug)]
 pub struct Revision {
@@ -144,6 +159,12 @@ pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), St
     )))
 }
 
+/// Fixed (structure): the least a count of lots or of launches is read with before
+/// [`enough_for_a_tail`], which checks it with its true bound, refusing a lesser one once.
+pub const CHECKED_BY_THE_TAIL: u64 = 0;
+/// Fixed (structure): the least lots and launches of a trial: one of each proves the bench runs.
+const LEAST_IN_A_TRIAL: u64 = 1;
+
 /// Refuses, in a measure of `frame`, fewer lots kept in a launch than `least_lots` or fewer
 /// launches of each build than `least_executions`: under them, the 99th percentile of a launch,
 /// or the spread of those percentiles from one launch to the next, is not read. A trial, which
@@ -159,7 +180,7 @@ pub fn enough_for_a_tail(
     // the measure's least, whatever the bound in force.
     let measure_executions = least_executions;
     let (least_lots, least_executions, what) = if trial {
-        (1, 1, "a trial")
+        (LEAST_IN_A_TRIAL, LEAST_IN_A_TRIAL, "a trial")
     } else {
         (least_lots, least_executions, "a measure")
     };

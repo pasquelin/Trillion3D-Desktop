@@ -1,12 +1,15 @@
 # Banc — gpu-plan
 
 Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_gpu`, le plan
-d'une image (`ImageWork::plan`, `crates/t3dd_gpu/src/encode.rs`) et les appels de ses parts,
-là où l'amendement 34 de `docs/design/gpu.md` place ses lignes 7 et 8 :
+d'une image (`ImageWork::plan`, `crates/t3dd_gpu/src/encode.rs`), les appels de ses parts et sa
+soumission (`submit_image`, `crates/t3dd_gpu/src/submit.rs`), là où l'amendement 34 de
+`docs/design/gpu.md` place ses lignes 7 et 8 :
 
 - **ligne 7** (« gpu O1 : le plan ne reprend plus un tour que la soumission a vidé en
   entier ») : la boucle de rejet du plan, qui récrit chaque case du tour d'avant alors que la
-  soumission (`fill_lists`) les a déjà toutes prises ;
+  soumission (`fill_lists`) les a déjà toutes prises ; en retour, `fill_lists` pose un drapeau
+  (`round_taken`) dans le nœud de soumission : du travail retiré du plan, du travail ajouté à la
+  soumission, l'un et l'autre mesurés ;
 - **ligne 8** (« gpu O2 : la forme gardée choisie lue une fois par bande et par image ») : la
   lecture `ImageTape::resubmitted` (`KeptTape::is_chosen`), faite quatre fois par bande gardée
   et par image (les deux passes de `share`, `mark`, et `encode_parts` sur les fils des parts).
@@ -19,7 +22,7 @@ comment le chiffre se prend et se lit.
 | | |
 |---|---|
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la mesure « avant et après » des lignes 7 et 8 de l'amendement 34 de `gpu.md`, lue par la règle du bruit (DEC-103, DEC-130), et DEC-080 (une perte relevée se corrige) |
-| **Chantier d'introduction** | P2, lot `P2-audit-gpu` (`docs/plan/P2-lots.md`), avant le code des lignes 7 et 8 |
+| **Chantier d'introduction** | P2, avant le code des lignes 7 et 8, que porte le lot `P2-audit-gpu-plan` (ligne 12 bis de l'ordre de `core.md` amendement 36 ; `gpu.md` amendement 43 point (4)) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_GPU_PLAN_HEAD=<révision> cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan --` ; le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure ») |
 | **Sortie** | `bench/resultats/P2/gpu-plan.json` aux réglages par défaut ; un contrôle « A contre A » prend `gpu-plan-control.json`, une variante un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/gpu-plan/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
@@ -32,8 +35,8 @@ plateforme ne vaut pas pour une autre.
 
 ## La question que le banc tranche
 
-Le plan d'une image, et les appels de ses parts, sont-ils plus rapides, plus lents, ou dans le
-bruit, sur la tête que sur sa référence, au p50 et au p99 ? Avant le code des lignes 7 et 8, le
+Le plan d'une image, les appels de ses parts et sa soumission sont-ils plus rapides, plus lents,
+ou dans le bruit, sur la tête que sur sa référence, au p50 et au p99 ? Avant le code des lignes 7 et 8, le
 contrôle « A contre A » sur `develop` donne le chiffre d'avant ; après, la mesure de la tête
 contre sa référence donne l'écart, que la règle (« La règle qui décide ») lit.
 
@@ -48,12 +51,13 @@ et **attend la valeur de l'image sur la file principale**. Chaque image est ains
 entier avant la suivante : son tour est pris en entier par la soumission, **le cas ordinaire de
 la ligne 7**, celui que son drapeau `round_taken` doit reconnaître.
 
-**Le nœud qui encode est celui de la crate, enveloppé** : le programme mesuré l'entoure d'un
-nœud à lui (`TimedEncode`, `timed/src/image.rs`) qui ne fait que l'appeler, et lit l'horloge
-(`Instant`) juste avant et juste après **son plan** (`FrameTask::plan`, qui appelle
-`ImageWork::plan`) et **chaque appel de ses parts** (`FrameTask::run`, qui appelle
-`ImageWork::encode_parts`). Rien d'autre n'est chronométré : ni l'enregistrement des bandes, ni la
-prise des cases, ni la soumission, ni l'attente.
+**Les deux nœuds sont ceux de la crate, enveloppés** : le programme mesuré entoure chacun d'un
+nœud à lui qui ne fait que l'appeler (`TimedEncode` et `TimedSubmit`, `timed/src/image.rs`), et
+lit l'horloge (`Instant`) juste avant et juste après **le plan** (`FrameTask::plan`, qui appelle
+`ImageWork::plan`), **chaque appel des parts** (`FrameTask::run`, qui appelle
+`ImageWork::encode_parts`) et **la soumission** (`ExclusiveTask::run` de `SubmitTask`, qui
+appelle `submit_image`, dont `fill_lists`, où la ligne 7 pose son drapeau). Rien d'autre n'est
+chronométré : ni l'enregistrement des bandes, ni la prise des cases, ni l'attente de la valeur.
 
 **Deux formes d'image**, chacune sur un appareil et un ordonnanceur neufs :
 
@@ -62,7 +66,7 @@ prise des cases, ni la soumission, ni l'attente.
 | `plain` | B bandes enregistrées pour l'image, une passe de copie chacune, qui remplit un mot | le chemin de la **ligne 7** seul : aucune bande gardée |
 | `kept` | B bandes gardées (`CommandTape::keep`), les mêmes d'une image à l'autre, chacune avec sa part de la table gardée | les **lignes 7 et 8** : le plan lit `resubmitted` trois fois par bande (deux passes de `share`, `mark`), les parts une fois de plus (`encode_parts`) |
 
-**Quatre chemins**, jugés chacun à part :
+**Six chemins**, jugés chacun à part :
 
 | Chemin | Ce qu'il chronomètre | Ce qu'il dit des lignes 7 et 8 |
 |--------|----------------------|--------------------------------|
@@ -70,6 +74,8 @@ prise des cases, ni la soumission, ni l'attente.
 | `plain-parts` | les appels des parts de la même image, sommés | rien de la ligne 7 ; de la ligne 8, la lecture d'un booléen au lieu de `resubmitted` sur une bande non gardée : attendu dans le bruit |
 | `kept-plan` | le plan d'une image de B bandes gardées | les **lignes 7 et 8 ensemble** : la boucle de rejet, et trois lectures `is_chosen` (`Arc::ptr_eq`, une indexation, une lecture `Relaxed`) de moins par bande, une écriture de plus |
 | `kept-parts` | les appels des parts de la même image, sommés | la **ligne 8** côté parts : une lecture `is_chosen` de moins par bande |
+| `plain-submit` | la soumission de l'image de B bandes enregistrées | ce que la **ligne 7** ajoute à la soumission : `fill_lists` pose `round_taken` quand il a pris chaque case du tour |
+| `kept-submit` | la soumission de l'image de B bandes gardées | la même chose sur la forme gardée ; la ligne 8 n'y change rien |
 
 **Pour séparer les lignes 7 et 8** sur `kept-plan` : `plain-plan` donne la ligne 7 seule (plus
 l'écriture `false` de la ligne 8, une par bande) ; et si le lot code chaque ligne dans son propre
@@ -77,12 +83,15 @@ commit, deux mesures les séparent tout à fait : la ligne 7 contre son parent, 
 contre la ligne 7 (`T3DD_GPU_PLAN_REFERENCE`, voir « Jouer la mesure »).
 
 **Le grain.** Un lot est **R** images jouées d'affilée ; sa valeur est le temps de leurs plans
-(ou de leurs parts), sommé, divisé par R : **des nanosecondes par image**. Chaque plan est lu
-seul (une lecture de l'horloge avant, une après) : la résolution d'une valeur est le pas de
-l'horloge pour un plan, le pas fois le nombre d'appels des parts d'une image pour les parts (voir
-« Protocole »). **Un lot dont une image n'a pas joué comme demandé est refusé** : un plan qui n'a
-pas tourné une fois, un plan d'un autre nombre de blocs que les P parts (une image refusée par le
-plan, ou partagée autrement), une prise de cases refusée, une valeur non soumise ou non atteinte.
+(ou de leurs parts, ou de leurs soumissions), sommé, divisé par R : **des nanosecondes par
+image**. Chaque plan et chaque soumission est lu seul (une lecture de l'horloge avant, une
+après) : la résolution d'une valeur est le pas de l'horloge pour un plan ou une soumission, le pas
+fois le nombre d'appels des parts d'une image pour les parts (voir « Protocole »). **Un lot dont une image n'a pas joué comme demandé est refusé** : un plan qui n'a
+pas tourné une fois, une soumission qui n'a pas tourné une fois, un plan d'un autre nombre de
+blocs que les P parts (une image refusée par le plan, ou partagée autrement), une prise de cases
+refusée faute de case libre (`gpu.pool_exhausted` ; toute autre erreur arrête le lancement), une
+valeur non soumise ou non atteinte. La première image d'un appareil, jouée avant le premier lot,
+est refusée de même, sans numéro de lot (`lot: null`).
 La forme s'arrête sur lui, et la règle dit « ne tranche pas ».
 
 ### Ce que le banc ne mesure pas
@@ -91,11 +100,13 @@ La forme s'arrête sur lui, et la règle dit « ne tranche pas ».
   (`serve_kept_forms`, appelée par `memory/serve.rs`), qu'aucun appel public de `t3dd_gpu`
   n'atteint hors du module ; le programme mesuré ne joue pas le module. Ses bandes gardées ont
   leur part de la table et leur forme demandée, jamais faite : le plan les met dans les blocs et
-  les parts les encodent, image après image. **Les lectures que la ligne 8 retire sont les mêmes
+  les parts les encodent, image après image. **Chaque lecture que la ligne 8 retire est les mêmes
   instructions, la forme choisie ou non** (`KeptTape::is_chosen` : la part, `Arc::ptr_eq`,
-  l'indexation, la lecture du drapeau `chosen`) : le chemin mesuré les compte toutes. Ce qui
-  change avec une forme choisie (la bande n'entre dans aucun bloc, sa forme est soumise de
-  nouveau) est le même des deux côtés et n'est pas ce que la ligne 8 retire. Mesurer une forme
+  l'indexation, la lecture du drapeau `chosen`). **Mais le nombre de lectures change** : une bande
+  dont la forme est choisie n'entre dans aucun bloc, et les parts ne la relisent pas
+  (`encode_parts`) ; ici, chaque bande gardée est lue trois fois par le plan et une fois par les
+  parts. `kept-plan` et `kept-parts` mesurent donc **une borne haute** du gain de la ligne 8 par
+  bande : sur une forme choisie, le gain côté parts n'existe pas. Mesurer une forme
   choisie demanderait un appel public qui fasse les formes hors du module, ou un banc qui joue le
   module entier (`t3dd_gpu_module`, son point de service) et enveloppe son nœud d'encodage : un
   amendement de `gpu.md`, pas ce banc.
@@ -104,7 +115,7 @@ La forme s'arrête sur lui, et la règle dit « ne tranche pas ».
 - **Une réalisation d'une carte** (Metal, Vulkan, D3D12) : le plan est le même code au-dessus
   de toutes ; elle change les parts et la soumission, pas le plan. Les parts sont mesurées ici
   sur la réalisation de référence (le processeur) ; leur chiffre ne se transpose pas à une carte.
-- La soumission, la prise des cases, l'enregistrement des bandes.
+- La prise des cases, l'enregistrement des bandes, l'attente de la valeur.
 
 ## Scène ou charge
 
@@ -115,7 +126,7 @@ du programme mesuré :
 | | Valeur aux défauts |
 |---|---|
 | appareil | un par forme, neuf : la réalisation de référence (`reference-backend`), son adaptateur simulé (`simulated_adapter`, colonne Vulkan, tous les liens, celui des essais de la crate) ; les réglages déclarés de la crate bâtie (`DeviceOptions::default()`), sauf les deux que dit « Réglages » |
-| ordonnanceur | un par forme, neuf, arrêté après elle : P workers de frame, aucun de service, sonde éteinte, le reste aux défauts déclarés de `t3dd_tasks` ; le fil du programme attaché en rôle `Participant` |
+| ordonnanceur | un par forme, neuf, arrêté après elle : P workers de frame, aucun de service, aucune aide du service à la frame, sonde éteinte, le reste aux défauts déclarés de `t3dd_tasks` ; le fil du programme attaché en rôle `Participant` |
 | image | B = 64 bandes sur la file principale, une passe de copie chacune, qui remplit un mot (4 octets) d'un tampon de 64 mots |
 | parts | P = 8 : le plan voit 8 participants et partage l'image en 8 blocs (le programme refuse le lot sinon) |
 | formes | les deux, dans l'ordre `plain`, `kept` |
@@ -153,11 +164,13 @@ banc n'y donne que ses données — sa crate, son programme mesuré, son profil 
    choisisse un corps. **Si la tête change les dépendances de `t3dd_gpu`**, le bâti `--locked`
    échoue (le `Cargo.lock` du programme mesuré est celui du commit du banc) : le banc s'arrête,
    il ne mesure jamais un autre graphe de crates.
-6. Les deux bâtis : même profil, le `release` du moteur (T-BUILD-1), redonné par `--config`
-   (`bench_runner::PINNED_RELEASE`) pour qu'aucun fichier de configuration ne le change ; même
+6. Les deux bâtis : même profil, le `game-release` du moteur (celui d'un jeu livré, DEC-204),
+   redonné par `--config` (`bench_runner::PINNED_GAME_RELEASE`) pour qu'aucun fichier de
+   configuration ne le change ; même
    niveau de CPU, celui de la machine lu sur elle (`bench_runner::machine_cpu`) ; même commande ;
    `--locked`. Chaque programme bâti dit pour quoi il a été compilé (`--describe`) ; un bâti qui
-   n'est pas celui demandé (niveau, assertions de débogage) arrête le banc.
+   n'est pas celui demandé (niveau, assertions de débogage, panique qui ne déroule pas) arrête le
+   banc.
 7. Les deux bâtis sont lancés **en alternance**, l'ordre de chaque paire inversé d'une paire à
    l'autre.
 8. Les copies et leurs dossiers de build s'effacent avec le dossier de lancement, quelle que
@@ -172,7 +185,10 @@ ensuite `src/encode.rs` ou `src/submit.rs`, la mesure se rejoue.**
 
 ## Protocole
 
-- **Build** : profil `release` du moteur, épinglé ; niveau de CPU de la machine ; commit du banc
+- **Build** : profil `game-release` du moteur (celui d'un jeu livré, qui déroule la pile,
+  DEC-204 : le code du plan, des parts et de la soumission qu'un jeu livre, ses pavés de
+  nettoyage compris), épinglé (`bench_runner::PINNED_GAME_RELEASE`) ; chaque bâti décrit sa
+  stratégie de panique (`--describe`), et un bâti qui n'est pas `unwind` arrête le banc ; niveau de CPU de la machine ; commit du banc
   et commits des deux bâtis écrits dans le résultat ; sans instrumentation (règle de mesure 8,
   DEC-094).
 - **Machine** : la machine de mesure **au calme** ; **`uptime` lu d'abord** ; secteur, mode
@@ -220,11 +236,15 @@ Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite (l
 
 **Ce que dit chaque chiffre pour décider des lignes 7 et 8** :
 
-- `plain-plan` plus rapide au-delà du bruit : **la ligne 7 paie**, mesuré. Dans le bruit : la
-  ligne 7 ne se voit pas sur cette image (aux défauts, le tour d'avant n'a que P = 8 cases) ; elle
-  retire du travail sans en ajouter, et l'amendement ne la suspend pas à un gain (« au
-  rapport ») ; le rapport l'écrit « dans le bruit ». Plus lent : une perte (DEC-080), le
+- `plain-plan` plus rapide au-delà du bruit : **la ligne 7 paie dans le plan**, mesuré. Dans le
+  bruit : la ligne 7 ne se voit pas dans le plan de cette image (aux défauts, le tour d'avant n'a
+  que P = 8 cases) ; le rapport l'écrit « dans le bruit ». Plus lent : une perte (DEC-080), le
   drapeau coûte plus que la boucle qu'il évite.
+- `plain-submit` et `kept-submit` : **ce que la ligne 7 ajoute** à la soumission (le drapeau
+  `round_taken` posé par `fill_lists`). Dans le bruit : le drapeau ne coûte rien de mesurable ;
+  plus lent au-delà du bruit : une perte (DEC-080), à lire avec `plain-plan` — la ligne 7 ne se
+  garde telle quelle que si l'image entière n'y perd pas, le gain du plan devant passer le coût de
+  la soumission.
 - `kept-plan` plus rapide au-delà du bruit, et plus que `plain-plan` : **la ligne 8 paie** dans
   le plan. Dans le bruit alors que `plain-plan` gagne : le gain de `kept-plan` est celui de la
   ligne 7 seule. Plus lent : une perte, le tableau `tape_chosen` coûte plus que les lectures
@@ -293,6 +313,12 @@ lancement, refusant plus de fils occupés (P workers et le fil du programme) qu'
 | `T3DD_GPU_PLAN_EXECUTIONS` | 10 | 4 au moins en mesure, 1 en essai | les lancements de chaque bâti |
 | `T3DD_GPU_PLAN_WAIT_LIMIT_MS` | 10 000 | 1 au moins | l'attente la plus longue de la valeur d'une image ; au-delà, le lancement s'arrête |
 
+**Bornes hautes** : `T3DD_GPU_PLAN_IMAGES`, `T3DD_GPU_PLAN_LOTS`, `T3DD_GPU_PLAN_WARMUP_LOTS`,
+`T3DD_GPU_PLAN_EXECUTIONS` et `T3DD_GPU_PLAN_WAIT_LIMIT_MS` n'en ont aucune : aucune structure du
+banc ne les limite (les sommes sont saturées, l'attente aussi), seule la durée d'un lancement
+croît avec eux, et qui la règle l'accepte ; un nombre plus grand qu'un entier de 64 bits est
+refusé à la lecture.
+
 Les réglages de la partie « machine » sont ceux de `bench/shared` (`T3DD_BENCH_*`).
 
 **Une variante** (une forme seule, ou B, P, R, les lots, les lots d'échauffement ou les
@@ -311,6 +337,7 @@ bâtie, écrits par chemin dans `table`) :
 | `gpu.pools.max_per_queue` | relevé au plancher que ces cases demandent, par la vérification de la crate elle-même (`DeviceOptions::image_case_bound`), 128 aux défauts | 110 | le plancher que la crate exige de P cases (sinon l'ouverture est refusée) |
 | `task.frame_workers`, `task.service_workers` | P, 0 | dérivés de la machine | les P parts que l'amendement nomme ; aucun service entre deux images |
 | la sonde de l'ordonnanceur (`ThrottleConfig::probe`) | éteinte | allumée | elle ne doit pas tourner pendant la mesure (comme dans `bench/ordonnanceur`) |
+| `task.service_helps_frame` | éteint | allumé | aucun worker de service ici ; le graphe d'une image ne tourne que sur les P workers de frame et le fil du programme |
 
 Niveau de rendu : sans objet (aucune image affichée).
 
@@ -320,6 +347,7 @@ Niveau de rendu : sans objet (aucune image affichée).
 |----------|-------|-------------------|
 | valeur d'un lot, chemin `*-plan` | ns par image | somme des durées des R plans du lot (chacune entre deux `Instant`, autour de `FrameTask::plan` du nœud de la crate), divisée par R |
 | valeur d'un lot, chemin `*-parts` | ns par image | somme des durées de tous les appels `FrameTask::run` des parts des R images, divisée par R |
+| valeur d'un lot, chemin `*-submit` | ns par image | somme des durées des R soumissions (chacune entre deux `Instant`, autour de `ExclusiveTask::run` du nœud de soumission de la crate), divisée par R |
 | p50 d'un chemin et d'un bâti | ns par image | médiane des valeurs de tous les lots gardés, tous lancements ; avec leur écart interquartile |
 | p99 d'un chemin et d'un bâti | ns par image | médiane des p99 de chaque lancement ; avec l'écart interquartile de ces p99 |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles (`T3DD_BENCH_NOISE_IQR_PERMILLE`) |
@@ -371,29 +399,32 @@ Son résultat, `bench/resultats/P2/gpu-plan-control.json`, est le chiffre d'avan
 s'il ne passe pas (`decision.control.passed` faux), la règle ne tient pas sur la machine ce
 jour-là, et il se rejoue au calme.
 
-**Après le code des lignes 7 et 8**, sur la tête du lot (avant sa fusion : fusionnée, la base
-commune serait la tête elle-même), **dans la même séance, le contrôle d'abord, puis la mesure** :
+**Après le code des lignes 7 et 8**, sur la tête du lot `P2-audit-gpu-plan` (ligne 12 bis de
+l'ordre de `core.md` amendement 36 ; `gpu.md` amendement 43 point (4)), **avant sa fusion**
+(fusionné, la base commune serait la tête elle-même), **dans la même séance, le contrôle d'abord,
+puis la mesure** :
 
 ```
 uptime
 # 1. Le contrôle « A contre A » : la tête contre elle-même, aux réglages de la mesure.
-T3DD_GPU_PLAN_HEAD=lot/P2-audit-gpu \
-T3DD_GPU_PLAN_REFERENCE=lot/P2-audit-gpu \
+T3DD_GPU_PLAN_HEAD=lot/P2-audit-gpu-plan \
+T3DD_GPU_PLAN_REFERENCE=lot/P2-audit-gpu-plan \
   cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan -- \
   --output "bench/resultats/brut/gpu-plan/controle-$(date -u +%Y-%m-%d).json"
 # 2. La mesure, seulement si le contrôle a passé (decision.control.passed : true).
-T3DD_GPU_PLAN_HEAD=lot/P2-audit-gpu \
-T3DD_GPU_PLAN_REFERENCE="<le commit du lot juste avant la ligne 7>" \
+T3DD_GPU_PLAN_HEAD=lot/P2-audit-gpu-plan \
 T3DD_GPU_PLAN_CONTROL="bench/resultats/brut/gpu-plan/controle-$(date -u +%Y-%m-%d).json" \
   cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan --
 ```
 
-**La référence de la mesure** : le commit du lot juste avant le code de la ligne 7, pour que
-seules les lignes 7 et 8 séparent les deux bâtis (le lot a déjà codé les lignes 4, 5, 6 et 9 dans
-`t3dd_gpu`). Par défaut (sans `T3DD_GPU_PLAN_REFERENCE`), la référence serait la base commune du
-lot et de `develop`, et la mesure lirait aussi les autres lignes du lot. **Pour séparer les deux
-lignes**, si chacune a son commit : une mesure de la ligne 7 contre son parent, puis une de la
-ligne 8 contre la ligne 7, chacune avec son contrôle (la tête de chacune contre elle-même).
+**La référence de la mesure** est celle par défaut : la base commune du lot et de `develop`. Le
+lot `P2-audit-gpu-plan` ne porte que les lignes 7 et 8 (les autres lignes de l'amendement 34 sont
+déjà dans `develop`, par `P2-audit-gpu` et `P2-audit-metal`) : seules elles séparent les deux
+bâtis. **Pour séparer les deux lignes, seulement si chacune a son propre commit** : une mesure de
+la ligne 7 contre son parent (`T3DD_GPU_PLAN_HEAD` le commit de la ligne 7,
+`T3DD_GPU_PLAN_REFERENCE` son parent), puis une de la ligne 8 contre la ligne 7, chacune avec son
+contrôle (la tête de chacune contre elle-même) ; sinon, `plain-plan` (la ligne 7 seule, plus
+l'écriture `false` de la ligne 8 par bande) et `kept-plan` (les deux) les séparent en partie.
 
 Le contrôle s'écrit dans `bench/resultats/brut/` (ignoré par git) : un fichier neuf ailleurs
 dans le dépôt laisserait l'arbre modifié, et `bench/shared` refuserait la mesure. **Le jour
@@ -404,17 +435,15 @@ sur un résultat qui existe. Le résultat versé, effacer `bench/resultats/brut/
 
 ## Durée
 
-Estimée, pas mesurée. Les deux builds (`release`, LTO entière, chacun dans sa copie) ont pris
-environ 2 min 30 s ensemble pendant la passe courte d'essai, sur une machine chargée (charge des
-autres programmes vers 550 %, compilations en cours) et sous `nice -n 19` : sur une machine au
-calme, sans doute moins. Puis la pause de `bench/shared` (60 s), l'attente d'une machine calme
-(au plus 10 min par défaut), et les 20 lancements : chacun joue, pour chacune des deux formes,
-1 + 550 × 16 = 8 801 images, de l'ordre de 50 µs chacune sur la réalisation de référence (lu
-sur une passe hors mesure, machine chargée), soit de l'ordre d'une seconde par lancement, plus
-l'ouverture de deux appareils et de deux ordonnanceurs et la lecture des conditions de la machine
-autour de chacun. **En tout, de l'ordre de 4 minutes par lancement de la commande sur une machine
-au calme, jusqu'à 15 minutes si elle doit attendre le calme ; une séance après le code joue la
-commande deux fois (le contrôle, puis la mesure) : de l'ordre de 8 minutes, jusqu'à 30.**
+**À mesurer** : aucun chiffre n'en est publié. Estimée à partir des seuls réglages : deux builds
+en LTO entière, la pause de `bench/shared` (`T3DD_BENCH_COOLDOWN_SECONDS`, 60 s par défaut),
+l'attente d'une machine calme (`T3DD_BENCH_WAIT_LIMIT_SECONDS`, au plus 10 min par défaut), puis
+2 × E lancements (E = 10), chacun jouant, pour chacune des deux formes, 1 + (50 + 500) × R
+images (R = 16 : 8 801 images), plus l'ouverture de deux appareils et de deux ordonnanceurs et la
+lecture des conditions de la machine autour de chaque lancement. La durée d'une image sur la
+réalisation de référence, et celle des builds, se liront dans le résultat de la première série
+(les heures de l'enveloppe) ; une séance après le code joue la commande deux fois (le contrôle,
+puis la mesure).
 
 ## Pièges connus
 
