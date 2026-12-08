@@ -2268,12 +2268,18 @@ pub fn json_of(what: &str, printed: &str) -> Result<serde_json::Value, Stop> {
 /// The name, version and licence of each of `packages` that `cargo metadata` resolves in the
 /// project at `folder`, in a set order: what a result records of what its program is built with.
 pub fn recorded_versions(folder: &Path, packages: &[&str]) -> Result<Vec<Value>, Stop> {
-    let metadata = text_in(
-        folder,
-        "cargo",
-        &["metadata", "--format-version", "1", "--locked"],
-    )
-    .map_err(Stop::Failed)?;
+    recorded_versions_with(folder, &[], packages)
+}
+
+/// The same, `cargo metadata` given `more` (a manifest, features) after its own words.
+pub fn recorded_versions_with(
+    folder: &Path,
+    more: &[&str],
+    packages: &[&str],
+) -> Result<Vec<Value>, Stop> {
+    let mut args = vec!["metadata", "--format-version", "1", "--locked"];
+    args.extend_from_slice(more);
+    let metadata = text_in(folder, "cargo", &args).map_err(Stop::Failed)?;
     let metadata = json_of("cargo metadata", &metadata)?;
     let mut versions: Vec<Value> = metadata["packages"]
         .as_array()

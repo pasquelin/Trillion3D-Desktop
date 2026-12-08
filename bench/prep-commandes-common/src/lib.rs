@@ -293,29 +293,13 @@ pub fn resolved_versions(
     features: &str,
     names: &[&str],
 ) -> Result<Value, Stop> {
-    let mut args = vec![
-        "metadata",
-        "--format-version",
-        "1",
-        "--locked",
-        "--manifest-path",
-        manifest,
-    ];
+    let mut more = vec!["--manifest-path", manifest];
     if !features.is_empty() {
-        args.extend(["--features", features]);
+        more.extend(["--features", features]);
     }
-    let metadata = text_in(root, "cargo", &args).map_err(Stop::Failed)?;
-    let metadata: Value =
-        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
-    let mut versions: Vec<Value> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"].as_str().is_some_and(|n| names.contains(&n)))
-        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-        .collect();
-    versions.sort_by_cached_key(Value::to_string);
-    Ok(json!(versions))
+    Ok(json!(bench_runner::recorded_versions_with(
+        root, &more, names
+    )?))
 }
 
 /// The setting of the folder of the temporary files (sockets, copies of projects, build
