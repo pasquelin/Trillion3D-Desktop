@@ -157,9 +157,6 @@ pub(crate) struct Destruction {
     /// The children detached, each with the parent it leaves; the children of one parent side by
     /// side, so that the write reads the place of that parent once.
     pub(crate) detached: Vec<(EntityHandle, EntityHandle)>,
-    /// Whether an entity destroyed is the target of a link that destroys its source with it:
-    /// then more entities go than `destroyed` names.
-    pub(crate) may_cascade: bool,
 }
 
 /// Fixed (format): the ancestors of an entity at most, the bound of a walk up a tree: the
@@ -232,8 +229,17 @@ pub(crate) fn destruction(
                 .map_err(refused)?;
         }
     }
-    // Whether an entity destroyed is the target of a link that destroys its source with it.
-    let mut may_cascade = false;
+    Ok(Destruction {
+        destroyed,
+        detached,
+    })
+}
+
+/// Whether one of `destroyed` is the target of a link that destroys its source with it: then
+/// more entities go than `destroyed` names. What the plan says; the write counts the cascade as
+/// it goes.
+fn may_cascade(cells: &WorldCells, destroyed: &[EntityHandle]) -> Result<bool, CommandError> {
+    let mut found = false;
     for &key in cells.relations_by_name.iter() {
         let destroys = cells
             .types
@@ -244,20 +250,16 @@ pub(crate) fn destruction(
         if !destroys {
             continue;
         }
-        for &entity in &destroyed {
+        for &entity in destroyed {
             cells
-                .pairs_of(key, entity, Side::Target, &mut |_| may_cascade = true)
+                .pairs_of(key, entity, Side::Target, &mut |_| found = true)
                 .map_err(refused)?;
-            if may_cascade {
-                break;
+            if found {
+                return Ok(true);
             }
         }
     }
-    Ok(Destruction {
-        destroyed,
-        detached,
-        may_cascade,
-    })
+    Ok(false)
 }
 
 /// The plan of `entity.destroy`: the same checks as its write, its lists of at most `limit`
@@ -281,7 +283,7 @@ pub(crate) fn entity_destroy_plan(
             .take(limit)
             .map(|(child, _)| format!("detach {child}")),
     );
-    let cascade = if decided.may_cascade {
+    let cascade = if may_cascade(cells, &decided.destroyed)? {
         ", more if links destroy their sources with them,"
     } else {
         ""

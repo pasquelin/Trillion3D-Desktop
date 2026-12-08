@@ -184,17 +184,15 @@ impl Bench {
 
     /// The code `name` called with `args` is refused with.
     pub fn refusal(&mut self, name: &str, args: &str) -> Outcome<String> {
-        let envelope = self.answer(CallRequest::json(name, args), false)?;
-        if envelope.status == Status::Done {
-            return Err(format!("{name} {args} was not refused").into());
-        }
-        let error = envelope.error.as_ref().ok_or("an error")?;
-        Ok(error.0.code.as_str().to_owned())
+        Ok(self.refusal_text(name, args)?.0)
     }
 
     /// The code and the text `name` called with `args` is refused with.
     pub fn refusal_text(&mut self, name: &str, args: &str) -> Outcome<(String, String)> {
         let envelope = self.answer(CallRequest::json(name, args), false)?;
+        if envelope.status == Status::Done {
+            return Err(format!("{name} {args} was not refused").into());
+        }
         let error = envelope.error.as_ref().ok_or("an error")?;
         Ok((error.0.code.as_str().to_owned(), error.0.to_string()))
     }

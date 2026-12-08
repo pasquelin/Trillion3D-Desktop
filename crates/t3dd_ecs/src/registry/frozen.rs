@@ -561,6 +561,38 @@ impl FrozenTypes {
 }
 
 impl FrozenTypes {
+    /// Whether `other` gives each type, resource and event, rank by rank, the stable name and
+    /// the former names this freeze gives it: with a key map that is the identity, what says a
+    /// freeze gives the world nothing new (`world.types.reload`); a type renamed, its old name
+    /// kept as a former one, keeps its rank but not its name. Compared as they are read, without
+    /// a list of either.
+    pub(crate) fn same_names(&self, other: &FrozenTypes) -> bool {
+        fn named(
+            frozen: &FrozenTypes,
+        ) -> impl Iterator<Item = (&'static str, &'static [&'static str])> + '_ {
+            let resources = frozen.resources();
+            let events = frozen.events();
+            frozen
+                .entries
+                .iter()
+                .map(|entry| entry.decl.desc)
+                .chain(
+                    resources
+                        .keys()
+                        .filter_map(|key| resources.decl(key))
+                        .map(|decl| decl.desc),
+                )
+                .chain(
+                    events
+                        .keys()
+                        .filter_map(|key| events.decl(key))
+                        .map(|decl| decl.desc),
+                )
+                .map(|desc| (desc.stable_name, desc.aliases))
+        }
+        named(self).eq(named(other))
+    }
+
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
     /// each resource and each type of event of `self` found in `new` by its stable name, then,
     /// for those not found so, by a former name of a type of `new` not found already; `None` for
@@ -568,36 +600,6 @@ impl FrozenTypes {
     /// (`LayoutChanged`), one declared otherwise too (`DeclarationChanged`): the first in the
     /// order of the keys, components, then resources, then events. Reads the types alone: what
     /// the world still holds of a type forgotten is judged by the world.
-    /// Whether `other` gives each type, resource and event, rank by rank, the stable name and
-    /// the former names this freeze gives it: with a key map that is the identity, what says a
-    /// freeze gives the world nothing new (`world.types.reload`); a type renamed, its old name
-    /// kept as a former one, keeps its rank but not its name.
-    pub(crate) fn same_names(&self, other: &FrozenTypes) -> bool {
-        let named = |desc: &TypeDesc| (desc.stable_name, desc.aliases);
-        let types = |frozen: &FrozenTypes| -> Vec<(&'static str, &'static [&'static str])> {
-            let resources = frozen.resources();
-            let events = frozen.events();
-            frozen
-                .entries
-                .iter()
-                .map(|entry| named(entry.decl.desc))
-                .chain(
-                    resources
-                        .keys()
-                        .filter_map(|key| resources.decl(key))
-                        .map(|decl| named(decl.desc)),
-                )
-                .chain(
-                    events
-                        .keys()
-                        .filter_map(|key| events.decl(key))
-                        .map(|decl| named(decl.desc)),
-                )
-                .collect()
-        };
-        types(self) == types(other)
-    }
-
     pub(crate) fn key_map_to(&self, new: &FrozenTypes) -> Result<KeyMap, EcsError> {
         let old_names: Vec<&'static str> = self
             .entries
