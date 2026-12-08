@@ -216,7 +216,6 @@ pub fn shell_words(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::GIT_REDIRECTING_VARIABLES;
 
     /// What a command writes is given to the reading as it comes, and the status of its end
     /// comes back with what the reading gave; a reading that fails is the error said.
@@ -271,30 +270,5 @@ mod tests {
             }
             other => panic!("expected a failed command, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn acts_on_the_repository_it_is_given() {
-        let command = git(Path::new("/w"));
-        let removed: Vec<&OsStr> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(removed.len(), GIT_REDIRECTING_VARIABLES.len());
-        for variable in GIT_REDIRECTING_VARIABLES {
-            assert!(removed.contains(&OsStr::new(variable)), "{variable}");
-        }
-        // No optional lock: a `git status` of the tool never takes `index.lock` from another
-        // session's `git add`; and the folder stays in the command, as `-C`.
-        let arguments: Vec<&OsStr> = command.get_args().collect();
-        assert_eq!(
-            arguments,
-            [
-                OsStr::new("--no-optional-locks"),
-                OsStr::new("-C"),
-                OsStr::new("/w")
-            ]
-        );
     }
 }

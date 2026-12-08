@@ -20,8 +20,7 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
-    SettingsBuilder, SettingsEntry, Source, WriteRequest,
+    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingValue, SettingsBuilder, Source,
 };
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
@@ -710,12 +709,7 @@ fn change(
 ) -> Outcome<u32> {
     let written = service.apply(
         WRITE_INVOCATION,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
     );
     if !matches!(written, ReplyOutcome::Written(Ok(_))) {
         return Err(format!("{name}: {written:?}").into());

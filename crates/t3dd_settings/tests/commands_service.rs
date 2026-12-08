@@ -144,12 +144,7 @@ fn registry(facts: FactSet) -> SettingsRegistry {
 
 /// A write of `source` by name.
 fn write_named(name: &str, value: SettingValue, source: Source) -> WriteRequest {
-    WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source,
-        dry_run: false,
-    }
+    t3dd_settings::test_support::named_request(source, name, EntryValue::Value(value))
 }
 
 /// What the buffer of `target` in `version` carries, applied to a default copy: its count of

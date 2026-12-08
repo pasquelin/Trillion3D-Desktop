@@ -145,6 +145,22 @@ pub fn memory_facts(bytes: u64) -> FactSet {
     FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
 }
 
+/// The write of `value` into the setting named `name`, from `source`: the request a test makes
+/// of a registry or a service by the name of a setting.
+pub fn named_request(source: Source, name: &str, value: EntryValue) -> WriteRequest {
+    WriteRequest {
+        target: SettingTarget::Name(Box::from(name)),
+        value,
+        source,
+        dry_run: false,
+    }
+}
+
+/// [`named_request`], as an entry of a batch.
+pub fn named_write(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
+    SettingsEntry::Write(named_request(source, name, value))
+}
+
 /// A write of the session by constant: no name to read, no text.
 pub fn session_write(
     reference: SettingRef,

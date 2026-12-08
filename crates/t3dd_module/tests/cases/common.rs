@@ -32,8 +32,8 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
-    SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingValue,
+    SettingsBuilder, SettingsEntry, Source,
 };
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
@@ -1206,12 +1206,7 @@ pub fn write_setting(
 ) {
     service.apply(
         WRITE_INVOCATION,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
     );
     service.close_pass(commands);
 }

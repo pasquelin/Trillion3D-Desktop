@@ -5,8 +5,8 @@
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    EntryValue, FactSet, SettingSetDecl, SettingTarget, SettingValue, Settings, SettingsBatch,
-    SettingsBuilder, SettingsEntry, SettingsRegistry, Source, VersionOut, WriteRequest,
+    EntryValue, FactSet, SettingSetDecl, SettingValue, Settings, SettingsBatch, SettingsBuilder,
+    SettingsRegistry, Source, VersionOut,
 };
 
 /// A first set of the test.
@@ -67,12 +67,11 @@ fn write_all(registry: &mut SettingsRegistry, writes: &[(&str, u64)]) -> Vec<usi
     for (invocation, &(name, value)) in (1..).zip(writes) {
         batch.push(
             invocation,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from(name)),
-                value: EntryValue::Value(SettingValue::Unsigned(value)),
-                source: Source::Session,
-                dry_run: false,
-            }),
+            t3dd_settings::test_support::named_write(
+                Source::Session,
+                name,
+                EntryValue::Value(SettingValue::Unsigned(value)),
+            ),
         );
     }
     let mut out = VersionOut::new();

@@ -863,8 +863,8 @@ impl McpSettings {
 mod tests {
     use t3dd_base::{HostKind, Nanos};
     use t3dd_settings::{
-        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingTarget, SettingType, SettingsBatch,
-        SettingsEntry, SettingsRegistry, Source, TakesEffect, VersionOut, WriteRequest,
+        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingType, SettingsBatch,
+        SettingsRegistry, Source, TakesEffect, VersionOut,
     };
 
     use super::*;
@@ -913,12 +913,7 @@ mod tests {
         batch.now = Nanos(0);
         batch.push(
             1,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from(name)),
-                value: EntryValue::Value(value),
-                source: Source::User,
-                dry_run: false,
-            }),
+            t3dd_settings::test_support::named_write(Source::User, name, EntryValue::Value(value)),
         );
         let mut out = VersionOut::new();
         registry.apply_batch(&mut batch, &mut out);

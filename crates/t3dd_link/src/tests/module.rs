@@ -16,8 +16,8 @@ use t3dd_module::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingTarget, SettingValue,
-    SettingsBuilder, SettingsEntry, Source, WriteRequest,
+    EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingValue, SettingsBuilder,
+    Source,
 };
 use t3dd_tasks::test_support::test_scheduler;
 use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
@@ -138,12 +138,11 @@ impl Hosted {
     fn write(&mut self, name: &str, value: SettingValue) -> Outcome {
         let written = self.settings.0.apply(
             WRITE_INVOCATION,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from(name)),
-                value: EntryValue::Value(value),
-                source: Source::Session,
-                dry_run: false,
-            }),
+            t3dd_settings::test_support::named_write(
+                Source::Session,
+                name,
+                EntryValue::Value(value),
+            ),
         );
         if !matches!(written, ReplyOutcome::Written(Ok(_))) {
             return Err(format!("{name}: {written:?}").into());

@@ -1108,12 +1108,11 @@ mod tests {
 
     /// A write of `value` to `name` in the session.
     fn session(name: &str, value: u64) -> crate::SettingsEntry {
-        crate::SettingsEntry::Write(crate::WriteRequest {
-            target: crate::SettingTarget::Name(Box::from(name)),
-            value: crate::EntryValue::Value(crate::SettingValue::Unsigned(value)),
-            source: crate::Source::Session,
-            dry_run: false,
-        })
+        crate::test_support::named_write(
+            crate::Source::Session,
+            name,
+            crate::EntryValue::Value(crate::SettingValue::Unsigned(value)),
+        )
     }
 
     /// The worlds of the tests of the waits.

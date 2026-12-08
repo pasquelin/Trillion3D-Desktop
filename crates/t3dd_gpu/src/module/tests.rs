@@ -1752,10 +1752,7 @@ mod objects_served {
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
-    use t3dd_settings::{
-        EntryValue, ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
-        Source, WriteRequest,
-    };
+    use t3dd_settings::{EntryValue, ReplyOutcome, SettingValue, SettingsBuilder, Source};
 
     use super::*;
     use crate::backend::objects::GrowthRefusal;
@@ -1837,12 +1834,11 @@ mod objects_served {
         fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
             let written = self.settings.apply(
                 WRITE_INVOCATION,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Name(Box::from(name)),
-                    value: EntryValue::Value(value),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                t3dd_settings::test_support::named_write(
+                    Source::Session,
+                    name,
+                    EntryValue::Value(value),
+                ),
             );
             if !matches!(written, ReplyOutcome::Written(Ok(_))) {
                 return Err(format!("{name}: {written:?}").into());

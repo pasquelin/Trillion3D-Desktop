@@ -5478,12 +5478,11 @@ mod tests {
 
     /// A write of `source` of the pace, `name` naming where.
     fn write(name: &str, source: Source, value: u64) -> SettingsEntry {
-        SettingsEntry::Write(crate::WriteRequest {
-            target: crate::SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(SettingValue::Unsigned(value)),
+        crate::test_support::named_write(
             source,
-            dry_run: false,
-        })
+            name,
+            EntryValue::Value(SettingValue::Unsigned(value)),
+        )
     }
 
     #[test]

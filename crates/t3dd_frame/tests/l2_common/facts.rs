@@ -6,8 +6,7 @@
 use t3dd_base::HostKind;
 use t3dd_ecs::EcsRules;
 use t3dd_settings::{
-    EntryValue, SettingSetDecl, SettingTarget, SettingValue, SettingsEntry, SettingsRegistry,
-    Source, WriteRequest,
+    EntryValue, SettingSetDecl, SettingValue, SettingsEntry, SettingsRegistry, Source,
 };
 
 /// The rules of a test world.
@@ -28,10 +27,5 @@ pub fn registry_of(sets: &[(&'static str, &'static SettingSetDecl)]) -> Settings
 
 /// The entry that writes `value` to `name` (with its address), in the session.
 pub fn session_write(name: &str, value: SettingValue) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source: Source::Session,
-        dry_run: false,
-    })
+    t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value))
 }

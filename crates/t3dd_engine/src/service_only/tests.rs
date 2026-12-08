@@ -3,10 +3,7 @@
 
 use t3dd_journal::JournalFilter;
 use t3dd_journal::test_support::Messages;
-use t3dd_settings::{
-    EntryValue, FactSet, RegistrySettings, SettingTarget, SettingValue, SettingsEntry, Source,
-    WriteRequest,
-};
+use t3dd_settings::{EntryValue, FactSet, RegistrySettings, SettingValue, Source};
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -63,12 +60,11 @@ fn machine_of(levels: &[(&str, u16)], like: &CpuTopology) -> CpuTopology {
 fn write(host: &mut RunningHost, name: &str, value: EntryValue) {
     let pushed = host
         .settings_service()
-        .push(SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
+        .push(t3dd_settings::test_support::named_write(
+            Source::Session,
+            name,
             value,
-            source: Source::Session,
-            dry_run: false,
-        }));
+        ));
     assert!(pushed.is_ok(), "{name} is pushed");
 }
 
