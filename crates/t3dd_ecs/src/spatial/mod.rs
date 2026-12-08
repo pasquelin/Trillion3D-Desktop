@@ -19,9 +19,9 @@
 //!   `World::for_each_child`), and a parent given at a place among the siblings
 //!   (`World::set_parent_now`).
 //!
-//! A world keeps its hierarchy once its types hold the module (`SPATIAL_TYPES`,
-//! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper; the
-//! creation of the world does not place them yet. A world without a parent anywhere
+//! The module is of the socle: every registry declares its types and its table first
+//! (`SPATIAL_TYPES`, `SPATIAL_RESOURCES`), and the creation of every world places the table
+//! and its keeper (docs/design/ecs.md amendment 27 point 6). A world without a parent anywhere
 //! pays nothing for the hierarchy: only its entities alone that move are computed.
 
 mod calibrate;
@@ -77,11 +77,36 @@ pub static SPATIAL_RESOURCES: ResourceSet = ResourceSet {
     events: &[],
 };
 
+/// What the module places in every world being made, before its first entity (the keepers of
+/// the socle, docs/design/ecs.md amendment 27 point 6): its table and its keeper, when the
+/// types of the world hold the module and its table; nothing for types built by hand without
+/// them, whose propagation then refuses to be built (`UnknownType`).
+pub(crate) fn keep_in_every_world(world: &mut World) -> Result<(), EcsError> {
+    let types = world.types();
+    if keeper::SpatialKeys::of(types).is_none()
+        || types.resources().key_of::<HierarchyTable>().is_none()
+    {
+        return Ok(());
+    }
+    world.keep_hierarchy()
+}
+
+/// What takes the rules of `ecs.spatial.*` when a version of the settings changes that set, or
+/// when the copies of the settings are installed (the sets of the socle, amendment 27 point 8):
+/// nothing for a world without the table of the hierarchy.
+pub(crate) fn take_spatial_rules(world: &mut World) -> Result<(), EcsError> {
+    match world.apply_spatial_rules() {
+        Ok(_) | Err(EcsError::UnknownType | EcsError::NoComponent) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 impl World {
     /// Keeps the hierarchy of this world: places its table (`HierarchyTable`) and registers the
-    /// observer of the structure that keeps it, after the observers already registered. Once,
-    /// when the world is made, before its first entity: a second call does nothing.
-    /// `UnknownType` when the types of the world do not hold the module `spatial`.
+    /// observer of the structure that keeps it, after the observers already registered. The
+    /// creation of every world whose types hold the module calls it, before its first entity:
+    /// a second call does nothing. `UnknownType` when the types of the world do not hold the
+    /// module `spatial`.
     pub fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
         if keeper::SpatialKeys::of(self.types()).is_none() {
             return Err(EcsError::UnknownType);

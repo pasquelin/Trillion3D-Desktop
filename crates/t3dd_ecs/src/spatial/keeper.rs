@@ -10,8 +10,9 @@
 //!   application; a world with no node, no write waiting and no row of `ParentLink` (read on the
 //!   few archetypes that held one) leaves at once.
 //! - **The links, in the order of the records**, in the forest the table holds by node number:
-//!   a link given attaches the entity at the place asked (`World::set_parent_now`), last by
-//!   default; a link taken off detaches it; a parent destroyed detaches its children, each the
+//!   a link given, or replaced by one of another parent (`Replace`, `ParentLink` being
+//!   `replace_recorded`), attaches the entity at the place asked (`World::set_parent_now`), last
+//!   by default; a link taken off detaches it; a parent destroyed detaches its children, each the
 //!   root of its own subtree, their links taken off. A child without a child closes no cycle;
 //!   another walks up the parents of the table. **A link refused** — a parent that is not live,
 //!   the entity itself, one of its descendants, or a tree deeper than a depth can say — is taken
@@ -29,6 +30,12 @@
 //!   rest of the list to the next application, which makes it first; until then the
 //!   propagation plans no tree.
 //!
+//! - **The places of the rows** (amendment 27 point 12): the keeper asks for the entities that
+//!   changed place in each application (a move of archetype, a swap at a removal, a change of
+//!   group), and writes the archetype and the row of the slot of each node of the list, found by
+//!   its node number; the propagation reads the place in the slot, never in the table of the
+//!   entities. An entity named twice is read once more; one not live is skipped.
+//!
 //! It keeps no key of a type from one call to the next: the keys are read in the types of the
 //! world at each call (docs/design/ecs.md amendment 24 point 10), so that a world whose types
 //! are given new keys finds it right. What it changes in the world is not observed again. Its
@@ -41,6 +48,7 @@ use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, Str
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
 use crate::registry::archetype::ArchetypeGraph;
+use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -49,7 +57,9 @@ use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
 };
 use crate::spatial::rows::{ChunkRow, mark_at, read_held, read_row, row_at, write_at, write_row};
-use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED, index};
+use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED};
+use crate::storage::as_index;
+use crate::{BundleValue, BundleVisitor, ComponentBundle};
 
 /// The keys of the types of the module `spatial` in a build, read at each call.
 #[derive(Clone, Copy, Debug)]
@@ -120,7 +130,6 @@ enum WorldWrite {
     /// missing, and its global placement given with its value when it has none.
     Node {
         entity: EntityHandle,
-        number: u32,
         links: HierarchyLinks,
         depth: u16,
         parent: Option<EntityHandle>,
@@ -197,8 +206,6 @@ pub(crate) struct KeeperWork {
     order: Vec<(usize, u32)>,
     /// The writes of the world left to make, the first made first.
     writes: Vec<WorldWrite>,
-    /// The places of the rows the writes found: (node, entity, place).
-    rows: Vec<(u32, EntityHandle, Location)>,
     refused: u64,
     #[cfg(test)]
     pub(crate) probes: KeeperProbes,
@@ -242,10 +249,6 @@ impl KeeperWork {
             ))
             .saturating_add(bytes(self.order.capacity(), size_of::<(usize, u32)>()))
             .saturating_add(bytes(self.writes.capacity(), size_of::<WorldWrite>()))
-            .saturating_add(bytes(
-                self.rows.capacity(),
-                size_of::<(u32, EntityHandle, Location)>(),
-            ))
     }
 
     /// Gives back the room of the lists of one application: the writes left, and what the
@@ -269,7 +272,6 @@ impl KeeperWork {
         self.spill = Vec::new();
         self.order = Vec::new();
         self.writes.shrink_to_fit();
-        self.rows = Vec::new();
         self.linked.shrink_to_fit();
     }
 
@@ -295,6 +297,51 @@ impl StructureObserver for HierarchyKeeper {
             );
         }
     }
+
+    /// The keeper follows the places of the rows of its nodes (docs/design/ecs.md amendment 27
+    /// point 12).
+    fn asks_moves(&self) -> bool {
+        true
+    }
+
+    fn moved(&mut self, world: &World, entities: &[EntityHandle]) {
+        if let Err(error) = follow_moves(world, entities) {
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "spatial.hierarchy_not_kept: the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move",
+                t3dd_base::HasErrorCode::code(&error)
+            );
+        }
+    }
+}
+
+/// Writes the place each entity of `entities` holds now in the slot of its node, through the
+/// cell of the table, the world read only: the archetype and the row, found by the node number
+/// (`number_of`, a direct table by the index of the entity), then the table of the entities. An
+/// entity that is no node costs one read of the table; one that is not live is skipped; one
+/// named twice is read twice, to the same place. A world without a tree leaves at once. The
+/// version of the table is not raised: a place followed changes nothing the propagation decides
+/// on.
+fn follow_moves(world: &World, entities: &[EntityHandle]) -> Result<(), EcsError> {
+    let cells = &world.cells;
+    let key = cells.types.resources().key_or_unknown::<HierarchyTable>()?;
+    let (mut table, _) = cells.write_resource::<HierarchyTable>(key)?;
+    if table.is_empty() {
+        return Ok(());
+    }
+    let located = cells.entities()?;
+    for &entity in entities {
+        let Some(number) = table.number_of(entity, &[]) else {
+            continue;
+        };
+        match located.locate(entity) {
+            Ok(location) => table.set_row(number, entity, location),
+            Err(EcsError::Stale | EcsError::Reserved) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Follows the records of one application; the account of the table made again once at its
@@ -384,6 +431,9 @@ fn look(
     let linked_room = work.linked.capacity();
     let mut alone_chunks = 0_usize;
     let mut node_chunks = 0_usize;
+    // The archetypes the plan lists: those that hold a global placement, alone or of a tree; a
+    // world whose entities are not placed lists none, and makes no room for them.
+    let mut placed = 0_usize;
     for (at, (id, archetype)) in archetypes.iter().enumerate() {
         if at >= work.archetypes_seen && archetype.has(keys.parent) {
             work.linked.push(id);
@@ -391,6 +441,7 @@ fn look(
         if !archetype.has(keys.global) {
             continue;
         }
+        placed = placed.saturating_add(1);
         if archetype.has(keys.links) {
             node_chunks = node_chunks.saturating_add(world.cells.stores.chunk_count(id)?);
         } else if archetype.has(keys.placement) {
@@ -398,8 +449,8 @@ fn look(
         }
     }
     work.archetypes_seen = archetypes.len();
-    work.plan_need = (alone_chunks, node_chunks, archetypes.len());
-    let grew = table.reserve_plan(alone_chunks, node_chunks, archetypes.len());
+    work.plan_need = (alone_chunks, node_chunks, placed);
+    let grew = table.reserve_plan(alone_chunks, node_chunks, placed);
     Ok(grew || work.linked.capacity() != linked_room)
 }
 
@@ -437,7 +488,8 @@ fn gather(
         let entity = record.entity();
         let ask = match (record.kind(), record.key()) {
             (StructureKind::Create, _) => attach_ask(cells, &archetypes, keys, entity, work)?,
-            (StructureKind::Add, Some(key)) if key == keys.parent => {
+            // A link given, or replaced by one that names another parent.
+            (StructureKind::Add | StructureKind::Replace, Some(key)) if key == keys.parent => {
                 attach_ask(cells, &archetypes, keys, entity, work)?
             }
             // A link taken off detaches a node only.
@@ -617,14 +669,14 @@ impl Edit<'_> {
     fn entry(&self, node: u32) -> NodeEntry {
         self.table
             .nodes
-            .get(index(node))
+            .get(as_index(node))
             .copied()
             .unwrap_or(NodeEntry::FREE)
     }
 
     /// Changes the entry of the node `node`.
     fn change(&mut self, node: u32, f: impl FnOnce(&mut NodeEntry)) {
-        if let Some(entry) = self.table.nodes.get_mut(index(node)) {
+        if let Some(entry) = self.table.nodes.get_mut(as_index(node)) {
             f(entry);
         }
     }
@@ -1031,7 +1083,7 @@ impl Edit<'_> {
         below.push((node, depth));
         while let Some((at, depth)) = below.pop() {
             let entry = self.entry(at);
-            let Some(&(entity, location)) = self.work.fresh.get(index(entry.position)) else {
+            let Some(&(entity, location)) = self.work.fresh.get(as_index(entry.position)) else {
                 continue;
             };
             self.work.pending.push(Slot {
@@ -1074,7 +1126,7 @@ impl Edit<'_> {
     fn place_one(&mut self, parent: u32, node: u32, base: Option<u16>) {
         let entry = self.entry(node);
         if !entry.is_placed() {
-            let Some(&(entity, at)) = self.work.fresh.get(index(entry.position)) else {
+            let Some(&(entity, at)) = self.work.fresh.get(as_index(entry.position)) else {
                 return;
             };
             self.refuse_deep(node, Some(entity), parent);
@@ -1214,7 +1266,6 @@ impl Edit<'_> {
             );
             self.work.writes.push(WorldWrite::Node {
                 entity: slot.entity,
-                number: node,
                 links,
                 depth: slot.depth,
                 parent: entity_of(entry.parent),
@@ -1226,24 +1277,20 @@ impl Edit<'_> {
 }
 
 /// Makes the writes of the world the table listed, in order; a write that fails leaves the rest
-/// to the next application, said in the journal. The places of the rows written go back to the
-/// slots of their nodes. Whether a row was written.
+/// to the next application, said in the journal. The rows they move reach the slots of their
+/// nodes by the list of the entities that changed place (`follow_moves`). Whether a row was
+/// written.
 fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<bool, EcsError> {
-    let (mut writes, mut rows, mut probe) = {
+    let (mut writes, mut probe) = {
         let table = world.resource::<HierarchyTable>()?;
         let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        (
-            mem::take(&mut work.writes),
-            mem::take(&mut work.rows),
-            WriteProbe::take(&mut work),
-        )
+        (mem::take(&mut work.writes), WriteProbe::take(&mut work))
     };
-    rows.clear();
     let mut written = 0_u64;
     let mut done = 0_usize;
     let mut failure = None;
     for write in &writes {
-        match write_one(world, keys, write, &mut rows, &mut written, &mut probe) {
+        match write_one(world, keys, write, &mut written, &mut probe) {
             Ok(()) => done = done.saturating_add(1),
             Err(error) => {
                 failure = Some(error);
@@ -1255,20 +1302,14 @@ fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<bool
     let left = writes.len();
     {
         let mut table = world.resource_mut::<HierarchyTable>()?;
-        if asked || !rows.is_empty() || written > 0 {
-            let table = &mut *table;
-            for &(node, entity, location) in &rows {
-                table.set_row(node, entity, location);
-            }
+        if asked || written > 0 {
             table.keeper_rows_written = table.keeper_rows_written.saturating_add(written);
         }
         table
             .postponed
             .store(left, core::sync::atomic::Ordering::Release);
         let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        rows.clear();
         work.writes = writes;
-        work.rows = rows;
         probe.give_back(&mut work);
     }
     if let Some(error) = failure {
@@ -1353,14 +1394,14 @@ struct Holds {
     placement: bool,
 }
 
-/// The place of the live `entity`, its row and what its archetype holds; `None` for an entity
-/// that is not live any more (a write left by an application, whose entity died since).
+/// The row of the live `entity` and what its archetype holds; `None` for an entity that is not
+/// live any more (a write left by an application, whose entity died since).
 fn node_row(
     cells: &WorldCells,
     entity: EntityHandle,
     keys: SpatialKeys,
     probe: &mut WriteProbe,
-) -> Result<Option<(Location, ChunkRow, Holds)>, EcsError> {
+) -> Result<Option<(ChunkRow, Holds)>, EcsError> {
     probe.looked_up();
     let Some(location) = live_location(cells, entity)? else {
         return Ok(None);
@@ -1375,7 +1416,44 @@ fn node_row(
             placement: archetype.has(keys.placement),
         }
     };
-    Ok(Some((location, row_at(cells, location)?, holds)))
+    Ok(Some((row_at(cells, location)?, holds)))
+}
+
+/// What a node lacks of the rows of the hierarchy — its links, its depth, its global
+/// placement — given in one move of archetype (`World::insert_all_now`, docs/design/ecs.md
+/// amendment 31 point 12), with a depth changed among them.
+struct NodeRows {
+    links: Option<HierarchyLinks>,
+    depth: Option<HierarchyDepth>,
+    global: Option<GlobalPlacement>,
+}
+
+impl NodeRows {
+    /// Whether it gives nothing.
+    fn is_empty(&self) -> bool {
+        self.links.is_none() && self.depth.is_none() && self.global.is_none()
+    }
+
+    /// The rows it gives: written counts each one.
+    fn count(&self) -> u64 {
+        u64::from(self.links.is_some())
+            + u64::from(self.depth.is_some())
+            + u64::from(self.global.is_some())
+    }
+}
+
+impl ComponentBundle for NodeRows {
+    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+        if self.links.is_some() {
+            visitor.component(HierarchyLinks::DECL, BundleValue::Moved(&mut self.links));
+        }
+        if self.depth.is_some() {
+            visitor.component(HierarchyDepth::DECL, BundleValue::Moved(&mut self.depth));
+        }
+        if self.global.is_some() {
+            visitor.component(GlobalPlacement::DECL, BundleValue::Moved(&mut self.global));
+        }
+    }
 }
 
 /// Makes one write of the world, its rows written counted in `written`.
@@ -1383,7 +1461,6 @@ fn write_one(
     world: &mut World,
     keys: SpatialKeys,
     write: &WorldWrite,
-    rows: &mut Vec<(u32, EntityHandle, Location)>,
     written: &mut u64,
     probe: &mut WriteProbe,
 ) -> Result<(), EcsError> {
@@ -1394,14 +1471,12 @@ fn write_one(
     match *write {
         WorldWrite::Node {
             entity,
-            number,
             links,
             depth,
             parent,
             dirty,
         } => {
-            let Some((location, place, holds)) = node_row(&world.cells, entity, keys, probe)?
-            else {
+            let Some((place, holds)) = node_row(&world.cells, entity, keys, probe)? else {
                 return Ok(());
             };
             let Holds {
@@ -1431,18 +1506,12 @@ fn write_one(
                 mark_at::<HierarchyDepth>(&world.cells, keys.depth, place, version)?;
                 *written = written.saturating_add(1);
             }
-            let mut moved = false;
-            if !has_links {
-                world.insert_now(entity, links)?;
-                moved = true;
-                *written = written.saturating_add(1);
-            }
-            if held != Some(depth) {
+            let mut given = NodeRows {
+                links: (!has_links).then_some(links),
                 // A depth changed moves the row to the group of its depth, at once.
-                world.insert_now(entity, depth)?;
-                moved = true;
-                *written = written.saturating_add(1);
-            }
+                depth: (held != Some(depth)).then_some(depth),
+                global: None,
+            };
             if !has_global {
                 // Given with its value: its parent, written before it in the order of the
                 // walk, composed with its own placement (amendment 29 point 4), since none of
@@ -1455,21 +1524,18 @@ fn write_one(
                     }
                     None => None,
                 };
-                let global = match above {
+                given.global = Some(match above {
                     Some(above) => above.then_local(&local),
                     None => GlobalPlacement::of_root(&local),
-                };
-                world.insert_now(entity, global)?;
-                moved = true;
-                *written = written.saturating_add(1);
+                });
             }
-            let location = if moved {
-                probe.looked_up();
-                world.cells.entities()?.locate(entity)?
-            } else {
-                location
-            };
-            rows.push((number, entity, location));
+            if !given.is_empty() {
+                // Every row it lacks in one move; the place it moves to reaches its slot by the
+                // list of the entities that changed place.
+                let count = given.count();
+                world.insert_all_now(entity, &mut given)?;
+                *written = written.saturating_add(count);
+            }
         }
         WorldWrite::Leave(entity) => {
             if world
@@ -1480,7 +1546,7 @@ fn write_one(
                 // A node again since the write was listed.
                 return Ok(());
             }
-            let Some((_, place, holds)) = node_row(&world.cells, entity, keys, probe)? else {
+            let Some((place, holds)) = node_row(&world.cells, entity, keys, probe)? else {
                 return Ok(());
             };
             let Holds {

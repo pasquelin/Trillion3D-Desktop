@@ -231,8 +231,9 @@ pub(crate) struct Stores {
     pub(crate) column_holds: AtomicU64,
 }
 
-/// A slot or an offset of a row as an index.
-fn as_index(value: u32) -> usize {
+/// A `u32` — a slot, an offset of a row, a node number, a position — as an index: the one
+/// conversion of the crate (docs/design/ecs.md amendment 29 point 15 (g)).
+pub(crate) fn as_index(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 

@@ -3,7 +3,7 @@
 
 use t3dd_base::{ModuleName, is_dotted_name};
 use t3dd_reflect::ValueKind;
-use t3dd_settings::{DeclIndex, Lookup, SettingKey};
+use t3dd_settings::{DeclIndex, Lookup, ReloadTarget, SettingKey, TakesEffect};
 use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
 use crate::deferred::AuthorityCheck;
@@ -175,6 +175,24 @@ const PASSES_UNKNOWN: &str =
 /// What `ecs.passes_refused` says of a setting that is not an integer with bounds.
 const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds (`range(a..=b)`): a count without bounds would make a graph of any size";
 
+/// What `ecs.passes_refused` says of a setting whose new value does not take effect at a reload
+/// that compiles the graph of the step again (docs/design/ecs.md amendment 31 point 15).
+const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph of the step is compiled: its setting takes effect at a reload that compiles the graph again (`takes_effect = reload(resource(\"step_graph\"))`, the module or the host), never at the next boundary, where its value would change and nothing with it";
+
+/// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step
+/// again: a reload of the graph, of the module that owns the system, or of the host.
+fn recompiles_the_graph(takes_effect: TakesEffect) -> bool {
+    matches!(
+        takes_effect,
+        TakesEffect::Reload {
+            target: ReloadTarget::Resource("step_graph")
+                | ReloadTarget::Module
+                | ReloadTarget::Host,
+            ..
+        }
+    )
+}
+
 impl SystemDecl {
     /// Builds the system (`build`). `ecs.passes_refused` for a system in passes that is
     /// exclusive, a member of a family, or whose key breaks the grammar: what a declaration
@@ -207,9 +225,10 @@ impl SystemDecl {
     /// build: what the compiler of the graph of the step calls before it reads the count
     /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
     /// for a system without passes; the key of the setting otherwise, found by its name or a
-    /// former one. `ecs.passes_refused` when the index holds no such setting, or one that is
-    /// not an integer with bounds. Out of a frame: it makes the starting value of the set to
-    /// read the reflection of its field.
+    /// former one. `ecs.passes_refused` when the index holds no such setting, one whose new
+    /// value does not take effect at a reload that compiles the graph again (amendment 31
+    /// point 15), or one that is not an integer with bounds. Out of a frame: it makes the
+    /// starting value of the set to read the reflection of its field.
     pub fn passes_setting(&self, index: &DeclIndex) -> Result<Option<SettingKey>, EcsError> {
         let Some(setting) = self.passes else {
             return Ok(None);
@@ -219,10 +238,13 @@ impl SystemDecl {
             return Err(refused(PASSES_UNKNOWN));
         };
         let (set, field) = index.location(key).ok_or(refused(PASSES_UNKNOWN))?;
-        let rank = set
+        let decl = set
             .settings
             .get(field.index())
-            .and_then(|decl| decl.path.first())
+            .ok_or(refused(PASSES_UNKNOWN))?;
+        let rank = decl
+            .path
+            .first()
             .and_then(|&rank| usize::try_from(rank).ok())
             .ok_or(refused(PASSES_UNKNOWN))?;
         let host = index.host().ok_or(refused(PASSES_UNKNOWN))?;
@@ -230,11 +252,13 @@ impl SystemDecl {
         let bounded = made.type_desc().fields.get(rank).is_some_and(|field| {
             matches!(field.value_kind, ValueKind::Int { .. }) && field.range.is_some()
         });
-        if bounded {
-            Ok(Some(key))
-        } else {
-            Err(refused(PASSES_NOT_BOUNDED))
+        if !bounded {
+            return Err(refused(PASSES_NOT_BOUNDED));
         }
+        if !recompiles_the_graph(decl.takes_effect) {
+            return Err(refused(PASSES_NOT_AT_A_RELOAD));
+        }
+        Ok(Some(key))
     }
 }
 

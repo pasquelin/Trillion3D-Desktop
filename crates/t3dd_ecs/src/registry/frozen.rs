@@ -17,6 +17,7 @@ use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storag
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{ComponentKey, KeyMap, KeyTable, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
+use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 
 /// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
 /// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
@@ -109,12 +110,12 @@ impl Default for TypeRegistry {
 
 /// The types of the modules of the socle, which every registry declares first, in this order:
 /// every world holds them, as every reader of them expects (docs/design/ecs.md §3.2,
-/// amendment 27 point 6). The identity, in this build.
-const SOCLE_TYPES: [&ComponentSet; 1] = [&IDENTITY_TYPES];
+/// amendment 27 point 6): the identity, then the placement and the hierarchy.
+const SOCLE_TYPES: &[&ComponentSet] = &[&IDENTITY_TYPES, &SPATIAL_TYPES];
 
 /// The resources and the events of the modules of the socle, declared first, in the order of
-/// `SOCLE_TYPES` (amendment 27 point 6). The foundation's, in this build.
-const SOCLE_RESOURCES: [&ResourceSet; 1] = [&FOUNDATION_RESOURCES];
+/// `SOCLE_TYPES` (amendment 27 point 6): the foundation's, then the table of the hierarchy.
+const SOCLE_RESOURCES: &[&ResourceSet] = &[&FOUNDATION_RESOURCES, &SPATIAL_RESOURCES];
 
 impl TypeRegistry {
     /// A registry that holds the types and the resources of the socle (`SOCLE_TYPES`,
@@ -126,14 +127,24 @@ impl TypeRegistry {
         }
     }
 
-    /// Declares the types of a module, after those already declared.
+    /// Declares the types of a module, after those already declared. A set of the socle, which
+    /// every registry holds from its making, is not declared twice: the call changes nothing.
+    /// Any other set declared twice is refused at the freeze (`DuplicateType`).
     pub fn declare(&mut self, set: &'static ComponentSet) {
-        self.sets.push(set);
+        if !SOCLE_TYPES.iter().any(|&socle| core::ptr::eq(socle, set)) {
+            self.sets.push(set);
+        }
     }
 
-    /// Declares the resources and the events of a module, after those already declared.
+    /// Declares the resources and the events of a module, after those already declared. A set
+    /// of the socle is not declared twice, as for `declare`.
     pub fn declare_resources(&mut self, set: &'static ResourceSet) {
-        self.resource_sets.push(set);
+        if !SOCLE_RESOURCES
+            .iter()
+            .any(|&socle| core::ptr::eq(socle, set))
+        {
+            self.resource_sets.push(set);
+        }
     }
 
     /// The resources and the events, frozen: each stable name in its module, keys in the

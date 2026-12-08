@@ -116,7 +116,6 @@ pub(crate) fn calibrate(
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
-    world.keep_hierarchy()?;
     make_tree(
         &mut world,
         types,

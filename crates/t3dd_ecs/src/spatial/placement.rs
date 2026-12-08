@@ -8,6 +8,7 @@ use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
+use crate::query::TrackedMut;
 use crate::registry::decl::{Component, ComponentDecl, GroupKey, Role, Tracking};
 use crate::registry::error::EcsError;
 
@@ -141,6 +142,17 @@ impl ParentFrame {
 /// as the link `spatial.parent` (docs/design/ecs.md §3.18): the child is its source, the
 /// parent its target. A parent destroyed detaches its children; a link that would close a
 /// cycle, or name an entity that is not live, is refused and taken off.
+///
+/// It changes only through an application (`World::set_parent_now`, `World::insert_now`, the
+/// deferred writer): a query that writes it is refused when the code compiles
+/// (docs/design/ecs.md amendment 27 point 11):
+///
+/// ```compile_fail,E0080
+/// fn reparent(types: &t3dd_ecs::FrozenTypes) {
+///     let _ = t3dd_ecs::query::QueryState::<&mut t3dd_ecs::spatial::ParentLink>::new(types);
+/// }
+/// let _ = reparent as fn(&t3dd_ecs::FrozenTypes);
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
 #[reflect(name = "spatial.parent", version = 1, default)]
 pub struct ParentLink {
@@ -263,11 +275,17 @@ const _: () = assert!(size_of::<ParentLink>() == PARENT_LINK_BYTES);
 const _: () = assert!(size_of::<HierarchyLinks>() == HIERARCHY_LINKS_BYTES);
 
 impl Component for Placement {
+    /// Its switch says the jump: off at birth, so that the few rows that jumped are the ones
+    /// switched on, and a walk of the rows switched on skips the chunks where none jumped
+    /// (docs/design/ecs.md amendment 27 point 7). Its companion is `GlobalPlacement`: an entity
+    /// placed has its place in the world from its birth (point 15).
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Placement>()
         .with_role(Role::Authored)
         .with_tracking(Tracking::Rows)
         .toggled()
-        .predicted();
+        .switched_off_at_birth()
+        .predicted()
+        .with_companion::<GlobalPlacement>();
 }
 
 impl Component for GlobalPlacement {
@@ -278,10 +296,15 @@ impl Component for GlobalPlacement {
 }
 
 impl Component for ParentLink {
+    /// It changes only through an application, each replacement that changes its parent
+    /// recorded (`StructureKind::Replace`), which the keeper of the hierarchy reads as an
+    /// attachment (docs/design/ecs.md amendment 27 point 11): a write in place is refused when
+    /// the code compiles.
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<ParentLink>()
         .with_role(Role::Authored)
         .with_tracking(Tracking::Rows)
-        .predicted();
+        .predicted()
+        .replace_recorded::<ParentLink>();
 }
 
 impl Component for HierarchyLinks {
@@ -308,26 +331,42 @@ crate::query::same_bits_by_parts!(fields HierarchyLinks {
 });
 crate::query::same_bits_by_parts!(wrapping HierarchyDepth);
 
+/// Fixed (format): the value of the switch of `Placement` that says « it jumped », as its
+/// declaration says it: the value it does not take at birth (docs/design/ecs.md amendment 31
+/// point 21). Every reader of the jump reads it here, or in the declaration.
+pub(crate) const JUMPED: bool = Placement::DECL.switched_off_at_birth;
+
 impl World {
-    /// Marks that `entity` jumped (a respawn, a load): the switch of its `Placement` turned
-    /// off, read by the publication with its row, which does not slide it from its former
-    /// place, and cleared after it (`clear_jump_now`). Returns whether the bit changed.
+    /// Marks that `entity` jumped (a respawn, a load): the switch of its `Placement` set to
+    /// « jumped », read by the publication with its row, which does not slide it from its
+    /// former place, and cleared after it (`clear_jump_now`). Returns whether the bit changed.
     /// `NoComponent` for an entity without a placement.
     pub fn mark_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
         let key = self.spatial_key::<Placement>()?;
-        self.set_enabled_now(entity, key, false)
+        self.set_enabled_now(entity, key, JUMPED)
     }
 
-    /// Clears the bit of the jump of `entity`, once its row is published: its switch on again.
-    /// Returns whether the bit changed.
+    /// Clears the bit of the jump of `entity`, once its row is published: its switch back to
+    /// its value at birth. Returns whether the bit changed.
     pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
         let key = self.spatial_key::<Placement>()?;
-        self.set_enabled_now(entity, key, true)
+        self.set_enabled_now(entity, key, !JUMPED)
     }
 
-    /// Whether `entity` jumped since its bit was last cleared: its switch off.
+    /// Whether `entity` jumped since its bit was last cleared.
     pub fn jumped(&self, entity: EntityHandle) -> Result<bool, EcsError> {
         let key = self.spatial_key::<Placement>()?;
-        Ok(!self.is_enabled(entity, key)?)
+        Ok(self.is_enabled(entity, key)? == JUMPED)
+    }
+}
+
+impl TrackedMut<'_, Placement> {
+    /// Marks that the entity of the row jumped, from a system (docs/design/ecs.md amendment 27
+    /// point 7): its switch set to « jumped », the row marked once, only when the bit changes;
+    /// whether it did. The publication reads it with the row, and the propagation marks the
+    /// global placement of the row even when its value does not change (amendment 31 point
+    /// 43).
+    pub fn mark_jump(&mut self) -> bool {
+        self.set_toggle(JUMPED)
     }
 }

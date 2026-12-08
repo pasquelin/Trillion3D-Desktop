@@ -1,6 +1,6 @@
 //! The systems the world brings itself for the types of a build (`docs/design/ecs.md`):
 //! today the propagation of the placement, when the types of the module
-//! `spatial` are frozen there. The template of a step puts them first among its systems, with no
+//! `spatial` are frozen there, as in every registry, which declares them first. The template of a step puts them first among its systems, with no
 //! flag of presence; a system of the foundation added later enters every graph through this
 //! one list.
 
@@ -43,19 +43,15 @@ mod tests {
         assert!(core::ptr::eq(systems[0], &PROPAGATE));
     }
 
+    /// The module `spatial` is of the socle (docs/design/ecs.md amendment 27 point 6): a
+    /// registry of no module holds its types and its table, so every world propagates.
     #[test]
-    fn the_foundation_is_empty_without_them() {
+    fn every_registry_brings_the_propagation() {
         let Ok(types) = TypeRegistry::new().freeze() else {
             panic!("a registry of no module freezes");
         };
-        assert!(foundation_systems(&types).is_empty());
-        // The components without the table of the hierarchy: the propagation has no table to
-        // read, so it is not listed.
-        let mut registry = TypeRegistry::new();
-        registry.declare(&SPATIAL_TYPES);
-        let Ok(types) = registry.freeze() else {
-            panic!("the components of the module spatial freeze");
-        };
-        assert!(foundation_systems(&types).is_empty());
+        let systems = foundation_systems(&types);
+        assert_eq!(systems.len(), 1);
+        assert!(core::ptr::eq(systems[0], &PROPAGATE));
     }
 }

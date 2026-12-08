@@ -1182,8 +1182,9 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     Ok(())
 }
 
-/// A system compiled in the passes of a setting of the world (a count with bounds).
-#[t3dd_ecs::system(module = "hold", passes = "ecs.chunk.spare_per_column")]
+/// A system compiled in the passes of a setting of the world (a count with bounds, taken at a
+/// reload of the graph of the step).
+#[t3dd_ecs::system(module = "hold", passes = "ecs.spatial.depth_passes")]
 fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
 
 /// A system without passes.
@@ -1212,7 +1213,7 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
     let types = world.types().clone();
     let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
     // Declared by the attribute: built, its setting said.
-    assert_eq!(SPREAD.passes, Some("ecs.chunk.spare_per_column"));
+    assert_eq!(SPREAD.passes, Some("ecs.spatial.depth_passes"));
     assert_eq!(GATHER.passes, None);
     SPREAD.build_for(&setup)?;
     // Written by hand: what the attribute refuses when it compiles is refused when it is
@@ -1245,11 +1246,15 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
     for set in t3dd_ecs::settings::EcsSettings::SETS {
         builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
     }
+    builder.add_set(
+        t3dd_base::ModuleName("ecs"),
+        t3dd_ecs::settings::EcsSpatialSettings::DECL,
+    )?;
     let index = builder.decl_index();
     // An integer with bounds: its key, for the compiler of the graph to read the count.
     let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
     assert!(matches!(
-        index.lookup("ecs.chunk.spare_per_column"),
+        index.lookup("ecs.spatial.depth_passes"),
         t3dd_settings::Lookup::Found { key: found, .. } if found == key
     ));
     // No passes: nothing to judge.
