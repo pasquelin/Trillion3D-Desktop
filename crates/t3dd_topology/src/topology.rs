@@ -190,7 +190,9 @@ impl TopologyReader {
             crate::system::SystemReading::Read { description, kept } => {
                 match CpuTopology::build(&description, TopologySource::Read) {
                     Ok(topology) => {
-                        let changed = kept.as_ref() != Some(&topology);
+                        let changed = !kept
+                            .as_ref()
+                            .is_some_and(|kept| kept.same_machine(&topology));
                         (topology, changed)
                     }
                     Err(error) => {
@@ -633,6 +635,24 @@ mod tests {
             panic!("a topology");
         };
         assert!(!given.same_machine(&smaller), "another machine");
+    }
+
+    /// A reader that kept the same machine, marked given, says the reading changed nothing:
+    /// the reading is judged by `same_machine`, never by the source (amendment 25 point 14).
+    #[test]
+    fn a_reader_that_kept_the_same_machine_given_says_unchanged() {
+        let Ok(given) = CpuTopology::build(&eight_and_four(), TopologySource::Given) else {
+            panic!("a topology");
+        };
+        let mut reader = TopologyReader::new();
+        let reading = crate::system::SystemReading::Read {
+            description: eight_and_four(),
+            kept: Some(given),
+        };
+        let Ok(reread) = reader.take(reading) else {
+            panic!("a reading");
+        };
+        assert!(!reread.changed, "the same machine read as a change");
     }
 
     #[test]

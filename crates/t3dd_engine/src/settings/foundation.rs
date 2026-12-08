@@ -17,8 +17,8 @@ use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL;
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingSetDecl,
-    SettingSetValue, SettingValue, Settings,
+    CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, SettingChoice,
+    SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
 };
 
 use crate::settings::memory::{allowed_of, real, whole};
@@ -515,17 +515,66 @@ pub fn journal_channels(
             name,
             module: t3dd_base::ModuleName(module),
             level,
+            origin: None,
         })
         .chain(modules.iter().copied())
         .collect()
 }
 
-/// The keys of `journal.level.*`: the channels the journal holds at the freeze.
-pub fn journal_channel_keys() -> Vec<DeclaredKey> {
-    t3dd_journal::channels()
+/// The default of the host for a shipped game, with the path of its constant, both taken from
+/// the same tokens: what a channel of a module takes in a shipped game when the host is the
+/// quieter (`journal_level_keys`).
+const SHIPPED_HOST_LEVEL: t3dd_module::ChannelLevel =
+    t3dd_module::channel_level!(t3dd_journal::settings::DEFAULT_SHIPPED_LEVEL);
+
+/// The level a channel its module declares at `declared` (named by the constant `origin`) takes
+/// by default in a host of `profile`, with the constant that gives it: in development (and
+/// without window, which takes the defaults of development, `by_host`), the level declared; in
+/// a shipped game, the quieter of the level declared and the default of the host: a module never
+/// makes a shipped game more talkative than the host, it may make it quieter.
+fn module_channel_level(
+    profile: HostProfile,
+    declared: JournalLevel,
+    origin: &'static str,
+) -> (JournalLevel, &'static str) {
+    match profile {
+        HostProfile::Development | HostProfile::Headless => (declared, origin),
+        HostProfile::ShippedGame => {
+            if declared >= SHIPPED_HOST_LEVEL.level {
+                (declared, origin)
+            } else {
+                (SHIPPED_HOST_LEVEL.level, SHIPPED_HOST_LEVEL.origin)
+            }
+        }
+    }
+}
+
+/// The keys of `journal.level.*` of a host of `profile`, one per channel of `channels`, in their
+/// order (the levels are put in force by it, `apply_channel_levels`): a channel its module
+/// declares (with the constant of its level) takes by default the level `module_channel_level`
+/// gives, which names its constant; a channel of the foundation, the default of the setting for
+/// the host. The one writing of those keys, for the facade (the channels frozen in the journal,
+/// as they were declared) and for the editor (`journal_channels`).
+pub fn journal_level_keys(
+    profile: HostProfile,
+    channels: &[t3dd_journal::ChannelDeclaration],
+) -> Vec<DeclaredKey> {
+    channels
         .iter()
-        .filter_map(|channel| NameKey::new(channel.name()).ok())
-        .map(DeclaredKey::plain)
+        .filter_map(|channel| {
+            let key = NameKey::new(channel.name).ok()?;
+            Some(channel.origin.map_or(DeclaredKey::plain(key), |origin| {
+                let (level, text) = module_channel_level(profile, channel.level, origin);
+                DeclaredKey::with_default(
+                    key,
+                    KeyDefault {
+                        value: SettingType::to_value(&LevelChoice::of(level)),
+                        module: channel.module,
+                        text,
+                    },
+                )
+            }))
+        })
         .collect()
 }
 
@@ -543,6 +592,124 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The level of `journal.level.<name>` in a registry of a host of `profile` whose channels
+    /// are those of the foundation and `modules`.
+    fn level_of(
+        profile: HostProfile,
+        modules: &[t3dd_journal::ChannelDeclaration],
+        name: &str,
+    ) -> Option<SettingValue> {
+        use t3dd_settings::{Address, Lookup, SettingsBuilder};
+        let keys = journal_level_keys(profile, &journal_channels(profile, modules));
+        let mut builder = SettingsBuilder::new(&[], t3dd_base::HostKind::Game, profile);
+        builder.declare_keys(JOURNAL_CHANNELS, &keys);
+        let added = builder.add_set(t3dd_base::ModuleName("engine"), JournalSettings::DECL);
+        assert!(added.is_ok(), "{added:?}");
+        let (registry, _) = match builder.freeze() {
+            Ok(frozen) => frozen,
+            Err(error) => panic!("the registry freezes: {error}"),
+        };
+        match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => registry.effective(key, Address::Common).cloned(),
+            Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
+        }
+    }
+
+    /// A channel of a module at `level`, named by the constant `origin`.
+    fn module_channel(
+        name: &'static str,
+        level: JournalLevel,
+        origin: &'static str,
+    ) -> t3dd_journal::ChannelDeclaration {
+        t3dd_journal::ChannelDeclaration {
+            name,
+            module: t3dd_base::ModuleName(name),
+            level,
+            origin: Some(origin),
+        }
+    }
+
+    /// The default of the key of a channel of a module, by profile: in development and without
+    /// window, the level its module declares; in a shipped game, the quieter of that level and
+    /// the default of the host. A channel declared at info (the GPU's) is at info in development,
+    /// at warning in a shipped game; one declared at error, at error everywhere; a channel of the
+    /// foundation, at the default of the host. Each key names the constant that gives it.
+    #[test]
+    fn the_level_a_module_declares_for_its_channel_is_the_default_of_its_key_by_profile() {
+        let of = |level: JournalLevel| Some(SettingType::to_value(&LevelChoice::of(level)));
+        let modules = [
+            module_channel("talkative", JournalLevel::Info, "TALKATIVE_LEVEL"),
+            module_channel("quiet", JournalLevel::Error, "QUIET_LEVEL"),
+        ];
+        for (profile, talks, host) in [
+            (
+                HostProfile::Development,
+                JournalLevel::Info,
+                JournalLevel::Info,
+            ),
+            (
+                HostProfile::Headless,
+                JournalLevel::Info,
+                JournalLevel::Info,
+            ),
+            (
+                HostProfile::ShippedGame,
+                JournalLevel::Warning,
+                JournalLevel::Warning,
+            ),
+        ] {
+            assert_eq!(
+                level_of(profile, &modules, "journal.level.talkative"),
+                of(talks),
+                "{profile:?}"
+            );
+            assert_eq!(
+                level_of(profile, &modules, "journal.level.quiet"),
+                of(JournalLevel::Error),
+                "{profile:?}"
+            );
+            assert_eq!(
+                level_of(profile, &modules, "journal.level.engine"),
+                of(host),
+                "{profile:?}"
+            );
+        }
+        // Each key names the constant that gives its default; the foundation's, none.
+        let texts = |profile| {
+            journal_level_keys(profile, &journal_channels(profile, &modules))
+                .into_iter()
+                .map(|key| {
+                    (
+                        key.key.as_str().to_owned(),
+                        key.default.map(|given| given.text),
+                    )
+                })
+                .filter(|(name, _)| ["engine", "talkative", "quiet"].contains(&name.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(HostProfile::Development),
+            [
+                ("engine".to_owned(), None),
+                ("talkative".to_owned(), Some("TALKATIVE_LEVEL")),
+                ("quiet".to_owned(), Some("QUIET_LEVEL")),
+            ]
+        );
+        assert_eq!(
+            texts(HostProfile::ShippedGame),
+            [
+                ("engine".to_owned(), None),
+                ("talkative".to_owned(), Some(SHIPPED_HOST_LEVEL.origin)),
+                ("quiet".to_owned(), Some("QUIET_LEVEL")),
+            ]
+        );
+        // The level of the host the key takes is the one the setting gives a shipped game.
+        assert_eq!(
+            SHIPPED_HOST_LEVEL.level,
+            journal::level_for_host(HostProfile::ShippedGame)
+        );
+    }
 
     #[test]
     fn journal_values_are_the_crate_defaults() {

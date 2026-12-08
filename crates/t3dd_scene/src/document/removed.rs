@@ -9,7 +9,7 @@
 use core::fmt;
 
 use t3dd_base::StableId;
-use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
 
 use crate::document::change::Replaced;
 use crate::document::compact::{WithTexts, copied_entries, moved};
@@ -377,14 +377,13 @@ impl Document {
         types: &FrozenTypes,
         removed: &mut Removed,
     ) -> Result<(), DocumentError> {
-        let index = usize::from(link.key.raw());
-        let Some(desc) = self.column(link.key).map(|column| column.values.desc()) else {
+        let Some(source) = self.column(link.key) else {
             return Err(DocumentError::Ecs(EcsError::NoComponent));
         };
-        let holding = self.work.holds_entities(index, desc);
-        let value = self
-            .column(link.key)
-            .and_then(|column| column.values.row(link.row))
+        let holding = source.holds_references;
+        let value = source
+            .values
+            .row(link.row)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
         let place = removed.column_of(types, link.key)?;
         let Removed {
@@ -395,10 +394,8 @@ impl Document {
             .map(|(_, column)| column)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
         let row = column.push_reflected(value)?;
-        if holding && let Some(copy) = column.row_mut(row) {
-            self.references
-                .renumber(copy, references)
-                .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+        if let Some(copy) = column.row_mut(row) {
+            self.references.renumber(copy, holding, references);
         }
         removed.links.push(Link { key: link.key, row });
         Ok(())
@@ -456,8 +453,8 @@ impl Document {
         referring.sort_unstable_by_key(|&(owner, key)| (owner, key.raw()));
         referring.dedup();
         let mut path = core::mem::take(&mut self.work.walk_path);
-        let mut depths = core::mem::take(&mut self.work.walk_depths);
         let mut subject = core::mem::take(&mut self.work.walk_subject);
+        let mut judgments = ReferenceJudgments::new();
         for &(owner, key) in &referring {
             let Some(record) = self.records.get(owner as usize) else {
                 continue;
@@ -476,7 +473,7 @@ impl Document {
             let (references, index, placed) = (&self.references, &self.index, &self.work.placed);
             let type_name = value.type_desc().stable_name;
             let owner_id = record.id;
-            each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
+            each_handle_at(value, (&mut judgments, &mut path), &mut |handle, field| {
                 let Some(target) = references.id_of_handle(handle) else {
                     return;
                 };
@@ -490,7 +487,6 @@ impl Document {
         }
         self.work.referring = referring;
         self.work.walk_path = path;
-        self.work.walk_depths = depths;
         self.work.walk_subject = subject;
     }
 
@@ -517,20 +513,18 @@ impl Document {
                 made.push(to_u32(index));
             }
             let column = self.column_mut(types, link.key)?;
-            let desc = column.values.desc();
+            let holds = column.holds_references;
             let row = column.values.push_reflected(value)?;
             rows.push(row);
-            if self.work.holds_entities(index, desc)
-                && let Some(value) = self
-                    .columns
-                    .get_mut(index)
-                    .and_then(Option::as_mut)
-                    .and_then(|column| column.values.row_mut(row))
+            if let Some(value) = self
+                .columns
+                .get_mut(index)
+                .and_then(Option::as_mut)
+                .and_then(|column| column.values.row_mut(row))
             {
                 removed
                     .references
-                    .renumber(value, &mut self.references)
-                    .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+                    .renumber(value, holds, &mut self.references);
             }
         }
         Ok(())
@@ -557,10 +551,8 @@ impl Document {
             if let Some(column) = self.columns.get_mut(index) {
                 *column = None;
             }
-            for marks in [&mut self.work.holds, &mut self.work.copies] {
-                if let Some(mark) = marks.get_mut(index) {
-                    *mark = UNKNOWN;
-                }
+            if let Some(mark) = self.work.copies.get_mut(index) {
+                *mark = UNKNOWN;
             }
         }
     }

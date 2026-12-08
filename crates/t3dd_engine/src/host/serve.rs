@@ -5,11 +5,12 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, PoisonError};
 
+use t3dd_tasks::DedicatedSpec;
+
 use super::ServedBy;
 use crate::boot::RunningHost;
 use crate::service_only::LoopWaker;
 use crate::stop::{StopReport, stop};
-use t3dd_tasks::DedicatedSpec;
 
 /// The name of the thread the server runs on.
 const SERVER_THREAD: &str = "t3dd-host-server";

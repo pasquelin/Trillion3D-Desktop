@@ -75,7 +75,7 @@ pub mod test_support;
 mod thread_counts;
 
 pub use change::step::StepTime;
-pub use deferred::values::map_entity_references;
+pub use deferred::values::{ReferenceJudgments, each_entity_reference, map_entity_references};
 pub use deferred::{
     ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchProgress, CreationBatch,
     DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection, PendingRange,

@@ -9,7 +9,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
-use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
+use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::Reflect;
 
 use crate::document::Document;
@@ -21,7 +21,7 @@ use crate::document::store::{
     TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::map_handles;
+use crate::document::walk::renumber;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};
@@ -1331,13 +1331,12 @@ impl Document {
         types: &FrozenTypes,
         work: &mut Work,
     ) -> Result<(), DocumentError> {
-        let index = usize::from(link.key.raw());
         let column = self
             .columns
-            .get(index)
+            .get(usize::from(link.key.raw()))
             .and_then(Option::as_ref)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
-        let holding = work.holds_entities(index, column.values.desc());
+        let holding = column.holds_references;
         let Work {
             new_ids, columns, ..
         } = work;
@@ -1345,15 +1344,14 @@ impl Document {
         let holder = scratch_column(columns, types, link.key)?;
         column.values.copy_rows_to(&[link.row], &mut **holder)?;
         let references = &mut self.references;
-        if holding && let Some(value) = holder.row_mut(0) {
-            map_handles(value, &mut |handle: RawHandle| match references
+        if let Some(value) = holder.row_mut(0) {
+            renumber(value, holding, &mut |handle: RawHandle| match references
                 .id_of_handle(handle)
                 .and_then(|id| new_ids.get(&id))
             {
                 Some(&new) => references.handle_of_id(new),
                 None => handle,
-            })
-            .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+            });
         }
         let row = {
             let value = holder
@@ -1369,7 +1367,7 @@ impl Document {
         // With the buffers of the copy, set apart: nothing made for the call and thrown away.
         refer_in(
             (&self.columns, &self.references, &mut self.referrers),
-            work,
+            (work, &mut ReferenceJudgments::new()),
             (to, link.key, row),
         );
         Ok(())
@@ -2134,6 +2132,162 @@ pub(crate) mod tests {
             document.waste.texts, keys,
             "the keys of the copies dead, not their names"
         );
+        Ok(())
+    }
+
+    /// A root and its child, copied after it: the copy of the root, and whether its value of
+    /// type `T`, read back, names the copy of the child.
+    fn copy_of_a_root_naming_its_child<T: Reflect + Component>(
+        types: &FrozenTypes,
+        value: impl FnOnce(RawHandle) -> T,
+        target: impl FnOnce(&T) -> Option<RawHandle>,
+    ) -> Result<(Document, ObjectSlot, bool), Box<dyn std::error::Error>> {
+        let (mut document, mut ids, roots) = rooted(1, 61)?;
+        let root = *roots.first().ok_or("a root")?;
+        let child = document.insert_object(ids.next(), Some(root), None, None, "")?;
+        let child_id = document.id(child).ok_or("the child")?;
+        let handle = document.reference_to(child_id);
+        document.set_component(root, types, &value(handle), &mut Replaced::default())?;
+        let mut copies = Vec::new();
+        document.copy_subtrees(&[root], None, Some(root), types, &mut ids, &mut copies)?;
+        let copy = *copies.first().ok_or("the copy")?;
+        let copied_child = document.children(Some(copy)).next().ok_or("its child")?;
+        let key = types.key_of::<T>().ok_or("the type")?;
+        let read = document
+            .component(copy, key)
+            .and_then(t3dd_reflect::value_as::<T>)
+            .ok_or("the value copied")?;
+        let names_its_copy = target(read).and_then(|handle| document.referenced(handle))
+            == document.id(copied_child);
+        Ok((document, copy, names_its_copy))
+    }
+
+    /// A column keeps, from the freeze, whether a value of its type can hold a reference: yes
+    /// for a type that holds a handle, no for a type of numbers; and a copy of a subtree, which
+    /// reads it in the column, points the reference to the copy (amendment 23 point 2).
+    #[test]
+    fn a_column_knows_from_the_freeze_whether_it_holds_references()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        let (mut document, copy, names_its_copy) = copy_of_a_root_naming_its_child(
+            &types,
+            |handle| Pointer {
+                target: Some(handle),
+            },
+            |pointer| pointer.target,
+        )?;
+        assert!(names_its_copy, "the reference points to the copy");
+        document.set_component(copy, &types, &Thing { level: 3 }, &mut Replaced::default())?;
+        let pointer = types.key_of::<Pointer>().ok_or("the pointer")?;
+        let thing = types.key_of::<Thing>().ok_or("the thing")?;
+        assert!(
+            document
+                .column(pointer)
+                .is_some_and(|column| column.holds_references)
+        );
+        assert!(
+            document
+                .column(thing)
+                .is_some_and(|column| !column.holds_references)
+        );
+        Ok(())
+    }
+
+    /// A value that names an object by the handle of an entity.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.holder")]
+    struct Holder {
+        held: Option<t3dd_ecs::EntityHandle>,
+    }
+
+    impl Component for Holder {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Holder>().with_role(Role::Authored);
+    }
+
+    static HOLDERS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Holder::DECL],
+    };
+
+    /// A field that holds the handle of an entity is a reference as a `RawHandle` is: its
+    /// value enters the index of who refers to whom, and a retargeting finds and changes it
+    /// (amendment 25 point 6).
+    #[test]
+    fn an_entity_handle_field_is_seen_by_the_referrers() -> Result<(), Box<dyn std::error::Error>> {
+        let types = types_of(&[&HOLDERS])?;
+        let (mut document, _, roots) = rooted(2, 63)?;
+        let (holder, target) = (
+            *roots.first().ok_or("a root")?,
+            *roots.get(1).ok_or("a second root")?,
+        );
+        let target_id = document.id(target).ok_or("the target")?;
+        let handle = document.reference_to(target_id);
+        document.set_component(
+            holder,
+            &types,
+            &Holder {
+                held: Some(t3dd_ecs::EntityHandle::from_raw(handle)),
+            },
+            &mut Replaced::default(),
+        )?;
+        let elsewhere = StableId::from_parts(9, 9);
+        assert_eq!(document.retarget_references(target_id, elsewhere)?, 1);
+        let key = types.key_of::<Holder>().ok_or("the holder")?;
+        let held = document
+            .component(holder, key)
+            .and_then(t3dd_reflect::value_as::<Holder>)
+            .and_then(|value| value.held)
+            .ok_or("the handle held")?;
+        assert_eq!(document.referenced(held.raw()), Some(elsewhere));
+        Ok(())
+    }
+
+    /// A value that names an object beside many numbers.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.strand")]
+    struct Strand {
+        target: Option<RawHandle>,
+        samples: Vec<f32>,
+    }
+
+    impl Component for Strand {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Strand>().with_role(Role::Authored);
+    }
+
+    static STRANDS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Strand::DECL],
+    };
+
+    /// The count of numbers beside the reference of a strand.
+    const STRAND_SAMPLES: u16 = 1_000;
+
+    /// A copy of a subtree renumbers the handle of a value that holds a thousand numbers
+    /// beside it, through the judged walk, and leaves the numbers as they were (amendment 23
+    /// point 3).
+    #[test]
+    fn a_subtree_copy_renumbers_a_handle_beside_a_list_of_numbers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = types_of(&[&STRANDS])?;
+        let samples: Vec<f32> = (0..STRAND_SAMPLES).map(f32::from).collect();
+        let expected = samples.clone();
+        let (document, copy, names_its_copy) = copy_of_a_root_naming_its_child(
+            &types,
+            |handle| Strand {
+                target: Some(handle),
+                samples,
+            },
+            |strand| strand.target,
+        )?;
+        assert!(names_its_copy, "the handle renumbered");
+        let key = types.key_of::<Strand>().ok_or("the strand")?;
+        let read = document
+            .component(copy, key)
+            .and_then(t3dd_reflect::value_as::<Strand>)
+            .ok_or("the strand copied")?;
+        assert_eq!(read.samples, expected, "the numbers intact");
         Ok(())
     }
 }

@@ -645,11 +645,11 @@ impl ModuleHost {
     /// each with the budget its module gives by default: what the facade gives the registry of
     /// the settings at its freeze.
     pub fn family_budget_keys(&self) -> Vec<DeclaredKey> {
-        self.modules
-            .iter()
-            .flat_map(|module| module.declarations.families())
-            .map(|family| DeclaredKey::with_default(family.name, family.default_budget.clone()))
-            .collect()
+        let mut keys = Vec::new();
+        for module in &self.modules {
+            module.declarations.family_budget_keys(&mut keys);
+        }
+        keys
     }
 
     /// The keys of `module.*.initial_state`, one per module present, each with the state its

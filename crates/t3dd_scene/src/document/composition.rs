@@ -18,7 +18,7 @@ use crate::document::syntax_copy::{
     Replacement, copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing,
     shape_of,
 };
-use crate::document::walk::map_handles;
+use crate::document::walk::renumber;
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
@@ -662,10 +662,10 @@ impl Document {
     /// Makes every value of the document that names the object `from` name `to` instead,
     /// in place: found by the index of who refers to whom, never by a walk. The count of
     /// values changed. All or nothing: refused before any change when one of them is read
-    /// only; when a value cannot take `to` (`Unwritable`), the values changed already name
-    /// `from` again (amendment 16 point 13) — and so would a value that already named `to`,
-    /// which a detachment never meets: its copies have identities newly drawn. Giving `to`
-    /// back to `from` undoes it, as long as nothing else named `to`.
+    /// only; past that, every value takes `to`, a reference written from a reference, which
+    /// the walk of the references never refuses (amendment 23 point 3). Giving `to` back to
+    /// `from` undoes it, as long as nothing else named `to` — which a detachment never meets:
+    /// its copies have identities newly drawn.
     pub fn retarget_references(
         &mut self,
         from: StableId,
@@ -689,27 +689,12 @@ impl Document {
             };
         }
         let target = self.references.handle_of_id(to);
-        let source = self.references.handle_of_id(from);
-        // Each value given `to`; on a refusal, those given already take `from` back.
-        let mut failed = None;
-        for (done, &(owner, key)) in referring.iter().enumerate() {
-            if !self.map_reference(owner, key, (from, target)) {
-                failed = Some(done);
-                break;
-            }
-        }
-        if let Some(failed) = failed {
-            for &(owner, key) in referring.iter().take(failed + 1) {
-                self.map_reference(owner, key, (to, source));
-            }
-            self.work.referring = referring;
-            return Err(DocumentError::Unwritable);
-        }
         let mut changed = 0_u32;
         for &(owner, key) in &referring {
             let Some(row) = self.reference_row(owner, key) else {
                 continue;
             };
+            self.map_reference(key, row, (from, target));
             self.forget(owner, key);
             self.refer(owner, key, row);
             self.touch(owner);
@@ -728,36 +713,30 @@ impl Document {
             .map(|link| link.row)
     }
 
-    /// Makes the value of type `key` of the object at `owner` name `to` (a handle) where it
-    /// names `from`; whether it took it. A value gone takes nothing and refuses nothing.
-    fn map_reference(
-        &mut self,
-        owner: u32,
-        key: ComponentKey,
-        (from, to): (StableId, RawHandle),
-    ) -> bool {
-        let Some(row) = self.reference_row(owner, key) else {
-            return true;
-        };
+    /// Makes the value of type `key` at `row` name `to` (a handle) where it names `from`. A
+    /// reference is written from a reference: nothing is refused.
+    fn map_reference(&mut self, key: ComponentKey, row: u32, (from, to): (StableId, RawHandle)) {
         let Self {
             columns,
             references,
             ..
         } = self;
-        let Some(value) = columns
+        let Some(column) = columns
             .get_mut(usize::from(key.raw()))
             .and_then(Option::as_mut)
-            .and_then(|column| column.values.row_mut(row))
         else {
-            return true;
+            return;
         };
-        map_handles(value, &mut |handle| {
+        let holds = column.holds_references;
+        let Some(value) = column.values.row_mut(row) else {
+            return;
+        };
+        renumber(value, holds, &mut |handle| {
             if references.id_of_handle(handle) == Some(from) {
                 to
             } else {
                 handle
             }
-        })
-        .is_ok()
+        });
     }
 }

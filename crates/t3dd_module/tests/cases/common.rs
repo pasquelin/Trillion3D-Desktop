@@ -200,10 +200,16 @@ fn witness_failure() -> EngineError {
     EngineError::new(FAILED, t3dd_base::message!("the witness fails on purpose"))
 }
 
+/// The level of the channel of a witness by default.
+const WITNESS_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
+
 impl ModuleDefinition for Witness {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.journal_channel(self.name, t3dd_journal::JournalLevel::Info);
+        declared.journal_channel(
+            self.name,
+            t3dd_module::channel_level!(WITNESS_CHANNEL_LEVEL),
+        );
         if self.shapes_graphs {
             declared.system(&WITNESS_SYSTEM);
         }

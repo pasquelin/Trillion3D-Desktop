@@ -35,7 +35,7 @@ pub use devices::{
     AttachedDevice, DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable,
     DeviceView, InputPath,
 };
-pub use module::{InputModule, MODULE, WINDOW_RING};
+pub use module::{InputModule, MODULE, MODULE_NAME, WINDOW_RING};
 pub use producer::{InputProducer, InputProducerMaker, ProducerKind};
 pub use record::{
     AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,

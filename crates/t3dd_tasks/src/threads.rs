@@ -179,9 +179,9 @@ pub struct DedicatedSpec {
 }
 
 impl DedicatedSpec {
-    /// A dedicated thread of the role `Service` named `name`: its class and its stack those its
-    /// settings give, asleep at rest. The thread a module or a host opens to serve in the
-    /// background.
+    /// A thread of service named `name`, which sleeps at rest: its class and its stack those
+    /// its settings give. The name says the occupation at each call; a thread that occupies a
+    /// core during the frame writes its spec in full.
     pub const fn sleeping_service(name: &'static str) -> Self {
         Self {
             name,
@@ -886,9 +886,10 @@ mod thread_bodies;
 
 #[cfg(test)]
 mod stop_tests {
+    use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::participant::given_machine;
-    use crate::{Count, DedicatedSpec, Scheduler, SchedulerConfig, TaskError};
+    use crate::{Count, Scheduler, SchedulerConfig, TaskError};
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a
@@ -963,13 +964,14 @@ pub(crate) mod priming_tests {
 
     use t3dd_base::{ErrorCode, ModuleName};
 
+    use super::DedicatedSpec;
     use super::thread_bodies::ended;
     use super::until;
     use crate::participant::given_machine;
     use crate::priming::primings_of;
     use crate::{
-        Count, DedicatedSpec, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig,
-        TaskError, TaskOwner, TaskPayload,
+        Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
+        TaskOwner, TaskPayload,
     };
 
     /// The workers of frame of the scheduler of the test: each plays the enlistment once.
@@ -1087,7 +1089,22 @@ pub(crate) mod priming_tests {
 
 #[cfg(test)]
 mod role_tests {
-    use super::DedicatedRole;
+    use super::{CoreOccupancy, DedicatedRole, DedicatedSpec};
+
+    /// A sleeping service is the spec the sites wrote by hand: of service, its class and its
+    /// stack from its settings, asleep at rest. A wrong occupation would take a worker of frame
+    /// away (§3.19).
+    #[test]
+    fn a_sleeping_service_is_a_service_that_sleeps() {
+        let written = DedicatedSpec {
+            name: "test-sleeper",
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        };
+        assert_eq!(DedicatedSpec::sleeping_service("test-sleeper"), written);
+    }
 
     /// The `match` of `index` in accord with `ALL`: each role at its place (amendment 26
     /// point 19 (g)).

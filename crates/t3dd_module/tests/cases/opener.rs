@@ -17,10 +17,9 @@ use t3dd_module::{
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
     StopContext,
 };
-use t3dd_tasks::DedicatedSpec;
 use t3dd_tasks::{
-    Band, DedicatedContext, DedicatedThread, LaneSpec, NativeThreads, Scheduler, TaskContext,
-    TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
+    Band, DedicatedContext, DedicatedSpec, DedicatedThread, LaneSpec, NativeThreads, Scheduler,
+    TaskContext, TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
 };
 
 /// The name of the thread the keeper opens at its installation.

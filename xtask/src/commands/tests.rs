@@ -866,7 +866,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         measure: Measure::Incremental,
         trials: std::num::NonZeroUsize::MIN,
         profile: DEFAULT_PROFILE.to_owned(),
-        modified_crate: "leaf".to_owned(),
+        // The measure reads the leaf: the replay spells out the crate it planned.
+        modified_crate: None,
         allow_dependents: true,
         build_directory: None,
         keep_build_directory: false,
@@ -877,7 +878,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
         log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
     };
-    let arguments = replay_arguments(&options, "target/b", None);
+    let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
     assert_eq!(arguments["modified_crate"], "leaf");
     assert_eq!(arguments["allow_dependents"], true);
@@ -885,6 +886,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     assert_eq!(arguments["cargo_args"][1], "leaf");
     let mut expected = options;
     expected.build_directory = Some(std::path::PathBuf::from("target/b"));
+    expected.modified_crate = Some("leaf".to_owned());
     // The line quotes the arguments as one word, and the gate reads them.
     let line = replay_line("dev.build_time.measure", &arguments);
     let words = crate::process::shell_words(&line);
@@ -911,6 +913,56 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         planned["result"]["summary"],
         build_time::measure_summary(&expected)
     );
+    Ok(())
+}
+
+/// The options keep the crate the arguments name, and leave the leaf to the measure when they
+/// name none: it reads the graph of the workspace it measures, once.
+#[test]
+fn an_incremental_measure_naming_no_crate_leaves_the_leaf_to_the_measure() -> Result<()> {
+    let settings = crate::settings::BuildTimeSettings::default();
+    let measure = |mode, modified_crate| build_time::MeasureArgs {
+        mode: Some(mode),
+        modified_crate,
+        ..build_time::MeasureArgs::default()
+    };
+    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings)?;
+    assert_eq!(unnamed.modified_crate, None);
+    let named = measure(
+        build_time::MeasureMode::Incremental,
+        Some("t3dd_base".to_owned()),
+    )
+    .options(&settings)?;
+    assert_eq!(named.modified_crate.as_deref(), Some("t3dd_base"));
+    Ok(())
+}
+
+/// An incremental measure given arguments for its build and no crate is refused (2) from its
+/// arguments alone: by the dry run of the measure and of the series as by the call, before
+/// anything is read or held; a crate named, or no argument, plans.
+#[test]
+fn a_build_given_arguments_names_its_crate_even_in_a_dry_run() -> Result<()> {
+    let tool = tool()?;
+    for (name, args) in [
+        (
+            "dev.build_time.measure",
+            r#"{"mode": "incremental", "cargo_args": ["--package", "p0-profilage"]}"#,
+        ),
+        (
+            "dev.build_time.run_series",
+            r#"{"name": "s", "mode": "incremental", "cargo_args": ["--package", "p0-profilage"]}"#,
+        ),
+    ] {
+        let planned = dry_run(&tool, name, args)?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
+    }
+    for args in [
+        r#"{"mode": "incremental", "modified_crate": "p0-profilage", "cargo_args": ["--package", "p0-profilage"]}"#,
+        r#"{"mode": "incremental"}"#,
+    ] {
+        let planned = dry_run(&tool, "dev.build_time.measure", args)?;
+        assert_eq!(planned.status, Status::Done, "{args}");
+    }
     Ok(())
 }
 
@@ -965,7 +1017,7 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     };
     let asked: SeriesOptions = series_of(&args)?;
     let machine = asked.machine_settings()?.written();
-    let replay = series_replay(&asked, &machine, "target/b", Some("bench/x"), None);
+    let replay = series_replay(&asked, None, &machine, "target/b", Some("bench/x"), None);
     assert_eq!(replay["name"], "moteur-cold");
     assert_eq!(replay["results_dir"], "bench/x");
     assert_eq!(replay["trial"], true);

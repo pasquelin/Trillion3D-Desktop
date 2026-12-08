@@ -27,7 +27,6 @@ use t3dd_reflect::{
     UnknownFields, UnknownSink, ValueEvent, ValueKind, copy_value,
 };
 
-use crate::document::walk::holds_entities;
 use crate::format::codes;
 use crate::format::error::{ParseProblem, SceneError, SourceSpot};
 use crate::format::remarks::Remarks;
@@ -487,17 +486,29 @@ impl PieceSink for Collect<'_> {
 struct TypeValue {
     start: Box<dyn Reflect>,
     value: Box<dyn Reflect>,
-    follow: bool,
 }
 
-/// The values of the types, by key.
+/// The values of the types, by key, and the mark of the freeze whose types they are
+/// (`FrozenTypes::stamp`): the rank of a type changes from one freeze to the next.
 #[derive(Default)]
 struct TypeValues {
     by_key: Vec<Option<TypeValue>>,
-    seen: Vec<&'static TypeDesc>,
+    freeze: Option<u64>,
 }
 
 impl TypeValues {
+    /// Takes the types of the freeze of mark `stamp`: under another freeze than the one of its
+    /// values, they go (their places kept), each made again at its first block, as at a first
+    /// reading; under the same, nothing is done.
+    fn under_freeze(&mut self, stamp: u64) {
+        if self.freeze != Some(stamp) {
+            for slot in &mut self.by_key {
+                *slot = None;
+            }
+            self.freeze = Some(stamp);
+        }
+    }
+
     /// The value of `key`, set to the starting value of its type; `None` for a type without
     /// one.
     fn fresh(&mut self, key: ComponentKey, desc: &'static TypeDesc) -> Option<&mut TypeValue> {
@@ -508,11 +519,9 @@ impl TypeValues {
         let slot = self.by_key.get_mut(index)?;
         if slot.is_none() {
             let make = desc.default_value?;
-            let follow = holds_entities(desc, &mut self.seen);
             *slot = Some(TypeValue {
                 start: make(),
                 value: make(),
-                follow,
             });
         }
         let entry = slot.as_mut()?;
@@ -1082,7 +1091,8 @@ struct DirectBlock {
 }
 
 /// The reader of the records of scene files: its buffers kept from one block, and one file,
-/// to the next.
+/// to the next — and from one freeze of the types to the next: the values it keeps by rank
+/// of type are those of the freeze it last read with, and go when it reads with another.
 #[derive(Default)]
 pub struct RecordReader {
     syntax: SyntaxReader,
@@ -1144,6 +1154,7 @@ impl RecordReader {
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<DocumentFormat, SceneError> {
+        self.types.under_freeze(context.types.stamp());
         let read = self
             .syntax
             .read_head(text, blocks, &mut self.head, Part::HeadOfRecords);
@@ -1238,6 +1249,7 @@ impl RecordReader {
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<(), SceneError> {
+        self.types.under_freeze(context.types.stamp());
         for block in blocks {
             self.read_block(text, block.clone(), format, context, sink, report)?;
         }
@@ -1353,7 +1365,7 @@ impl RecordReader {
                                 table_start,
                                 block_end: to_u32(block.end),
                             };
-                            match self.direct(text, at, context.entities) {
+                            match self.direct(text, at, context.types, context.entities) {
                                 Some((next, waiting_outer)) => {
                                     index = next;
                                     outer = waiting_outer;
@@ -1561,6 +1573,7 @@ impl RecordReader {
         &mut self,
         text: &str,
         at: DirectBlock,
+        frozen: &FrozenTypes,
         entities: &mut dyn EntityIds,
     ) -> Option<(usize, Option<usize>)> {
         let Self {
@@ -1623,7 +1636,7 @@ impl RecordReader {
                 false
             }
             Some(value) => {
-                translator.begin(at.desc, value.follow);
+                translator.begin(at.desc, frozen.may_hold_references(at.key));
                 let mut unknowns = Unknowns {
                     list: unknown,
                     texts,
@@ -1831,7 +1844,7 @@ impl RecordReader {
                 false
             }
             Some(value) => {
-                translator.begin(desc, value.follow);
+                translator.begin(desc, context.types.may_hold_references(component.key));
                 let tree: &ValueTree = values;
                 let mut unknowns = Unknowns {
                     list: unknown,
