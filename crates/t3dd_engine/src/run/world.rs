@@ -37,13 +37,17 @@ pub(crate) fn step_period(rate: Rate) -> NanoDuration {
     NanoDuration(SimStep::of_rate(rate).duration_ns)
 }
 
-/// The types of the main world: those of the step and of its publication, then the resources of
-/// each module present, in the order of the start, declared before the freeze of the types.
+/// The types of the main world: those of the step and of its publication, then the components
+/// and the resources of each module present, switched on or not, in the order of the start,
+/// declared before the freeze of the types.
 pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> {
     let mut types = TypeRegistry::new();
     types.declare(&DISPLAY_SET_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     for (_, declarations) in host.declarations() {
+        for set in declarations.component_sets() {
+            types.declare(set);
+        }
         for set in declarations.resource_sets() {
             types.declare_resources(set);
         }
@@ -53,7 +57,7 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
         .map_err(|refused| match refused_module(host, &refused) {
             Some(module) => error::part(
                 &format!(
-                    "the types of the main world, the resources of the module {}",
+                    "the types of the main world, the components or the resources of the module {}",
                     module.0
                 ),
                 &refused,
@@ -62,16 +66,22 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
         })
 }
 
-/// The module present whose sets of resources hold the type `refused` names, if one does: a
-/// resource outside the domain of its module is refused at the freeze by its stable name alone.
-/// Read on a refusal only.
+/// The module present whose sets of components or of resources hold the type `refused` names,
+/// if one does: a type outside the domain of its module is refused at the freeze by its stable
+/// name alone. Read on a refusal only.
 fn refused_module(host: &ModuleHost, refused: &EcsError) -> Option<ModuleName> {
     let EcsError::DeclarationRefused { ty, .. } = refused else {
         return None;
     };
     host.declarations()
         .find(|(_, declarations)| {
-            declarations.resource_sets().iter().any(|set| {
+            declarations.component_sets().iter().any(|set| {
+                set.module == *ty
+                    || set
+                        .components
+                        .iter()
+                        .any(|decl| decl.desc.stable_name == *ty)
+            }) || declarations.resource_sets().iter().any(|set| {
                 set.module == *ty
                     || set
                         .resources
@@ -178,4 +188,76 @@ fn in_play_copy(
         read = Some((BOUNDARY_READER.read)(budget, play, rate));
     });
     read.unwrap_or_else(|| (BOUNDARY_READER.read)(budget, declared, rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{EngineError, HostKind, HostSet, MonotonicClock};
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet};
+    use t3dd_module::test_support::{host_values, present_module};
+    use t3dd_module::{
+        ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
+        PresentModule,
+    };
+
+    /// A component of the module of the test.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pieces.piece")]
+    struct Piece {
+        count: u32,
+    }
+
+    impl Component for Piece {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Piece>();
+    }
+
+    /// The set of components the module of the test declares.
+    static PIECES: ComponentSet = ComponentSet {
+        module: "pieces",
+        components: &[Piece::DECL],
+    };
+
+    /// A module that declares one set of one component; the test never prepares it.
+    struct Pieces;
+
+    impl ModuleDefinition for Pieces {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            let mut declared = ModuleDeclarations::new();
+            declared.components(&PIECES);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            Err(crate::boot::error::part(
+                "the module of the test",
+                &"it is only declared",
+            ))
+        }
+    }
+
+    static P_PIECES: PresentModule =
+        present_module("pieces", &[], HostSet::of(&[HostKind::Game]), &Pieces);
+
+    /// Fixed (structure): the module of the test opens no thread.
+    const NO_THREAD: usize = 0;
+
+    /// A module that declares a set of components has it in the types of the main world.
+    #[test]
+    fn a_module_s_components_are_frozen_with_the_main_world() -> Result<(), EngineError> {
+        let host = ModuleHost::declare(
+            &[&P_PIECES],
+            &[],
+            host_values(NO_THREAD),
+            MonotonicClock::start(),
+        )?;
+        let types = super::main_types(&host)?;
+        assert!(
+            types.key_of::<Piece>().is_some(),
+            "the component of the module is frozen with the main world"
+        );
+        Ok(())
+    }
 }

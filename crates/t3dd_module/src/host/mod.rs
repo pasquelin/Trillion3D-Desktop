@@ -35,7 +35,7 @@ use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes};
 use t3dd_frame::step::{OwnedStepTarget, StepSystem};
-use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
+use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
 pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
@@ -125,6 +125,10 @@ enum Phase {
 struct Hosted {
     present: &'static PresentModule,
     declarations: ModuleDeclarations,
+    /// The fields of each of its sets of settings, every one marked, in the order of
+    /// `ModuleDeclarations::setting_sets`: made once at the declaration, lent to each notice
+    /// that tells a set whole (its installation, a pass missed), which allocates none.
+    every_field: Vec<FieldBits>,
     presence: ModulePresence,
     phase: Phase,
     /// What its installation registered, emptied by its stop.
@@ -334,9 +338,15 @@ impl ModuleHost {
                 .map_err(|error| step_failed("declare", module.present.name, &error))?;
             // One place per offer it declares, made here.
             let offered = vec![None; declarations.offered().len()];
+            let every_field = declarations
+                .setting_sets()
+                .iter()
+                .map(|set| FieldBits::all(set.settings.len()))
+                .collect();
             modules.push(Hosted {
                 present: module.present,
                 declarations,
+                every_field,
                 presence: ModulePresence::new_absent(),
                 phase: Phase::Off,
                 record: StartOutput::new(),

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
-use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -203,7 +203,7 @@ impl PressureTimer {
             kind: &PRESSURE_READING,
             payload: TaskPayload::default(),
             first_due: self.scheduler.clock().now(),
-            period: Some(period_of(ms)),
+            period: Some(NanoDuration::from_millis(u64::from(ms))),
             tolerance_ns: None,
         });
         match armed {
@@ -233,11 +233,6 @@ impl Drop for PressureTimer {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// The period of `ms` milliseconds.
-fn period_of(ms: u32) -> NanoDuration {
-    NanoDuration(u64::from(ms).saturating_mul(NS_PER_MS))
 }
 
 /// The body of `PRESSURE_READING`: the values deposited taken, the pressure and the allowed
@@ -278,7 +273,7 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     }
     if let (Some(next), Some((timer, period))) = (poll.next_poll_ms, reader.timer.as_mut())
         && next != *period
-        && ctx.retime_timer(*timer, period_of(next))
+        && ctx.retime_timer(*timer, NanoDuration::from_millis(u64::from(next)))
     {
         *period = next;
     }

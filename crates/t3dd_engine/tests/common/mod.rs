@@ -188,7 +188,7 @@ impl Served {
     /// Runs the loop of `host` on a thread of its own.
     pub fn start(mut host: RunningHost) -> Self {
         let state = Arc::clone(host.state());
-        let waker = Arc::clone(host.service_loop_waker());
+        let waker = Arc::clone(host.service_loop().waker());
         let done = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&done);
         let serving = std::thread::spawn(move || {

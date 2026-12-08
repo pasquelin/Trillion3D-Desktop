@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use t3dd_base::NS_PER_US;
+use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{WaitChange, WaitMethod};
@@ -153,16 +153,17 @@ pub(crate) struct CoreSink {
 
 /// `engine.post_retry_us` as `registry` resolves it, in nanoseconds.
 pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
-    resolved::<EngineSettings>(registry, EngineSettings::DECL)
-        .post_retry_us
-        .saturating_mul(NS_PER_US)
+    NanoDuration::from_micros(
+        resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
+    )
+    .0
 }
 
 impl CoreSettingsSink for CoreSink {
     fn facts_moved(&mut self, registry: &SettingsRegistry) {
         // Two reads of facts; a state that changed is deposited for the pump, which passes it
         // to the scheduler off the image (`core.md` amendment 30 point 2 (d)).
-        if let Some(state) = self.energy.changed(registry.facts()) {
+        if let Some(state) = self.energy.changed(registry) {
             self.upkeep.deposit_energy(state);
         }
         // The facts of a rereading resolved, none left to settle: the topology read again goes

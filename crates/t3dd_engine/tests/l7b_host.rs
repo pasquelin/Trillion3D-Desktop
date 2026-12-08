@@ -1880,7 +1880,7 @@ impl RunningModule for TickingRunning {
             TICK_LATE_SUM.fetch_add(late, Ordering::Relaxed);
         }
         TICKS.fetch_add(1, Ordering::Relaxed);
-        let every = u64::try_from(TICK_EVERY.as_nanos()).unwrap_or(u64::MAX);
+        let every = t3dd_base::NanoDuration::from_duration(TICK_EVERY).0;
         self.due = Some(t3dd_base::Nanos(self.clock.now().0.saturating_add(every)));
     }
 

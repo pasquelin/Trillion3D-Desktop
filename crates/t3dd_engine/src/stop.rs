@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::{NS_PER_MS, NanoDuration, Nanos};
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
 use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{DedicatedThread, Scheduler};
@@ -74,7 +74,7 @@ impl LotsAtTheStop for ServiceOnlyLoop {
 pub(crate) fn user_files_budget(service: &SettingsService) -> NanoDuration {
     let budget =
         resolved::<StopSettings>(service.registry(), StopSettings::DECL).user_files_budget_ms;
-    NanoDuration(u64::from(budget).saturating_mul(NS_PER_MS))
+    NanoDuration::from_millis(u64::from(budget))
 }
 
 /// Writes the files of the player that wait, each once: their delay ends now. `lots` runs lots,

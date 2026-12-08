@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{NS_PER_US, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
@@ -23,7 +23,7 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSe
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
-use t3dd_engine::{BootStep, HostState, RunningHost, ServiceOnlyLoop, StopReport, start};
+use t3dd_engine::{BootStep, HostState, RunningHost, StopReport, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
@@ -920,7 +920,7 @@ fn service_only_lot_budget_follows_its_setting() {
     let mut host = project.launch(&[], &[]);
     assert_eq!(
         host.service_loop().lot_budget(),
-        ServiceOnlyLoop::duration_of_us(LOT_BUDGET_US_UNTIL_RATE)
+        NanoDuration::from_micros(LOT_BUDGET_US_UNTIL_RATE)
     );
     drop(host);
     let budget_us = 500_u64;
@@ -932,8 +932,11 @@ fn service_only_lot_budget_follows_its_setting() {
         &[],
     );
     let lot = host.service_loop();
-    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
-    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+    assert_eq!(lot.lot_budget(), NanoDuration::from_micros(budget_us));
+    assert_eq!(
+        lot.boundary().0.step_ns,
+        NanoDuration::from_micros(budget_us).0
+    );
 }
 
 #[test]
@@ -950,8 +953,11 @@ fn service_only_settings_follow_a_write() {
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let lot = host.service_loop();
-    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
-    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+    assert_eq!(lot.lot_budget(), NanoDuration::from_micros(budget_us));
+    assert_eq!(
+        lot.boundary().0.step_ns,
+        NanoDuration::from_micros(budget_us).0
+    );
     // The reading of the pressure, turned on in a run, is due again.
     let written = set(&mut host, "memory.pressure.poll_interval_ms", "100");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);

@@ -117,7 +117,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let age = NanoDuration(u64::try_from(LOT_AGE.as_nanos())?);
+    let age = NanoDuration::from_duration(LOT_AGE);
     assert!(until(|| clock.now().0 >= age.0));
     ask_off(&host, &OWN, 18)?;
     let lot = LotBudget {

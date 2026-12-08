@@ -34,9 +34,7 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_alloc::{PressureWatcher, pressure};
-use t3dd_base::{
-    MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND,
-};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
@@ -486,8 +484,8 @@ impl ServiceOnlyLoop {
     fn follow_loop_settings(&mut self) {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
-        self.lot_budget = Self::duration_of_us(own.lot_budget_us);
-        self.drain_retry = Self::duration_of_us(
+        self.lot_budget = NanoDuration::from_micros(own.lot_budget_us);
+        self.drain_retry = NanoDuration::from_micros(
             resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
         );
         if let (Some(budget), Some(play)) = (
@@ -511,7 +509,7 @@ impl ServiceOnlyLoop {
             crate::tasks::upkeep::stop_on_worker_panic(&self.commands, &words);
         }
         self.energy
-            .follow(&self.scheduler, self.lent.service.registry().facts());
+            .follow(&self.scheduler, self.lent.service.registry());
         if self.scheduler.take_reread_request() {
             let ratio = task_sets(self.lent.service.registry())
                 .topology
@@ -604,7 +602,7 @@ impl ServiceOnlyLoop {
         self.next_pressure = poll.next_poll_ms.map(|ms| {
             Nanos(
                 now.0
-                    .saturating_add(u64::from(ms).saturating_mul(NS_PER_MS)),
+                    .saturating_add(NanoDuration::from_millis(u64::from(ms)).0),
             )
         });
         if poll.changed {
@@ -783,11 +781,6 @@ impl ServiceOnlyLoop {
     /// The budget of the boundary of the main track and the bounds of node 1 in force.
     pub fn boundary(&self) -> (BoundaryBudget, PlayLimits) {
         (self.budget, self.play)
-    }
-
-    /// The duration of `us` microseconds: a lot, or the delay of a drain tried again.
-    pub fn duration_of_us(us: u64) -> NanoDuration {
-        NanoDuration(us.saturating_mul(NS_PER_US))
     }
 
     /// When the pressure is read next; `None` when its reading is off.

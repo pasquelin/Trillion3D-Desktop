@@ -3,6 +3,7 @@
 //! the module prepared reaches it even when no step copied it into the world in between, and
 //! that the notice of the pass that installs it never says other values over them.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
@@ -13,8 +14,8 @@ use super::settings::{TunedSettings, WRITTEN_WIDTH};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -207,6 +208,98 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     assert_eq!(report.installed, 1, "{report:?}");
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(TRACKWISE.told(), [COMMON_WIDTH, COMMON_WIDTH]);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A module that declares the set of its setting `width`, counts the sets it is told, and
+/// allocates nothing once prepared.
+struct QuietTuned {
+    told: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for QuietTuned {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.settings(TunedSettings::DECL);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(QuietTuned { told: self.told }))
+    }
+}
+
+impl PreparedModule for QuietTuned {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for QuietTuned {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        _values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        self.told.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);
+static QUIET: QuietTuned = QuietTuned { told: &QUIET_TOLD };
+static P_QUIET: PresentModule = present("tuned", &[], &QUIET);
+
+/// The pass that installs a module that declares a set of settings tells it the set whole and
+/// allocates nothing: the fields it marks were made once, when the host declared the module.
+/// Measured on the second installation, once a first has warmed what the pass fills.
+#[test]
+fn installing_a_module_allocates_no_field_bits() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service =
+        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
+    let (mut host, mut world) = launched(&[&P_QUIET], false, &mut service, &scheduler, &commands)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut invocation = 31;
+    let mut install = |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>| -> Outcome<u64> {
+        ask(host, "tuned", true, invocation)?;
+        serve_with(host, ctx, &mut service);
+        assert!(behind(&scheduler)?);
+        let mut report = ServeReport::default();
+        let counted = allocation_counter::measure(|| {
+            report = serve_with(host, ctx, &mut service);
+        });
+        assert_eq!(report.installed, 1, "{report:?}");
+        ask(host, "tuned", false, invocation + 1)?;
+        assert_eq!(serve_with(host, ctx, &mut service).stopped, 1);
+        invocation += 2;
+        Ok(counted.count_total)
+    };
+    install(&mut host, &mut ctx)?;
+    assert_eq!(install(&mut host, &mut ctx)?, 0);
+    assert_eq!(
+        QUIET_TOLD.load(Ordering::Relaxed),
+        2,
+        "the set is told at each installation"
+    );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

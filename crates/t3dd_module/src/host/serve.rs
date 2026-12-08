@@ -1030,8 +1030,11 @@ impl ModuleHost {
                 let Some(values) = registry.current(set, None) else {
                     continue;
                 };
-                let every = FieldBits::all(set.settings.len());
+                // Taken out of the module for the notice, which borrows the host, then put
+                // back: an empty one in its place, nothing allocated.
+                let every = core::mem::take(&mut self.modules[place].every_field[set_at]);
                 self.tell_set(ctx, registry, (set, &every, values), Some(place), report);
+                self.modules[place].every_field[set_at] = every;
             }
         }
     }
@@ -1801,11 +1804,12 @@ impl ModuleHost {
                     &*copy
                 }
             };
-            let every = FieldBits::all(set.settings.len());
-            let Phase::On(running) = &mut self.modules[place].phase else {
+            let hosted = &mut self.modules[place];
+            let every = &hosted.every_field[set_at];
+            let Phase::On(running) = &mut hosted.phase else {
                 return Ok(());
             };
-            if caught(|| running.settings_changed(set, &every, values, ctx)).is_none() {
+            if caught(|| running.settings_changed(set, every, values, ctx)).is_none() {
                 self.fail_running(place, ctx, registry, "settings_changed");
                 return Err(step_failed("settings_changed", name, &panicked(name)));
             }
