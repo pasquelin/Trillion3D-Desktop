@@ -21,7 +21,7 @@
 - **DEC-006** : remplacée par DEC-084.
 - **DEC-046** : remplacée par DEC-084.
 - **DEC-043** : vérifications automatiques sur GitHub Actions. Ferme O-6. Détail : archive.
-- **DEC-044** : dépôt privé, public plus tard ; rien n'est poussé sans demande explicite ; licence choisie à l'ouverture. Ferme O-11. Détail : archive.
+- **DEC-044** : dépôt privé, public plus tard ; rien n'est poussé sans demande explicite (sauf `develop` après chaque lot, DEC-089) ; licence choisie à l'ouverture. Ferme O-11. Détail : archive.
 - **DEC-045** : compilateur Rust stable ; P0 mesure le gain de l'expérimental, le mainteneur décide sur ces chiffres. Ferme O-9. Détail : archive.
 - **DEC-053** : les jeux créés vivent dans des dépôts séparés ; ce dépôt ne garde que de petits exemples (P7). Ferme O-12. Détail : archive.
 - **DEC-058** : le moteur s'appelle Trillion3D Desktop, crates préfixées `t3dd_` ; « Trillion3D » seul = moteur web et son éditeur. Remplace DEC-008. Détail : archive.
@@ -85,14 +85,14 @@
 ### Seconde et troisième revues de préparation
 - **DEC-060** : Trillion3D est une cible d'export, pas une source de noms ; la correspondance des actions se fait à l'export (`export-web.md`). Remplace DEC-054. Détail : archive.
 - **DEC-061** : licences : MPL-2.0 et CDLA-Permissive-2.0 refusées, liste blanche de `deny.toml` inchangée ; chaque dépendance concernée se traite au cas par cas dans son design. Détail : archive.
-- **DEC-062** : un lot, un arbre git, une branche ; l'implémenteur committe sur sa branche, jamais sur `main`, jamais de push. Amendée par DEC-079. Détail : archive.
+- **DEC-062** : un lot, un arbre git, une branche ; l'implémenteur committe sur sa branche, jamais sur `main`, jamais de push ni de fusion. Amendée par DEC-079. Détail : archive.
 - **DEC-063** : premier éditeur après P3 (P3b) : `t3dd_ui` remonte à P3b avec vue 3D, arbre de scène, inspecteur, annulation ; chaque chantier suivant arrive avec son panneau ; P8 = éditeur complet et mode Play ; section « Dans l'éditeur » dans chaque design dès P3c. Détail : archive.
 - **DEC-064** : remplacée par DEC-185.
 - **DEC-065** : chantier P3c « image complète » : ombres classiques, ciel et atmosphère, nuages et brouillard, post-traitement, transparence. Détail : archive.
 - **DEC-066** : le format de scène est conçu en P1 avec l'ECS (`scene.md`) ; le format cuit suit en P4. Détail : archive.
 - **DEC-067** : le code livré n'est pas lisible : exécutable natif sans interpréteur, symboles retirés, web en WebAssembly, moteur en dépôt privé. Détail : archive.
 - **DEC-068** : lancer Unreal est permis pour comprendre, lecture et exécution seulement : rien n'en sort (`regles/06`). Détail : archive.
-- **DEC-069** : Unreal est le minimum : toujours plus d'images par seconde que lui (plancher « strictement plus », cible le double, publiée sans faire échouer un chantier) pour une image plus belle (C-10, C-11) ; la vitesse ne se compare qu'à qualité égale ou supérieure. O-18. Détail : archive.
+- **DEC-069** : Unreal est le minimum : toujours plus d'images par seconde que lui, en moyenne comme sur le 1 % le plus lent (plancher « strictement plus » ; cible le double, lue sur la moyenne, publiée sans faire échouer un chantier) pour une image plus belle (C-10, C-11) ; la vitesse ne se compare qu'à qualité égale ou supérieure. O-18. Détail : archive.
 - **DEC-070** : toutes les techniques les plus récentes : la liste du brief est un plancher ; chaque design fait l'état de l'art daté, sources citées, mesure à l'appui. Détail : archive.
 - **DEC-071** : on ne copie pas, y compris à travers le code de Trillion3D : rien de ce qu'il tient d'Unreal (nom, valeur, architecture, code) n'entre ; une crate partiellement reprise d'Unreal ne s'importe pas telle quelle. Détail : archive.
 - **DEC-072** : maths communes : une seule crate `t3dd_math`, aucune autre ne dépend d'une bibliothèque de maths. Détail : archive.
@@ -236,7 +236,7 @@
 - **DEC-201** : rendu image par image des effets : identique au bit près sur une même machine, tolérance bornée entre GPU. Détail : archive.
 - **DEC-202** : autres choix des effets : particules éclairées par la grille de lumières, décalques en UV, fluides MLS-MPM éteints, quatre niveaux de détail d'effets. Détail : archive.
 - **DEC-203** : itération du code de jeu en trois couches : données rechargées partout, code Rust rechargé sur le poste de développement (`subsecond`), mods en WebAssembly seulement ; jeu livré statique. Détail : archive.
-- **DEC-204** : une panique dans un système du jeu livré est attrapée : le système est suspendu et signalé, le jeu continue (si le surcoût reste dans le bruit). Détail : archive.
+- **DEC-204** : une panique dans un système du jeu livré est attrapée : le système est suspendu et signalé, le jeu continue ; accepté si le surcoût reste dans le bruit au banc, sinon le choix revient au mainteneur avec la mesure. Détail : archive.
 - **DEC-205** : P7 : design `mecaniques-de-jeu.md` ; entrées, caméra de base, sauvegarde actives par défaut ; inventaire, dialogues, quêtes, capacités éteints. Détail : archive.
 - **DEC-206** : autres choix du code de jeu : caméra par ressort amorti, accessibilité XAG 107, dialogues sans langage embarqué. Détail : archive.
 - **DEC-207** : « Jouer » dans l'éditeur lance un processus enfant depuis un instantané de la scène ; seul chemin ; l'éditeur complet n'entre jamais dans un jeu livré. Détail : archive.
@@ -272,11 +272,11 @@
 - **DEC-235** : les lots de bancs du code final de P1 passent après les lots du moteur ; seuls `ecs-L9` et `frame-L8` précèdent la porte. Détail : archive.
 - **DEC-236** : toutes les valeurs en dur trouvées par le contrôle de `core-LT5` sont levées avant sa fusion (comportement = réglage déclaré, constante = sorte et raison). Détail : archive.
 - **DEC-237** : la façade est coupée : `core-L7a` (registre et son application) juste après les lots de levée, `core-L7b` garde le reste. Détail : archive.
-- **DEC-238** : jamais plus de huit sous-agents en même temps ; l'agent qui conduit efface les dossiers de compilation finis (DEC-131). Remplace DEC-106. Détail : archive.
+- **DEC-238** : jamais plus de huit sous-agents en même temps (implémenteurs, relecteurs, conformité, mesures, agent interne de `code-review` compté avec son relecteur) ; l'agent qui conduit efface les dossiers de compilation finis (DEC-131). Remplace DEC-106. Détail : archive.
 - **DEC-239** : remplacée par DEC-258.
 - **DEC-240** : les designs de P2 s'écrivent pendant la fin de P1 sur une neuvième place (agents qui ne compilent rien, un à la fois, jamais pour P1) ; aucun code de P2 avant `Statut : VALIDÉ`. Détail : archive.
 - **DEC-241** : `gpu.md` validé avec ses réponses (`tracel-ash`, rouvrir la carte après perte, Apple7 au moins, macOS 15 / iOS 18, `offload` actif par défaut, seuils de C-5, contrôle des accès déclarés gardé en production). Détail : archive.
-- **DEC-242** : le code des crates-frontière de `gpu.md` part avant la porte de P1 sur deux places de plus ; Metal d'abord ; jamais pour P1. Détail : archive.
+- **DEC-242** : le code des crates-frontière de `gpu.md` part avant la porte de P1 sur deux places de plus (un auteur ou une relecture, qui compte pour deux) ; Metal d'abord ; jamais pour P1. Détail : archive.
 - **DEC-243** : après trois tours, la relecture complète s'allège : seul un défaut qui donne un résultat faux, un plantage ou un coût pendant le jeu relance un tour complet ; un défaut faible est corrigé et relu par l'agent qui conduit ; un défaut de performance se corrige toujours. Détail : archive.
 - **DEC-244** : `event.subscribe` et `event.unsubscribe` passent en classe `observe` (un agent MCP s'abonne pour sa lecture, abonnements bornés). Détail : archive.
 - **DEC-245** : `gpu.md` amendement 1 (sous DEC-233) : une cinquième précondition non tenue (P168) et dix-sept non vérifiées, table d'objets natifs sans `unsafe` sur `arc-swap`. Détail : archive.
@@ -311,7 +311,7 @@
 - **DEC-274** : l'accord pour une action qui fait perdre le travail de quelqu'un ne se donne jamais à l'avance : toujours sur le moment, par une personne. Complète DEC-270. Détail : archive.
 - **DEC-275** : l'éditeur est une application native, pas une page web : ce que le système sait faire vient du système (fenêtres, menu, clic droit, notifications, boîtes de fichiers, alertes) ; ce qui s'ouvre par-dessus le contenu est une fenêtre du système à notre contenu, jamais un flottant dessiné ; chaque fenêtre est sans barre de titre native, en-tête dessiné par nous avec les boutons du système ; apparence = éditeur web, comportement = application de bureau comme Unreal ; vérifier avant de montrer. Détail : archive.
 - **DEC-276** : réponses sur les deux designs de l'interface : éditeur dessiné par le processeur d'ici la carte graphique ; bulles d'aide du système sur macOS et Windows ; barres de défilement à nous suivant le réglage de l'ordinateur ; bibliothèques lot par lot redemandées avant chaque téléchargement ; sept sujets lus dans Unreal avant validation. Détail : archive.
-- **DEC-277** : en cas de doute sur un comportement, chercher comment fait Unreal et prendre la même logique (ce que voit la personne, jamais le code, les noms ni la structure), au moins aussi bien ; une règle écrite par le mainteneur passe avant. Détail : archive.
+- **DEC-277** : en cas de doute sur un comportement, chercher comment fait Unreal et prendre la même logique (ce que voit la personne, jamais le code, les noms ni la structure), au moins aussi bien ; une règle écrite par le mainteneur passe avant ; on consigne le choix dans le design et `ETAT.md` ; ne se pose au mainteneur que ce qui est à lui (téléchargement, promesse d'un design validé, priorité, coût). Détail : archive.
 - **DEC-278** : l'arrêt du moteur demandé depuis un de ses travaux n'attend pas la fin des autres (exception à deux phrases de `ordonnanceur.md`, comme Unreal). Détail : archive.
 - **DEC-279** : les touches et boutons vont à qui a la main, comme Unreal : livrés un par un, aucun perdu ni mal dirigé, au prix d'une image de plus possible (exception acceptée à EX-11). Détail : archive.
 - **DEC-280** : le pont vers Metal reçoit une couche d'affichage non opaque (fenêtre à fond transparent), éteinte par défaut ; lot `metal-pont-opacite`. Détail : archive.
@@ -345,7 +345,7 @@
 - **DEC-306** : la table des objets de la frontière Metal devient plate, la réalisation garde ses tranches ; DEC-305 attend. Détail : archive.
 - **DEC-307** : seules les vues d'une ligne ou d'une suite disent la ligne d'un enregistrement différé ; `get` et `get_mut` ne la disent plus (promesse retirée par le mainteneur). Détail : archive.
 - **DEC-308** : le niveau de journal qu'un module déclare devient le défaut de sa clé par profil : développement = niveau déclaré ; jeu livré = le moins bavard du déclaré et du défaut de l'hôte (`warning`). Décidée par le conducteur, mainteneur absent (DEC-090). Détail : archive.
-- **DEC-309** : chaque sujet fini à 100 % reçoit une documentation technique claire dans `docs/` rangée par langue (anglais d'abord), qui sert l'espace d'aide de l'application ; une fois validée, la spec, l'étude et le plan du sujet sont supprimés ; rien n'est supprimé avant la validation d'une première documentation. Détail : archive.
+- **DEC-309** : chaque sujet fini à 100 % reçoit une documentation technique claire dans `docs/` rangée par langue (anglais d'abord), qui sert l'espace d'aide de l'application ; une fois validée, la spec, l'étude et le plan du sujet sont supprimés ; rien n'est supprimé avant la validation d'une première documentation ; le contrôle exigeant un design `VALIDÉ` pour coder accepte « documentation faite » à la place d'un design supprimé. Détail : archive.
 
 ## Décisions de préparation
 
