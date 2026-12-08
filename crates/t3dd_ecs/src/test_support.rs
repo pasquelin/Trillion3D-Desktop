@@ -3,7 +3,7 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it.
+//! it, and the bytes the structure log of a world holds.
 
 use t3dd_tasks::NodeRank;
 
@@ -45,6 +45,13 @@ pub fn test_rules() -> EcsRules {
 /// A world of `types`, frozen, under the rules of the machine of the tests.
 pub fn test_world(types: TypeRegistry) -> Result<World, EcsError> {
     World::new(&types.freeze()?, &test_rules())
+}
+
+/// The bytes the structure log of `world` holds, its two rings and its table: what a test of the
+/// memory of the world sets apart from the rest. `Busy` while the log is borrowed.
+pub fn log_held(world: &World) -> Result<u64, EcsError> {
+    use crate::registry::error::BorrowNow;
+    Ok(world.cells.log.shared()?.held())
 }
 
 /// A world of the types of the modules `sets`, declared in this order, under the rules of the

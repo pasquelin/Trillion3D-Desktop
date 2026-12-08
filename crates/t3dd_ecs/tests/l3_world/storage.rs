@@ -3,6 +3,7 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
@@ -350,18 +351,17 @@ fn ordered_relation_keeps_the_order_of_its_key() -> Outcome {
 fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let entities = populate(&mut world, 1024)?;
-    let full = world.status()?.resident_bytes;
+    // The bytes of the world but its structure log, which keeps the record of each destruction
+    // out of a step, in both of its rings (docs/design/ecs.md amendment 31 point 45).
+    let full = world.status()?.resident_bytes - log_held(&world)?;
     for entity in &entities {
         world.destroy_now(*entity)?;
     }
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     assert!(report.total_bytes() > 0);
-    let trimmed = world.status()?.resident_bytes;
-    // Out of a step, the log keeps the record of each destruction, written in both of its
-    // rings: only that stays above the populated world.
-    let kept = log_room(1024)?;
-    assert!(trimmed < full + kept, "{trimmed} < {full} + {kept}");
+    let trimmed = world.status()?.resident_bytes - log_held(&world)?;
+    assert!(trimmed < full, "{trimmed} < {full}");
     // What is kept still serves: the population comes back.
     populate(&mut world, 1024)?;
     Ok(())

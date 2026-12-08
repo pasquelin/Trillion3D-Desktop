@@ -690,21 +690,25 @@ impl World {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
-        let removal = match self.cells.log.exclusive() {
-            Ok(mut log) => log.append(self.version, records, bound),
+        // The version of the last removal is set once the records are in the log, or their gap
+        // said: a reader of the removals that sees it borrows the log and finds them, or the
+        // gap.
+        match self.cells.log.exclusive() {
+            Ok(mut log) => {
+                if log.append(self.version, records, bound) {
+                    self.cells.last_removal.note(self.version);
+                }
+            }
             // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
             // rather than lost in silence.
             Err(_) => {
                 self.cells
                     .log_unwritten_until
                     .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
-                records.iter().any(is_removal)
+                if records.iter().any(is_removal) {
+                    self.cells.last_removal.note(self.version);
+                }
             }
-        };
-        // Once the records are in the log, or their gap said: a reader of the removals that
-        // sees the version borrows the log and finds them, or the gap.
-        if removal {
-            self.cells.last_removal.note(self.version);
         }
         if self.observers.is_empty() {
             return;
