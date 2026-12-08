@@ -78,7 +78,7 @@ use crate::memory::TextureFormat;
 use crate::pool::{PresentReserves, ReserveLease};
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
-use crate::times::{HISTORY_PARTS, PresentedTime, PresentedTimesMode, TimeKeeper};
+use crate::times::{PresentedTime, PresentedTimesMode, TimeKeeper};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; page `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
@@ -215,8 +215,8 @@ pub struct LayerExtent {
 /// at the making of the surface, which reads no setting; `recreate` does not change it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceTimes {
-    /// The places of the history of the times (`gpu.timing.history_images`): full, the oldest
-    /// time is replaced, counted.
+    /// The places of the times not taken yet by the realization (`gpu.timing.history_images`,
+    /// the size of its history): full, the oldest time is lost, counted (`times_lost`).
     pub history_images: NonZeroUsize,
     /// Whether an image presented is kept until its time (`gpu.metal.presented_times`).
     pub mode: PresentedTimesMode,
@@ -281,8 +281,10 @@ pub struct SurfaceCounters {
     pub delegate_off_main: u64,
     /// Images presented and never shown, a later image shown first (P149, `Replaced`).
     pub skipped: u64,
-    /// Times of the history replaced by newer ones, the history full (P149).
-    pub times_overwritten: u64,
+    /// Times lost before the realization took them: a newer one came, the times not taken yet
+    /// full (P149; `docs/design/gpu.md` amendment 34 line 2). Almost always zero: the realization
+    /// takes them all at each acquisition.
+    pub times_lost: u64,
     /// Images presented let go without a time from Metal (P149), each entered `Estimated`: more of
     /// them kept than the layer has images, or more of them done between two readings than the
     /// way back holds.
@@ -458,6 +460,8 @@ enum Returned {
     /// at, or the link's.
     Image {
         image: LayerImage,
+        /// The identity of its drawable, read once at its acquisition.
+        drawable_id: usize,
         expected: Option<f64>,
     },
     /// The time of an image submitted by a surface set to estimate, entered as is.
@@ -466,16 +470,18 @@ enum Returned {
 
 impl SurfaceShared {
     /// Puts `back` on the way back: one push without a lock. The way back full, the oldest on it
-    /// is let go without a time from Metal (P149): its identity (one message, on the thread that
-    /// holds it now, P177) and the time it was aimed at, or now, are spilled, then counted.
+    /// is let go without a time from Metal (P149): its identity, read at its acquisition, and the
+    /// time it was aimed at, or now, are spilled, then counted.
     fn send_back(&self, back: Returned) {
         let Some(lost) = self.returned.force_push(back) else {
             return;
         };
         let entry = match lost {
-            Returned::Image { image, expected } => {
-                (image.0.drawableID(), expected.unwrap_or_else(media_time))
-            }
+            Returned::Image {
+                drawable_id,
+                expected,
+                ..
+            } => (drawable_id, expected.unwrap_or_else(media_time)),
             Returned::Estimated {
                 drawable_id,
                 seconds,
@@ -505,6 +511,8 @@ impl SurfaceShared {
 #[derive(Debug)]
 pub(crate) struct PresentedImage {
     pub(crate) image: LayerImage,
+    /// The identity of its drawable, read once at its acquisition.
+    drawable_id: usize,
     expected: Option<f64>,
     shared: Arc<SurfaceShared>,
 }
@@ -517,6 +525,7 @@ impl PresentedImage {
         if self.shared.keep_presented {
             self.shared.send_back(Returned::Image {
                 image: self.image,
+                drawable_id: self.drawable_id,
                 expected: self.expected,
             });
         }
@@ -983,7 +992,7 @@ pub struct BridgeSurface {
     acquisitions: AcquireCounts,
     /// What it keeps of the times of its presentations.
     mode: PresentedTimesMode,
-    /// The images presented kept until their time, and the history of the times (P149).
+    /// The images presented kept until their time, and the times not taken yet (P149).
     times: TimeKeeper<LayerImage>,
     /// The count of what found the way back full, as the last reading saw it.
     lost_seen: u64,
@@ -998,6 +1007,8 @@ pub struct BridgeSurface {
 #[derive(Debug)]
 pub(crate) struct HeldImage {
     image: LayerImage,
+    /// The identity of its drawable, read once at its acquisition.
+    drawable_id: usize,
     generation: u64,
     expected: Option<f64>,
 }
@@ -1014,10 +1025,10 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// take, `gpu.invalid_description`, before any message); its number of images, given, is set
 /// before the surface reads the number that sizes its ways back; its child view (AppKit) or
 /// the layer itself (UIKit) goes in the table of the main thread. `times` says what the surface
-/// keeps of the times of its presentations (P149): the places of their history, and whether an
-/// image presented is kept until its time. `reserves` are the reserves of presentation the surface
-/// brings to the background reservoir of their queue (F15), counted and made before any message to
-/// the layer and to the view: a queue past the queues of the device is refused
+/// keeps of the times of its presentations (P149): the places of those not taken yet, and whether
+/// an image presented is kept until its time. `reserves` are the reserves of presentation the
+/// surface brings to the background reservoir of their queue (F15), counted and made before any
+/// message to the layer and to the view: a queue past the queues of the device is refused
 /// (`gpu.unknown_queue`); reserves left to withdraw by an ended surface are taken back first, and
 /// the rest past the places of the reserves of the queue is refused by
 /// `BridgeError::PoolExhausted` (`gpu.pool_exhausted`). Any refusal of the making undoes them:
@@ -1349,42 +1360,46 @@ impl BridgeSurface {
             link_replaced: self.shared.replaced.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
             skipped: times.skipped,
-            times_overwritten: times.overwritten,
+            times_lost: times.lost,
             without_time: times.without_time + self.shared.lost_returns.load(Ordering::Relaxed),
         }
     }
 
-    /// The times of its presentations, oldest first, in two parts (F21 `presented_times`; P149):
-    /// the history already written, without any native call. Under Metal, a time is known once an
-    /// image kept has it, read once per turn: at `link_update`, or at `acquire` when no
-    /// `link_update` came since the last `acquire`; with
-    /// [`PresentedTimesMode::Estimate`], every time is `Estimated`. In seconds of the clock of Core
-    /// Animation.
-    pub fn presented_times(&self) -> [&[PresentedTime]; HISTORY_PARTS] {
-        self.times.history()
+    /// Hands each new time of its presentations to `sink`, once, oldest first, then forgets it
+    /// (F21 `take_presented_times`; P149; `docs/design/gpu.md` amendment 34 line 2): the
+    /// realization keeps the only history. Without any native call. Under Metal, a time is known
+    /// once an image kept has it, read once per turn: at `link_update`, or at `acquire` when no
+    /// `link_update` came since the last `acquire`; with [`PresentedTimesMode::Estimate`], every
+    /// time is `Estimated`. In seconds of the clock of Core Animation. At most `history_images`
+    /// times wait between two takings: past them, the oldest is lost, counted (`times_lost`).
+    ///
+    /// Cost: one call of `sink` per time handed; no allocation.
+    pub fn take_presented_times(&mut self, sink: &mut dyn FnMut(PresentedTime)) {
+        self.times.take(sink);
     }
 
     /// Reads the images presented (P149), on the thread of presentation: those back from their
     /// batch are kept, the oldest kept let go without a time at the bound of the layer; then the
-    /// time of each kept image is read, and those settled enter the history. Under
-    /// [`PresentedTimesMode::Estimate`], the times of the images submitted since enter it as they
+    /// time of each kept image is read, and those settled wait to be taken. Under
+    /// [`PresentedTimesMode::Estimate`], the times of the images submitted since wait as they
     /// are.
     ///
-    /// Cost: one pop per image back, and one more that finds none; one message per image back for
-    /// its identity and one per image kept (`presentedTime`); one read of the clock only when one
-    /// is let go without a time. Under `Estimate`, one pop per image submitted and no message. One
-    /// atomic read of the count of what found the way back full, and one pop per entry spilled
-    /// once it moved. No allocation, no lock.
+    /// Cost: one pop per image back, and one more that finds none; one message per image kept
+    /// (`presentedTime`), the identity of each read at its acquisition; one read of the clock only
+    /// when one is let go without a time. Under `Estimate`, one pop per image submitted and no
+    /// message. One atomic read of the count of what found the way back full, and one pop per entry
+    /// spilled once it moved. No allocation, no lock.
     fn read_presented(&mut self) {
         // What found the way back full is older than what is on it.
         self.shared
             .take_spilled(&mut self.lost_seen, &mut self.times);
         while let Some(back) = self.shared.returned.pop() {
             match back {
-                Returned::Image { image, expected } => {
-                    let drawable_id = image.0.drawableID();
-                    self.times.keep(image, drawable_id, expected, media_time);
-                }
+                Returned::Image {
+                    image,
+                    drawable_id,
+                    expected,
+                } => self.times.keep(image, drawable_id, expected, media_time),
                 Returned::Estimated {
                     drawable_id,
                     seconds,
@@ -1397,8 +1412,8 @@ impl BridgeSurface {
     }
 
     /// The time of an image to present by a surface set to estimate (P149): the time aimed at, or
-    /// the link's, or now; held by the image, it enters the history once the image is submitted,
-    /// never if its batch is thrown away. One message for its identity, and a read of the clock
+    /// the link's, or now; held by the image, it is entered once the image is submitted, never if
+    /// its batch is thrown away. Its identity read at its acquisition, and a read of the clock
     /// without either.
     pub(crate) fn estimate_presented(&self, image: &mut SurfaceImage, aimed: Option<f64>) {
         if self.mode != PresentedTimesMode::Estimate {
@@ -1696,7 +1711,7 @@ impl BridgeSurface {
             // `configure`, let go after it), is let go.
             while let Ok(held) = self.held.try_recv() {
                 if held.generation == self.generation && self.fits(&held.image.0.texture()) {
-                    return Some(self.image(held.image, held.expected));
+                    return Some(self.image(held.image, held.drawable_id, held.expected));
                 }
             }
             let taken = match &self.sink {
@@ -1713,7 +1728,12 @@ impl BridgeSurface {
                 }
             };
             match taken {
-                Some((image, expected)) => Some(self.image(image, expected)),
+                Some((image, expected)) => {
+                    // The identity of the drawable, read once per image, here (one message): its
+                    // presentation and its time read it from the image.
+                    let drawable_id = image.0.drawableID();
+                    Some(self.image(image, drawable_id, expected))
+                }
                 None => {
                     self.missed += 1;
                     None
@@ -1769,11 +1789,12 @@ impl BridgeSurface {
         })
     }
 
-    fn image(&self, image: LayerImage, expected: Option<f64>) -> SurfaceImage {
+    fn image(&self, image: LayerImage, drawable_id: usize, expected: Option<f64>) -> SurfaceImage {
         SurfaceImage {
             surface: self.id,
             generation: self.generation,
             image: Some(image),
+            drawable_id,
             expected,
             home: self.home.clone(),
             shared: Arc::clone(&self.shared),
@@ -1864,6 +1885,8 @@ pub struct SurfaceImage {
     surface: u64,
     generation: u64,
     image: Option<LayerImage>,
+    /// The identity of its drawable in its layer (`drawableID`), read once, at its acquisition.
+    drawable_id: usize,
     /// The time the system expects it to show, for an image of the link.
     expected: Option<f64>,
     home: SyncSender<HeldImage>,
@@ -1881,10 +1904,10 @@ pub struct SurfaceImage {
 }
 
 impl SurfaceImage {
-    /// The identity of its drawable in its layer (`drawableID`, one message), while it is not
-    /// presented.
+    /// The identity of its drawable in its layer (`drawableID`, read at its acquisition: no
+    /// message), while it is not presented.
     pub fn drawable_id(&self) -> Option<usize> {
-        self.drawable().map(|drawable| drawable.drawableID())
+        self.image.as_ref().map(|_| self.drawable_id)
     }
 
     /// The drawable, while the image is not presented.
@@ -1949,6 +1972,7 @@ impl SurfaceImage {
         }
         Some(PresentedImage {
             image,
+            drawable_id: self.drawable_id,
             expected: aimed.or(self.expected),
             shared: Arc::clone(&self.shared),
         })
@@ -1965,6 +1989,7 @@ impl Drop for SurfaceImage {
             // The surface gone, or its held images at their count: the image is let go.
             let _ = self.home.try_send(HeldImage {
                 image,
+                drawable_id: self.drawable_id,
                 generation: self.generation,
                 expected: self.expected,
             });
@@ -2121,14 +2146,14 @@ mod tests {
             seconds: 1.0,
         });
         shared.take_spilled(&mut seen, &mut times);
-        assert!(times.history().concat().is_empty(), "nothing lost");
+        assert!(times.untaken().is_empty(), "nothing lost");
         shared.send_back(Returned::Estimated {
             drawable_id: 2,
             seconds: 2.0,
         });
         assert_eq!(shared.lost_returns.load(Ordering::Relaxed), 1);
         shared.take_spilled(&mut seen, &mut times);
-        let entries = times.history().concat();
+        let entries = times.untaken();
         assert_eq!(
             entries
                 .iter()

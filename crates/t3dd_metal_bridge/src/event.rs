@@ -22,7 +22,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::Thread;
+use std::thread::{Thread, ThreadId};
 use std::time::Instant;
 
 use block2::RcBlock;
@@ -36,6 +36,20 @@ use crate::{BridgeError, keep_forever};
 
 /// Fixed (math): microseconds a millisecond, the native wait counting whole milliseconds.
 const US_PER_MS: u128 = 1_000;
+
+std::thread_local! {
+    /// The identity of the calling thread, read once per thread: a wait compares it to the thread
+    /// bound without copying the handle of either (`docs/design/gpu.md` amendment 34 line 10 (c)).
+    static THIS_THREAD: ThreadId = std::thread::current().id();
+}
+
+/// The identity of the calling thread: one read of a value of the thread once it is set; while
+/// the values of the thread are torn down, read from its handle.
+fn this_thread() -> ThreadId {
+    THIS_THREAD
+        .try_with(|id| *id)
+        .unwrap_or_else(|_| std::thread::current().id())
+}
 
 /// The shared events of the native queues of a device, one per queue. `objc2-metal` marks the
 /// events `Send` and `Sync` itself.
@@ -107,9 +121,10 @@ struct NotifyBlock(RcBlock<NotifyFn>);
 
 // SAFETY: P176 — `block2` cannot yet say a block is safe between threads ("thread-safe blocks are
 // not yet representable", docs.rs, read), and `RcBlock` is neither `Send` nor `Sync`. The block
-// moves twice, each time by ownership: from the opening to the watch thread, with the watcher;
-// then, if the watcher dies with a notification in flight, from the watch thread to the thread
-// that destroys the device, through the way back of the watcher (`WakeShared::returned`). While
+// moves with the watcher, each time by ownership: from the opening to the thread that waits, the
+// watch thread or a second thread, served one after the other by the queue of one place that
+// holds the watcher; then, if the watcher dies with a notification in flight, to the thread that
+// destroys the device, through the way back of the watcher (`WakeShared::returned`). While
 // the watcher holds it, Metal calls it by its own reference, on the listener's dispatch queue:
 // its closure, built below, holds only an `Arc` of atomics and an index, and is
 // `Send + Sync + 'static`. Nothing of ours shares it by reference, so `Sync` is not asked.
@@ -363,13 +378,13 @@ impl Watcher {
     }
 
     /// Makes the calling thread the one the notifications wake: the watch thread, before its
-    /// first wait. Refused if another thread is already the one.
+    /// first wait. Refused if another thread is already the one. Once bound, one atomic read and
+    /// a comparison of identities, the handle of the thread never copied.
     pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
-        let this = std::thread::current();
-        let id = this.id();
-        // The first binding, off the image: the thread moved in, never cloned; another thread
-        // that bound first wins, and this one is refused. Once bound, one atomic read.
-        if self.shared.sleeper.get_or_init(|| this).id() == id {
+        // The first binding, off the image: the handle of the thread taken once; another thread
+        // that bound first wins, and this one is refused.
+        let bound = self.shared.sleeper.get_or_init(std::thread::current).id();
+        if bound == this_thread() {
             Ok(())
         } else {
             Err(BridgeError::NotWatchThread)
@@ -640,6 +655,35 @@ mod tests {
         assert_eq!(opened.watcher.wait(DEADLINE), Ok(WakeOutcome::Rung));
         assert!(began.elapsed() < DEADLINE, "the ring was not kept");
         assert_eq!(opened.watcher.wait(SHORT), Ok(WakeOutcome::TimedOut));
+    }
+
+    /// `a_watcher_is_bound_once` (`docs/design/gpu.md` amendment 34 line 10 (c)): the first
+    /// thread that binds the watcher is the one: binding again from it, or waiting on it, is
+    /// accepted, by its identity read once; another thread is refused, its binding and its wait,
+    /// and the bound thread keeps the watcher. Faults posed, seen failing: the identity of the
+    /// thread not compared (another thread accepted); the identity of the thread bound read as
+    /// another (the bound thread refused).
+    #[test]
+    fn a_watcher_is_bound_once() {
+        let Some(opened) = opened() else {
+            return;
+        };
+        // The device and its service point stay in `opened`, until the end of the test.
+        let OpenedDevice { watcher, .. } = opened;
+        watcher.bind_to_this_thread().must();
+        watcher.bind_to_this_thread().must();
+        assert_eq!(watcher.wait(Duration::ZERO), Ok(WakeOutcome::TimedOut));
+        // The watcher lent to another thread, and given back.
+        let (watcher, bound, waited) = std::thread::spawn(move || {
+            let bound = watcher.bind_to_this_thread();
+            let waited = watcher.wait(Duration::ZERO);
+            (watcher, bound, waited)
+        })
+        .join()
+        .must();
+        assert_eq!(bound, Err(BridgeError::NotWatchThread));
+        assert_eq!(waited, Err(BridgeError::NotWatchThread));
+        watcher.bind_to_this_thread().must();
     }
 
     /// `a_ring_allocates_nothing` (F19, C-2): ringing the bell, its watch thread bound, allocates
