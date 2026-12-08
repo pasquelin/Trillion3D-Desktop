@@ -1005,6 +1005,17 @@ impl Drop for RuledStopOnDrop {
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
+/// Keeps the requester of service of the module being prepared in `slot`, and the registry it
+/// shares in `LENT`.
+fn keep_requester(
+    context: &mut PrepareContext<'_>,
+    slot: &Mutex<Option<t3dd_module::ServiceRequester>>,
+) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(context.opener().service_requester());
+    *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+}
+
 /// A module of the tests that reads, at each service, the share of a step a batch of a service
 /// may take in the world of the main track; once it sees the one the test writes, it stops the
 /// engine. Its services are not a bound: the share comes once the file of the project is written,
@@ -1026,10 +1037,7 @@ impl ModuleDefinition for Ruled {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *RULED_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        keep_requester(context, &RULED_REQUESTER);
         Ok(Box::new(RuledRunning {
             commands: context.shared_commands(),
         }))
@@ -1819,10 +1827,7 @@ impl ModuleDefinition for Ticking {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *TICK_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        keep_requester(context, &TICK_REQUESTER);
         Ok(Box::new(TickingRunning {
             clock: context.clock(),
             due: None,

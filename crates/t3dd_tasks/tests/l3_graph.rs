@@ -990,6 +990,14 @@ fn same_results_at_any_number_of_participants_and_any_seed() {
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static DROPPED_ON_FRAME_WORKER: AtomicBool = AtomicBool::new(false);
 
+/// Counts a drop in `dropped`, and marks `on_frame` when a worker of frame did it.
+fn count_drop(dropped: &AtomicU64, on_frame: &AtomicBool) {
+    if on_worker("t3dd-frame") {
+        on_frame.store(true, Ordering::Release);
+    }
+    dropped.fetch_add(1, Ordering::AcqRel);
+}
+
 /// A node whose drop is counted, with the thread it happens on.
 struct Counted;
 
@@ -1008,10 +1016,7 @@ impl FrameTask for Counted {
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        if on_worker("t3dd-frame") {
-            DROPPED_ON_FRAME_WORKER.store(true, Ordering::Release);
-        }
-        DROPPED.fetch_add(1, Ordering::AcqRel);
+        count_drop(&DROPPED, &DROPPED_ON_FRAME_WORKER);
     }
 }
 
@@ -2713,10 +2718,7 @@ impl FrameTask for Serves {
 
 impl Drop for Serves {
     fn drop(&mut self) {
-        if on_worker("t3dd-frame") {
-            SERVICE_DROPPED_ON_FRAME.store(true, Ordering::Release);
-        }
-        SERVICE_DROPPED.fetch_add(1, Ordering::AcqRel);
+        count_drop(&SERVICE_DROPPED, &SERVICE_DROPPED_ON_FRAME);
     }
 }
 
