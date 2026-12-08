@@ -11,8 +11,9 @@ use super::common::{
     said_host, scheduler, serve, serve_only, serve_until, until, witness, world,
 };
 use t3dd_base::ModuleName;
+use t3dd_ecs::World;
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
-use t3dd_frame::step::StepTemplate;
+use t3dd_frame::step::{StepTarget, StepTemplate};
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
@@ -339,13 +340,14 @@ fn graph_recipe_compiles_without_the_host() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_ALONE], true, &scheduler, &commands)?;
-    let world = world()?;
+    let mut world = world()?;
     let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
     drop(host);
     let compiler = scheduler.graph_compiler();
     let alone = ServiceTemplate::main(Arc::clone(&commands))
+        .for_world(&StepTarget::of(&world))
         .compile_with(&compiler)?
-        .bind()
+        .bind(&mut world)
         .map_err(|refused| refused.error)?
         .graph
         .node_count();
@@ -365,7 +367,7 @@ fn graph_recipe_compiles_without_the_host() -> Outcome {
     assert!(compiled.step.is_some());
     let service = compiled.service.ok_or("the graph of service")?;
     let nodes = service
-        .bind()
+        .bind(&mut world)
         .map_err(|refused| refused.error)?
         .graph
         .node_count();
@@ -491,9 +493,13 @@ fn main_with_later(commands: &Arc<t3dd_command::Registry>) -> ServiceTemplate {
 }
 
 /// The names of the nodes of the graph of service `compiled`, in their ranks, as the scheduler
-/// installs it.
-fn installed_names(scheduler: &Scheduler, compiled: CompiledService) -> Outcome<Vec<&'static str>> {
-    let bound = compiled.bind().map_err(|refused| refused.error)?.graph;
+/// installs it, bound to `world`, the world it was compiled for.
+fn installed_names(
+    scheduler: &Scheduler,
+    world: &mut World,
+    compiled: CompiledService,
+) -> Outcome<Vec<&'static str>> {
+    let bound = compiled.bind(world).map_err(|refused| refused.error)?.graph;
     let slot = scheduler.reserve_graph_slot()?;
     scheduler
         .install_graph(slot, bound)
@@ -516,13 +522,13 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_MAIN_ONLY], true, &scheduler, &commands)?;
-    let world = world()?;
+    let mut world = world()?;
     let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
     let compiler = scheduler.graph_compiler();
-    let alone = installed_names(
-        &scheduler,
-        main_with_later(&commands).compile_with(&compiler)?,
-    )?;
+    let alone = main_with_later(&commands)
+        .for_world(&StepTarget::of(&world))
+        .compile_with(&compiler)?;
+    let alone = installed_names(&scheduler, &mut world, alone)?;
     let main = recipe
         .compile(
             &compiler,
@@ -532,7 +538,7 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
         )?
         .service
         .ok_or("the graph of service")?;
-    let names = installed_names(&scheduler, main)?;
+    let names = installed_names(&scheduler, &mut world, main)?;
     let at = |name| names.iter().position(|held| *held == name);
     let (service, later) = (at(SERVICE_NODE), at(LATER_NODE));
     assert!(service.is_some() && later.is_some(), "{names:?}");

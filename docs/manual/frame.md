@@ -192,6 +192,37 @@ even when nothing changes: the choice for a bench, or for effects of output a pr
 declare. Until the presentation gives each window its setting, a stage draws by a rule of
 transition, `while_awake`: an image whenever a track is awake or a step waits for it.
 
+## Giving memory back
+
+A track gives memory back only at a lot of service whose demand carries a trim. Today one
+asks it: a trim of the modules that stopped before its end, taken again at the next lot of
+service. The command `memory.trim` will ask it too, once it is written. A trim never runs in a
+step or an image, and never on the thread of the loop: everything below runs on a worker.
+
+- **The stores of its world.** A graph of service compiled for the world of the track
+  (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
+  columns, run in parallel, which give back the emptied chunks past the spare ones. They run
+  only in a lot that trims: in any other lot the scheduler ends them on the spot, with no plan
+  and no task, so a lot of service without a trim allocates nothing and touches no store. The
+  graph of service stays bound to the world without holding it: the mode of authority of the
+  world still changes while it is bound.
+- **The rest of the world** (queues, lists, the log, the resources), by `World::trim`.
+- **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
+  held. A trim gives back what passes the need of the last lot of each free slot (the largest
+  lane that lot filled, since the buffers go round between the lanes; a lane that lot did not
+  fill keeps nothing), and keeps `frame.pipeline.trim_keep_permille` thousandths of that need
+  (1 000 by default: a lot of the same size allocates nothing after the trim). Lower it to give
+  more back for a track set aside, to 0 to give everything back; it takes effect at the next
+  trim. A second trim before a lot uses the slot again keeps the same need: it gives nothing
+  more at the same share, and down to the lower share when you lowered it. A slot whose last
+  lot played no step (a lot refused, or failed before its first step) has no need measured:
+  its room stands for it, so the default keeps all of it, and a lower share gives back down to
+  that share of its room, 0 everything. Where memory given back never returns to the system
+  (`memory.returns_to_system` false, the web), the slots keep their room: giving it would
+  return nothing.
+
+The journal says, at each trim, what the stores, the world and the free slots gave back.
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.
