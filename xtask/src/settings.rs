@@ -905,14 +905,6 @@ mod tests {
                 "bench/*/*/src"
             ]
         );
-        // The folders left out: the preparatory benches, named whole, all under `bench/`.
-        let excluded = super::texts(&hardcoded.excluded_paths);
-        assert!(
-            excluded
-                .iter()
-                .all(|folder| folder.starts_with("bench/prep-") && !folder.contains('*')),
-            "{excluded:?}"
-        );
         let check: CheckSettings = resolved.set();
         assert_eq!(check.shell, crate::commands::check::SHELL_AUTO);
         // The machine side takes the defaults of `bench_runner`, written once there: each of

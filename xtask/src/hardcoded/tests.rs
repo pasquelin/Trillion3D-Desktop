@@ -651,6 +651,8 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
 
 /// The sixteen preparatory benches present in `bench/` on 2026-11-29, left out of the check as
 /// they are (DEC-254, docs/design/workspace.md, amendment 26). Closed: a bench is never added.
+/// A copy of the default of `dev.hardcoded.excluded_paths` kept apart on purpose: a default
+/// lengthened by hand still fails here.
 const PREPARATORY_BENCHES: &[&str] = &[
     "bench/prep-commandes-common",
     "bench/prep-commandes-compilation",
@@ -697,24 +699,22 @@ fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
              preparatory benches: lift its numbers instead (docs/design/workspace.md, amendment 26)"
         );
     }
-    let read: std::collections::HashSet<PathBuf> = listed_files(&root, &paths, &excluded)?
+    // Only the paths under `bench/` can read a bench: the rest of the repository is not walked.
+    let bench_paths: Vec<String> = paths
+        .into_iter()
+        .filter(|path| path.starts_with("bench/"))
+        .collect();
+    let read: std::collections::HashSet<PathBuf> = listed_files(&root, &bench_paths, &excluded)?
         .into_iter()
         .collect();
-    let benches = root.join("bench");
-    let entries = std::fs::read_dir(&benches).map_err(Error::io("read directory", &benches))?;
-    for entry in entries {
-        let bench = entry.map_err(Error::io("read directory", &benches))?.path();
-        let shown = super::shown(&root, &bench);
-        if excluded.contains(&shown) || !bench.is_dir() {
-            continue;
-        }
-        let mut sources = vec![bench.join(crate::math_api::SOURCE_FOLDER)];
-        for inner in std::fs::read_dir(&bench).map_err(Error::io("read directory", &bench))? {
-            let inner = inner.map_err(Error::io("read directory", &bench))?.path();
-            sources.push(inner.join(crate::math_api::SOURCE_FOLDER));
-        }
-        for source in sources.iter().filter(|source| source.is_dir()) {
-            for file in super::engine_files(source)? {
+    let left_out = super::excluded_folders(&root, &excluded)?;
+    let source = crate::math_api::SOURCE_FOLDER;
+    for parts in [&["bench", "*", source][..], &["bench", "*", "*", source]] {
+        for folder in super::matching_places(&root, parts)? {
+            if !folder.is_dir() || super::lies_in(&left_out, &folder) {
+                continue;
+            }
+            for file in super::engine_files(&folder)? {
                 assert!(
                     read.contains(&file),
                     "`{}` is in no path of dev.hardcoded.check: every bench but the sixteen \

@@ -201,7 +201,7 @@ pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcom
         back: None,
         shared: Arc::new(Shared {
             stop: AtomicBool::new(false),
-            phase: AtomicUsize::new(0),
+            phase: AtomicUsize::new(SHOWN),
         }),
         began: None,
         extent: options.size,
@@ -402,7 +402,7 @@ impl ApplicationHandler for Shown<'_> {
         if phase != before
             && let Some(window) = &self.window
         {
-            window.set_minimized(phase == 1);
+            window.set_minimized(phase == MADE_SMALL);
         }
         if let Some(session) = &mut self.session {
             // A tool serves the host on its own; each present armed the service on its value, so

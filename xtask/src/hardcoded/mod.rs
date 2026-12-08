@@ -554,8 +554,13 @@ pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Re
     for pattern in patterns {
         let parts = pattern_parts(pattern, PATHS_SETTING)?;
         let mut found = Vec::new();
+        // A place left out is never walked; a path whose every place is left out still names
+        // something.
+        let mut named_left_out = false;
         for place in matching_places(root, &parts)? {
-            if place.is_dir() {
+            if lies_in(&left_out, &place) {
+                named_left_out = true;
+            } else if place.is_dir() {
                 found.extend(engine_files(&place)?);
             } else if place
                 .extension()
@@ -564,7 +569,7 @@ pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Re
                 found.push(place);
             }
         }
-        if found.is_empty() {
+        if found.is_empty() && !named_left_out {
             return Err(Error::Usage(format!(
                 "`{pattern}` in {PATHS_SETTING} names no file of Rust under the root of the \
                  repository"
@@ -572,6 +577,7 @@ pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Re
         }
         files.extend(found);
     }
+    // A folder left out below a place read, as `bench/prep-ecs` under a path `bench`.
     files.retain(|file| !lies_in(&left_out, file));
     files.sort();
     files.dedup();
