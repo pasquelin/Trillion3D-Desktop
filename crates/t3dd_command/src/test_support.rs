@@ -72,6 +72,12 @@ pub fn interface_person() -> CallSource {
     interface_person_numbered(INTERFACE_PERSON)
 }
 
+/// A person at the interface with the classes the interface grants, and no more: the source of a
+/// test that proves what such a person may do (approve a confirmation, list them).
+pub fn ordinary_interface_person() -> CallSource {
+    CallSource::interface(INTERFACE_PERSON)
+}
+
 /// [`interface_person`] under the number `number`, for a test that needs a second person at the
 /// interface beside it.
 pub fn interface_person_numbered(number: u32) -> CallSource {

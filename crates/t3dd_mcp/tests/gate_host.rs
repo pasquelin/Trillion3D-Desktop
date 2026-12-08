@@ -1187,7 +1187,7 @@ fn gate_host_router_takes_an_approved_call() -> Outcome {
         .to_owned();
     // A person approves it, the source holding no wait: the router takes the call again all the
     // same, at the wake of the approval, and its boundary applies it.
-    let mut person = t3dd_command::test_support::interface_person();
+    let mut person = t3dd_command::test_support::ordinary_interface_person();
     let approve = json!({"token": token}).to_string();
     let approved = registry
         .call(
@@ -2000,7 +2000,7 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
     let (registry, mut boundary) = registry()?;
     assert!(registry.set_waker(Box::new(OtherEndpoint)));
     // An envelope for the other endpoint, waiting in the registry.
-    let mut person = t3dd_command::test_support::interface_person();
+    let mut person = t3dd_command::test_support::ordinary_interface_person();
     let queued = registry.call(
         &mut person,
         CallRequest::json("relay.value.set", &value_args(4)),

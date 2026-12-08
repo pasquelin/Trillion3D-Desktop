@@ -97,7 +97,7 @@ fn utcp_manual_conforms() -> Outcome {
     let schema: Value = serde_json::from_str(MANUAL_SCHEMA)?;
     jsonschema::meta::validate(&schema).map_err(|error| error.to_string())?;
     let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
-    let registry = registry(&every(), None)?;
+    let registry = registry(every(), None)?;
     let catalogue = catalogue(&registry)?;
     for endpoints in every_endpoint()? {
         let written = utcp_manual(&registry.catalog().full, &endpoints)?;

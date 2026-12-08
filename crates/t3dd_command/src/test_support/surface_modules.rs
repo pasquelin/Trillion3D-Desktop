@@ -4,8 +4,8 @@
 //! the foundation and of some of them ([`registry`]), and the three compositions of a test of
 //! parity ([`compositions`]).
 //!
-//! Between them they hold every effect (`observe`, `control`, `edit`, `persist`, `destroy`),
-//! commands answered at once and commands that wait for a boundary, a plan that reads its
+//! Between them they hold every effect but `external` (`observe`, `control`, `edit`, `persist`,
+//! `destroy`), reads answered at once and a read that waits for a boundary, writes that wait, a plan that reads its
 //! arguments, a text of a scene that may say anything (`untrusted`), a tuple and a list of tuples
 //! in the arguments, a 64-bit value an example writes as a text, and a topic of events of a
 //! module.
@@ -126,6 +126,12 @@ pub mod weather {
         Ok(Count::default())
     }
 
+    /// Read the wind: a read that waits for a boundary, the default phase of a read.
+    #[command(name = "weather.wind.get", effect = observe, example(args = "{}"))]
+    fn wind(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Count, CommandError> {
+        Ok(Count::default())
+    }
+
     /// A cloud formed: a topic of events of a module, gone once the module is.
     #[event_topic(name = "weather.cloud.formed")]
     type CloudFormed = Count;
@@ -185,8 +191,8 @@ const fn known(name: &'static str) -> KnownModule {
 static DIRECTORY: &[KnownModule] = &[known(NAMES[0]), known(NAMES[1]), known(NAMES[2])];
 
 /// The names of every module of the tests, in the order of [`MODULES`].
-pub fn every() -> Vec<&'static str> {
-    NAMES.to_vec()
+pub fn every() -> &'static [&'static str] {
+    &NAMES
 }
 
 /// A registry of the foundation and of the modules `present`, frozen after `previous` when one
@@ -207,16 +213,15 @@ pub fn registry(present: &[&str], previous: Option<&Registry>) -> Result<Registr
 /// `seed`, one draw of the engine per module, the same on every machine. A seed that draws none
 /// or all of them is refused, named: the third composition must be a part of the modules.
 pub fn compositions(seed: u64) -> Result<[Vec<&'static str>; 3], String> {
-    let every = every();
     let drawn: Vec<&'static str> = (0_u64..)
         .zip(MODULES)
         .filter(|(rank, _)| t3dd_math::draw::word(seed, 0, *rank) & 1 == 1)
         .map(|(_, (module, _))| module)
         .collect();
-    if drawn.is_empty() || drawn.len() == every.len() {
+    if drawn.is_empty() || drawn.len() == NAMES.len() {
         return Err(format!(
             "the seed {seed:#x} draws no strict part of the modules: {drawn:?}"
         ));
     }
-    Ok([every, Vec::new(), drawn])
+    Ok([NAMES.to_vec(), Vec::new(), drawn])
 }

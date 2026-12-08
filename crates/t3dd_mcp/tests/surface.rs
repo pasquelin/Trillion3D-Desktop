@@ -531,7 +531,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
     for served in BOTH {
         for exchange in &exchanges {
             let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
-                let inner = RegistryHost::new(registry(&every(), None)?, settings);
+                let inner = RegistryHost::new(registry(every(), None)?, settings);
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
