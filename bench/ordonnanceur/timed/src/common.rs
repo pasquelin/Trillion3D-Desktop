@@ -342,11 +342,21 @@ pub fn clock_step_changes(params: &ParamsReader) -> Result<u64, String> {
     params.whole("clock_step_changes")
 }
 
-/// The printed result of a part: its paths, then the step of the clock read once, over
-/// `changes` changes, outside any lot.
-pub fn result(changes: u64, played: Vec<Value>) -> Result<Value, String> {
+/// The field of a path whose lot's time is read no finer than this many ns, besides the step of
+/// the clock (the sweep of « steal »).
+pub const READ_WITHIN_NS: &str = "read_within_ns";
+
+/// The printed result of a part: its paths, each with its resolution (`resolution_ns`: the
+/// finest a lot's time is read to, the larger of the step of the clock and the path's own
+/// `read_within_ns`, which the rule divides by N — the one source of it), then the step of the
+/// clock read once, over `changes` changes, outside any lot.
+pub fn result(changes: u64, mut played: Vec<Value>) -> Result<Value, String> {
     let step = bench_runner::clock_step_ns(changes)
         .ok_or("the step of the clock was not read: no change asked")?;
+    for path in &mut played {
+        let within = path[READ_WITHIN_NS].as_f64().unwrap_or(0.0);
+        path["resolution_ns"] = json!(step.max(within));
+    }
     Ok(json!({ "paths": played, "clock_step_ns": step }))
 }
 
@@ -372,6 +382,19 @@ mod tests {
     fn a_lane_holds_a_line_of_its_own() {
         assert_eq!(core::mem::align_of::<Lane>(), 128);
         assert_eq!(core::mem::size_of::<Lane>(), 128);
+    }
+
+    /// A path is read no finer than the step of the clock, nor than its own `read_within_ns`.
+    #[test]
+    fn a_path_is_read_within_its_coarser_step() {
+        let played = vec![
+            json!({ "path": "a" }),
+            json!({ "path": "b", READ_WITHIN_NS: 1e9 }),
+        ];
+        let result = result(1, played).unwrap_or_else(|e| panic!("{e}"));
+        let step = result["clock_step_ns"].as_f64().unwrap_or(f64::NAN);
+        assert_eq!(result["paths"][0]["resolution_ns"].as_f64(), Some(step));
+        assert_eq!(result["paths"][1]["resolution_ns"].as_f64(), Some(1e9));
     }
 
     #[test]

@@ -225,18 +225,33 @@ fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> (Gap, Value) {
     (gap, written)
 }
 
-/// Why `path` cannot be read on the launches of `builds`, and its units N when every launch of
-/// them gives one and the same: a launch that did not play it, a lot refused, a build without a
-/// lot kept, units that differ or none; with `rest`, a launch of those builds not at rest too
-/// (the decision says that one itself for the paths it reads).
-fn blocked_on(
-    launches: &[Launch],
-    path: &str,
-    builds: &[Build],
-    rest: bool,
-) -> (Vec<String>, Option<u64>) {
+/// What reading `path` on the launches of some builds finds: why it cannot be read, its units N
+/// when every launch gives one and the same, and its resolution, the largest `resolution_ns` the
+/// launches wrote for it (the finest a lot's time is read to: the step of the clock, or more for
+/// a path read by sweeps, the one source of it).
+struct Reading {
+    blocked: Vec<String>,
+    units: Option<u64>,
+    resolution: Option<f64>,
+}
+
+impl Reading {
+    /// The resolution of one unit: the resolution divided by N, when both are read.
+    fn tick(&self) -> Option<f64> {
+        Some(self.resolution? / self.units? as f64)
+    }
+}
+
+/// Reads `path` on the launches of `builds`: blocked by a launch that did not play it, a lot
+/// refused, a build without a lot kept, units that differ or none, a resolution not written;
+/// with `rest`, by a launch of those builds not at rest too (the decision says that one itself
+/// for the paths it reads).
+fn blocked_on(launches: &[Launch], path: &str, builds: &[Build], rest: bool) -> Reading {
     let mut blocked = Vec::new();
     let mut units = Vec::new();
+    let mut resolution: Option<f64> = None;
+    let mut resolution_missing = false;
+    let mut kept = Vec::new();
     for launch in launches.iter().filter(|l| builds.contains(&l.build)) {
         let (rank, build) = (launch.rank, launch.build.name());
         if rest && !launch.not_at_rest.is_empty() {
@@ -259,11 +274,23 @@ fn blocked_on(
                 {
                     units.push(n);
                 }
+                match one["resolution_ns"].as_f64() {
+                    Some(r) => resolution = Some(resolution.map_or(r, |was| was.max(r))),
+                    None => resolution_missing = true,
+                }
+                // A value kept, as `Side::of` counts it.
+                if one["values"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|x| x.as_f64().is_some()))
+                    && !kept.contains(&launch.build)
+                {
+                    kept.push(launch.build);
+                }
             }
         }
     }
     for &build in builds {
-        if Side::of(launches, path, build).all.count == 0 {
+        if !kept.contains(&build) {
             blocked.push(format!("no lot of {path} kept for the {}", build.name()));
         }
     }
@@ -276,27 +303,31 @@ fn blocked_on(
             None
         }
     };
-    (blocked, n)
+    if resolution_missing || resolution.is_none() {
+        blocked.push(format!("the resolution of a lot of {path} was not read"));
+    }
+    Reading {
+        blocked,
+        units: n,
+        resolution: resolution.filter(|_| !resolution_missing),
+    }
 }
 
 /// The reading of one path over every launch: its two sides and the rule at p50 and p99, or why
 /// it cannot be read.
-pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
-    let (mut blocked, n) = blocked_on(launches, path, Build::BOTH, false);
+pub fn read_path(launches: &[Launch], path: &str) -> Value {
+    let reading = blocked_on(launches, path, Build::BOTH, false);
     let head = Side::of(launches, path, Build::Head);
     let reference = Side::of(launches, path, Build::Reference);
-    if step.is_none() {
-        blocked.push("the step of the clock was not read".to_owned());
-    }
     let mut written = json!({
         "path": path,
-        "units_per_lot": n,
+        "units_per_lot": reading.units,
+        "resolution_ns": reading.resolution,
         "head": head.written(),
         "reference": reference.written(),
     });
-    match (step, n) {
-        (Some(step), Some(n)) if blocked.is_empty() => {
-            let tick = step / n as f64;
+    match reading.tick() {
+        Some(tick) if reading.blocked.is_empty() => {
             let (at_p50, p50) = gap_at(
                 (head.all.p50, head.all.iqr),
                 (reference.all.p50, reference.all.iqr),
@@ -315,7 +346,7 @@ pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
             written["below_the_clock"] = json!(gaps.contains(&Gap::BelowTheClock));
         }
         _ => {
-            written["not_read_because"] = json!(blocked);
+            written["not_read_because"] = json!(reading.blocked);
         }
     }
     written
@@ -747,13 +778,14 @@ fn not_slower_words(part: Part, faster: &[String]) -> String {
 }
 
 /// The reading of two paths of the same build, `first` against `second` (`Part::contrasts`):
-/// for each build, at p50 and p99, by the same rule as the head against the reference, the step
-/// of the clock divided by the smaller N of the two, the more prudent; `first` is read slower
-/// when its value passes the second's beyond the noise. Not read, with why, when either path is
-/// not read on that build (a launch not at rest, a lot refused, a path not played, no lot kept,
-/// units that differ) or the step of the clock is not. A contrast never changes the issue: it
+/// for each build, at p50 and p99, by the same rule as the head against the reference, the
+/// coarser resolution of one unit of the two (resolution divided by N), the more prudent;
+/// `first` is read slower when its value passes the second's beyond the noise. Not read, with
+/// why, when either path is not read on that build (a launch not at rest, said once for the
+/// pair; a lot refused, a path not played, no lot kept, units that differ, a resolution not
+/// written). A contrast never changes the issue: it
 /// bounds, on the code of a build, what a change not yet written may gain.
-pub fn contrasts(pairs: &[(String, String)], launches: &[Launch], step: Option<f64>) -> Vec<Value> {
+pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> {
     let mut read = Vec::new();
     for (first, second) in pairs {
         for &build in Build::BOTH {
@@ -761,12 +793,13 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch], step: Option<f
                 Side::of(launches, first, build),
                 Side::of(launches, second, build),
             );
-            let (mut blocked, na) = blocked_on(launches, first, &[build], true);
-            let (blocked_second, nb) = blocked_on(launches, second, &[build], true);
-            blocked.extend(blocked_second);
-            if step.is_none() {
-                blocked.push("the step of the clock was not read".to_owned());
-            }
+            // A launch not at rest is said once for the pair, with the first path.
+            let (one, other) = (
+                blocked_on(launches, first, &[build], true),
+                blocked_on(launches, second, &[build], false),
+            );
+            let mut blocked = one.blocked.clone();
+            blocked.extend(other.blocked.iter().cloned());
             let mut written = json!({
                 "first": first,
                 "second": second,
@@ -774,9 +807,9 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch], step: Option<f
                 "first_side": a.written(),
                 "second_side": b.written(),
             });
-            match (step, na, nb) {
-                (Some(step), Some(na), Some(nb)) if blocked.is_empty() => {
-                    let tick = step / na.min(nb) as f64;
+            match (one.tick(), other.tick()) {
+                (Some(ta), Some(tb)) if blocked.is_empty() => {
+                    let tick = ta.max(tb);
                     let at = |x: (f64, f64), y: (f64, f64)| {
                         let gap = noise_gap(x, y, Some(tick));
                         json!({
@@ -808,8 +841,8 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch], step: Option<f
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
     format!(
-        "{}; the step given is the largest step of the clock the launches read, divided by the \
-         units N of a lot of the path (its fires, its bound nodes, its batches, its tasks; per \
+        "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
+         clock, or the sweep of « steal » when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
          poster for « retake »); the head is first, the reference second; at p50, the \
          median of all the values of a build with their interquartile range; at p99, the median \
          of the 99th percentiles of the executions of a build, each from its own lots, with the \
@@ -846,6 +879,7 @@ mod tests {
                 "paths": [{
                     "path": "one-shot",
                     "units_per_lot": FIRES,
+                    "resolution_ns": STEP,
                     "values": values,
                     "refused": if refused { json!({ "lot": 0, "expected": FIRES, "counted": FIRES - 1 }) } else { Value::Null },
                     "table": {},
@@ -897,7 +931,7 @@ mod tests {
     }
 
     fn decision(launches: &[Launch], control: &Control) -> Value {
-        let paths = vec![read_path(launches, "one-shot", Some(STEP))];
+        let paths = vec![read_path(launches, "one-shot")];
         decide(Part::Fire, &paths, launches, control)
     }
 
@@ -914,7 +948,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 1)),
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
-        let path = read_path(&launches, "one-shot", Some(STEP));
+        let path = read_path(&launches, "one-shot");
         assert_eq!(path["p50"]["verdict"], json!("in the noise"), "{path}");
         assert_eq!(path["p99"]["verdict"], json!("in the noise"), "{path}");
         assert_eq!(
@@ -934,7 +968,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
-        let path = read_path(&launches, "one-shot", Some(STEP));
+        let path = read_path(&launches, "one-shot");
         assert_eq!(path["p50"]["head_slower"], json!(false), "{path}");
         assert_eq!(path["p99"]["head_slower"], json!(true), "{path}");
         assert_eq!(decided(&launches), SLOWER);
@@ -1306,7 +1340,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
             |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
         );
-        let path = read_path(&launches, "one-shot", Some(STEP));
+        let path = read_path(&launches, "one-shot");
         assert_eq!(path["p50"]["verdict"], json!("the head is faster"));
         assert_eq!(decided(&launches), NOT_SLOWER);
     }
@@ -1319,7 +1353,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
         assert_eq!(decided(&launches), SLOWER);
-        let path = read_path(&launches, "one-shot", Some(STEP));
+        let path = read_path(&launches, "one-shot");
         assert_eq!(path["p50"]["verdict"], json!("the head is slower"));
     }
 
@@ -1350,8 +1384,28 @@ mod tests {
         let launches = run(|_| vec![30.05; 100], |_| vec![30.0; 100]);
         // 41.67 ns over 1 000 fires: 0.042 ns a step; 0.05 is under 1.5 steps.
         assert_eq!(decided(&launches), UNDECIDED);
-        let path = read_path(&launches, "one-shot", Some(STEP));
+        let path = read_path(&launches, "one-shot");
         assert_eq!(path["below_the_clock"], json!(true));
+    }
+
+    /// A path read no finer than a sweep (« steal ») is judged at its resolution, not at the step
+    /// of the clock: a gap that passes the step divided by N stays under the sweep divided by N.
+    #[test]
+    fn a_path_is_judged_at_its_own_resolution() {
+        // 1 ns a unit apart, both ranges zero: read beyond the noise at the step of the clock.
+        let at_the_clock = run(|_| vec![31.0; 100], |_| vec![30.0; 100]);
+        assert_eq!(
+            read_path(&at_the_clock, "one-shot")["head_slower"],
+            json!(true)
+        );
+        // Read within 1 ms a lot of 1 000 units: 1 000 ns a unit; the same gap is below it.
+        let mut swept = at_the_clock;
+        for launch in &mut swept {
+            launch.output["result"]["paths"][0]["resolution_ns"] = json!(1e6);
+        }
+        let path = read_path(&swept, "one-shot");
+        assert_eq!(path["below_the_clock"], json!(true), "{path}");
+        assert_eq!(path["resolution_ns"], json!(1e6));
     }
 
     /// A launch of `build` that played two paths, `slow` and `fast`, with their values.
@@ -1360,6 +1414,7 @@ mod tests {
             json!({
                 "path": name,
                 "units_per_lot": FIRES,
+                "resolution_ns": STEP,
                 "values": values,
                 "refused": Value::Null,
                 "table": {},
@@ -1400,20 +1455,20 @@ mod tests {
             })
             .collect();
         let pairs = vec![("inbox-waiting".to_owned(), "inbox-away".to_owned())];
-        let read = contrasts(&pairs, &launches, Some(STEP));
+        let read = contrasts(&pairs, &launches);
         assert_eq!(read.len(), 2);
         for one in &read {
             assert_eq!(one["p50"]["first_slower"], json!(true), "{one}");
             assert_eq!(one["p99"]["first_slower"], json!(true), "{one}");
         }
         let missing = vec![("inbox-waiting".to_owned(), "bound-nodes".to_owned())];
-        let read = contrasts(&missing, &launches, Some(STEP));
+        let read = contrasts(&missing, &launches);
         assert!(read.iter().all(|one| one["not_read_because"].is_array()));
-        assert!(
-            contrasts(&pairs, &launches, None)
-                .iter()
-                .all(|one| one["not_read_because"].is_array())
-        );
+        // A resolution not written: not read.
+        let mut unread = launches;
+        unread[0].output["result"]["paths"][0]["resolution_ns"] = Value::Null;
+        let read = contrasts(&pairs, &unread);
+        assert!(read[0]["not_read_because"].is_array(), "{}", read[0]);
     }
 
     /// A part other than « fire » says whether its change pays: faster beyond the noise, or in
@@ -1425,7 +1480,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
         // Faster on a path that does not prove the change: it does not tell.
-        let paths = vec![read_path(&faster, "one-shot", Some(STEP))];
+        let paths = vec![read_path(&faster, "one-shot")];
         let decision = decide(Part::Grain, &paths, &faster, &passed());
         assert_eq!(decision["issue"], json!(NOT_SLOWER));
         assert_eq!(decision["head_faster_on"], json!(["one-shot"]));
@@ -1436,7 +1491,7 @@ mod tests {
         );
         // Faster on the path that proves it: it pays.
         let proving = renamed(faster, "fine-grain");
-        let paths = vec![read_path(&proving, "fine-grain", Some(STEP))];
+        let paths = vec![read_path(&proving, "fine-grain")];
         let decision = decide(Part::Grain, &paths, &proving, &passed());
         assert!(
             decision["words"]
@@ -1447,7 +1502,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 1)),
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
-        let paths = vec![read_path(&same, "one-shot", Some(STEP))];
+        let paths = vec![read_path(&same, "one-shot")];
         let decision = decide(Part::Steal, &paths, &same, &passed());
         assert_eq!(decision["issue"], json!(NOT_SLOWER));
         assert!(
@@ -1459,7 +1514,7 @@ mod tests {
             |e| lots(MIDDLE + 1.0, tail_share(e, 1)),
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
-        let paths = vec![read_path(&slower, "one-shot", Some(STEP))];
+        let paths = vec![read_path(&slower, "one-shot")];
         let decision = decide(Part::Retake, &paths, &slower, &passed());
         assert_eq!(decision["issue"], json!(SLOWER));
         assert!(
@@ -1473,7 +1528,7 @@ mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
         busy[0].not_at_rest.push("the load".to_owned());
-        let paths = vec![read_path(&busy, "one-shot", Some(STEP))];
+        let paths = vec![read_path(&busy, "one-shot")];
         let decision = decide(Part::Grain, &paths, &busy, &passed());
         assert_eq!(decision["issue"], json!(UNDECIDED));
         assert_eq!(decision["head_faster_on"], json!([]));
@@ -1511,10 +1566,21 @@ mod tests {
         launches[0].not_at_rest.push("the load".to_owned());
         launches[1].output["result"]["paths"][1]["refused"] = json!({ "lot": 0 });
         let pairs = vec![("inbox-waiting".to_owned(), "inbox-away".to_owned())];
-        let read = contrasts(&pairs, &launches, Some(STEP));
+        let read = contrasts(&pairs, &launches);
         for one in &read {
             assert!(one["not_read_because"].is_array(), "{one}");
             assert!(one["p50"].is_null(), "{one}");
         }
+        // The launch not at rest is said once for the pair, not once for each path.
+        let busy = read
+            .iter()
+            .find(|one| one["build"] == json!(launches[0].build.name()))
+            .and_then(|one| one["not_read_because"].as_array())
+            .map_or(0, |why| {
+                why.iter()
+                    .filter(|w| w.as_str().is_some_and(|w| w.contains("not at rest")))
+                    .count()
+            });
+        assert_eq!(busy, 1);
     }
 }

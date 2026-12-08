@@ -111,17 +111,17 @@ pub struct Steal {
 /// The time of a burst opened at `start`, its end seen by a sweep of the counters (`all_taken`)
 /// once every `steal.sweep` only: between two sweeps the thread reads its clock alone, so that
 /// the lines the workers count on are read at most once a sweep, not without pause while they
-/// write them; the end is seen within a sweep. Past the wait limit, the count falls short and
-/// the lot is refused.
+/// write them; the end is seen within a sweep. The wait limit is checked at each turn: past it,
+/// the count falls short and the lot is refused.
 fn burst_end(start: Instant, steal: &Steal, mut all_taken: impl FnMut() -> bool) -> Duration {
     let mut next = start + steal.sweep;
     loop {
         let now = Instant::now();
+        let took = now.duration_since(start);
+        if took > steal.lots.wait_limit || (now >= next && all_taken()) {
+            return took;
+        }
         if now >= next {
-            let took = now.duration_since(start);
-            if all_taken() || took > steal.lots.wait_limit {
-                return took;
-            }
             next = now + steal.sweep;
         }
         core::hint::spin_loop();
@@ -248,7 +248,11 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
-        played.push(play(path, &steal, &topology)?.written(path.name()));
+        let mut one = play(path, &steal, &topology)?.written(path.name());
+        // The time of a burst is read within a sweep: the resolution of the path.
+        one[common::READ_WITHIN_NS] =
+            json!(u64::try_from(steal.sweep.as_nanos()).unwrap_or(u64::MAX));
+        played.push(one);
     }
     common::result(changes, played)
 }

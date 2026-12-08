@@ -24,11 +24,15 @@ la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendeme
 | **Sortie** | par partie, avec ses réglages par défaut : `bench/resultats/P1/ordonnanceur-tir.json`, `…-lies.json`, `…-grain.json`, `…-vol.json`, `…-reprise.json` ; une variante prend un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/ordonnanceur/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
 
-**Aucun résultat n'est publié.** Chaque partie est écrite et a passé une seule passe courte
-d'essai (`--trial`, trois lots, un lancement de chaque bâti), qui prouve qu'elle tourne et ne
-mesure rien. La mesure de « tir » se joue sur la tête finale de `tasks-fin-sans-blocage`, celle
-des quatre autres comme le dit leur section ; toutes après la relecture complète du banc
-(DEC-078) et sa conformité. Leurs chiffres ne vaudront que pour la machine de mesure de ce
+**Seule « tir » a un résultat publié** : `bench/resultats/P1/ordonnanceur-tir.json` (le
+2026-12-06, commit du banc `7cb6bff4c`). Il garde les noms de clés de ce jour-là,
+`fires_per_lot` et `clock_resolution_per_fire_ns`, sans `resolution_ns` par chemin : ce sont
+`units_per_lot` et `clock_resolution_per_unit_ns` d'aujourd'hui, et sa résolution est le pas de
+l'horloge. Il n'est pas réécrit : les nouveaux noms n'y entrent qu'à la prochaine série de
+« tir », qui le remplacera. Les quatre parties neuves n'ont aucun résultat publié : chacune est
+écrite et a passé une seule passe courte d'essai (`--trial`, trois lots, un lancement de chaque
+bâti), qui prouve qu'elle tourne et ne mesure rien ; leur mesure se joue comme le dit leur
+section, après la relecture complète du banc (DEC-078) et sa conformité. Leurs chiffres ne vaudront que pour la machine de mesure de ce
 jour-là : elle n'est pas une machine de référence (DEC-148), et un chiffre d'une plateforme ne
 vaut pas pour une autre.
 
@@ -318,16 +322,16 @@ verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la command
 | `T3DD_ORDONNANCEUR_PUMP_BUDGET_NS` | `bench.ordonnanceur.pump_budget_ns` | 1 000 000 000 (1 s) | au moins 1 | bien plus long qu'une ronde : un appel ne s'arrête jamais sur lui ici, sa recherche ne trouvant rien après la ronde |
 | `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 696 | au moins 1 | voir ci-dessous |
 | `T3DD_ORDONNANCEUR_PART` | `bench.ordonnanceur.part` | `fire` | `fire`, `bound`, `grain`, `steal`, `retake` | la première partie du banc : une commande qui n'en nomme pas joue ce qu'elle jouait avant les autres |
-| `T3DD_ORDONNANCEUR_WORKERS` | `bench.ordonnanceur.workers` | 4 | de 1 à 2³² − 1 ; le programme mesuré lit les unités de la machine à chaque lancement et refuse plus de fils occupés qu'elle n'en a (les workers, le conducteur, et le poseur d'un chemin de boîte ou de « vol en rafale ») | `bound`, `grain`, `steal` : un défaut du banc, pas un trait de machine (DEC-148) : assez peu pour que les fils occupés d'un chemin restent peu nombreux ; vérifié au lancement, chaque série peut donner le sien |
+| `T3DD_ORDONNANCEUR_WORKERS` | `bench.ordonnanceur.workers` | 4 | de 1 à 2³² − 1 ; le programme mesuré lit les unités de la machine à chaque lancement et refuse plus de fils occupés qu'elle n'en a (« nœuds liés » : les workers, le conducteur, et le poseur d'un chemin de boîte ; « grain fin » : les workers et le conducteur ; « vol en rafale » : les workers et le fil qui pose, workers + 1, sans conducteur) | `bound`, `grain`, `steal` : un défaut du banc, pas un trait de machine (DEC-148) : assez peu pour que les fils occupés d'un chemin restent peu nombreux ; vérifié au lancement, chaque série peut donner le sien |
 | `T3DD_ORDONNANCEUR_BOUND_PATHS` | `bench.ordonnanceur.bound.paths` | les trois chemins | `bound-nodes`, `inbox-waiting`, `inbox-away` | les trois se lisent ensemble (voir « Partie « nœuds liés » ») |
 | `T3DD_ORDONNANCEUR_BOUND_NODES` | `bench.ordonnanceur.bound.nodes` | 64 (C) | au moins 1 | chaque exécution pose 64 nœuds liés dans la boîte du conducteur : le départ et la fin d'une exécution, qui ne sont pas un nœud lié, se divisent par 64 |
 | `T3DD_ORDONNANCEUR_BOUND_ROUNDS` | `bench.ordonnanceur.bound.rounds` | 16 (R) | au moins 1 | N = 16 × 64 = 1 024 nœuds liés, le N du chemin « à un coup » de « tir », qui met le pas de l'horloge sous un cycle |
 | `T3DD_ORDONNANCEUR_BOUND_POSTS` | `bench.ordonnanceur.bound.posts` | 1 024 (K) | au moins 1 | le même N que `bound-nodes` ; la boîte et la réserve en prennent leur taille |
 | `T3DD_ORDONNANCEUR_GRAIN_BLOCKS` | `bench.ordonnanceur.grain.blocks` | les workers × 64 (B ; 256 à 4 workers), dérivé | de 1 aux workers × 64, refusé au-delà avant tout build | le plus de blocs qu'une exécution tienne en lots d'un bloc : les workers × la borne haute de `task.batches_per_participant` (64), que le programme mesuré revérifie contre la crate bâtie |
-| `T3DD_ORDONNANCEUR_GRAIN_ROUNDS` | `bench.ordonnanceur.grain.rounds` | 16 (R) | au moins 1 | N = 16 × 256 = 4 096 lots |
+| `T3DD_ORDONNANCEUR_GRAIN_ROUNDS` | `bench.ordonnanceur.grain.rounds` | 16 (R) | au moins 1 | N = 16 × B lots (4 096 à 4 workers, où B vaut 256) |
 | `T3DD_ORDONNANCEUR_STEAL_PATHS` | `bench.ordonnanceur.steal.paths` | les deux chemins | `burst-urgent`, `burst-frame` | les deux se lisent ensemble (voir « Partie « vol en rafale » ») |
 | `T3DD_ORDONNANCEUR_STEAL_TASKS` | `bench.ordonnanceur.steal.tasks` | 16 384 (K) | au moins 1 ; K + les workers au plus 1 048 576 (les places d'une étagère globale), refusé au-delà avant tout build | environ quatre mille prises par worker aux workers par défaut : l'ouverture des portes et la fin de la rafale, qui ne sont pas une prise, se divisent par 16 384 ; le N d'un lot d'un chemin périodique de « tir » |
-| `T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` | `bench.ordonnanceur.steal.sweep_ns` | 1 000 | au moins 1 | le temps entre deux balayages des compteurs pendant une rafale : la ligne d'un worker est lue au plus une fois par microseconde, une fois toutes les quelques dizaines de ses prises ; la fin d'une rafale de 16 384 prises se voit à une microseconde près, environ 0,06 ns par prise |
+| `T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` | `bench.ordonnanceur.steal.sweep_ns` | 1 000 | au moins 1 ; au plus la limite d'attente divisée par 1 000 (`LEAST_SWEEPS_IN_A_WAIT`), refusé au-delà avant tout build | le temps entre deux balayages des compteurs pendant une rafale : la ligne d'un worker est lue au plus une fois par microseconde, une fois toutes les quelques dizaines de ses prises ; la durée d'une rafale ne se lit qu'à un balayage près : c'est la résolution du chemin (voir `resolution_ns`), 1 µs ÷ 16 384, environ 0,06 ns par prise, que la règle du bruit et le contrôle de N emploient au lieu du pas de l'horloge quand il est plus grand |
 | `T3DD_ORDONNANCEUR_RETAKE_POSTERS` | `bench.ordonnanceur.retake.posters` | `1,4,8` | des entiers de 1 à 64 (la borne haute de `task.attached_participants_max`), refusés au-delà avant tout build ; rangés du plus petit au plus grand ; au plus les unités de la machine, refusé au lancement | les comptes de poseurs de l'amendement 43 point 2 (d) ; un chemin `retake-<P>` par compte, chacun comparé au plus petit |
 | `T3DD_ORDONNANCEUR_RETAKE_CHAIN` | `bench.ordonnanceur.retake.chain` | 16 384 (N) | au moins 1 | le N d'un lot d'un chemin périodique de « tir » (amendement 34 point 10 (2) : N assez grand pour l'horloge) |
 | `T3DD_ORDONNANCEUR_WAIT_LIMIT_MS` | `bench.ordonnanceur.wait_limit_ms` | 10 000 | au moins 1 | le plus qu'une attente du banc hors du temps d'un lot dure (une porte prise, une boîte vidée, une exécution tenue ouverte qui démarre) : des microsecondes sur une machine calme ; au-delà, le chemin s'arrête, jamais un lancement qui ne finit pas |
@@ -408,13 +412,14 @@ défauts, la tête contre elle-même).
 | `summary` (de chaque chemin d'un lancement) | ns par tir | `count`, `p50_ns`, `p99_ns`, `q1_ns`, `q3_ns`, `iqr_ns`, `min_ns`, `max_ns` des lots gardés de ce lancement ; sans lot, chacun `null` (non mesuré), seul `count` à 0 |
 | `p99_of_the_executions` | ns par tir | la médiane (`p50_ns`) et l'écart interquartile (`iqr_ns`) de ces p99 : ce que la règle lit au p99 |
 | `threshold_ns` | ns par tir | seuil de la règle du bruit entre les deux bâtis (`noise_threshold`) |
-| `tick_ns` | ns par tir | le pas de l'horloge (le plus grand lu) divisé par N |
+| `tick_ns` | ns par unité | la résolution du chemin divisée par N |
+| `resolution_ns` (de chaque chemin, dans un lancement et dans la lecture) | ns | ce que le programme mesuré écrit pour chaque chemin, la seule source que lit la règle : la plus fine lecture du temps d'un lot, le plus grand du pas de l'horloge et du `read_within_ns` du chemin (le balayage de « vol en rafale ») ; la lecture prend la plus grande des valeurs des lancements ; un chemin qui ne l'écrit pas ne se lit pas |
 | `decision.issue` | 1, 2 ou 3 | l'issue du point 30 (e) |
 | `decision.control` | | pour le contrôle : `passed`, `failed_on`, `below_the_clock_on` ; pour une mesure : `accepted`, `read_from` (d'où il a été lu), et `control` (ce qu'elle en garde : date, commit, tête, décision, lectures par chemin) ou `why_not` s'il ne sert pas |
 | `launches[].paths[].table` | nombres | ce que la table a compté après le chemin (rondes, tirs, périodes sautées) : un contrôle, pas une mesure ; pour les autres parties, la forme du chemin (paires, exécutions, blocs, tâches, poseurs, workers) |
 | `units_per_lot` | entier | N, les unités par lesquelles le temps d'un lot se divise : les tirs de « tir », les nœuds liés de `bound-nodes`, les poses d'un chemin de boîte, les lots d'un bloc de `fine-grain`, les tâches d'une rafale, les tâches de la chaîne d'un poseur de `retake-<P>` ; les valeurs des autres parties sont en ns par cette unité |
 | `decision.head_faster_on` | chemins | à l'issue 1 seulement (vide sinon) : les chemins où la tête est plus rapide au-delà du bruit, au p50 ou au p99. Une partie neuve dit que son changement paie seulement si l'un des chemins qui le prouvent y est (`bound-nodes` ou `inbox-waiting` ; `fine-grain` ; `burst-frame` ; un `retake-<P>`) ; plus rapide ailleurs seulement, ses mots disent que cela ne dit pas s'il paie |
-| `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, le pas de l'horloge divisé par le plus petit de leurs N ; `first_slower` : le premier plus lent au-delà du bruit ; `below_the_clock` : l'écart sous le pas de l'horloge ; `not_read_because` (la liste des raisons) au lieu d'un verdict quand l'un des deux chemins ne se lit pas sur ce bâti : un lancement pas au repos, un lot refusé, un chemin pas joué, aucun lot gardé, des N différents, le pas de l'horloge non lu |
+| `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, la plus grosse des deux résolutions par unité (résolution ÷ N) ; `first_slower` : le premier plus lent au-delà du bruit ; `below_the_clock` : l'écart sous le pas de l'horloge ; `not_read_because` (la liste des raisons) au lieu d'un verdict quand l'un des deux chemins ne se lit pas sur ce bâti : un lancement pas au repos (dit une fois pour la paire), un lot refusé, un chemin pas joué, aucun lot gardé, des N différents, une résolution non écrite |
 
 ## Comparaison avec Unreal
 
@@ -558,8 +563,10 @@ partie. La commande refuse, avant tout build, ce qui ne dépend pas de la machin
 workers × 64, plus de 64 poseurs, une rafale et ses portes au-delà des places d'une étagère, une
 valeur au-delà de 32 bits. Le programme mesuré refuse, à chaque lancement, ce qui en dépend : il
 vérifie que l'ordonnanceur démarré a bien ces workers, revérifie les bornes contre la crate bâtie,
-et refuse plus de fils occupés que d'unités de la machine lues sur elle (les workers, le
-conducteur, et le poseur d'un chemin de boîte ; `bound-nodes` en compte un de moins ; un
+et refuse plus de fils occupés que d'unités de la machine lues sur elle (« nœuds liés » : les
+workers, le conducteur, et le poseur d'un chemin de boîte, `bound-nodes` en comptant un de moins ;
+« grain fin » : les workers et le conducteur ; « vol en rafale » : les workers et le fil qui pose,
+workers + 1, sans conducteur ; « poser puis reprendre » : les poseurs ; un
 ordonnanceur sans worker est refusé pour « nœuds liés », « grain fin » et « vol en rafale »). Le
 résultat écrit tous les réglages effectifs, comme pour « tir » (`scheduler_config`).
 
@@ -686,8 +693,11 @@ K tâches posées sur l'étagère, hors du temps (un seul poseur donnerait sinon
 les portes ouvertes, chronométré de là jusqu'à ce que les K tâches soient comptées. Pendant la
 rafale, le fil du programme ne lit que son horloge, et balaie les compteurs une fois toutes les
 `T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` (1 µs) seulement : la ligne d'un worker n'est lue qu'une fois
-par balayage, pas sans pause pendant qu'il l'écrit ; la fin de la rafale se voit à un balayage
-près (aux défauts, environ 0,06 ns par prise, le même pour les deux bâtis). N = K.
+par balayage, pas sans pause pendant qu'il l'écrit ; la limite d'attente se vérifie à chaque tour, pas seulement à un balayage ; la fin de la rafale se voit à un balayage
+près (aux défauts, environ 0,06 ns par prise, le même pour les deux bâtis). Ce balayage est la
+résolution du chemin : le programme mesuré l'écrit (`read_within_ns`, puis `resolution_ns`, le
+plus grand du pas de l'horloge et du balayage), et la règle du bruit comme le contrôle de N au
+départ divisent cette résolution par N, pas le seul pas de l'horloge. N = K.
 
 | Chemin | Étagère de la rafale | Ce que paie chaque prise |
 |--------|----------------------|---------------------------|

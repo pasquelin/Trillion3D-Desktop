@@ -130,6 +130,12 @@ pub const MOST_SHELF_PLACES: u64 = 1_048_576;
 /// — once every few tens of its takes — and the end of a burst of 16 384 takes is seen within a
 /// microsecond, some 0.06 ns per take.
 pub const DEFAULT_STEAL_SWEEP_NS: u64 = 1000;
+/// Setting bound (bench.ordonnanceur.steal.sweep_ns): the wait limit holds at least 1 000 sweeps,
+/// so that a sweep stays far shorter than the most a burst may last; a longer sweep is refused
+/// before any build.
+pub const LEAST_SWEEPS_IN_A_WAIT: u64 = 1000;
+/// Fixed (math): the nanoseconds of a millisecond, to compare a sweep with the wait limit.
+const NS_PER_MS: u64 = 1_000_000;
 /// Setting default (bench.ordonnanceur.retake.posters): 1, 4 and 8 posters, the counts amendment
 /// 43 point 2 (d) names.
 pub const DEFAULT_RETAKE_POSTERS: &str = "1,4,8";
@@ -290,6 +296,10 @@ pub struct PartSettings {
     /// The settings of the part that change the figures and differ from their defaults, by a
     /// short name: they name a variant.
     pub differing: Vec<String>,
+    /// The finest a lot's time is read to besides the step of the clock, in ns: the sweep of
+    /// « steal », 0 elsewhere. The check of N at the start reads it; the rule reads what the
+    /// measured program writes (`resolution_ns`).
+    pub read_within_ns: u64,
 }
 
 /// Every setting of every part, read: by variable, in force (a default written as its value).
@@ -345,6 +355,20 @@ fn posters(text: Option<String>) -> Result<Vec<u64>, Stop> {
     }
     counts.sort_unstable();
     Ok(counts)
+}
+
+/// Refuses a sweep of `sweep_ns` that the wait limit of `wait_limit_ms` does not hold
+/// [`LEAST_SWEEPS_IN_A_WAIT`] times.
+fn sweep_within_the_wait(sweep_ns: u64, wait_limit_ms: u64) -> Result<(), Stop> {
+    let wait_ns = wait_limit_ms.saturating_mul(NS_PER_MS);
+    if sweep_ns.saturating_mul(LEAST_SWEEPS_IN_A_WAIT) > wait_ns {
+        return Err(Stop::Usage(format!(
+            "{STEAL_SWEEP_NS} must be at most {WAIT_LIMIT_MS} divided by \
+             {LEAST_SWEEPS_IN_A_WAIT} ({} ns), not {sweep_ns}",
+            wait_ns / LEAST_SWEEPS_IN_A_WAIT
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses a value of `name` past 32 bits: the measured program reads it so.
@@ -414,6 +438,7 @@ pub fn read() -> Result<AllParts, Stop> {
     let retake_posters = posters(setting_text(RETAKE_POSTERS)?)?;
     let retake_chain = whole_setting(RETAKE_CHAIN, DEFAULT_RETAKE_CHAIN, 1)?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, 1)?;
+    sweep_within_the_wait(steal_sweep_ns, wait_limit_ms)?;
     for (name, value) in [
         (WORKERS, workers),
         (BOUND_NODES, bound_nodes),
@@ -477,6 +502,7 @@ pub fn read() -> Result<AllParts, Stop> {
             ]),
             all_paths: fire_paths.len() == FIRE.len(),
             paths: fire_paths,
+            read_within_ns: 0,
             part,
         },
         Part::Bound => PartSettings {
@@ -506,6 +532,7 @@ pub fn read() -> Result<AllParts, Stop> {
             ]),
             all_paths: bound_paths.len() == BOUND.len(),
             paths: bound_paths,
+            read_within_ns: 0,
             part,
         },
         Part::Grain => {
@@ -530,6 +557,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 // Its one path.
                 all_paths: true,
                 paths: grain_paths,
+                read_within_ns: 0,
                 part,
             }
         }
@@ -551,6 +579,7 @@ pub fn read() -> Result<AllParts, Stop> {
             ]),
             all_paths: steal_paths.len() == STEAL.len(),
             paths: steal_paths,
+            read_within_ns: steal_sweep_ns,
             part,
         },
         Part::Retake => {
@@ -577,6 +606,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 // Its posters, which a differing setting names.
                 all_paths: true,
                 paths: retake_paths,
+                read_within_ns: 0,
                 part,
             }
         }
@@ -653,6 +683,52 @@ mod tests {
             Part::DEFAULT.published(),
             "bench/resultats/P1/ordonnanceur-tir.json"
         );
+    }
+
+    /// A sweep the wait limit does not hold a thousand times is refused.
+    #[test]
+    fn a_sweep_stays_far_under_the_wait_limit() {
+        assert!(sweep_within_the_wait(DEFAULT_STEAL_SWEEP_NS, DEFAULT_WAIT_LIMIT_MS).is_ok());
+        // 10 s hold 1 000 sweeps of 10 ms, not of 10 ms and 1 ns.
+        assert!(sweep_within_the_wait(10_000_000, 10_000).is_ok());
+        assert!(matches!(
+            sweep_within_the_wait(10_000_001, 10_000),
+            Err(Stop::Usage(_))
+        ));
+    }
+
+    /// The bounds the bench writes for the engine's settings are those the crate declares: read
+    /// in its source, as the bench's command cannot depend on it.
+    #[test]
+    fn the_bounds_are_those_of_the_engine() {
+        let declared = include_str!("../../../crates/t3dd_tasks/src/commands/settings.rs");
+        let range_of = |field: &str| -> Option<&str> {
+            let at = declared.find(&format!("pub {field}: u32,"))?;
+            let before = &declared[..at];
+            let range = before.rfind("#[reflect(range(")?;
+            before[range..].split(')').next()
+        };
+        assert_eq!(
+            range_of("batches_per_participant"),
+            Some(format!("#[reflect(range(1..={MOST_BATCHES_PER_PARTICIPANT}").as_str())
+        );
+        assert_eq!(
+            range_of("attached_participants_max"),
+            Some(format!("#[reflect(range(0..={MOST_POSTERS}").as_str())
+        );
+        let shelves = format!("pub const GLOBAL_QUEUE_SLOTS_MOST: u32 = {};", {
+            // Written with a separator of thousands in the crate.
+            let digits = MOST_SHELF_PLACES.to_string();
+            let mut grouped = String::new();
+            for (i, c) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                    grouped.push('_');
+                }
+                grouped.push(c);
+            }
+            grouped
+        });
+        assert!(declared.contains(&shelves), "{shelves}");
     }
 
     /// Only the paths that prove a change make it pay.

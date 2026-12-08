@@ -147,8 +147,9 @@ fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
     })
 }
 
-/// What the step `step` of the clock is worth on one unit of the path `path`, whose lot holds
-/// `units` units, against one cycle at `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` steps
+/// What the resolution `step` of a lot (the step of the clock, or the sweep of « steal » when
+/// coarser) is worth on one unit of the path `path`, whose lot holds `units` units, against one
+/// cycle at `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` resolutions
 /// divided by N, which must stay under the cycle for one instruction of gap to be seen.
 pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     let per_unit = ONE_STEP_FACTOR * step / units as f64;
@@ -156,7 +157,7 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     json!({
         "path": path,
         "units_per_lot": units,
-        "clock_step_ns": step,
+        "resolution_ns": step,
         "one_step_factor": ONE_STEP_FACTOR,
         "clock_resolution_per_unit_ns": per_unit,
         "cycle_ns": cycle,
@@ -239,7 +240,14 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let resolutions: Vec<Value> = part
         .units
         .iter()
-        .map(|(path, units)| resolution(path, *units, step, cycle_mhz))
+        .map(|(path, units)| {
+            resolution(
+                path,
+                *units,
+                step.max(part.read_within_ns as f64),
+                cycle_mhz,
+            )
+        })
         .collect();
     let coarse: Vec<&Value> = resolutions
         .iter()
@@ -247,8 +255,9 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .collect();
     if !trial && !coarse.is_empty() {
         return Err(Stop::Usage(format!(
-            "N is too small for the step of this clock ({step} ns): {ONE_STEP_FACTOR} steps \
-             divided by N must stay under one cycle at {cycle_mhz} MHz; raise the units of a lot \
+            "N is too small for the resolution of a lot (the step of this clock, {step} ns, or the \
+             sweep of « steal » when coarser): {ONE_STEP_FACTOR} resolutions divided by N must stay \
+             under one cycle at {cycle_mhz} MHz; raise the units of a lot \
              of the part {} (README.md, « Réglages »): {}",
             part.part.name(),
             json!(coarse)
@@ -471,6 +480,12 @@ mod tests {
         // Over 8 fires, 7.8 ns: far over one cycle.
         let few = resolution(parts::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
+        // A burst read within a sweep of 1 µs over 16 384 takes: 0.092 ns, under a cycle; within
+        // 10 µs, 0.92 ns, over it.
+        let swept = resolution("burst-urgent", 16_384, 1000.0, DEFAULT_CYCLE_MHZ);
+        assert_eq!(swept["under_one_cycle"], json!(true));
+        let coarse = resolution("burst-urgent", 16_384, 10_000.0, DEFAULT_CYCLE_MHZ);
+        assert_eq!(coarse["under_one_cycle"], json!(false));
     }
 
     /// The default frequency taken on another chip, or on a chip not read, is said, in the

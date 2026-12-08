@@ -287,10 +287,10 @@ impl Bench for Ordonnanceur {
             .reduce(f64::max);
         let read: Vec<Value> = paths
             .iter()
-            .map(|path| rules::read_path(&launches, path, step))
+            .map(|path| rules::read_path(&launches, path))
             .collect();
         let decision = rules::decide(s.part, &read, &launches, &s.control);
-        let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches, step);
+        let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches);
         let cpu = self
             .cpu
             .as_ref()
