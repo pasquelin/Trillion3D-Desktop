@@ -45,6 +45,11 @@ impl SlotState {
             _ => Self::Free,
         }
     }
+
+    /// Whether it holds a window asked or open.
+    fn holds_window(self) -> bool {
+        matches!(self, Self::Asked | Self::Open)
+    }
 }
 
 /// Fixed (format): the bits of the flags of a window on the board.
@@ -262,12 +267,9 @@ impl WindowBoard {
 
     /// Whether `slot` holds a window asked or open: its state only, no description read.
     pub(crate) fn holds_window(&self, slot: usize) -> bool {
-        self.slots.get(slot).is_some_and(|cell| {
-            matches!(
-                SlotState::of(cell.state.load(Ordering::Acquire)),
-                SlotState::Asked | SlotState::Open
-            )
-        })
+        self.slots
+            .get(slot)
+            .is_some_and(|cell| SlotState::of(cell.state.load(Ordering::Acquire)).holds_window())
     }
 
     /// The counter of the requests waiting for the slot of `id`, by its index.
@@ -449,7 +451,7 @@ impl WindowBoard {
             }
             // Its state read last: a window closing, or gone, while it was read is no window.
             let state = SlotState::of(cell.state.load(Ordering::Relaxed));
-            if !matches!(state, SlotState::Asked | SlotState::Open) {
+            if !state.holds_window() {
                 return BoardRead::Stale;
             }
             let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(display));

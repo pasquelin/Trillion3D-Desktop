@@ -531,6 +531,15 @@ impl WindowState {
         Ok(spec)
     }
 
+    /// The window `id` as `window.set` reads it, and whether a request of it waits: the requests
+    /// waiting read before the view, so that a request applied between the two reads leaves the
+    /// view newer than what was waiting, never older.
+    pub(crate) fn view_for_set(&self, id: WindowId) -> Result<(WindowView, bool), CommandError> {
+        let pending = self.client.shared.board.has_pending(id);
+        let view = self.client.window(id).map_err(refused)?;
+        Ok((view, pending))
+    }
+
     /// The checks of `window.set` that read the window and the displays, its command and its
     /// plan alike: a display named that the list has; a focus the system gives, judged here only
     /// when the table says the window as it was asked (created, and `pending`, read before the

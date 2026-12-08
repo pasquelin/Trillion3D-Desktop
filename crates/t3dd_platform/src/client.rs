@@ -318,12 +318,12 @@ impl LoopLink {
             DisplaysSeen::None
         };
         self.displays_seen.store(seen as u8, Ordering::Release);
-        if any && self.display_waiting.load(Ordering::Acquire) {
-            let waiter = self.take_display_wait(None);
-            // Called out of the lock.
-            if let Some(waiter) = waiter {
-                waiter();
-            }
+        // Called out of the lock, which `take_display_wait` gives back on its return.
+        if any
+            && self.display_waiting.load(Ordering::Acquire)
+            && let Some(waiter) = self.take_display_wait(None)
+        {
+            waiter();
         }
     }
 

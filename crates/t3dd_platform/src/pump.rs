@@ -638,18 +638,18 @@ impl PumpCore {
             .counts
             .display_reads
             .fetch_add(1, Ordering::Release);
-        if changes.any() {
+        let changed = changes.any();
+        if changed {
             self.publish_displays(changes);
         }
+        let any_display = !self.displays.kept().is_empty();
         // Nothing changed and no display: no window has one to note, nothing to look at.
-        if changes.any() || !self.displays.kept().is_empty() {
+        if changed || any_display {
             for slot in 0..self.table.len() {
                 self.note_display_of(slot, out);
             }
         }
-        self.shared
-            .link
-            .note_displays(!self.displays.kept().is_empty());
+        self.shared.link.note_displays(any_display);
     }
 
     /// Notes the display the system gives the window of `slot`, written and told when it changed.
