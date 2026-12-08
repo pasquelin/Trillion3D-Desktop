@@ -460,11 +460,16 @@ impl<'w> DeferredWriter<'w> {
         stage.valid
     }
 
+    /// Records `op` alone, its row taken; refused when no row is left.
+    fn record(&mut self, op: Op) {
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, op);
+        }
+    }
+
     /// Records the destruction of `entity`, its links cleaned at the plan.
     pub fn destroy(&mut self, entity: EntityHandle) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::Destroy { entity });
-        }
+        self.record(Op::Destroy { entity });
     }
 
     /// Records `value` given to `target`; a component it already has is replaced.
@@ -489,9 +494,7 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the removal of the type `key` from `entity`.
     pub fn remove(&mut self, entity: EntityHandle, key: ComponentKey) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::Remove { entity, key });
-        }
+        self.record(Op::Remove { entity, key });
     }
 
     /// Records the pending entity `pending` written in the field at `field` of the component
@@ -572,9 +575,7 @@ impl<'w> DeferredWriter<'w> {
     /// Records the destruction of every entity of `filter`, unfolded at the plan in the order
     /// a query walks them: one record.
     pub fn destroy_matching(&mut self, filter: &'static QueryFilter) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::DestroyMatching { filter });
-        }
+        self.record(Op::DestroyMatching { filter });
     }
 
     /// Records `value` given to every entity of `filter`, the same for all: one record.
@@ -597,9 +598,7 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the removal of the type `key` from every entity of `filter`: one record.
     pub fn remove_matching(&mut self, filter: &'static QueryFilter, key: ComponentKey) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::RemoveMatching { filter, key });
-        }
+        self.record(Op::RemoveMatching { filter, key });
     }
 
     /// Records `entity` moved to the group of `key`, the value of its group key: a change of
