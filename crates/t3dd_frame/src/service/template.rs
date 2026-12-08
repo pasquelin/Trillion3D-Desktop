@@ -193,8 +193,9 @@ impl ServiceTemplate {
         for node in added {
             push_node(&mut spec, node.name, node.owner, node.task);
         }
-        // In parallel between the last node before them and node S5, which lets the request
-        // of the world down.
+        // In parallel between the last node before them and node S5; the request of the world
+        // stays raised past S5, until the conductor lets it down (`TrackEntry::end_trim`), when
+        // the lot comes back or the scheduler refuses it.
         spec.nodes.extend(stores);
         push_after(&mut spec, TRIM_NODE, Box::new(ServiceTrim));
         for node in after {

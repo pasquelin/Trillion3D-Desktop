@@ -21,10 +21,12 @@
 //!   world of its track (`ServiceTemplate::for_world`) holds, before S5, one parallel node per
 //!   store (`trim_nodes`), under a flag of presence the conductor sets, with the request of the
 //!   world, only for a lot that trims: in any other lot the scheduler ends them on the spot,
-//!   without a plan nor a task. S5 lets the request down, trims
-//!   the world of the track (`World::trim`) and gives back the room of the lanes of the free
-//!   slots the conductor lent the lot above their need (`frame.pipeline.trim_keep_permille`),
-//!   when the demand of the lot carries the trim, and only then.
+//!   without a plan nor a task. S5 trims the world of the track (`World::trim`) and gives back
+//!   the room of the lanes of the free slots the conductor lent the lot above their need
+//!   (`frame.pipeline.trim_keep_permille`), when the demand of the lot carries the trim, and
+//!   only then; it leaves the request of the world raised: the conductor lets it down, with the
+//!   flag of the nodes of the stores, when the lot comes back or the scheduler refuses it
+//!   (`TrackEntry::end_trim`).
 //! - **Bound to the world.** A graph of service binds to the world of its track on a binding of
 //!   its storage (node S6, or S2 for a track being born): the nodes of the stores take a share of
 //!   upkeep, which leaves the mode of authority of the world free to change.
