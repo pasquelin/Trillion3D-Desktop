@@ -36,12 +36,14 @@ const PROFILE: HostProfile = HostProfile::Development;
 /// through it.
 static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 
-/// Fixed (structure): the modules of the engine whose declarations the editor inscribes, each by
-/// the name a project takes it under, in the order the editor inscribes them.
+/// Fixed (structure): the modules of the engine whose declarations the editor inscribes, in the
+/// order the editor inscribes them, each by the name its crate exports (`MODULE_NAME`, the name
+/// its manifest gives, which the test `the_name_of_each_module_is_the_one_its_manifest_gives`
+/// holds to).
 static MODULES: [(ModuleName, &dyn ModuleDefinition); 3] = [
-    (ModuleName("gpu"), &GPU_MODULE),
-    (ModuleName("input"), &t3dd_input::MODULE),
-    (ModuleName("link"), &t3dd_link::MODULE),
+    (t3dd_gpu::MODULE_NAME, &GPU_MODULE),
+    (t3dd_input::MODULE_NAME, &t3dd_input::MODULE),
+    (t3dd_link::MODULE_NAME, &t3dd_link::MODULE),
 ];
 
 /// The sets of settings the crates of the engine declare that the editor does not inscribe, each
@@ -161,11 +163,12 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .map(|set| (module_of(set), *set)),
         );
     }
-    let channels = foundation::journal_channels(PROFILE, &module_channels);
-    let order: Vec<&'static str> = channels.iter().map(|channel| channel.name).collect();
     keys.push((
         foundation::JOURNAL_CHANNELS,
-        foundation::journal_level_keys(&order, &channels),
+        foundation::journal_level_keys(
+            PROFILE,
+            &foundation::journal_channels(PROFILE, &module_channels),
+        ),
     ));
     keys.push((t3dd_frame::FAMILY_KEYS, families));
     // The host of the modules: one value per module the project takes (`modules`), none named
@@ -1097,7 +1100,19 @@ mod tests {
                 }
             }
         }
-        assert!(declared > 0, "the settings of the sets are read");
+        // The registry holds the settings of these sets and no other: each setting declared has
+        // its keys there, but those said without any.
+        let mut located: Vec<(usize, usize)> = every_key(&settings.registry)
+            .filter_map(|key| index.location(key))
+            .map(|(set, field)| (set.address(), field.index()))
+            .collect();
+        located.sort_unstable();
+        located.dedup();
+        assert_eq!(
+            located.len() + WITHOUT_KEYS.len(),
+            declared,
+            "the settings of the registry against those the sets inscribed declare"
+        );
         assert!(
             missing.is_empty(),
             "settings the editor inscribes with no line in its window, and not said: {missing:?}"
@@ -1143,5 +1158,38 @@ mod tests {
             .collect();
         assert_eq!(found, expected);
         assert_eq!(found.len(), 9);
+    }
+
+    /// The name the editor gives each module it inscribes (its crate's `MODULE_NAME`) is the one
+    /// its manifest gives (`name` of `[package.metadata.t3dd.module]`), which a project takes it
+    /// under. The manifests are read as text: the editor links no reader of the catalog.
+    #[test]
+    fn the_name_of_each_module_is_the_one_its_manifest_gives() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let manifests = [
+            ("t3dd_gpu_module", t3dd_gpu::MODULE_NAME),
+            ("t3dd_input", t3dd_input::MODULE_NAME),
+            ("t3dd_link", t3dd_link::MODULE_NAME),
+        ];
+        assert_eq!(
+            manifests.map(|(_, name)| name),
+            MODULES.map(|(name, _)| name),
+            "one manifest per module inscribed"
+        );
+        for (folder, name) in manifests {
+            let path = crates.join(folder).join("Cargo.toml");
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => panic!("{}: {error}", path.display()),
+            };
+            let given = text
+                .lines()
+                .skip_while(|line| line.trim() != "[package.metadata.t3dd.module]")
+                .skip(1)
+                .take_while(|line| !line.trim_start().starts_with('['))
+                .find_map(|line| line.trim().strip_prefix("name = \""))
+                .and_then(|rest| rest.strip_suffix('"'));
+            assert_eq!(given, Some(name.0), "{}", path.display());
+        }
     }
 }

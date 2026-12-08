@@ -4080,7 +4080,22 @@ mod tests {
                 unplaced.push(name);
             }
         }
-        assert_eq!(count, settings.len(), "every setting read");
+        // At least one name per setting without keys of the sets inscribed: none is lost before
+        // the window reads them.
+        let inscribed = match crate::engine_settings::inscribed() {
+            Ok(inscribed) => inscribed,
+            Err(message) => panic!("{message}"),
+        };
+        let plain = inscribed
+            .sets
+            .iter()
+            .flat_map(|(_, set)| set.settings)
+            .filter(|setting| setting.keys.is_none())
+            .count();
+        assert!(
+            plain > 0 && count >= plain,
+            "{count} settings read, {plain} at least"
+        );
         assert!(
             wrong.is_empty(),
             "settings with no line or more than one (own, by a line of example): {wrong:?}"

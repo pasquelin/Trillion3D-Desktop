@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
-    EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, MonotonicClock, NameKey,
+    EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, ModuleName,
+    MonotonicClock, NameKey,
 };
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
@@ -56,8 +57,15 @@ use crate::settings::watch::{
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
+/// Fixed (format): the name a project takes the module under, as its manifest writes it
+/// (`[package.metadata.t3dd.module]` of `t3dd_gpu_module`).
+pub const MODULE_NAME: ModuleName = ModuleName("gpu");
 /// Fixed (format): the journal channel of the module.
 pub(crate) const GPU_CHANNEL: &str = "gpu";
+/// Setting default (journal.level.gpu): what the module says of its devices and of its
+/// refusals, read in development; a shipped game keeps its warnings only, the default of the
+/// host being the quieter there (the rule of `journal_level_keys` of the facade).
+pub const GPU_CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
 /// Fixed (format): the capability of the host the module gives while a device is open.
 const HOST_CAPABILITY: &str = "gpu";
 /// Fixed (format): what a module blocked misses: an adapter it can open.
@@ -611,7 +619,7 @@ impl ModuleDefinition for GpuModule {
             .collect::<Result<Vec<_>, _>>()?;
         declared.setting_keys(PATH_FORCE_KEYS, keys);
         declared.error_codes(codes::ALL);
-        declared.journal_channel(GPU_CHANNEL, JournalLevel::Info);
+        declared.journal_channel(GPU_CHANNEL, t3dd_module::channel_level!(GPU_CHANNEL_LEVEL));
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
         declared.commands(&commands::SET);

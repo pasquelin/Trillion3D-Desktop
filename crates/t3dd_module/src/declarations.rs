@@ -19,6 +19,31 @@ pub struct DeclaredChannel {
     pub name: &'static str,
     /// Its level until `journal.level.<channel>` says otherwise.
     pub default_level: JournalLevel,
+    /// The path of the constant that names that level: the origin of the default of its key.
+    pub origin: &'static str,
+}
+
+/// The level a module gives one of its channels by default, from one constant: its value and
+/// its path, taken from the same tokens (`channel_level!(YOUR_CHANNEL_LEVEL)`), so that the
+/// default of the key `journal.level.<channel>` names the constant that gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChannelLevel {
+    /// The level.
+    pub level: JournalLevel,
+    /// The path of the constant that gives it, as written.
+    pub origin: &'static str,
+}
+
+/// The level a module gives a channel by default, from one constant
+/// (`ModuleDeclarations::journal_channel(NAME, channel_level!(YOUR_CHANNEL_LEVEL))`).
+#[macro_export]
+macro_rules! channel_level {
+    ($constant:path) => {
+        $crate::ChannelLevel {
+            level: $constant,
+            origin: stringify!($constant),
+        }
+    };
 }
 
 /// A memory account a module declares: its name and the tag the allocator gave it.
@@ -112,11 +137,13 @@ impl ModuleDeclarations {
         Ok(account)
     }
 
-    /// A journal channel of the module, with its level by default.
-    pub fn journal_channel(&mut self, name: &'static str, default_level: JournalLevel) {
+    /// A journal channel of the module, with its level by default and the constant that names
+    /// it (`channel_level!`).
+    pub fn journal_channel(&mut self, name: &'static str, default_level: ChannelLevel) {
         self.channels.push(DeclaredChannel {
             name,
-            default_level,
+            default_level: default_level.level,
+            origin: default_level.origin,
         });
     }
 
@@ -235,6 +262,7 @@ impl ModuleDeclarations {
                     name: channel.name,
                     module,
                     level: channel.default_level,
+                    origin: Some(channel.origin),
                 }),
         );
     }
