@@ -1,0 +1,24 @@
+[package]
+name = "t3dd_macro_support"
+description = "Shared parsing helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/design/workspace.md"
+
+# The analysis of the syntax, and nothing of the engine (docs/design/workspace.md amendment 33,
+# point 2): only the crates of procedural macros take this crate, so it is built for the machine
+# that compiles and never enters a program. No `web-target`: it compiles on that machine only.
+[dependencies]
+syn = { workspace = true }
+proc-macro2 = { workspace = true }
+
+[lints]
+workspace = true
