@@ -3249,8 +3249,8 @@ mod waited_tests {
         Ok(handle)
     }
 
-    /// (a) The workers of service at `SERVICE_CLASS`, a job of a command declared `interactive` runs on a
-    /// thread of the role `waited`, counted.
+    /// (a) The workers of service at `SERVICE_CLASS`, a job of a command declared `interactive`
+    /// runs on a thread of the role `waited`, counted.
     #[test]
     fn a_waited_task_runs_on_the_waited_worker() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
