@@ -3727,8 +3727,12 @@ mod waited_tests {
     /// place back in (s) takes first.
     static FRAME_TASK_HELD: AtomicBool = AtomicBool::new(true);
 
+    /// The held task of a frame ended: let go, or past the bound of its wait.
+    static FRAME_TASK_DONE: AtomicBool = AtomicBool::new(false);
+
     fn held_frame_task(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
         let _ = until(|| !FRAME_TASK_HELD.load(Ordering::Acquire));
+        FRAME_TASK_DONE.store(true, Ordering::Release);
     }
 
     static HELD_FRAME_TASK: crate::fixed::TaskKind = crate::fixed::TaskKind {
@@ -3785,7 +3789,9 @@ mod waited_tests {
             == 1));
         FRAME_TASK_HELD.store(true, Ordering::Release);
         held_cap.store(true, Ordering::Release);
-        let ran_meanwhile = until(|| ended(&scheduler, second));
+        // Ended while the task of a frame still held its worker, never after it.
+        let ran_meanwhile =
+            until(|| ended(&scheduler, second)) && !FRAME_TASK_DONE.load(Ordering::Acquire);
         FRAME_TASK_HELD.store(false, Ordering::Release);
         assert!(
             ran_meanwhile,
