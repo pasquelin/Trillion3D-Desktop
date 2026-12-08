@@ -213,7 +213,10 @@ thread of the loop: everything below runs on a worker.
   same size allocates nothing after the trim). Lower it to give more back for a track set
   aside, to 0 to give everything back; it takes effect at the next trim. A second trim before
   a lot uses the slot again keeps the same need: it gives nothing more at the same share, and
-  down to the lower share when you lowered it. Where memory given
+  down to the lower share when you lowered it. A slot whose last lot played no step (a lot
+  refused, or failed before its first step) has no need measured: its room stands for it, so
+  the default keeps all of it, and a lower share gives back down to that share of its room, 0
+  everything. Where memory given
   back never returns to the system (`memory.returns_to_system` false, the web), the slots keep
   their room: giving it would return nothing.
 

@@ -17,13 +17,13 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
-use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_ecs::{AuthorityCheck, TypeRegistry, World};
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
 };
-use t3dd_frame::publish::TransformRecord;
+use t3dd_frame::publish::{Lanes, TransformRecord};
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{STEP_RESOURCES, StepTarget, StepTemplate};
@@ -56,7 +56,7 @@ struct Seen {
     /// The threads the nodes before and after node S5 ran on.
     threads: Mutex<Vec<ThreadId>>,
     /// The room of the lanes of each lent slot after node S5, in records.
-    kept: Mutex<Vec<usize>>,
+    kept: Mutex<Vec<(usize, usize)>>,
 }
 
 /// Gives the first lane of `slot` `ROOM` records of room, `NEED` of them held: what a lot of
@@ -67,7 +67,8 @@ fn swell(slot: &mut FrameSlot) {
     for _ in 0..NEED {
         case.push(TransformRecord::default());
     }
-    slot.restart(TickIndex(0));
+    let first = slot.first();
+    slot.restart(first);
     slot.publication_mut().transforms_mut().exchange(&mut case);
     assert!(
         slot.close_tick(SimClock::default()).is_ok(),
@@ -75,12 +76,34 @@ fn swell(slot: &mut FrameSlot) {
     );
 }
 
-/// The room the first lane of the transforms of `slot` kept at node S5, in records, read by
-/// exchanging it against an empty case.
-fn room_kept(slot: &mut FrameSlot) -> usize {
-    let mut case = FrameBuffer::new(lanes_account(), 0);
-    slot.publication_mut().transforms_mut().exchange(&mut case);
-    case.capacity()
+/// The largest room a lane of each family of `slot` kept at node S5, in records: the lanes of
+/// the transforms, then those of the display sets.
+fn room_kept(slot: &mut FrameSlot) -> (usize, usize) {
+    let transforms = family_room(slot, |slot| slot.publication_mut().transforms_mut());
+    let sets = family_room(slot, |slot| slot.publication_mut().sets_mut());
+    (transforms, sets)
+}
+
+/// The largest room among the lanes `family` gives of `slot`, read by exchanging each against an
+/// empty case, then given back to the slot in the same order. The slot starts again from its
+/// first step: its lanes kept, its index already empty after the trim.
+fn family_room(slot: &mut FrameSlot, family: impl Fn(&mut FrameSlot) -> &mut Lanes) -> usize {
+    let first = slot.first();
+    let count = family(slot).grown();
+    slot.restart(first);
+    let mut taken = Vec::new();
+    for _ in 0..count {
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        family(slot).exchange(&mut case);
+        taken.push(case);
+    }
+    let room = taken.iter().map(FrameBuffer::capacity).max().unwrap_or(0);
+    slot.restart(first);
+    for mut case in taken {
+        family(slot).exchange(&mut case);
+    }
+    slot.restart(first);
+    room
 }
 
 /// A world of the types of the tests and of the step, under rules where memory given back
@@ -287,7 +310,7 @@ fn free_slots_are_trimmed_on_a_worker() {
         trim_once(&mut rig, track, start);
         assert_eq!(*locked(&seen.lent), [free], "every free slot lent");
         // `frame.pipeline.trim_keep_permille` at its default: each lane keeps its need.
-        assert_eq!(*locked(&seen.kept), vec![NEED; free]);
+        assert_eq!(*locked(&seen.kept), vec![(NEED, 0); free]);
         let threads = locked(&seen.threads).clone();
         assert_eq!(threads.len(), 2);
         assert!(

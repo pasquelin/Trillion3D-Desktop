@@ -542,3 +542,17 @@ fn a_slot_freed_without_a_step_keeps_its_lanes() -> Outcome {
     );
     Ok(())
 }
+
+/// A slot freed by a lot that played no step, trimmed at 0 thousandths, gives everything back:
+/// without a need measured, its room stands for its need.
+#[test]
+fn a_slot_freed_without_a_step_gives_everything_at_zero() -> Outcome {
+    let (mut slot, _case) = swollen_slot()?;
+    slot.restart(TickIndex(1));
+    assert_eq!(
+        slot.release_capacity_keeping(0),
+        PEAK * size_of::<TransformRecord>()
+    );
+    assert_eq!(first_lane_room(&mut slot)?, 0);
+    Ok(())
+}

@@ -181,11 +181,18 @@ impl FrameSlot {
     /// worker: its lanes stay, for the next lot. A second trim before a lot takes the slot
     /// again keeps the same need: at a share as high or higher, it gives nothing and walks no
     /// lane; at a lower share, it gives back down to that share of the need. A slot whose last
-    /// lot played no step (its index empty) has no need measured: its lanes hold the lot before
-    /// it, and the first trim gives nothing back, so that a lot of that shape grows none.
+    /// lot played no step (its index empty; a lot refused, or failed before its first step) has
+    /// no need measured: its room stands for its need. At the whole share it gives nothing back,
+    /// so that a lot of the shape before grows none; below, it gives back down to that share of
+    /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
+        let whole = u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX);
         let share = match self.trimmed_at {
-            None if self.steps.is_empty() => return 0,
+            None if self.steps.is_empty() && keep_permille >= whole => return 0,
+            None if self.steps.is_empty() => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: whole,
+            },
             None => TrimShare::OfNeed { keep_permille },
             Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
                 keep_permille,

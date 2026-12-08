@@ -381,11 +381,13 @@ fn trim_asked(lot: &TrackLot) -> bool {
 
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
 /// track's steps; when the demand of the lot carries the trim (`ServiceDemand::TRIM`), and only
-/// then, the world of the track gives back what it keeps beyond its need (`World::trim`), the free slots the conductor lent the lot give
-/// back the room of their lanes above their need (`FrameSlot::release_capacity_keeping`, by
-/// `frame.pipeline.trim_keep_permille`), and the journal says how much, the stores' nodes
-/// included. A lot without the trim pays one read of its demand. A trim that gave something back
-/// adds one to the progress of the lot.
+/// then, the world of the track gives back what it keeps beyond its need (`World::trim`), the
+/// free slots the conductor lent the lot give back the room of their lanes above their need
+/// (`FrameSlot::release_capacity_keeping`, by `frame.pipeline.trim_keep_permille`), and the
+/// journal says how much, the stores' nodes included. The demand of the world stays up: the
+/// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot without the
+/// trim pays one read of its demand. A trim that gave something back adds one to the progress
+/// of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
