@@ -324,3 +324,181 @@ impl RunningModule for Running {
         context.remove_resource(STATE_RESOURCE);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
+    use t3dd_command::{HostFacts, Registry};
+    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module};
+    use t3dd_module::{
+        EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost, ModuleState,
+        PresentModule,
+    };
+    use t3dd_settings::FactSet;
+    use t3dd_tasks::test_support::test_scheduler;
+    use t3dd_topology::CpuTopology;
+
+    use super::{MAIN_THREAD_CAPABILITY, MODULE};
+
+    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// The directory of the tests: no module beyond those present.
+    static DIRECTORY: &[KnownModule] = &[];
+
+    /// Fixed (structure): the dedicated threads the scheduler of the tests holds at once.
+    const DEDICATED_THREADS: usize = 8;
+
+    static P_INPUT: PresentModule = present_module(
+        "input",
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_input::MODULE,
+    );
+    static P_WINDOW: PresentModule = present_module(
+        "window",
+        &["input"],
+        HostSet::of(&[HostKind::Game]),
+        &MODULE,
+    );
+
+    /// The loops given the main thread, kept by the door of the tests.
+    type Given = Arc<Mutex<Vec<Box<dyn MainThreadLoop>>>>;
+
+    /// The frozen registry of the commands of `host`, its board published, and a door of the main
+    /// thread when `door`: what the facade publishes when the conductor leaves the main thread.
+    fn commands_of(
+        host: &ModuleHost,
+        door: bool,
+    ) -> Outcome<(Arc<Registry>, Given, Option<LeaveAsker>)> {
+        let mut builder = t3dd_command::test_support::test_registry_builder(
+            DIRECTORY,
+            HostFacts {
+                kind: HostKind::Game,
+                profile: HostProfile::Development,
+                ..HostFacts::for_tests()
+            },
+        );
+        for (_, declared) in host.declarations() {
+            for set in declared.command_sets() {
+                builder.add_set(set)?;
+            }
+        }
+        builder.publish(Box::new(host.board()))?;
+        let given: Given = Arc::default();
+        let mut asker = None;
+        if door {
+            let posted = Arc::clone(&given);
+            let (door, leave) = MainThreadDoor::new(Box::new(move |run| {
+                posted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(run);
+                true
+            }));
+            builder.publish(Box::new(door))?;
+            asker = Some(leave);
+        }
+        Ok((Arc::new(builder.freeze()?), given, asker))
+    }
+
+    /// The host of `input` and `window`, prepared, `window` on when `window_on`, the door
+    /// published when `door`.
+    fn prepared(
+        door: bool,
+        window_on: bool,
+    ) -> Outcome<(ModuleHost, Given, Option<LeaveAsker>, t3dd_tasks::Scheduler)> {
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let clock = MonotonicClock::start();
+        let mut host = ModuleHost::declare(
+            &[&P_INPUT, &P_WINDOW],
+            DIRECTORY,
+            host_values(DEDICATED_THREADS),
+            clock,
+        )?;
+        let (commands, given, asker) = commands_of(&host, door)?;
+        let facts = FactSet::new();
+        let read = PrepareGiven {
+            facts: &facts,
+            settings: &[],
+            clock,
+        };
+        let on = move |name: ModuleName| window_on || name != super::MODULE_NAME;
+        test_support::prepare(&mut host, &scheduler, &commands, &read, &on)?;
+        Ok((host, given, asker, scheduler))
+    }
+
+    /// Counts nothing: the loop of the tests never stops the engine.
+    struct NoEnd;
+
+    impl EngineEnd for NoEnd {
+        fn ask_stop(&self) {}
+
+        fn stop_and_wait(&self) {}
+    }
+
+    #[test]
+    fn without_a_door_the_window_is_blocked_by_its_name() -> Outcome {
+        let (host, given, _asker, scheduler) = prepared(false, true)?;
+        assert_eq!(
+            host.board().state_of("window"),
+            Some(ModuleState::Blocked {
+                capability: MAIN_THREAD_CAPABILITY
+            })
+        );
+        assert!(
+            given
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_preparation_gives_the_door_a_loop_and_touches_no_main_thread() -> Outcome {
+        let (host, given, asker, scheduler) = prepared(true, true)?;
+        assert_ne!(
+            host.board().state_of("window"),
+            Some(ModuleState::Blocked {
+                capability: MAIN_THREAD_CAPABILITY
+            })
+        );
+        let mut loops = core::mem::take(&mut *given.lock().unwrap_or_else(PoisonError::into_inner));
+        assert_eq!(loops.len(), 1, "one loop passed the door");
+        // Asked to leave before it runs, the loop leaves as it starts: no loop of the system is
+        // made, no window, no attachment of the thread.
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        let Some(run) = loops.pop() else {
+            return Err("a loop was given".into());
+        };
+        let ran = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(ran.join().unwrap_or(false));
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn window_off_costs_nothing() -> Outcome {
+        let threads = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let before = threads.thread_list().len();
+        threads.stop();
+        let (host, given, _asker, scheduler) = prepared(true, false)?;
+        assert_eq!(host.board().state_of("window"), Some(ModuleState::Off));
+        // No loop given, no thread of its own.
+        assert!(
+            given
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        assert_eq!(scheduler.thread_list().len(), before);
+        scheduler.stop();
+        Ok(())
+    }
+}

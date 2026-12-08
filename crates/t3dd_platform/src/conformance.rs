@@ -509,6 +509,38 @@ mod tests {
     }
 
     #[test]
+    fn pump_event_path_allocates_nothing() {
+        // The events of the input, a loss and a gain of the focus, and a passage without a
+        // request: nothing allocated on the main thread.
+        let mut driven = Driven::new(1);
+        driven.focus(0, true);
+        let window = Driven::native(0);
+        for round in 0..4_u32 {
+            let counted = allocation_counter::measure(|| {
+                driven.key(0, 0x04, true, false);
+                driven.key(0, 0x04, false, false);
+                driven.key(0, 0x04, true, true);
+                driven.event(&PlatformEvent::MouseButton {
+                    window,
+                    button: 0,
+                    down: true,
+                });
+                driven.event(&PlatformEvent::Motion { delta: [1.0, -1.0] });
+                driven.event(&PlatformEvent::Wheel {
+                    window,
+                    delta: [0.0, 1.0],
+                });
+                driven.event(&PlatformEvent::Text { window, text: "a" });
+                driven.focus(0, false);
+                driven.focus(0, true);
+                driven.turn();
+            });
+            assert_eq!(counted.count_total, 0, "round {round}");
+            drained(&mut driven.rings);
+        }
+    }
+
+    #[test]
     fn focus_loss_releases_held_keys() {
         let mut driven = Driven::new(1);
         let window = compact(driven.ids[0]);
@@ -671,6 +703,53 @@ mod tests {
         assert!(main.join().unwrap_or(false));
         let ops = log.ops();
         assert!(matches!(ops.last(), Some((NativeOp::Destroyed(_), thread)) if *thread == main_id));
+    }
+
+    #[test]
+    fn pump_runs_no_engine_task() -> Result<(), Box<dyn std::error::Error>> {
+        // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
+        // gone when it leaves; it never takes a task of the engine.
+        let scheduler = t3dd_tasks::test_support::test_scheduler(
+            &t3dd_topology::CpuTopology::given_one_level(4)?,
+        )?;
+        let opener = scheduler.task_opener();
+        let client = client();
+        let loop_client = client.clone();
+        let (ready_send, ready) = std::sync::mpsc::channel();
+        let main = std::thread::spawn(move || {
+            let attached = opener
+                .attach_main(
+                    t3dd_topology::ThreadClass::Critical,
+                    t3dd_tasks::CoreOccupancy::Sleeping,
+                )
+                .ok();
+            let attached_now = attached.is_some();
+            let (backend, _events, _passages) =
+                ReferenceBackend::new(NativeLog::default(), Vec::new());
+            let Ok(pump) = WindowPump::new(
+                attached,
+                Box::new(backend),
+                PumpProducers::none(),
+                &loop_client,
+                PumpOutlets::default(),
+                &settings(),
+                MonotonicClock::start(),
+            ) else {
+                panic!("the pump is made");
+            };
+            let _told = ready_send.send(attached_now);
+            pump.run(&CountingEnd::default()).is_ok()
+        });
+        assert!(ready.recv()?, "the main thread is attached");
+        let is_main = |record: &t3dd_tasks::ThreadRecord| {
+            record.kind == t3dd_tasks::ThreadKind::Attached(t3dd_tasks::AttachedRole::Main)
+        };
+        assert!(scheduler.thread_list().iter().any(is_main));
+        client.shared.ask_leave();
+        assert!(main.join().unwrap_or(false));
+        assert!(!scheduler.thread_list().iter().any(is_main));
+        scheduler.stop();
+        Ok(())
     }
 
     #[test]

@@ -112,8 +112,11 @@ pub fn cursor_plan(mode: CursorMode, locks: bool) -> CursorPlan {
 mod tests {
     use super::{CursorGrab, CursorMode, cursor_plan};
 
+    /// A lock the system cannot hold is confined, hidden and put back at the centre; the motion
+    /// the game reads is the raw motion of the device, which the putting back never writes (the
+    /// realisation hands no position of the pointer to the shared code).
     #[test]
-    fn a_lock_the_system_cannot_hold_is_confined_hidden_and_recentred() {
+    fn cursor_recenter_never_jumps() {
         let held = cursor_plan(CursorMode::Locked, true);
         assert_eq!(held.grab, CursorGrab::Locked);
         assert!(!held.recenter && !held.visible);
