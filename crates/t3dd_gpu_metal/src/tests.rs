@@ -2452,7 +2452,7 @@ fn a_background_round_allocates_nothing() {
         }
     }
     let (copies, ticket) = record(&card);
-    // The first wait binds the watch thread, once.
+    // A first wait, outside the count: what a first wait does once is not counted.
     let reached = [NativeWait {
         queue: main,
         value: 0,
