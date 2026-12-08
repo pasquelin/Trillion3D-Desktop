@@ -102,6 +102,20 @@ pub const DEFAULT_WAIT_FOR_PROFILER_MILLIS: u32 = 0;
 /// second at most.
 pub const DEFAULT_PROFILER_POLL_MILLIS: u32 = 10;
 
+/// Setting bound (p0_profilage.profiler_poll_ms): the least pause between two looks at the
+/// connection of the profiler, 1 ms: with none, the wait turns a core without rest.
+pub const LEAST_PROFILER_POLL_MILLIS: u32 = 1;
+
+/// The least value the option `option` takes: [`LEAST_PROFILER_POLL_MILLIS`] for the pause
+/// between two looks, none above 0 for the others.
+fn least_of(option: &str) -> u32 {
+    if option == PROFILER_POLL_OPTION {
+        LEAST_PROFILER_POLL_MILLIS
+    } else {
+        u32::MIN
+    }
+}
+
 /// What a run does. Every value has a default and an option on the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Settings {
@@ -174,12 +188,14 @@ impl fmt::Display for UsageError {
             }
             Self::InvalidValue { option, value } => write!(
                 formatter,
-                "`{value}` is not a value for `{option}`: give a whole number from 0 to {}",
+                "`{value}` is not a value for `{option}`: give a whole number from {} to {}",
+                least_of(option),
                 u32::MAX,
             ),
             Self::NoPause { option } => write!(
                 formatter,
-                "`{option}` takes at least 1: with none, the wait turns a core without rest"
+                "`{option}` takes at least {}: with none, the wait turns a core without rest",
+                least_of(option),
             ),
         }
     }
@@ -228,7 +244,7 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
             value: value.clone(),
         })?;
     }
-    if settings.profiler_poll_millis == 0 {
+    if settings.profiler_poll_millis < LEAST_PROFILER_POLL_MILLIS {
         return Err(UsageError::NoPause {
             option: PROFILER_POLL_OPTION,
         });
@@ -268,7 +284,7 @@ fn help() -> String {
         ),
         option_line(
             PROFILER_POLL_OPTION,
-            "pause between looks for it, ms, at least 1",
+            &format!("pause between looks for it, ms, at least {LEAST_PROFILER_POLL_MILLIS}"),
             defaults.profiler_poll_millis,
         ),
     ]
@@ -687,16 +703,11 @@ mod tests {
     #[test]
     fn a_pause_of_zero_between_two_looks_is_refused() {
         let command_line = arguments(&[PROFILER_POLL_OPTION, "0"]);
-        assert_eq!(
-            parse_request(&command_line),
-            Err(UsageError::NoPause {
-                option: PROFILER_POLL_OPTION
-            }),
-        );
-        let said = UsageError::NoPause {
+        let refused = UsageError::NoPause {
             option: PROFILER_POLL_OPTION,
-        }
-        .to_string();
+        };
+        let said = refused.to_string();
+        assert_eq!(parse_request(&command_line), Err(refused));
         assert!(said.contains("at least 1"), "{said}");
     }
 
@@ -713,6 +724,13 @@ mod tests {
         }
         .to_string();
         assert!(invalid.contains("from 0 to 4294967295"), "{invalid}");
+        // The pause between two looks takes at least 1: its error says so.
+        let pause = UsageError::InvalidValue {
+            option: PROFILER_POLL_OPTION,
+            value: "often".to_owned(),
+        }
+        .to_string();
+        assert!(pause.contains("from 1 to 4294967295"), "{pause}");
         let unknown = UsageError::UnknownOption("--speed".to_owned()).to_string();
         assert!(unknown.contains("--help"), "{unknown}");
     }

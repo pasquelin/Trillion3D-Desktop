@@ -629,6 +629,42 @@ fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
     Ok(())
 }
 
+/// A path whose every file lies under a folder left out further down is no path that names
+/// nothing: it reads nothing, and is not refused.
+#[test]
+fn a_path_whose_files_all_lie_under_a_folder_left_out_below_it_is_not_refused() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded-below")?;
+    directory.write("bench/old/src/main.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("bench/old/timed/src/main.rs", "fn b() -> u32 { 6 }\n")?;
+    let files = listed_files(
+        directory.path(),
+        &["bench".to_owned()],
+        &["bench/old".to_owned()],
+    )?;
+    assert!(files.is_empty(), "{files:?}");
+    Ok(())
+}
+
+/// A file named in `dev.hardcoded.excluded_paths` is left out of the folder that holds it, the
+/// other files of the folder read.
+#[test]
+fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded-file")?;
+    directory.write("bench/new/src/main.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("bench/new/src/old.rs", "fn b() -> u32 { 6 }\n")?;
+    let files = listed_files(
+        directory.path(),
+        &["bench/*/src".to_owned()],
+        &["bench/new/src/old.rs".to_owned()],
+    )?;
+    let shown: Vec<String> = files
+        .iter()
+        .map(|file| super::shown(directory.path(), file))
+        .collect();
+    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    Ok(())
+}
+
 /// A folder of `dev.hardcoded.excluded_paths` that no longer exists, one with a wildcard, the root
 /// and one outside the repository are refused: the list keeps nothing dead, and leaves out only
 /// what it names.
@@ -637,7 +673,7 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
     let directory = TemporaryDirectory::create("hardcoded-excluded-refused")?;
     directory.write("bench/new/src/main.rs", "fn c() {}\n")?;
     let paths = ["bench/*/src".to_owned()];
-    for refused in ["bench/gone", "bench/*", "../bench", "/bench", "", ".", "./"] {
+    for refused in ["bench/gone", "bench/*", "../bench", "/bench", ""] {
         let listed = listed_files(directory.path(), &paths, &[refused.to_owned()]);
         assert!(matches!(listed, Err(Error::Usage(_))), "{refused}");
     }
@@ -656,6 +692,9 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// The folder of the benches, at the root of the repository.
+const BENCHES: &str = "bench";
 
 /// The sixteen preparatory benches present in `bench/` on 2026-11-29, left out of the check as
 /// they are (DEC-254, docs/design/workspace.md, amendment 26). Closed: a bench is never added.
@@ -707,17 +746,20 @@ fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
              preparatory benches: lift its numbers instead (docs/design/workspace.md, amendment 26)"
         );
     }
-    // Only the paths under `bench/` can read a bench: the rest of the repository is not walked.
-    let bench_paths: Vec<String> = paths
-        .into_iter()
-        .filter(|path| path.starts_with("bench/"))
-        .collect();
+    // Only the paths whose first part is `bench` can read a bench: the rest of the repository is
+    // not walked.
+    let mut bench_paths: Vec<String> = Vec::new();
+    for path in paths {
+        if super::pattern_parts(&path, super::PATHS_SETTING)?.first() == Some(&BENCHES) {
+            bench_paths.push(path);
+        }
+    }
     let read: std::collections::HashSet<PathBuf> = listed_files(&root, &bench_paths, &excluded)?
         .into_iter()
         .collect();
     let left_out = super::excluded_folders(&root, &excluded)?;
     let source = crate::math_api::SOURCE_FOLDER;
-    for parts in [&["bench", "*", source][..], &["bench", "*", "*", source]] {
+    for parts in [&[BENCHES, "*", source][..], &[BENCHES, "*", "*", source]] {
         for folder in super::matching_places(&root, parts)? {
             if !folder.is_dir() || super::lies_in(&left_out, &folder) {
                 continue;

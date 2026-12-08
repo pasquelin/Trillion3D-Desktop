@@ -90,17 +90,12 @@ pub(crate) type Extent = [u32; SIDES];
 
 /// A place in an image, in texels from its top left corner: a type of its own, so that a size
 /// never passes for a place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Corner {
     /// Texels from the left side.
     x: u32,
     /// Texels from the top side.
     y: u32,
-}
-
-impl Corner {
-    /// The top left corner of an image.
-    const ORIGIN: Self = Self { x: 0, y: 0 };
 }
 /// Fixed (structure): the number of the pass that sends the test pattern into the image, the
 /// first of the passes of the example.
@@ -921,13 +916,6 @@ fn draw_step(
         )?,
         None,
     )?;
-    let at = |texture, Corner { x, y }: Corner| TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x,
-        y,
-    };
     // The test pattern sent and copied into the image.
     let mut sent = device.begin_copy(&PassHeader {
         pass: UPLOAD_PASS,
@@ -946,13 +934,13 @@ fn draw_step(
                 .checked_mul(TEXEL_BYTES)
                 .ok_or("a row of the test pattern passes four gigabytes")?,
         },
-        to: at(image, Corner::ORIGIN),
+        to: TextureRegion::corner(image),
         extent: size,
     });
     let sent = sent.finish()?;
     // A part cleared, then copied into the middle of the image.
     let colors = [ColorAttachment {
-        target: at(cleared, Corner::ORIGIN),
+        target: TextureRegion::corner(cleared),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::Store,
     }];
@@ -982,8 +970,12 @@ fn draw_step(
     // which it writes over: a backend that runs passes side by side (Metal) orders them so.
     copied.cuts(&[CLEARED_THEN_COPIED, COPIED_THEN_COPIED]);
     copied.copy_texture(&TextureCopy::TextureToTexture {
-        from: at(cleared, Corner::ORIGIN),
-        to: at(image, corner),
+        from: TextureRegion::corner(cleared),
+        to: TextureRegion {
+            x: corner.x,
+            y: corner.y,
+            ..TextureRegion::corner(image)
+        },
         extent: part,
     });
     let copied = copied.finish()?;
