@@ -340,11 +340,6 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, PoisonError};
-
-    /// The fires are counted in one place for the process: the tests that play a path take
-    /// turns.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     fn small(period_ns: u64) -> Fire {
         Fire {
@@ -365,7 +360,7 @@ mod tests {
     /// Every path plays its lots whole: N fires each, counted by the timers.
     #[test]
     fn every_path_plays_its_lots_whole() {
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = crate::one_at_a_time();
         let topology = topology();
         for &path in Path::ALL {
             let played = play(path, &small(1), &topology).unwrap_or_else(|e| panic!("{e}"));
@@ -391,7 +386,7 @@ mod tests {
     /// a lot fire at the first round of the lot only, and the lot stops the path.
     #[test]
     fn a_lot_a_fire_is_missing_from_is_refused() {
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = crate::one_at_a_time();
         let topology = topology();
         let long = small(60_000_000_000);
         let played = play(Path::PeriodicGiven, &long, &topology).unwrap_or_else(|e| panic!("{e}"));

@@ -8,16 +8,34 @@
 //! ordonnanceur-timed --params <json>
 //! ```
 //!
-//! `--describe` prints what the build was compiled for; `--params` plays the paths it names
-//! (`fire.rs`) and prints their lots, one JSON object on the standard output. Nothing is
+//! `--describe` prints what the build was compiled for; `--params` plays the part it names
+//! (`part`: `fire`, `bound`, `grain`, `steal` or `retake`, each in its own file) and the paths of
+//! that part it names, and prints their lots, one JSON object on the standard output. Nothing is
 //! written to a file.
 
+mod bound;
+mod common;
 mod fire;
+mod grain;
 mod pump;
+mod retake;
+mod steal;
 
 use bench_runner::{ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
+
+/// The part `part` played with `params`.
+fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
+    match part {
+        "fire" => fire::run(params),
+        "bound" => bound::run(params),
+        "grain" => grain::run(params),
+        "steal" => steal::run(params),
+        "retake" => retake::run(params),
+        other => Err(format!("unknown part '{other}'")),
+    }
+}
 
 fn run() -> Result<(), String> {
     let given = bench_runner::timed_arguments(std::env::args(), &["--params"])?;
@@ -33,7 +51,8 @@ fn run() -> Result<(), String> {
         .map(|(_, v)| v.as_str())
         .ok_or("--params is required")?;
     let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let result = fire::run(&ParamsReader(&params))?;
+    let reader = ParamsReader(&params);
+    let result = play(&reader.text("part")?, &reader)?;
     println!(
         "{}",
         json!({ "compiled": build_description(), "params": params, "result": result })
@@ -48,5 +67,26 @@ fn main() -> ExitCode {
             eprintln!("ordonnanceur-timed: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The tests that play a path take turns: the counters of the tasks are one for the process, and
+/// two schedulers at once would share the machine.
+#[cfg(test)]
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_part_is_refused() {
+        let params = json!({});
+        assert!(play("tir", &ParamsReader(&params)).is_err());
     }
 }

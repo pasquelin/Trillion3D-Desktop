@@ -1,6 +1,6 @@
 //! The settings of the bench: each one a variable with a default, but the head, which a run must
-//! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
-//! side's own settings are `bench-runner`'s.
+//! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
+//! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
 use bench_runner::{
     MachineSettings, ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes,
@@ -9,13 +9,8 @@ use bench_runner::{
 use serde_json::{Value, json};
 use std::path::Path;
 
+use crate::parts;
 use crate::rules::{Control, Measure};
-
-/// The paths of the part « fire », in the order a launch plays them: the names of the measured
-/// program (`timed/src/fire.rs`, `Path::name`).
-pub const PATHS: &[&str] = &["periodic-given", "one-shot", "periodic-derived"];
-/// The path whose lot is one round: a timer of one due fires once.
-pub const ONE_SHOT: &str = "one-shot";
 
 /// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
 pub const HEAD: &str = "T3DD_ORDONNANCEUR_HEAD";
@@ -28,16 +23,6 @@ pub const WORK: &str = "T3DD_ORDONNANCEUR_WORK";
 /// The result file of the control « A against A » of the session (bench.ordonnanceur.control):
 /// no default; read by a measure whose two builds hold different crates (`rules::Control`).
 pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
-/// The paths played (bench.ordonnanceur.fire.paths).
-const FIRE_PATHS: &str = "T3DD_ORDONNANCEUR_FIRE_PATHS";
-/// K (bench.ordonnanceur.fire.timers).
-const FIRE_TIMERS: &str = "T3DD_ORDONNANCEUR_FIRE_TIMERS";
-/// R (bench.ordonnanceur.fire.rounds).
-const FIRE_ROUNDS: &str = "T3DD_ORDONNANCEUR_FIRE_ROUNDS";
-/// The period of a periodic timer (bench.ordonnanceur.fire.period_ns).
-const FIRE_PERIOD_NS: &str = "T3DD_ORDONNANCEUR_FIRE_PERIOD_NS";
-/// The tolerance given (bench.ordonnanceur.fire.tolerance_ns).
-const FIRE_TOLERANCE_NS: &str = "T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS";
 /// The lots kept in a launch (bench.ordonnanceur.lots).
 const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
 /// The lots of warm-up (bench.ordonnanceur.warmup_lots).
@@ -57,26 +42,6 @@ const CONTROL_PART: &str = "control";
 /// Setting default (bench.ordonnanceur.mainline): the branch the lots of the engine start from
 /// and merge into. The reference is the last commit of it the head took (their merge base).
 pub const DEFAULT_MAINLINE: &str = "develop";
-
-/// Setting default (bench.ordonnanceur.fire.timers): K, the timers due at each round, 1 024: the
-/// bound of `task.max_timers`, the most a round can hold. It divides by the most what a call of
-/// `pump` costs around its round, and makes N largest on the path of one due, where N = K.
-pub const DEFAULT_TIMERS: u64 = 1024;
-/// Setting bound (bench.ordonnanceur.fire.timers): the bound of `task.max_timers`, the cases of
-/// the table being K.
-pub const MOST_TIMERS: u64 = 1024;
-/// Setting default (bench.ordonnanceur.fire.rounds): R, the rounds of a lot of a periodic path,
-/// 16: a lot of 16 × 1 024 fires lasts about half a millisecond, long enough for N to put the
-/// step of the clock far under a cycle, short enough that few lots are cut by the system.
-pub const DEFAULT_ROUNDS: u64 = 16;
-/// Setting default (bench.ordonnanceur.fire.period_ns): the period of a periodic timer, 1 ns: the
-/// least step that makes every timer due at the next round as soon as the clock moved by one
-/// step since the round before (point 30 (a)).
-pub const DEFAULT_PERIOD_NS: u64 = 1;
-/// Setting default (bench.ordonnanceur.fire.tolerance_ns): the tolerance of the path that gives
-/// one, 0 ns: the table sets the keeper's deadline at the due plus the tolerance; a tolerance
-/// longer than a round would leave calls of `pump` without a round (point 30 (a)).
-pub const DEFAULT_TOLERANCE_NS: u64 = 0;
 /// Setting default (bench.ordonnanceur.lots): the lots kept in a launch, for each path, 500:
 /// the 1 % slowest of a launch, which its 99th percentile reads, hold five lots.
 pub const DEFAULT_LOTS: u64 = 500;
@@ -99,8 +64,8 @@ pub const DEFAULT_EXECUTIONS: u64 = 10;
 /// four of them (point 30 (e)).
 pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
-/// far longer than a round; a call never stops on it here, its search finding nothing after
-/// the round.
+/// far longer than a round of « fire », a drain of the inbox of « bound » or a chain of
+/// « retake »; a call never stops on it here, its search finding nothing after its work.
 pub const DEFAULT_PUMP_BUDGET_NS: u64 = 1_000_000_000;
 /// Setting default (bench.ordonnanceur.cycle_mhz): the highest frequency of the fast cores of the
 /// measuring machine of the moment, an M2 Max, 3 696 MHz (README.md for its two sources): one
@@ -139,13 +104,15 @@ pub struct Settings {
     pub work: Resolved,
     /// The launches of each build.
     pub executions: u64,
-    /// The paths played, in the order of `PATHS`.
+    /// The part played.
+    pub part: String,
+    /// The paths played, in the order the measured program plays them.
     pub paths: Vec<String>,
     /// The control of the session: this run, or the one a measure read.
     pub control: Control,
     /// What each launch of the measured program is given (`--params`), but the changes of the
     /// clock, which the machine side reads.
-    pub fire: Value,
+    pub params: Value,
     /// The result file's name beyond the published one (`variant_parts`).
     pub variant: Vec<String>,
     written: Value,
@@ -180,62 +147,35 @@ fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
     })
 }
 
-/// The names of `PATHS` a list setting gives, none twice, in the order of `PATHS`; all when
-/// unset.
-fn paths(text: Option<String>) -> Result<Vec<String>, Stop> {
-    let Some(text) = text else {
-        return Ok(PATHS.iter().map(|p| (*p).to_owned()).collect());
-    };
-    let mut named = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        if !PATHS.contains(&item) {
-            return Err(Stop::Usage(format!(
-                "{FIRE_PATHS}: unknown '{item}'; known: {}",
-                PATHS.join(", ")
-            )));
-        }
-        if !named.iter().any(|n| n == item) {
-            named.push(item.to_owned());
-        }
-    }
-    named.sort_by_key(|n| PATHS.iter().position(|p| p == n));
-    Ok(named)
-}
-
-/// N: the fires of a lot of `path`, at `timers` timers and `rounds` rounds.
-pub fn fires_per_lot(path: &str, timers: u64, rounds: u64) -> u64 {
-    if path == ONE_SHOT {
-        timers
-    } else {
-        timers.saturating_mul(rounds)
-    }
-}
-
-/// What the step `step` of the clock is worth on one fire of `path`, against one cycle at
-/// `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` steps divided by N, which must stay under the
-/// cycle for one instruction of gap to be seen.
-pub fn resolution(path: &str, timers: u64, rounds: u64, step: f64, cycle_mhz: u64) -> Value {
-    let fires = fires_per_lot(path, timers, rounds);
-    let per_fire = ONE_STEP_FACTOR * step / fires as f64;
+/// What the step `step` of the clock is worth on one unit of the path `path`, whose lot holds
+/// `units` units, against one cycle at `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` steps
+/// divided by N, which must stay under the cycle for one instruction of gap to be seen.
+pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
+    let per_unit = ONE_STEP_FACTOR * step / units as f64;
     let cycle = NS_PER_US / cycle_mhz as f64;
     json!({
         "path": path,
-        "fires_per_lot": fires,
+        "fires_per_lot": units,
         "clock_step_ns": step,
         "one_step_factor": ONE_STEP_FACTOR,
-        "clock_resolution_per_fire_ns": per_fire,
+        "clock_resolution_per_fire_ns": per_unit,
         "cycle_ns": cycle,
-        "under_one_cycle": per_fire < cycle,
+        "under_one_cycle": per_unit < cycle,
     })
 }
 
-/// What the result file of a run adds to the published name: the paths played, when not all;
-/// then each setting that changes the figures and differs from its default; then
-/// [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
+/// What the result file of a run adds to the published name of its part: the paths played, when
+/// not all; then each setting of the part that changes the figures and differs from its default;
+/// then [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
 /// control of a session takes the published name.
-pub fn variant_parts(paths: &[String], differing: &[&str], same_crate: bool) -> Vec<String> {
+pub fn variant_parts(
+    all_paths: bool,
+    paths: &[String],
+    differing: &[&str],
+    same_crate: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
-    if paths.len() != PATHS.len() {
+    if !all_paths {
         out.push(paths.join("+"));
     }
     out.extend(differing.iter().map(|d| (*d).to_owned()));
@@ -272,16 +212,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
     let bench_commit = bench_commit(root)?;
 
-    let paths = paths(setting_text(FIRE_PATHS)?)?;
-    let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
-    if timers > MOST_TIMERS {
-        return Err(Stop::Usage(format!(
-            "{FIRE_TIMERS} must be at most {MOST_TIMERS} (task.max_timers), not {timers}"
-        )));
-    }
-    let rounds = whole_setting(FIRE_ROUNDS, DEFAULT_ROUNDS, 1)?;
-    let period_ns = whole_setting(FIRE_PERIOD_NS, DEFAULT_PERIOD_NS, 1)?;
-    let tolerance_ns = whole_setting(FIRE_TOLERANCE_NS, DEFAULT_TOLERANCE_NS, 0)?;
+    let all = parts::read()?;
+    let part = &all.played;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
     let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
     let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
@@ -304,9 +236,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     // the same clock, the same machine.
     let step = clock_step_ns(clock_step_changes().map_err(Stop::Usage)?)
         .ok_or_else(|| Stop::Failed("the step of the clock was not read".into()))?;
-    let resolutions: Vec<Value> = paths
+    let resolutions: Vec<Value> = part
+        .units
         .iter()
-        .map(|path| resolution(path, timers, rounds, step, cycle_mhz))
+        .map(|(path, units)| resolution(path, *units, step, cycle_mhz))
         .collect();
     let coarse: Vec<&Value> = resolutions
         .iter()
@@ -315,36 +248,25 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     if !trial && !coarse.is_empty() {
         return Err(Stop::Usage(format!(
             "N is too small for the step of this clock ({step} ns): {ONE_STEP_FACTOR} steps \
-             divided by N must stay under one cycle at {cycle_mhz} MHz; raise \
-             T3DD_ORDONNANCEUR_FIRE_TIMERS (and T3DD_ORDONNANCEUR_FIRE_ROUNDS for a periodic \
-             path): {}",
+             divided by N must stay under one cycle at {cycle_mhz} MHz; raise the units of a lot \
+             of the part {} (README.md, « Réglages »): {}",
+            part.part,
             json!(coarse)
         )));
     }
 
-    let mut differing = Vec::new();
-    for (value, default, short) in [
-        (timers, DEFAULT_TIMERS, "timers"),
-        (rounds, DEFAULT_ROUNDS, "rounds"),
-        (period_ns, DEFAULT_PERIOD_NS, "period"),
-        (tolerance_ns, DEFAULT_TOLERANCE_NS, "tolerance"),
-    ] {
-        if value != default {
-            differing.push(short);
-        }
-    }
     let same_crate = head.tasks_tree == reference.tasks_tree;
-    let variant = variant_parts(&paths, &differing, same_crate);
-    let fire = json!({
-        "paths": paths,
-        "timers": timers,
-        "rounds": rounds,
-        "period_ns": period_ns,
-        "tolerance_ns": tolerance_ns,
-        "lots": lots,
-        "warmup_lots": warmup_lots,
-        "pump_budget_ns": pump_budget_ns,
-    });
+    let variant = variant_parts(
+        parts::all_paths(&part.part, &part.paths),
+        &part.paths,
+        &part.differing,
+        same_crate,
+    );
+    let mut params = part.params.clone();
+    params["part"] = json!(part.part);
+    params["lots"] = json!(lots);
+    params["warmup_lots"] = json!(warmup_lots);
+    params["pump_budget_ns"] = json!(pump_budget_ns);
     let written_revision = |r: &Revision| {
         json!({
             "named": r.named,
@@ -354,23 +276,21 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     };
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
-    let by_variable = json!({
+    let mut by_variable = json!({
         HEAD: head.commit,
         REFERENCE: reference.commit,
         MAINLINE: mainline,
         WORK: work.folder.display().to_string(),
         CONTROL: control_named,
-        FIRE_PATHS: paths,
-        FIRE_TIMERS: timers,
-        FIRE_ROUNDS: rounds,
-        FIRE_PERIOD_NS: period_ns,
-        FIRE_TOLERANCE_NS: tolerance_ns,
         LOTS: lots,
         WARMUP_LOTS: warmup_lots,
         EXECUTIONS: executions,
         PUMP_BUDGET_NS: pump_budget_ns,
         CYCLE_MHZ: cycle_mhz,
     });
+    for (variable, value) in &all.by_variable {
+        by_variable[variable] = value.clone();
+    }
     let control = if same_crate {
         Control::ThisRun
     } else {
@@ -382,6 +302,13 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
              will decide nothing (issue 3)"
         );
     }
+    let mut defaults = all.defaults.clone();
+    defaults["mainline"] = json!(DEFAULT_MAINLINE);
+    defaults["lots"] = json!(DEFAULT_LOTS);
+    defaults["warmup_lots"] = json!(DEFAULT_WARMUP_LOTS);
+    defaults["executions"] = json!(DEFAULT_EXECUTIONS);
+    defaults["pump_budget_ns"] = json!(DEFAULT_PUMP_BUDGET_NS);
+    defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
     let written = json!({
         "head": written_revision(&head),
         "reference": written_revision(&reference),
@@ -391,22 +318,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "settings_by_variable": by_variable,
         "work_folder": WORK,
         "executions_per_build": executions,
-        "fire": fire,
+        "part": part.part,
+        "params": params,
         "cycle_mhz": cycle_mhz,
         "cycle": cycle,
         "resolution_at_the_start": resolutions,
-        "defaults": {
-            "mainline": DEFAULT_MAINLINE,
-            "timers": DEFAULT_TIMERS,
-            "rounds": DEFAULT_ROUNDS,
-            "period_ns": DEFAULT_PERIOD_NS,
-            "tolerance_ns": DEFAULT_TOLERANCE_NS,
-            "lots": DEFAULT_LOTS,
-            "warmup_lots": DEFAULT_WARMUP_LOTS,
-            "executions": DEFAULT_EXECUTIONS,
-            "pump_budget_ns": DEFAULT_PUMP_BUDGET_NS,
-            "cycle_mhz": DEFAULT_CYCLE_MHZ,
-        },
+        "defaults": defaults,
     });
     Ok(Settings {
         bench_commit,
@@ -414,8 +331,9 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         reference,
         work,
         executions,
-        paths,
-        fire,
+        part: part.part.clone(),
+        paths: part.paths.clone(),
+        params,
         control,
         variant,
         written,
@@ -548,42 +466,15 @@ impl Settings {
 mod tests {
     use super::*;
 
-    /// The names of the paths are those of the measured program.
+    /// 1.5 steps over N is compared with one cycle.
     #[test]
-    fn the_paths_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/fire.rs");
-        for path in PATHS {
-            assert!(program.contains(&format!("=> \"{path}\"")), "{path}");
-        }
-        assert!(PATHS.contains(&ONE_SHOT));
-    }
-
-    #[test]
-    fn the_paths_are_read_in_their_order_none_twice() {
-        let all: Vec<String> = PATHS.iter().map(|p| (*p).to_owned()).collect();
-        assert_eq!(paths(None).ok(), Some(all));
-        assert_eq!(
-            paths(Some("periodic-derived, one-shot,one-shot".into())).ok(),
-            Some(vec!["one-shot".to_owned(), "periodic-derived".to_owned()])
-        );
-        assert!(matches!(
-            paths(Some("periodic".into())),
-            Err(Stop::Usage(_))
-        ));
-    }
-
-    /// N is K on the path of one due, R × K on a periodic path; the step divided by N is
-    /// compared with one cycle.
-    #[test]
-    fn the_step_of_the_clock_is_read_against_one_cycle_per_fire() {
-        assert_eq!(fires_per_lot(ONE_SHOT, 1024, 16), 1024);
-        assert_eq!(fires_per_lot("periodic-given", 1024, 16), 16_384);
+    fn the_step_of_the_clock_is_read_against_one_cycle_per_unit() {
         // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.271 ns at 3 696 MHz.
         let step = 125.0 / 3.0;
-        let one_shot = resolution(ONE_SHOT, 1024, 16, step, DEFAULT_CYCLE_MHZ);
+        let one_shot = resolution(parts::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(one_shot["under_one_cycle"], json!(true));
         // Over 8 fires, 7.8 ns: far over one cycle.
-        let few = resolution(ONE_SHOT, 8, 16, step, DEFAULT_CYCLE_MHZ);
+        let few = resolution(parts::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
     }
 
@@ -641,12 +532,15 @@ mod tests {
 
     #[test]
     fn a_variant_never_takes_the_published_name() {
-        let all: Vec<String> = PATHS.iter().map(|p| (*p).to_owned()).collect();
-        assert!(variant_parts(&all, &[], false).is_empty());
+        let all: Vec<String> = parts::FIRE.iter().map(|p| (*p).to_owned()).collect();
+        assert!(variant_parts(true, &all, &[], false).is_empty());
         assert_eq!(
-            variant_parts(&["one-shot".to_owned()], &["timers"], false),
+            variant_parts(false, &["one-shot".to_owned()], &["timers"], false),
             vec!["one-shot".to_owned(), "timers".to_owned()]
         );
-        assert_eq!(variant_parts(&all, &[], true), vec!["control".to_owned()]);
+        assert_eq!(
+            variant_parts(true, &all, &[], true),
+            vec!["control".to_owned()]
+        );
     }
 }

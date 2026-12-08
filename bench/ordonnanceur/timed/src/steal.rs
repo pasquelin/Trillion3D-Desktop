@@ -1,0 +1,264 @@
+//! The part « steal » (audit of 2026-12-05, finding C1; docs/design/ordonnanceur.md, amendment 43
+//! point 3): a burst of tasks taken from a global shelf by the workers, their own queues empty.
+//! A worker of frame looks for a task band by band, from the highest: its own queue, then the
+//! global shelf of the band, then the thieves' turn. A take from an empty shelf pays a full
+//! barrier today; C1 looks first (`is_empty`, two reads in the total order) and pays the barrier
+//! only on a shelf that holds something — at the price of that look on a shelf that does.
+//!
+//! Two paths, each on a scheduler of its own, `workers` workers of frame, none of service:
+//!
+//! - `burst-urgent`: the K tasks on the shelf of the band `Urgent`, the highest: each take finds
+//!   its task at the first shelf it looks at. The full case alone: what the look costs C1 there.
+//! - `burst-frame`: the K tasks on the shelf of the band `Frame`: each take first looks at the
+//!   shelf `Urgent`, empty, then takes from `Frame`. The empty case and the full case together.
+//!
+//! A lot: the workers each held in a task of the bench (a gate) until every worker holds one;
+//! the K tasks posted on the shelf from the thread of the program, which does not take part; the
+//! gates opened, timed from there until the K tasks are counted. The posts are outside the time:
+//! a single poster would set the pace of the burst. Its value is its time divided by N = K.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use serde_json::json;
+use t3dd_tasks::{
+    Band, Count, Family, SchedulerConfig, TaskContext, TaskKind, TaskPayload, TaskSettings,
+};
+use t3dd_topology::CpuTopology;
+
+use bench_runner::ParamsReader;
+
+use crate::common::{self, Lots, Played, counted, per_unit, refused_lot, spin_until};
+
+/// The lots whose gates are open: the gates of lot L open when it passes L. It only grows within
+/// a path, so a worker slow to see its gate open is never shut in again by the next lot.
+static OPENED: AtomicU64 = AtomicU64::new(0);
+/// Every gate opened, at the end of a path.
+const ALL_OPEN: u64 = u64::MAX;
+/// The gates entered, in this lot: outside the time of the lot only.
+static GATES_IN: AtomicU64 = AtomicU64::new(0);
+
+/// A gate of the lot the first word of its payload names: it holds its worker until the gates
+/// of that lot open.
+fn gate(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    GATES_IN.fetch_add(1, Ordering::AcqRel);
+    while OPENED.load(Ordering::Acquire) <= payload.0[0] {
+        core::hint::spin_loop();
+    }
+}
+
+/// The task of a gate.
+static GATE: TaskKind = TaskKind {
+    name: "bench.ordonnanceur.gate",
+    run: gate,
+};
+
+/// The task of the burst: it counts itself.
+static COUNT_TAKEN: TaskKind = TaskKind {
+    name: "bench.ordonnanceur.count_taken",
+    run: common::count_task,
+};
+
+/// A path of the part.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Path {
+    /// The burst on the shelf of the highest band.
+    BurstUrgent,
+    /// The burst on the shelf of the band of a frame, below an empty one.
+    BurstFrame,
+}
+
+impl Path {
+    /// Every path, in the order a launch plays them.
+    pub const ALL: &[Path] = &[Path::BurstUrgent, Path::BurstFrame];
+
+    /// Its name, in the settings and the result.
+    pub fn name(self) -> &'static str {
+        match self {
+            Path::BurstUrgent => "burst-urgent",
+            Path::BurstFrame => "burst-frame",
+        }
+    }
+
+    fn named(name: &str) -> Option<Path> {
+        Path::ALL.iter().copied().find(|path| path.name() == name)
+    }
+
+    /// The band of the shelf the burst is posted on.
+    fn band(self) -> Band {
+        match self {
+            Path::BurstUrgent => Band::Urgent,
+            Path::BurstFrame => Band::Frame,
+        }
+    }
+}
+
+/// The settings of the part.
+#[derive(Clone, Copy, Debug)]
+pub struct Steal {
+    /// The workers of frame.
+    pub workers: u32,
+    /// K: the tasks of a burst.
+    pub tasks: u32,
+    /// The lots.
+    pub lots: Lots,
+}
+
+/// The settings of the scheduler: `workers` workers of frame, none of service, the probe off;
+/// the global shelves and the reserve of tasks of fixed payload room for the burst and the gates.
+fn config(steal: &Steal) -> Result<SchedulerConfig, String> {
+    let mut config = common::config(steal.workers);
+    let room = steal.tasks.saturating_add(steal.workers);
+    let shelves = TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE;
+    let fixed = TaskSettings::FIXED_TASK_SLOTS_RANGE;
+    if room > *shelves.end() || room > *fixed.end() {
+        return Err(format!(
+            "steal: {room} tasks a lot, past the global shelves ({shelves:?}) or the reserve \
+             ({fixed:?})"
+        ));
+    }
+    config.global_queue_slots = Count::Set(room.max(*shelves.start()));
+    config.fixed_task_slots = Count::Set(room.max(*fixed.start()));
+    Ok(config)
+}
+
+/// Plays `path` on a scheduler of its own, started on `topology` and stopped after.
+pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played, String> {
+    // The workers and the poster.
+    common::fits(u64::from(steal.workers) + 1, topology, path.name())?;
+    if steal.workers == 0 {
+        return Err(format!("{}: no worker takes the burst", path.name()));
+    }
+    let config = config(steal)?;
+    let scheduler = common::started(&config, topology, steal.workers, path.name())?;
+    let scheduler_config = format!("{config:?}");
+    let units = u64::from(steal.tasks);
+    OPENED.store(0, Ordering::Release);
+    let played = (|| {
+        if units == 0 {
+            return Err(format!(
+                "{}: a lot of no task measures nothing",
+                path.name()
+            ));
+        }
+        let mut values = Vec::new();
+        let mut refused = None;
+        for lot in 0..steal.lots.all() {
+            GATES_IN.store(0, Ordering::Release);
+            for _ in 0..steal.workers {
+                scheduler
+                    .spawn_fixed(&GATE, TaskPayload([lot, 0, 0, 0]), Band::Frame)
+                    .map_err(|e| format!("a gate: {e}"))?;
+            }
+            // A post wakes a worker only when the wake seems worth it: a worker held by a gate
+            // never wakes another, so the sleepers are woken here until every gate is held.
+            let held = spin_until(steal.lots.wait_limit, || {
+                let all_in = GATES_IN.load(Ordering::Acquire) >= u64::from(steal.workers);
+                if !all_in {
+                    scheduler.prewake(Family::Frame, steal.workers);
+                }
+                all_in
+            });
+            if !held {
+                let status = scheduler.status();
+                return Err(format!(
+                    "{}, lot {lot}: {} of the {} workers took a gate within the wait limit \
+                     (asleep {:?}, searching {:?}, tasks of the reserve in use {})",
+                    path.name(),
+                    GATES_IN.load(Ordering::Acquire),
+                    steal.workers,
+                    status.asleep,
+                    status.searching,
+                    status.pool_in_use
+                ));
+            }
+            let before = counted().0;
+            for _ in 0..steal.tasks {
+                scheduler
+                    .spawn_fixed(&COUNT_TAKEN, TaskPayload::default(), path.band())
+                    .map_err(|e| format!("a task of the burst: {e}"))?;
+            }
+            let start = Instant::now();
+            OPENED.store(lot + 1, Ordering::Release);
+            // Past the wait limit, the count falls short and the lot is refused.
+            spin_until(steal.lots.wait_limit, || {
+                counted().0.wrapping_sub(before) >= units
+            });
+            let took = start.elapsed();
+            let ran = counted().0.wrapping_sub(before);
+            if let Some(lot) = refused_lot(lot, units, ran) {
+                refused = Some(lot);
+                break;
+            }
+            if steal.lots.keeps(lot) {
+                values.push(per_unit(took, units));
+            }
+        }
+        Ok(Played {
+            units,
+            values,
+            refused,
+            table: json!({
+                "tasks_per_lot": steal.tasks,
+                "workers": steal.workers,
+                "band": format!("{:?}", path.band()),
+            }),
+            scheduler_config,
+        })
+    })();
+    // Every gate open before the stop, which waits for its workers.
+    OPENED.store(ALL_OPEN, Ordering::Release);
+    scheduler.stop();
+    played
+}
+
+/// The part: the paths named in `params`, in the order of [`Path::ALL`].
+pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
+    let paths = common::paths_of(params, Path::ALL, Path::named)?;
+    let steal = Steal {
+        workers: common::narrow(params, "workers")?,
+        tasks: common::narrow(params, "tasks")?,
+        lots: Lots::read(params)?,
+    };
+    let topology = crate::fire::machine()?;
+    let mut played = Vec::new();
+    for path in paths {
+        played.push(play(path, &steal, &topology)?.written(path.name()));
+    }
+    common::result(params, played)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::time::Duration;
+
+    /// Every path plays its lots whole: K tasks each, counted by the tasks.
+    #[test]
+    fn every_path_plays_its_lots_whole() {
+        let _turn = crate::one_at_a_time();
+        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let small = Steal {
+            workers: 2,
+            tasks: 256,
+            lots: Lots {
+                kept: 3,
+                warmup: 1,
+                wait_limit: Duration::from_secs(10),
+            },
+        };
+        for &path in Path::ALL {
+            let played = play(path, &small, &topology).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(played.refused, None, "{}", path.name());
+            assert_eq!(played.values.len(), 3, "{}", path.name());
+        }
+    }
+
+    #[test]
+    fn a_path_is_read_by_its_name() {
+        for &path in Path::ALL {
+            assert_eq!(Path::named(path.name()), Some(path));
+        }
+        assert_eq!(Path::named("burst"), None);
+    }
+}

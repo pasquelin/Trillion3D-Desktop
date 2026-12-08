@@ -1,6 +1,9 @@
-//! The command of the bench `ordonnanceur`: the fire of a timer of the scheduler, measured on the
-//! crate `t3dd_tasks` of a head against that of its reference, and the rule that decides on the
-//! figures (README.md of the bench; docs/design/ordonnanceur.md, amendment 34, point 30).
+//! The command of the bench `ordonnanceur`: a part of the scheduler — the fire of a timer, the wait
+//! of the conductor on its inbox, a batch of a node of fine grain, a burst taken from a global
+//! shelf, a task posted then taken back (`parts.rs`) — measured on the crate `t3dd_tasks` of a head
+//! against that of its reference, and the rule that decides on the figures (README.md of the
+//! bench; docs/design/ordonnanceur.md, amendment 34, point 30; amendment 40 points 5 and 6;
+//! amendment 43 point 3).
 //!
 //! From the root of the repository, the head named:
 //!
@@ -20,6 +23,7 @@
 //! the rule reads.
 
 mod copies;
+mod parts;
 mod rules;
 mod settings;
 
@@ -46,10 +50,25 @@ const RUN_PREFIX: &str = "run-";
 /// The file that marks a run folder of this bench: only such a folder is removed as left over.
 const RUN_MARKER: &str = ".ordonnanceur-run";
 
-/// The result file: `bench/resultats/P1/ordonnanceur-tir.json` with the defaults; otherwise
-/// named after the paths played and the settings that change the figures
-/// (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/ordonnanceur-tir.json");
+/// The result file of each part, in the order of `parts::PARTS`: its published file with the
+/// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for « fire »); otherwise named after the
+/// paths played and the settings that change the figures (`settings::variant_parts`).
+static OUTPUTS: [VariantOutput; parts::PARTS.len()] = [
+    VariantOutput::new(parts::PARTS[0].1),
+    VariantOutput::new(parts::PARTS[1].1),
+    VariantOutput::new(parts::PARTS[2].1),
+    VariantOutput::new(parts::PARTS[3].1),
+    VariantOutput::new(parts::PARTS[4].1),
+];
+
+/// The result file of the part `part`.
+fn result_file_of(part: &str) -> &'static VariantOutput {
+    let at = parts::PARTS
+        .iter()
+        .position(|(name, _)| *name == part)
+        .unwrap_or(0);
+    OUTPUTS.get(at).unwrap_or(&OUTPUTS[0])
+}
 
 #[derive(Default)]
 struct Ordonnanceur {
@@ -135,7 +154,11 @@ impl Bench for Ordonnanceur {
     }
 
     fn default_output(&self) -> &'static str {
-        OUTPUT.get()
+        let part = self
+            .settings
+            .as_ref()
+            .map_or(parts::DEFAULT_PART, |s| &s.part);
+        result_file_of(part).get()
     }
 
     fn launch(&self) -> &'static str {
@@ -157,7 +180,7 @@ impl Bench for Ordonnanceur {
             bench_runner::situates_a_build,
             "the build behind the bench's level and profile",
         )?;
-        OUTPUT.name(&s.variant);
+        result_file_of(&s.part).name(&s.variant);
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
         self.settings = Some(s);
@@ -233,7 +256,7 @@ impl Bench for Ordonnanceur {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = self.read_settings()?;
-        let mut params = s.fire.clone();
+        let mut params = s.params.clone();
         params["clock_step_changes"] = json!(context.settings.clock_step_changes());
         let paths = &s.paths;
         let mut launches = Vec::new();
@@ -266,7 +289,8 @@ impl Bench for Ordonnanceur {
             .iter()
             .map(|path| rules::read_path(&launches, path, step))
             .collect();
-        let decision = rules::decide(&read, &launches, &s.control);
+        let decision = rules::decide(&s.part, &read, &launches, &s.control);
+        let contrasts = rules::contrasts(&parts::contrasts(&s.part, paths), &launches, step);
         let cpu = self
             .cpu
             .as_ref()
@@ -274,7 +298,9 @@ impl Bench for Ordonnanceur {
         let written: Vec<Value> = launches.iter().map(|l| l.written(paths)).collect();
         Ok(json!({
             "decision": decision,
+            "part": s.part,
             "paths": read,
+            "contrasts": contrasts,
             "noise_rule": rules::noise_rule(),
             "clock_step_ns": step,
             "bench_commit": s.bench_commit,
@@ -308,6 +334,15 @@ mod tests {
         let card = include_str!("../README.md");
         let played = card.matches("cargo run").count();
         assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
+    }
+
+    /// Each part has its result file, the published one of the part with the defaults.
+    #[test]
+    fn each_part_has_its_result_file() {
+        assert_eq!(OUTPUTS.len(), parts::PARTS.len());
+        for (part, file) in parts::PARTS {
+            assert_eq!(result_file_of(part).get(), *file);
+        }
     }
 
     #[test]
