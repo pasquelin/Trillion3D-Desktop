@@ -221,6 +221,7 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     write_setting(
         &mut service,
@@ -268,6 +269,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     FIRST_ORDER
         .lock()
@@ -322,6 +324,7 @@ fn a_set_change_tells_only_its_module() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let (tuned, linger) = (OWN_TUNED_TOLD.settings(), OWN_LINGER_TOLD.settings());
     write_setting(
@@ -383,6 +386,7 @@ fn a_module_is_told_the_facts_it_reads() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let warm = FactValue::Text(Box::from("warm"));
     put_facts(&mut service, &commands, one_fact(READ_FACT, warm.clone()));
@@ -415,6 +419,7 @@ fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     put_facts(
         &mut service,
@@ -452,6 +457,7 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     put_facts(
         &mut service,
@@ -533,6 +539,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let changes = [
         (
@@ -578,6 +585,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "late_reader", true, 15)?;
     // The preparation is posted, handed the facts of the launch.
@@ -641,6 +649,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "facade", false, 16)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
@@ -696,6 +705,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut published = FactSet::new();
     host.board().take_facts(&mut published);

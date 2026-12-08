@@ -127,8 +127,11 @@ fn publish_read(level: MemoryPressure) {
 /// Where a pressure reading came from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PressureSource {
-    /// The kernel's own level (the Apple systems).
+    /// The kernel's own level, read from its key (the Apple systems).
     KernelLevel,
+    /// The level the system's memory pressure signal holds, read without calling the system
+    /// (the Apple systems, at the normal level or when the key cannot be read).
+    SystemSignal,
     /// The kernel's stall shares (Linux, Android).
     StallShares,
     /// The memory available on the machine against two thresholds (Windows, and Linux
@@ -222,8 +225,9 @@ pub struct PressurePoll {
 }
 
 /// The service-side reader of the pressure and of the allowed memory. Owned by the memory
-/// service task, outside the frame graph; each poll allocates a little (the system's
-/// readings), never on a worker of the frame.
+/// service task, outside the frame graph, never on a worker of the frame. A poll allocates
+/// what the system's reading allocates: nothing on the Apple systems at the normal level, two
+/// allocations there under pressure, the readings of the libraries and kernel files elsewhere.
 pub struct PressureWatcher {
     probe: PressureProbe,
     thresholds: PressureThresholds,
@@ -871,7 +875,10 @@ mod tests {
         let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
         assert!(first.allowed_bytes > 0 && first.allowed_bytes <= total);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        assert_eq!(first.reading.source, PressureSource::KernelLevel);
+        assert!(matches!(
+            first.reading.source,
+            PressureSource::SystemSignal | PressureSource::KernelLevel
+        ));
         #[cfg(target_os = "windows")]
         assert_eq!(first.reading.source, PressureSource::AvailableMemory);
         #[cfg(any(target_os = "linux", target_os = "android"))]

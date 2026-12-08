@@ -201,18 +201,22 @@ impl SlotChannels {
         Some((kept, &lane[..]))
     }
 
-    /// Closes the step under way: the end of its values in each lane. Within the steps the
+    /// Closes the step under way: the end of its values in each lane, and whether the step wrote
+    /// a value in any of them (its end past the one of the step before). Within the steps the
     /// slot holds, which its index never passes: no allocation.
     #[inline]
-    pub(crate) fn close_step(&mut self) {
+    pub(crate) fn close_step(&mut self) -> bool {
         if self.closed >= self.steps {
-            return;
+            return false;
         }
         self.closed += 1;
+        let mut wrote = false;
         for kept in self.lanes.iter_mut().flatten() {
             let end = t3dd_base::noise::saturated_u32(kept.values.written());
+            wrote |= kept.ends.last().map_or(end > 0, |&before| end > before);
             kept.ends.push(end);
         }
+        wrote
     }
 
     /// Empties every lane, their capacity kept.

@@ -199,6 +199,7 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let place = host
@@ -291,6 +292,7 @@ fn a_panicking_install_fails_the_start() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "steady", true, PANICKING_INSTALL_INVOCATION - 1)?;
     ask(&host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
@@ -376,6 +378,7 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
@@ -473,6 +476,7 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
@@ -547,6 +551,7 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
@@ -670,6 +675,7 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 2);
     for key in ["tuned.width", "linger.wait_ms"] {
