@@ -20,11 +20,7 @@ impl ChannelInput {
 
 impl std::io::Read for ChannelInput {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let available = std::io::BufRead::fill_buf(self)?;
-        let taken = available.len().min(out.len());
-        out[..taken].copy_from_slice(&available[..taken]);
-        std::io::BufRead::consume(self, taken);
-        Ok(taken)
+        read_buffered(self, out)
     }
 }
 
@@ -41,4 +37,14 @@ impl std::io::BufRead for ChannelInput {
     fn consume(&mut self, taken: usize) {
         self.read = (self.read + taken).min(self.buffer.len());
     }
+}
+
+/// Reads into `out` what `input` holds in its buffer, then consumes it: the reading of every
+/// input of the tests that reads by its buffer.
+pub fn read_buffered(input: &mut dyn std::io::BufRead, out: &mut [u8]) -> std::io::Result<usize> {
+    let available = input.fill_buf()?;
+    let taken = available.len().min(out.len());
+    out[..taken].copy_from_slice(&available[..taken]);
+    input.consume(taken);
+    Ok(taken)
 }

@@ -616,7 +616,7 @@ mod tests {
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
-    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::retire::tests::{buffer_desc, device, reference, submitted_on};
     use crate::tape::format::{BufferRange, BufferRef};
     use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
 
@@ -705,15 +705,6 @@ mod tests {
     /// Submits `batch` alone on the main queue: the value it signals.
     fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
         submitted_on(device, MAIN, batch)
-    }
-
-    /// Submits `batch` alone on the native queue `queue`: the value it signals.
-    fn submitted_on(
-        device: &GpuDevice,
-        queue: NativeQueue,
-        batch: NativeBatch,
-    ) -> Result<u64, GpuError> {
-        crate::retire::tests::submitted_on(device, queue, batch)
     }
 
     /// Discards `batch`, never submitted.

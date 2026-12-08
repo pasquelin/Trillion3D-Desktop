@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
     }
 
     /// A tape of the main queue that copies the two words of `from` into `to`.
-    fn copy_tape(device: &GpuDevice, from: BufferId, to: BufferId) -> CommandTape {
+    fn copy_words_tape(device: &GpuDevice, from: BufferId, to: BufferId) -> CommandTape {
         crate::encode::tests::tape_on(device, QueueRole::Main, 1, |pass| {
             pass.copy_buffer(&BufferCopy {
                 from: BufferRange {
@@ -1866,7 +1866,7 @@ pub(crate) mod tests {
         let (source, passing) = (buffer(&device, 2), buffer(&device, 2));
         reference(&device).hold_queue(main, true);
         reference(&device).hold_token(main, true);
-        let transit = copy_tape(&device, source, passing);
+        let transit = copy_words_tape(&device, source, passing);
         for region in 0..cases {
             assert_eq!(device.claim_image_cases(region), Ok(()));
             let mut tapes = device.new_image_tapes();
@@ -1916,7 +1916,7 @@ pub(crate) mod tests {
         assert_eq!(device.image_case_word(main, 0), Some(PENDING));
         // A submission of the layer that takes the token itself, as the present does.
         assert_eq!(device.drain_before_own(main), Ok(()));
-        let tape = copy_tape(&device, each, copied);
+        let tape = copy_words_tape(&device, each, copied);
         let mut batch = NativeBatch::empty(BatchKind::Image, main);
         let report =
             device
@@ -2442,7 +2442,10 @@ pub(crate) mod tests {
 
         let (device, _images) = opened();
         let (from, to) = (buffer(&device, 2), buffer(&device, 2));
-        let (fill, copy) = (fill_tape(&device, from, 3), copy_tape(&device, from, to));
+        let (fill, copy) = (
+            fill_tape(&device, from, 3),
+            copy_words_tape(&device, from, to),
+        );
         let BackgroundSubmit::Submitted(point) = background(&device, &[&fill, &copy]) else {
             panic!("the batch leaves during its own drain");
         };
@@ -2488,7 +2491,7 @@ pub(crate) mod tests {
         let (between, to) = (buffer(&device, 2), buffer(&device, 2));
         let (fill, copy) = (
             fill_tape(&device, between, 5),
-            copy_tape(&device, between, to),
+            copy_words_tape(&device, between, to),
         );
         reference(&device).hold_token(main, true);
         let first = background(&device, &[&fill]);

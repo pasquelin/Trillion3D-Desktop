@@ -718,7 +718,7 @@ mod tests {
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
-        ReflectedValues, TypeRegistry, World,
+        ReflectedValues, World,
     };
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -1195,10 +1195,8 @@ mod tests {
 
     /// A world of the module `glow`, made of `settings`.
     fn world_of(settings: &EcsSettings) -> Result<World, EcsError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&GLOW_TYPES);
         World::new(
-            &types.freeze()?,
+            &crate::test_support::types_of(&[&GLOW_TYPES])?,
             &EcsRules::from_settings(settings, test_facts()),
         )
     }

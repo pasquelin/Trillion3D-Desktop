@@ -1630,9 +1630,12 @@ fn waits_of_a_call(
 ) -> Result<(u64, u64), String> {
     let before = at_rest(registry)?;
     let opened = journal_mark();
-    let invocation = t3dd_command::test_support::queued(
-        registry.call(&mut person(), CallRequest::json(name, args)),
-    );
+    let invocation = match registry.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => {
+            return Err(format!("{name} answered at once: {:?}", envelope.status));
+        }
+        CallTicket::Queued(invocation) => invocation,
+    };
     let mut patience = Patience::new();
     let mut answered = false;
     while !(answered && effect.seen(registry)) {

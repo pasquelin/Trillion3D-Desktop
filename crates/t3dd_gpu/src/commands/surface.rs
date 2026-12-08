@@ -93,7 +93,7 @@ mod set {
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
         HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
-        export_png, hand_the_device,
+        export_png, hand_the_device, png_export_plan,
     };
     use crate::surface::table::AcquireBound;
 
@@ -371,8 +371,8 @@ mod set {
         args: &SurfaceExportArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        crate::commands::read::png_export_plan(
-            &format!("the last image {} presented", args.surface),
+        png_export_plan(
+            format_args!("the last image {} presented", args.surface),
             &args.path,
         )
     }

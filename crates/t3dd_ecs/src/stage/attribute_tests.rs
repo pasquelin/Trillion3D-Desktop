@@ -89,7 +89,9 @@ fn drift(mut places: Query<'_, &mut Position>) -> Result<(), EcsError> {
     step_places(&mut places)
 }
 
-/// Moves each place one step: the work of `advance` and of `drift`.
+/// Moves each place one step: the work of `advance` and of `drift`. Out of a system, the
+/// guard of predicted systems against the maths of the platform does not see it: it adds
+/// only, as a predicted system may.
 fn step_places(places: &mut Query<'_, &mut Position>) -> Result<(), EcsError> {
     places.for_each_chunk(|view| {
         let mut places = view.split();

@@ -214,7 +214,7 @@ pub(crate) fn save_check(
 
 /// The names, the prefix and `all` of `setting.save`.
 pub(crate) fn saved(args: &SaveArgs) -> MarkedTargets<'_> {
-    marked_names(&args.names, args.prefix.as_deref(), args.all)
+    listed_targets(&args.names, args.prefix.as_deref(), args.all)
 }
 
 /// `setting.import`: the values it gives; a file it names is read by a job.
@@ -276,13 +276,17 @@ pub(crate) fn fact_clear_check(
 }
 
 /// The settings `names`, those under `prefix`, or `all`.
-fn marked_names<'a>(names: &'a [String], prefix: Option<&'a str>, all: bool) -> MarkedTargets<'a> {
+fn listed_targets<'a>(
+    names: &'a [String],
+    prefix: Option<&'a str>,
+    all: bool,
+) -> MarkedTargets<'a> {
     MarkedTargets::Names { names, prefix, all }
 }
 
 /// The names, the prefix and `all` of `args`.
 pub(crate) fn names(args: &NamesArgs) -> MarkedTargets<'_> {
-    marked_names(&args.names, args.prefix.as_deref(), args.all)
+    listed_targets(&args.names, args.prefix.as_deref(), args.all)
 }
 
 /// Refuses a value a command would write in a profile for a setting kept out of the profiles

@@ -504,7 +504,6 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     /// A link without a payload.

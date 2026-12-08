@@ -1314,11 +1314,7 @@ struct FedInput {
 
 impl Read for FedInput {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let taken = available.len().min(out.len());
-        out[..taken].copy_from_slice(&available[..taken]);
-        self.consume(taken);
-        Ok(taken)
+        channel_input::read_buffered(self, out)
     }
 }
 

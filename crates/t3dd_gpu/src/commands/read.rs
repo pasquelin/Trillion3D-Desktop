@@ -642,7 +642,10 @@ fn png_file(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, png::Enc
 }
 
 /// The plan of an export of `what` as a PNG file at the path `text` names.
-pub(crate) fn png_export_plan(what: &str, text: &str) -> Result<t3dd_command::Plan, CommandError> {
+pub(crate) fn png_export_plan(
+    what: core::fmt::Arguments<'_>,
+    text: &str,
+) -> Result<t3dd_command::Plan, CommandError> {
     let path = export_path(text)?;
     Ok(t3dd_command::Plan {
         summary: format!(
@@ -1083,7 +1086,7 @@ mod set {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         super::png_export_plan(
-            &format!(
+            format_args!(
                 "the level {} of the layer {} of {}",
                 args.mip, args.layer, args.handle
             ),

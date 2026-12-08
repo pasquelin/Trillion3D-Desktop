@@ -635,10 +635,6 @@ impl Drop for StructureLog {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
-
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
@@ -803,10 +799,7 @@ mod tests {
         (from..from + count)
             .map(|position| {
                 let index = t3dd_base::noise::saturated_u32(position);
-                record_of(EntityHandle::from_raw(RawHandle::new(
-                    index,
-                    NonZeroU32::MIN,
-                )))
+                record_of(EntityHandle::first_of(index))
             })
             .collect()
     }
