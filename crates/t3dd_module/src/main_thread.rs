@@ -12,21 +12,31 @@ use t3dd_base::EngineError;
 use crate::codes;
 
 /// A loop a module gives the main thread to: the loop of the system's events.
+///
+/// What the loop owes the engine (amendment 46): the preparation of the module never touches the
+/// main thread, the windows are made inside the loop; while the engine stops in order, the loop
+/// keeps serving its events and what is posted to it, until it is asked to leave, which comes
+/// once the modules stopped: the stop of the module of the window closes what it holds through
+/// the loop.
 pub trait MainThreadLoop: Send {
-    /// Runs on the main thread until the loop leaves. `end` stops the engine and waits for its
-    /// stop: a loop that never returns (iOS, the Web) calls it in its callback of exit; any other
-    /// may, and the facade stops the engine anyway once the loop returned.
+    /// Runs on the main thread until the loop leaves. To stop the engine, the loop calls
+    /// `end.ask_stop()` and goes on serving until it is asked to leave. A loop that never returns
+    /// (iOS, the Web) calls `end.stop_and_wait()` in its callback of exit, once it closed itself
+    /// what it holds on the main thread. A loop that returns stops the engine: the facade asks the
+    /// stop once the loop returned.
     ///
     /// # Errors
     ///
-    /// What made the loop leave on a fault: the facade says it in the journal and stops the
-    /// engine.
+    /// What made the loop leave on a fault: the facade says it in the journal, stops the engine,
+    /// and the run of the engine gives it, with an exit code of failure.
     fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError>;
 }
 
 /// What asks a loop given the main thread to leave, from any thread: the facade asks it once the
 /// thread of the conductor has stopped the engine, or ended on a panic, so that the main thread
 /// never stays in a loop with no engine behind it. Asked twice, or once the loop left, nothing.
+/// **Asked before the loop runs** (a stop asked before the run, a fault at the first cycle), the
+/// request is kept: the loop leaves as soon as it starts, without waiting for another.
 pub trait LoopLeave: Send + Sync {
     /// Asks the loop to leave.
     fn leave(&self);
@@ -34,8 +44,14 @@ pub trait LoopLeave: Send + Sync {
 
 /// What stops the engine from the main thread, lent to a loop while it runs.
 pub trait EngineEnd {
+    /// Asks the stop of the engine and returns at once: the loop goes on serving until it is
+    /// asked to leave, once the modules stopped.
+    fn ask_stop(&self);
+
     /// Asks the stop of the engine, and returns once it is done: the modules stopped, the
-    /// conductor closed, its thread ended. A second call returns at once.
+    /// conductor closed, its thread ended. The main thread serves nothing meanwhile: only for a
+    /// callback of exit, once the loop closed itself what it holds on the main thread. A second
+    /// call returns at once.
     fn stop_and_wait(&self);
 }
 
@@ -47,7 +63,7 @@ pub type MainThreadPost = Box<dyn Fn(Box<dyn MainThreadLoop>) -> bool + Send + S
 type LeaveCell = Arc<OnceLock<Arc<dyn LoopLeave>>>;
 
 /// The door of the main thread: published with the registry of commands by the facade, only when
-/// the conductor runs on a thread of its own. One loop per process passes it.
+/// the conductor runs on a thread of its own. One loop per engine passes it.
 pub struct MainThreadDoor {
     post: MainThreadPost,
     /// What asks the loop given to leave: set by the first `give` only, which marks the door
@@ -86,7 +102,7 @@ impl MainThreadDoor {
     ///
     /// # Errors
     ///
-    /// `module.main_thread_given` (a loop passed the door already: one per process);
+    /// `module.main_thread_given` (a loop passed the door already: one per engine);
     /// `module.main_thread_gone` (the main thread no longer waits: the engine stops; `run` is
     /// dropped).
     pub fn give(
@@ -100,7 +116,7 @@ impl MainThreadDoor {
             return Err(EngineError::new(
                 codes::MAIN_THREAD_GIVEN,
                 t3dd_base::message!("a loop was given the main thread already";
-                    hint = "give the main thread one loop per process: the loop of the system's events"),
+                    hint = "give the main thread one loop per engine: the loop of the system's events"),
             ));
         }
         if (self.post)(run) {

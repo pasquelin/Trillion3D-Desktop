@@ -131,6 +131,9 @@ pub enum ExitCause {
     Asked,
     /// A panic stopped the engine in order (`engine.stopped_on_panic`).
     StoppedOnPanic,
+    /// The loop of the system's events, given the main thread, left on a fault, and the engine
+    /// stopped (amendment 46): the run gives the fault.
+    LoopFailed,
 }
 
 /// What a run or the stop of an engine says.
@@ -145,17 +148,19 @@ pub struct ExitReport {
 }
 
 impl ExitCause {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub(crate) fn exit_code(self) -> ExitCode {
         match self {
             Self::Asked => ExitCode::SUCCESS,
-            Self::StoppedOnPanic => ExitCode::FAILURE,
+            Self::StoppedOnPanic | Self::LoopFailed => ExitCode::FAILURE,
         }
     }
 }
 
 impl ExitReport {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub fn exit_code(&self) -> ExitCode {
         self.cause.exit_code()
     }

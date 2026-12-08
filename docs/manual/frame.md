@@ -129,17 +129,20 @@ Without a window, the conductor runs on the thread that calls `Engine::run`, as 
 server or a test expects. When the module `window` is in the project and on at the start, and
 the profile has a window (not `headless`), the system's window loop needs the main thread: the
 engine then makes the conductor on a thread of its own, `t3dd-conductor`, at the class of
-`task.conductor_class`, with a stack of `engine.conductor_stack_bytes` (8 MiB by default), and
-`Engine::run` gives the calling thread to the window loop. Nothing else changes for the game:
+`task.conductor_class`, with a stack of `engine.conductor_stack_bytes` (8 MiB by default), which takes one place of
+`task.max_dedicated_threads`, and `Engine::run` gives the calling thread to the window loop. Nothing else changes for the game:
 the same steps, the same images, the same commands. `task.thread.list` shows the thread.
 
 In that case the stop of the engine happens inside `Engine::run`: when the run ends
 (`engine.stop`, a window closed, a stop on a panic), the modules stop while the window loop still
 runs, so that the windows close in order; then the loop leaves, and `Engine::run` returns once
 the conductor's thread has ended. `Engine::stop` gives the report of that stop. If the window
-loop ends on its own (the system quits the program), the engine stops the same way. A panic of
-the conductor's thread asks the loop to leave too: `Engine::run` returns
-`engine.conductor_panicked`, and the exit code says the failure. Once the conductor has left the
+loop ends on its own (the system quits the program), the engine stops the same way. If it ends on
+a fault, the engine stops, `Engine::run` returns that fault and the exit code says the failure
+(`LoopFailed`). If it panics, the engine stops before the panic goes on. A panic of the
+conductor's thread asks the loop to leave too: `Engine::run` returns `engine.conductor_panicked`,
+and the exit code says the failure. The journal file is closed once the loop has left, so that
+what the loop says as it leaves is written. Once the conductor has left the
 main thread, it stays on its thread for the life of the process, even when `window` is switched
 off.
 

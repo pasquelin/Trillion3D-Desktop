@@ -6,24 +6,26 @@
 //! started the engine runs the loop a module gives it through the door, and sleeps on its queue
 //! while none came. The stop of the host is done on the thread of the conductor while the loop
 //! still runs, so that the module of the window closes what it holds before its loop leaves; then
-//! the loop is asked to leave, whatever ended the thread, and the facade waits for the end of the
-//! thread before it gives the hand back. Without the module, nothing of this is made.
+//! the loop is asked to leave, whatever ended the thread, and the facade waits, asleep, for the
+//! end of the thread before it gives the hand back. Without the module, nothing of this is made.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvError, Sender, channel};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
 
 use t3dd_base::{EngineError, HostProfile, ModuleName, message};
 use t3dd_frame::conductor::ConductorStop;
 use t3dd_module::{EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost};
 use t3dd_settings::SettingsRegistry;
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskSettings, ThreadWatch};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskSettings};
 
 use super::{ExitCause, ExitReport, start};
 use crate::boot::{StartParts, error};
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
+use crate::stop;
 
 /// Fixed (format): the module whose loop takes the main thread.
 const WINDOW_MODULE: ModuleName = ModuleName("window");
@@ -98,19 +100,21 @@ fn conductor_panicked() -> EngineError {
 
 /// What the thread of the conductor runs: the start of the conductor, then the order of the main
 /// thread. A panic is caught at the edge of the thread, as it is its last frame: the host is
-/// stopped as it unwinds, as when it ran on the main thread. Whatever ended it, the loop is asked
-/// to leave, then the main thread is told.
+/// stopped as it unwinds, as when it ran on the main thread.
 fn conduct(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) -> AwayEnd {
     catch_unwind(AssertUnwindSafe(|| drive(parts, to_main, orders)))
         .unwrap_or_else(|_panic| AwayEnd::panicked())
 }
 
 /// The start of the conductor, said to the main thread, then the run and the stop, or the stop
-/// alone; the last word for the main thread.
+/// alone; the last word for the main thread. The file of the journal the host opened is left open
+/// by the stop: the main thread closes it once its loop left, so that what the loop says at its
+/// end is written.
 fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) -> AwayEnd {
     let refused = |refusal| AwayEnd {
         run: Some(Err(refusal)),
         report: ExitReport::of_run(ExitCause::Asked),
+        journal_file: false,
     };
     let mut engine = match start::with_conductor(parts) {
         Ok(engine) => engine,
@@ -124,20 +128,36 @@ fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) 
     };
     // A main thread gone stops the host without a run, as an order to stop would.
     let _told = to_main.send(ToMain::Started(stop));
-    match orders.recv() {
+    let run = match orders.recv() {
         Ok(Order::Run) => {
             #[cfg(test)]
             tests::panic_if_asked();
-            let run = engine.run();
-            AwayEnd {
-                run: Some(run),
-                report: engine.stop(),
-            }
+            Some(engine.run())
         }
-        Ok(Order::Stop) | Err(RecvError) => AwayEnd {
-            run: None,
-            report: engine.stop(),
-        },
+        Ok(Order::Stop) | Err(RecvError) => None,
+    };
+    let journal_file = engine.journal_file.swap(false, Ordering::Relaxed);
+    AwayEnd {
+        run,
+        report: engine.stop(),
+        journal_file,
+    }
+}
+
+/// The last word of the thread of the conductor, sent as it is let go: at the end of the body,
+/// or as a panic of the body unwinds (the request to the loop to leave), so that the main thread
+/// is always told. What the body holds besides is let go before; its hold of `alive` goes last,
+/// which tells the main thread the body ended.
+struct LastWord {
+    to_main: Sender<ToMain>,
+    end: Option<AwayEnd>,
+    _alive: Sender<()>,
+}
+
+impl Drop for LastWord {
+    fn drop(&mut self) {
+        let end = self.end.take().unwrap_or_else(AwayEnd::panicked);
+        let _told = self.to_main.send(ToMain::Ended(Box::new(end)));
     }
 }
 
@@ -171,23 +191,27 @@ pub(super) fn start_away(
     };
     let scheduler = Arc::clone(&parts.scheduler);
     let (orders, taken) = channel();
-    let thread = scheduler.spawn_dedicated(
+    let (alive_held, alive) = channel();
+    let made = scheduler.spawn_dedicated(
         spec,
         Box::new(move |_thread| {
-            let last = conduct(parts, &to_main, &taken);
+            let mut word = LastWord {
+                to_main,
+                end: None,
+                _alive: alive_held,
+            };
+            word.end = Some(conduct(parts, &word.to_main, &taken));
+            drop(taken);
             // The loop never runs on without an engine behind it.
             leave.ask();
-            let _told = to_main.send(ToMain::Ended(Box::new(last)));
+            drop(leave);
         }),
     );
-    let thread = match thread {
-        Ok(thread) => thread,
-        Err(refused) => {
-            // The parts of the start fell with the body that was not run: what they started stops.
-            let _stopped = scheduler.stop_here();
-            return Err(error::scheduler(&refused));
-        }
-    };
+    if let Err(refused) = made {
+        // The parts of the start fell with the body that was not run: what they started stops.
+        let _stopped = scheduler.stop_here();
+        return Err(error::scheduler(&refused));
+    }
     drop(scheduler);
     t3dd_journal::journal!(
         info,
@@ -195,7 +219,6 @@ pub(super) fn start_away(
         "the conductor runs on its thread {}: the main thread goes to the loop of the module window",
         CONDUCTOR_THREAD
     );
-    let watch = thread.watch();
     let mut waiting = None;
     loop {
         match queue.recv() {
@@ -204,21 +227,22 @@ pub(super) fn start_away(
                 return Ok(AwayEngine {
                     orders,
                     queue,
-                    watch,
+                    alive,
                     conductor,
                     waiting,
+                    loop_fault: RefCell::new(None),
                     end: RefCell::new(None),
                 });
             }
             Ok(ToMain::Ended(end)) => {
-                wait_for_the_end(&watch);
+                wait_for_the_end(&alive);
                 return Err(match end.run {
                     Some(Err(refused)) => refused,
                     Some(Ok(_)) | None => conductor_panicked(),
                 });
             }
             Err(RecvError) => {
-                wait_for_the_end(&watch);
+                wait_for_the_end(&alive);
                 return Err(conductor_panicked());
             }
         }
@@ -232,27 +256,29 @@ fn stack_bytes(registry: &SettingsRegistry) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
-/// Waits for the thread of the conductor to end, its last word read: only the end of its body
-/// is left, a few instructions, so the main thread yields between two looks.
-fn wait_for_the_end(watch: &ThreadWatch) {
-    while !watch.is_finished() {
-        std::thread::yield_now();
-    }
+/// Waits, asleep, for the body of the thread of the conductor to end: its hold of `alive`, the
+/// last thing it lets go, falls; nothing is ever sent there. Only the release of its place in the
+/// scheduler is left after, which waits for nothing.
+fn wait_for_the_end(alive: &Receiver<()>) {
+    while alive.recv().is_ok() {}
 }
 
 /// What the thread of the conductor said at its end: the outcome of the run, until a run takes
-/// it, and the report of the stop.
+/// it, the report of the stop, and whether the main thread closes the file of the journal.
 struct AwayEnd {
     run: Option<Result<ExitReport, EngineError>>,
     report: ExitReport,
+    journal_file: bool,
 }
 
 impl AwayEnd {
-    /// The end of a thread of the conductor that ended on a panic.
+    /// The end of a thread of the conductor that ended on a panic: the stop, as it unwound,
+    /// closed the file of the journal.
     fn panicked() -> Self {
         Self {
             run: Some(Err(conductor_panicked())),
             report: ExitReport::of_run(ExitCause::StoppedOnPanic),
+            journal_file: false,
         }
     }
 }
@@ -261,10 +287,13 @@ impl AwayEnd {
 pub(crate) struct AwayEngine {
     orders: Sender<Order>,
     queue: Receiver<ToMain>,
-    watch: ThreadWatch,
+    /// Falls when the body of the thread of the conductor ended.
+    alive: Receiver<()>,
     conductor: ConductorStop,
     /// A loop given during the start, before the run.
     waiting: Option<Box<dyn MainThreadLoop>>,
+    /// The fault the loop left on, until the run gives it.
+    loop_fault: RefCell<Option<EngineError>>,
     /// The last word of the thread of the conductor; none while it runs.
     end: RefCell<Option<AwayEnd>>,
 }
@@ -273,6 +302,10 @@ pub(crate) struct AwayEngine {
 struct MainEnd<'a>(&'a AwayEngine);
 
 impl EngineEnd for MainEnd<'_> {
+    fn ask_stop(&self) {
+        self.0.conductor.request();
+    }
+
     fn stop_and_wait(&self) {
         self.0.stop_and_wait();
     }
@@ -280,7 +313,8 @@ impl EngineEnd for MainEnd<'_> {
 
 impl AwayEngine {
     /// Orders the run, then runs on this thread the loop a module gives it, or sleeps on its
-    /// queue until one comes or the thread of the conductor ends; gives the outcome of the run.
+    /// queue until one comes or the thread of the conductor ends; gives the outcome of the run,
+    /// or the fault the loop left on when the run of the conductor ended well.
     pub(super) fn run(&mut self) -> Result<ExitReport, EngineError> {
         if self.end.get_mut().is_none() {
             // Refused, the thread has ended: its last word is in the queue.
@@ -288,7 +322,12 @@ impl AwayEngine {
             let mut next = self.waiting.take();
             while self.end.get_mut().is_none() {
                 if let Some(run) = next.take() {
-                    self.run_loop(run);
+                    // A last word already come — a stop asked before the run, a fault at the first
+                    // cycle —: the loop is not launched. One that comes after the look reaches the
+                    // loop as a request to leave kept for its start (`LoopLeave`).
+                    if !self.ended_meanwhile() {
+                        self.run_loop(run);
+                    }
                     continue;
                 }
                 match self.queue.recv() {
@@ -296,32 +335,63 @@ impl AwayEngine {
                     said => self.take_end(said),
                 }
             }
-            wait_for_the_end(&self.watch);
+            self.after_the_end();
         }
+        let fault = self.loop_fault.get_mut().take();
         self.end
             .get_mut()
             .as_mut()
             .map_or(Ok(ExitReport::of_run(ExitCause::Asked)), |end| {
-                end.run
-                    .take()
-                    .unwrap_or(Ok(ExitReport::of_run(end.report.cause)))
+                match (end.run.take(), fault) {
+                    (Some(Ok(_)), Some(fault)) => {
+                        end.report.cause = ExitCause::LoopFailed;
+                        Err(fault)
+                    }
+                    (Some(run), _) => run,
+                    (None, _) => Ok(ExitReport::of_run(end.report.cause)),
+                }
             })
     }
 
-    /// Runs `run` on this thread until it leaves; then the engine stops, if it was not stopped.
-    fn run_loop(&self, run: Box<dyn MainThreadLoop>) {
-        if let Err(fault) = run.run(&MainEnd(self)) {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the loop of the main thread left on a fault, the engine stops: {}",
-                fault.to_string()
-            );
+    /// Whether the last word of the thread of the conductor is in the queue now, read without a
+    /// wait; kept when it is.
+    fn ended_meanwhile(&self) -> bool {
+        while self.end.borrow().is_none() {
+            match self.queue.try_recv() {
+                Ok(said) => self.take_end(Ok(said)),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.take_end(Err(RecvError)),
+            }
         }
-        self.stop_and_wait();
+        self.end.borrow().is_some()
     }
 
-    /// Asks the conductor to stop, then waits for the end of its thread; at once once it ended.
+    /// Runs `run` on this thread until it leaves; then the engine stops, if it was not stopped. A
+    /// fault of the loop is said and kept for the run; a panic of the loop stops the engine before
+    /// it goes on unwinding, so that no thread of the conductor is left behind it.
+    fn run_loop(&self, run: Box<dyn MainThreadLoop>) {
+        let ran = catch_unwind(AssertUnwindSafe(|| run.run(&MainEnd(self))));
+        match ran {
+            Ok(Ok(())) => self.stop_and_wait(),
+            Ok(Err(fault)) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the loop of the main thread left on a fault, the engine stops: {}",
+                    fault.to_string()
+                );
+                *self.loop_fault.borrow_mut() = Some(fault);
+                self.stop_and_wait();
+            }
+            Err(panic) => {
+                self.stop_and_wait();
+                self.after_the_end();
+                resume_unwind(panic);
+            }
+        }
+    }
+
+    /// Asks the conductor to stop, then waits for its last word; at once once it came.
     fn stop_and_wait(&self) {
         if self.end.borrow().is_none() {
             self.conductor.request();
@@ -329,18 +399,31 @@ impl AwayEngine {
         }
     }
 
-    /// Waits for the last word of the thread of the conductor, then for the end of the thread; a
-    /// loop that comes meanwhile is dropped, as the engine stops.
+    /// Waits for the last word of the thread of the conductor; a loop that comes meanwhile is
+    /// dropped, as the engine stops.
     fn await_end(&self) {
         while self.end.borrow().is_none() {
             let said = self.queue.recv();
             self.take_end(said);
         }
-        wait_for_the_end(&self.watch);
+    }
+
+    /// Once the last word came: waits for the end of the thread, then closes the file of the
+    /// journal the stop left open, what the loop said at its end written; once.
+    fn after_the_end(&self) {
+        wait_for_the_end(&self.alive);
+        let close = self
+            .end
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|end| core::mem::take(&mut end.journal_file));
+        if close {
+            stop::close_journal_file();
+        }
     }
 
     /// Keeps the last word of the thread of the conductor, when `said` is one; a queue closed is
-    /// a thread ended without a word, as on a panic.
+    /// a thread ended without a word, as on a panic. A loop that comes now is dropped.
     fn take_end(&self, said: Result<ToMain, RecvError>) {
         let end = match said {
             Ok(ToMain::Ended(end)) => *end,
@@ -360,13 +443,18 @@ impl AwayEngine {
             .map_or(ExitReport::of_run(ExitCause::Asked), |end| end.report)
     }
 
-    /// Orders the stop of the host if its thread runs, and waits for its end.
+    /// Stops the host if its thread runs, waits for its end, and closes the file of the journal.
+    /// A loop given and never run is let go first. The conductor is asked to stop as well as
+    /// ordered: a run left by a panic of the loop reads no order.
     fn finish(&mut self) {
         if self.end.get_mut().is_none() {
+            drop(self.waiting.take());
+            self.conductor.request();
             // Refused, the thread has ended: its last word is in the queue.
             let _ordered = self.orders.send(Order::Stop);
             self.await_end();
         }
+        self.after_the_end();
     }
 }
 

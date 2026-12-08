@@ -105,12 +105,17 @@ its conductor to a thread of its own, it publishes a `MainThreadDoor` with the r
 commands, and the main thread waits behind it. Read it in your preparation with
 `t3dd_command::published::<MainThreadDoor>(context.commands())`; when it is there, give it your
 loop, a `MainThreadLoop`, and what asks that loop to leave, a `LoopLeave`, with `give`. The main
-thread runs your loop as soon as `Engine::run` is called; it lends it an `EngineEnd`, whose
-`stop_and_wait` stops the engine and returns once it is stopped: call it from a loop that never
-returns, in its callback of exit. The engine asks your loop to leave once it has stopped, and
-also when its conductor's thread ended on a panic: leave then, whatever you were doing.
+thread runs your loop as soon as `Engine::run` is called; it lends it an `EngineEnd`. To stop the
+engine (a window closed), call `ask_stop` and keep serving your events and what is posted to you:
+the modules stop while your loop runs, so your module closes its windows through it. The engine
+asks your loop to leave once it has stopped, and also when its conductor's thread ended on a
+panic: leave then, whatever you were doing. A request to leave that comes before your loop
+starts is kept: leave as soon as you start. `stop_and_wait` stops the engine and returns once it
+is stopped, the main thread serving nothing meanwhile: call it only from the callback of exit of
+a loop that never returns, after you closed what you hold on the main thread. Never touch the
+main thread from your preparation: make your windows inside the loop.
 
-One loop passes the door per process: a second `give` is refused with
+One loop passes the door per engine: a second `give` is refused with
 `module.main_thread_given`, and a `give` once the engine stops with `module.main_thread_gone`.
 No door means the conductor kept the main thread (no window profile, or `window` off at the
 start): your module cannot run its loop in this process.
