@@ -168,12 +168,9 @@ impl Bench {
         Ok(result_of(name, &envelope)?)
     }
 
-    /// The code the plan of `entity.set_parent` with `args` is refused with.
-    pub fn answer_code_of_plan(&mut self, args: &str) -> Outcome<String> {
-        let envelope = self.answer(
-            CallRequest::json("entity.set_parent", args).dry_run(),
-            false,
-        )?;
+    /// The code the plan of `name` with `args` is refused with.
+    pub fn plan_refusal(&mut self, name: &str, args: &str) -> Outcome<String> {
+        let envelope = self.answer(CallRequest::json(name, args).dry_run(), false)?;
         let error = envelope.error.as_ref().ok_or("the plan is refused")?;
         Ok(error.0.code.as_str().to_owned())
     }

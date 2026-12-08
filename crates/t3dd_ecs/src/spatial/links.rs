@@ -11,7 +11,7 @@ use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::{EcsError, ParentRefusal};
-use crate::spatial::placement::{HierarchyLinks, ParentLink};
+use crate::spatial::placement::{HierarchyLinks, ParentLink, Placement};
 use crate::spatial::rows::read_row;
 use crate::spatial::table::HierarchyTable;
 
@@ -65,7 +65,7 @@ impl World {
     ) -> Result<(), EcsError> {
         let key = self.spatial_key::<ParentLink>()?;
         if let Some(parent) = parent {
-            self.check_parent(child, parent)?;
+            self.cells.check_parent(child, parent)?;
             if let ChildPlace::Before(sibling) | ChildPlace::After(sibling) = place
                 && (sibling == child
                     || !self.contains(sibling)
@@ -84,11 +84,6 @@ impl World {
             given?;
         }
         Ok(())
-    }
-
-    /// `WorldCells::check_parent`.
-    fn check_parent(&self, child: EntityHandle, parent: EntityHandle) -> Result<(), EcsError> {
-        self.cells.check_parent(child, parent)
     }
 }
 
@@ -132,9 +127,7 @@ impl WorldCells {
         }
         Ok(())
     }
-}
 
-impl WorldCells {
     /// The key of `T`, a type of the module `spatial`: a single search of the types, for the
     /// one type a read needs; `UnknownType` when it is not declared.
     fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
@@ -154,6 +147,15 @@ impl WorldCells {
         entity: EntityHandle,
     ) -> Result<Option<EntityHandle>, EcsError> {
         Ok(read_row::<ParentLink>(self, key, entity)?.map(|link| link.parent))
+    }
+
+    /// The placement of `entity`, read in its row; `None` when it has none or the world has no
+    /// placements: what `entity.set_parent` and `entity.destroy` compose to keep a place.
+    pub(crate) fn placement_of(&self, entity: EntityHandle) -> Result<Option<Placement>, EcsError> {
+        match self.types.key_of::<Placement>() {
+            Some(key) => read_row::<Placement>(self, key, entity),
+            None => Ok(None),
+        }
     }
 
     /// `World::for_each_child`, on the cells the world shares with the share of its storage.

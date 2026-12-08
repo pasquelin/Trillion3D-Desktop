@@ -4,22 +4,21 @@
 //! that calling it again with that puts the world back (docs/design/ecs.md amendment 32).
 
 use t3dd_command::{CommandError, Registry, published};
-use t3dd_math::{Vec3A, WorldPosition};
+use t3dd_math::{Affine, Vec3A, WorldPosition};
 
 use crate::commands::forms::{
     EntityDestroyArgs, EntityDestroyResult, RandomSetArgs, RandomSetResult, RelationArgs,
     RelationResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult, TypesReloadResult,
 };
 use crate::commands::observe::{
-    chain_place, destroyed_and_detached, has_placement, link_state, pair_of, parent_frame,
-    parent_move, payload_of,
+    chain_place, destroyed_and_detached, link_state, pair_of, parent_move, payload_of,
 };
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::entity::EntityHandle;
 use crate::entity::world::{World, WorldCells};
 use crate::identity::WorldSeed;
 use crate::registry::frozen::TypeRegistry;
-use crate::spatial::{ChildPlace, Placement};
+use crate::spatial::{ChildPlace, GlobalPlacement, Placement};
 
 /// `entity.destroy`: every entity checked and every detached child given its place in the world
 /// first, then the children detached, then the entities destroyed leaves first, each before
@@ -69,25 +68,25 @@ pub(crate) fn entity_destroy(
     })
 }
 
-/// The placement local to `parent` (to the world for none) that keeps `child` where it is in
-/// the world, and whether only near (the parent shears it: the nearest rotation and scale);
-/// `None` when `child` has no placement of its own. Its place and that of the parent come from
-/// their chains of placements: right after a creation too, before the first propagation.
+/// The placement local to the parent of frame `frame` (its place in the world and the inverse
+/// of its linear part, `ParentMove::frame`; the world for none) that keeps `child` where it is
+/// in the world, and whether only near (the parent shears it: the nearest rotation and scale);
+/// `None` when `child` has no placement of its own. Its place comes from its chain of
+/// placements: right after a creation too, before the first propagation.
 fn local_keeping_place(
     cells: &WorldCells,
     child: EntityHandle,
-    parent: Option<EntityHandle>,
+    frame: Option<(GlobalPlacement, Affine)>,
     tolerance: f64,
 ) -> Result<Option<(Placement, bool)>, CommandError> {
-    if !has_placement(cells, child)? {
+    if cells.placement_of(child).map_err(refused)?.is_none() {
         return Ok(None);
     }
     let Some(global) = chain_place(cells, child)? else {
         return Ok(None);
     };
-    let (linear, position) = match parent {
-        Some(parent) => {
-            let (frame, inverse) = parent_frame(cells, parent)?;
+    let (linear, position) = match frame {
+        Some((frame, inverse)) => {
             let [x, y, z] = global.position.relative_to(frame.position).to_array();
             let [x, y, z] = inverse
                 .transform_vector(Vec3A::new(x, y, z))
@@ -131,7 +130,7 @@ pub(crate) fn entity_set_parent(
     }
     let local = if args.keep_global {
         let tolerance = world.spatial_rules().map_err(refused)?.shear_tolerance;
-        local_keeping_place(&world.cells, decided.child, decided.parent, tolerance)?
+        local_keeping_place(&world.cells, decided.child, decided.frame, tolerance)?
     } else {
         None
     };

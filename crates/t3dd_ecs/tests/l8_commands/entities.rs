@@ -430,11 +430,14 @@ fn set_parent_at_its_own_place_writes_nothing() -> Outcome {
         fingerprint
     );
     // A parent refused by the plan as by the write.
-    let refused = bench.answer_code_of_plan(&format!(
-        r#"{{"entity":"{}","parent":"{}"}}"#,
-        text(parent),
-        text(first)
-    ))?;
+    let refused = bench.plan_refusal(
+        "entity.set_parent",
+        &format!(
+            r#"{{"entity":"{}","parent":"{}"}}"#,
+            text(parent),
+            text(first)
+        ),
+    )?;
     assert_eq!(refused, "ecs.parent_refused");
     Ok(())
 }

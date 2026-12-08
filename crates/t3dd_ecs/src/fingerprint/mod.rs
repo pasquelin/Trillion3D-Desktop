@@ -603,6 +603,8 @@ impl WorldCells {
                 slots: &mut slots,
             });
         }
+        // The parts of the world's room taken are given back before the work of this call.
+        drop(kept);
         let (mut order, mut links, mut hashers, mut slots) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         f(&mut FingerprintRoom {

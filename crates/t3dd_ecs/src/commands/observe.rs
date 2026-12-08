@@ -28,10 +28,9 @@ use crate::registry::decl::{
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::spatial::{ChildPlace, GlobalPlacement, PARENT_LINK_NAME, ParentLink, Placement};
+use crate::spatial::{ChildPlace, GlobalPlacement, PARENT_LINK_NAME, ParentLink};
 use t3dd_base::{HasErrorCode, message};
 use t3dd_math::{Affine, Vec3};
-use t3dd_reflect::value_as;
 
 // ----- entities ------------------------------------------------------------------------------
 
@@ -229,7 +228,6 @@ pub(crate) fn chain_place(
     cells: &WorldCells,
     entity: EntityHandle,
 ) -> Result<Option<GlobalPlacement>, CommandError> {
-    let key = cells.types.key_of::<Placement>();
     let mut chain = vec![entity];
     while let Some(parent) = chain
         .last()
@@ -242,10 +240,7 @@ pub(crate) fn chain_place(
     }
     let mut place: Option<GlobalPlacement> = None;
     for &at in chain.iter().rev() {
-        let local = match key {
-            Some(key) => placement_in(cells, key, at)?,
-            None => None,
-        };
+        let local = cells.placement_of(at).map_err(refused)?;
         place = match (place, local) {
             (Some(frame), local) => Some(frame.then_local(&local.unwrap_or_default())),
             (None, Some(local)) => Some(GlobalPlacement::of_root(&local)),
@@ -255,52 +250,10 @@ pub(crate) fn chain_place(
     Ok(place)
 }
 
-/// Whether `entity` has a placement of its own.
-pub(crate) fn has_placement(
-    cells: &WorldCells,
-    entity: EntityHandle,
-) -> Result<bool, CommandError> {
-    match cells.types.key_of::<Placement>() {
-        Some(key) => Ok(placement_in(cells, key, entity)?.is_some()),
-        None => Ok(false),
-    }
-}
-
-/// The placement of `entity` (of key `key`), read in shared mode; `None` when it has none.
-fn placement_in(
-    cells: &WorldCells,
-    key: ComponentKey,
-    entity: EntityHandle,
-) -> Result<Option<Placement>, CommandError> {
-    let at = cells
-        .entities()
-        .map_err(refused)?
-        .locate(entity)
-        .map_err(refused)?;
-    if !cells
-        .archetypes
-        .shared()
-        .map_err(refused)?
-        .get(at.archetype)
-        .map_err(refused)?
-        .has(key)
-    {
-        return Ok(None);
-    }
-    let mut local = None;
-    cells
-        .stores
-        .read(key, at.archetype, at.row, &mut |value| {
-            local = value_as::<Placement>(value).copied();
-        })
-        .map_err(refused)?;
-    Ok(local)
-}
-
 /// The inverse of the linear part of the place of `parent` in the world, and that place: what
 /// keeps a child where it is under it. A parent scaled to nothing cannot hold a child in
 /// place: refused.
-pub(crate) fn parent_frame(
+fn parent_frame(
     cells: &WorldCells,
     parent: EntityHandle,
 ) -> Result<(GlobalPlacement, Affine), CommandError> {
@@ -366,6 +319,9 @@ pub(crate) struct ParentMove {
     pub(crate) position: u32,
     /// Whether the child is at that parent and that rank already: nothing to write.
     pub(crate) unchanged: bool,
+    /// With `keep_global`, the place of the new parent in the world and the inverse of its
+    /// linear part (`parent_frame`), read once for the check and the write.
+    pub(crate) frame: Option<(GlobalPlacement, Affine)>,
 }
 
 /// What `entity.set_parent` with `args` would do, every refusal of its write said first: a
@@ -402,9 +358,10 @@ pub(crate) fn parent_move(
         None => (ChildPlace::Last, 0),
     };
     let unchanged = parent == parent_before && position == position_before;
-    if let (Some(parent), true, false) = (parent, args.keep_global, unchanged) {
-        parent_frame(cells, parent)?;
-    }
+    let frame = match (parent, args.keep_global, unchanged) {
+        (Some(parent), true, false) => Some(parent_frame(cells, parent)?),
+        _ => None,
+    };
     Ok(ParentMove {
         child,
         parent,
@@ -413,6 +370,7 @@ pub(crate) fn parent_move(
         place,
         position,
         unchanged,
+        frame,
     })
 }
 
