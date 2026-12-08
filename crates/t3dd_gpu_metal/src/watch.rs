@@ -141,9 +141,11 @@ impl Watch {
         let Some(watcher) = self.watcher.pop() else {
             return WaitOutcome::Woken;
         };
-        // The first sleep makes its thread the one the notifications wake; a sleep from another
-        // thread later is refused by the boundary, and sent back to its loop as a wake, after the
-        // values reached are read (`docs/design/gpu.md` amendment 34 line 10 (c)).
+        // The first sleep makes its thread the one the notifications wake (`docs/design/gpu.md`
+        // amendment 34 line 10 (c)). A wait from another thread later reads the values reached,
+        // may arm a notification and lower `armed` to its value, then is refused at its sleep by
+        // the boundary and sent back to its loop as a wake: its notification wakes the bound
+        // thread, at worst once more than it needed.
         let outcome = self.wait_with(device, &watcher, armed, timeout);
         // Taken from this queue of one place: it goes back.
         let _ = self.watcher.push(watcher);

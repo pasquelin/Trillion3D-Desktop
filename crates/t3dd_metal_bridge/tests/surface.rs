@@ -2721,7 +2721,9 @@ mod apple {
     /// link, a new image of the layer (`nextDrawable`), then the image held; a presentation in a
     /// submission of several batches that it cuts (under Metal 4, the run before it, its own
     /// commit, the run after it); with a link, the image `link_update` took, then the one waiting
-    /// in the sink. The delegate runs on the counted thread.
+    /// in the sink. The delegate runs on the counted thread. The times each acquisition read are
+    /// taken in the count, by a sink that allocates nothing (`docs/design/gpu.md` amendment 34
+    /// line 2).
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -2750,9 +2752,11 @@ mod apple {
             must(device.create_pool(queue), "a pool")?,
             must(device.create_pool(queue), "a pool")?,
         ];
+        let mut handed = 0_u64;
         let mut cut_by_a_presentation = || -> Result<(), String> {
             let surface = some(made.surface.as_mut(), "the surface")?;
             let image = some(surface.acquire(), "an image")?;
+            surface.take_presented_times(&mut |_| handed += 1);
             must(
                 presenter.present_between(device, surface, image, &mut pools)?,
                 "present between two batches",
@@ -2768,10 +2772,9 @@ mod apple {
             counted == 0,
             "a submission cut by a batch that presents allocated",
         )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
         check(
-            !taken(surface).is_empty(),
-            "the reading of the images presented was counted",
+            handed > 0,
+            "the times of the images presented were taken in the count",
         )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
