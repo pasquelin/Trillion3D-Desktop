@@ -417,6 +417,10 @@ pub struct FrameConductor {
     /// Its thread attached a second time as a participant, to play its lots itself while the
     /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
     player: Option<AttachedThread>,
+    /// Whether the facade awaited work of the service no thread began at its last sleep with no
+    /// lot out (`ServiceSource::awaits_service`): between two images, the conductor plays only
+    /// work a whole cycle left so, which a worker woken for it would have begun.
+    awaited_before: bool,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
     port_id: PortId,
@@ -773,6 +777,7 @@ impl FrameConductor {
             wait_asked: None,
             attached,
             player: None,
+            awaited_before: false,
             clock,
             port,
             port_id,
@@ -1798,7 +1803,7 @@ impl FrameConductor {
         while !self.stop.load(Ordering::Acquire) {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
-            self.sleep(scheduler, report.deadline)?;
+            self.sleep(scheduler, report.deadline, &*services)?;
         }
         Ok(())
     }
@@ -1819,7 +1824,7 @@ impl FrameConductor {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
             if self.in_flight > 0 {
-                self.sleep(scheduler, None)?;
+                self.sleep(scheduler, None, &*services)?;
             }
         }
         Ok(())
@@ -1938,23 +1943,41 @@ impl FrameConductor {
     /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
     /// a lot is in flight, or without a worker of the service, it first plays what has no worker
     /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
-    /// —, and sleeps only once nothing is left for it to play.
+    /// —, and sleeps only once nothing is left for it to play. With no lot out, when `services`
+    /// awaits work of the service no thread has begun (`ServiceSource::awaits_service`) — at
+    /// rest, or, between two images, since its last sleep already —, it plays the work of the
+    /// service the same way, whatever workers of the service exist: what a person waits for
+    /// never hangs on them. Otherwise one read of the counts of the workers, and, with no lot
+    /// out, one call of `services`.
     ///
     /// # Errors
     ///
     /// The play of its lots refused (`play_alone`).
-    fn sleep(&mut self, scheduler: &Scheduler, deadline: Option<Nanos>) -> Result<(), FrameError> {
+    fn sleep(
+        &mut self,
+        scheduler: &Scheduler,
+        deadline: Option<Nanos>,
+        services: &dyn ServiceSource,
+    ) -> Result<(), FrameError> {
         let (wanted, until) = self.wakes_awaited(deadline);
         for port in self.ports() {
             port.set_wake_on_return(wanted);
         }
         let workers = scheduler.worker_counts();
-        if (self.in_flight > 0 && workers.frame == 0) || workers.service == 0 {
+        let alone = (self.in_flight > 0 && workers.frame == 0) || workers.service == 0;
+        // Work of the service a person waits for through the facade, which no worker began:
+        // played here with no lot out (`core.md` §3.7) — at rest, at once; between two images,
+        // once a whole cycle left it unbegun, so that a worker woken for it takes it first and the
+        // images never wait for it.
+        let awaits = !alone && self.in_flight == 0 && services.awaits_service();
+        let awaited = awaits && (until.is_none() || self.awaited_before);
+        self.awaited_before = awaits;
+        if alone || awaited {
             if self.ports().any(FrameCompletionPort::has_returned) {
                 self.status.sleeps_skipped += 1;
                 return Ok(());
             }
-            if self.play_alone(scheduler, until)? {
+            if self.play_alone(scheduler, until, awaited)? {
                 // Its budget spent with work left: the next cycle comes first, then it plays on.
                 self.status.sleeps_skipped += 1;
                 return Ok(());
@@ -1995,8 +2018,10 @@ impl FrameConductor {
     /// Plays on the conductor's own thread what has no worker (§3.5 amendment 34): the lots in
     /// flight while the frame has none (`task.frame_workers` at 0), the tasks of the service
     /// between two images while the service has none (`task.service_workers` at 0, "the service
-    /// passes on the caller between two images"). It takes the tasks as a participant — the bands
-    /// of the image, and every band without a worker of the service — by slices of at most
+    /// passes on the caller between two images"), and, `serving`, the work of the service a
+    /// person waits for through the facade, whatever workers of the service exist. It takes the
+    /// tasks as a participant — the bands of the image, and every band without a worker of the
+    /// service, or every band of the service when `serving` — by slices of at most
     /// `frame.wait.play_slice_us`, until none is left, or until `until`, the instant it would wake
     /// at, so that the next cycle is never later than its sleep would make it: after each slice it
     /// reads its clock again, and a task that ran past `until` ends the play before another slice.
@@ -2015,12 +2040,13 @@ impl FrameConductor {
         &mut self,
         scheduler: &Scheduler,
         until: Option<Nanos>,
+        serving: bool,
     ) -> Result<bool, FrameError> {
         let slice = self.settings.play_slice();
         loop {
             let left = until.map(|until| until.saturating_since(self.clock.now()));
             let budget = left.map_or(slice, |left| NanoDuration(left.0.min(slice.0)));
-            if self.play_slice(scheduler, budget)? {
+            if self.slice_of(scheduler, budget, serving)?.idle {
                 return Ok(false);
             }
             // Work left. No deadline, or the deadline within this slice: its budget is spent.
@@ -2038,17 +2064,6 @@ impl FrameConductor {
                 return Ok(true);
             }
         }
-    }
-
-    /// One slice of `play_alone`: the player attached the first time, then one turn of its pump
-    /// over `budget`. Whether nothing is left to play.
-    fn play_slice(
-        &mut self,
-        scheduler: &Scheduler,
-        budget: NanoDuration,
-    ) -> Result<bool, FrameError> {
-        self.slice_of(scheduler, budget, false)
-            .map(|report| report.idle)
     }
 
     /// Plays one slice of at most `frame.wait.play_slice_us` of the work of the service, whatever
@@ -2070,8 +2085,9 @@ impl FrameConductor {
             .map(|report| report.ran > 0)
     }
 
-    /// The body of `play_slice` and `help_service`: `serving` makes the player take the bands
-    /// of the service whatever workers of the service exist. What its turn of pump did.
+    /// One slice of `play_alone` and of `help_service`: the player attached the first time, then
+    /// one turn of its pump over `budget`; `serving` makes it take the bands of the service
+    /// whatever workers of the service exist. What its turn of pump did.
     fn slice_of(
         &mut self,
         scheduler: &Scheduler,
@@ -2111,7 +2127,7 @@ impl FrameConductor {
         if scheduler.worker_counts().service != 0 {
             return Ok(true);
         }
-        while self.play_alone(scheduler, None)? {
+        while self.play_alone(scheduler, None, false)? {
             if self.stop.load(Ordering::Acquire) {
                 return Ok(false);
             }
@@ -4949,7 +4965,7 @@ mod tests {
         scheduler.spawn_fixed(&FLOW, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         // Without a deadline: one slice, the flow left for the next cycle.
         let began = std::time::Instant::now();
-        let left = conductor.play_alone(&scheduler, None)?;
+        let left = conductor.play_alone(&scheduler, None, false)?;
         let alone = began.elapsed();
         assert!(left, "the flow is left for the next cycle");
         // A lot of the image launched on the conductor's port: its return ends the play long
@@ -4977,7 +4993,7 @@ mod tests {
         let far = NanoDuration::from_duration(FAR);
         let until = conductor.clock.now().saturating_add(far);
         let began = std::time::Instant::now();
-        let _left = conductor.play_alone(&scheduler, Some(until))?;
+        let _left = conductor.play_alone(&scheduler, Some(until), false)?;
         let to_the_return = began.elapsed();
         let back = conductor.port.take().is_some();
         FLOW_ENDS.store(true, Ordering::Release);
@@ -5051,7 +5067,7 @@ mod tests {
         }
         let past = NanoDuration::from_duration(PAST_ONE_SLICE);
         let until = conductor.clock.now().saturating_add(past);
-        let left = conductor.play_alone(&scheduler, Some(until))?;
+        let left = conductor.play_alone(&scheduler, Some(until), false)?;
         let played = LONG_PLAYED.load(Ordering::Acquire);
         if !left {
             return Err("the play ended with nothing left".into());

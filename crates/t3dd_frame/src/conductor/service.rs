@@ -188,6 +188,16 @@ pub trait ServiceSource {
     fn propagation_costs(&mut self) -> Option<PropagationCosts> {
         None
     }
+
+    /// Whether work of the service the facade posted and awaits — what a person waits for
+    /// through it: a module switched on, its graphs, an application of `task.*` — is posted and
+    /// no thread has begun it: the conductor then plays the work of the service itself, between
+    /// two images, before it sleeps with no lot out (`play_alone`), so that the wait never hangs
+    /// on a worker of the service the system keeps off the cores for its class. Read at such a
+    /// sleep only, with workers of the service; a few atomic loads. None by default.
+    fn awaits_service(&self) -> bool {
+        false
+    }
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.

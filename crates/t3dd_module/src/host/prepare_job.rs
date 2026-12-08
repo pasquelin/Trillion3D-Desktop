@@ -26,7 +26,7 @@ use t3dd_collections::BoundedQueue;
 use t3dd_command::JobStep;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
-use super::board::ModuleBoard;
+use super::board::{AwaitedWork, ModuleBoard};
 use super::serve::drop_caught;
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule};
@@ -178,6 +178,8 @@ pub(crate) struct PrepareJob {
     clock: MonotonicClock,
     /// Whether its outcome was given: a job dropped without it gives « interrupted ».
     given: bool,
+    /// Counted on the board until it begins: the conductor plays it if no worker takes it.
+    awaited: AwaitedWork,
 }
 
 impl PrepareJob {
@@ -193,6 +195,7 @@ impl PrepareJob {
     ) -> Self {
         let (opener, facts_out) = handles;
         let (outcomes, clock) = shared;
+        let awaited = outcomes.board.awaited_work();
         Self {
             place,
             instance,
@@ -203,12 +206,14 @@ impl PrepareJob {
             outcomes,
             clock,
             given: false,
+            awaited,
         }
     }
 }
 
 impl SteppedJob for PrepareJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.awaited.begin();
         let started = self.clock.now();
         let kept = self.inputs.kept.take();
         // One shelf per module present, at its place: the place of a job is always one. The

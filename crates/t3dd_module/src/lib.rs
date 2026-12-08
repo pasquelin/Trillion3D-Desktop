@@ -59,9 +59,9 @@ pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
-    ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
-    ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecordedState, ServeLent,
-    ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
+    AwaitedWork, ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard,
+    ModuleChange, ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecordedState,
+    ServeLent, ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
