@@ -411,12 +411,23 @@ fn removing(
 ) -> UnderWay {
     UnderWay::Removing(Box::new(Removal {
         give_back,
-        pending: Vec::new(),
         entities,
-        unloaded: ProjectionMap::new(),
-        destroyed: 0,
-        end,
+        ..Removal::of(end)
     }))
+}
+
+impl Removal {
+    /// A removal with nothing to take out yet, that ends with `end`.
+    fn of(end: RemovalEnd) -> Self {
+        Self {
+            give_back: Vec::new(),
+            pending: Vec::new(),
+            entities: Vec::new(),
+            unloaded: ProjectionMap::new(),
+            destroyed: 0,
+            end,
+        }
+    }
 }
 
 /// A work in fault with nothing made, said at once.
@@ -429,6 +440,19 @@ fn cancelled_end(document: DocumentKey, mode: ProjectionMode) -> RemovalEnd {
     let mut finished = ProjectionFinished::begun(document, mode);
     finished.cancelled = true;
     RemovalEnd::Cancelled(finished)
+}
+
+/// The end of a work of `document` in `mode` waiting for the background, whose job ended in
+/// `error`: its cancellation, when one came meanwhile.
+fn waiting_end(
+    (document, mode, cancelled): (DocumentKey, ProjectionMode, bool),
+    error: ProjectionError,
+) -> RemovalEnd {
+    if cancelled {
+        cancelled_end(document, mode)
+    } else {
+        RemovalEnd::Failed(document, error)
+    }
 }
 
 /// The work under way that `work`, taken from the inbox with nothing under way, begins.
@@ -475,14 +499,9 @@ fn start(
                 .iter()
                 .position(|found| found.key == document)
                 .ok_or(ProjectionError::WrongTrack)?;
-            let map = Arc::unwrap_or_clone(state.projected.swap_remove(at).map);
             Some(UnderWay::Removing(Box::new(Removal {
-                give_back: Vec::new(),
-                pending: Vec::new(),
-                entities: Vec::new(),
-                unloaded: map,
-                destroyed: 0,
-                end: RemovalEnd::Removed(document),
+                unloaded: Arc::unwrap_or_clone(state.projected.swap_remove(at).map),
+                ..Removal::of(RemovalEnd::Removed(document))
             })))
         }
         TrackWork::Remove {
@@ -502,12 +521,8 @@ fn start(
             // Taken out, they are deferred again: the next resolution leaves them out.
             Arc::make_mut(&mut projected.expanded).retain(|id| objects.binary_search(id).is_err());
             Some(UnderWay::Removing(Box::new(Removal {
-                give_back: Vec::new(),
                 pending: objects,
-                entities: Vec::new(),
-                unloaded: ProjectionMap::new(),
-                destroyed: 0,
-                end: RemovalEnd::Removed(document),
+                ..Removal::of(RemovalEnd::Removed(document))
             })))
         }
         TrackWork::Add(request) => {
@@ -580,11 +595,7 @@ fn answer(
         ) => Ok(Some(removing(
             handles,
             Vec::new(),
-            if cancelled {
-                cancelled_end(document, mode)
-            } else {
-                RemovalEnd::Failed(document, ProjectionError::Unfilled)
-            },
+            waiting_end((document, mode, cancelled), ProjectionError::Unfilled),
         ))),
         (
             UnderWay::Waiting {
@@ -597,11 +608,10 @@ fn answer(
         ) => Ok(Some(removing(
             Vec::new(),
             Vec::new(),
-            if cancelled {
-                cancelled_end(document, mode)
-            } else {
-                RemovalEnd::Failed(document, error.unwrap_or(ProjectionError::Stopped))
-            },
+            waiting_end(
+                (document, mode, cancelled),
+                error.unwrap_or(ProjectionError::Stopped),
+            ),
         ))),
         (
             UnderWay::Waiting {

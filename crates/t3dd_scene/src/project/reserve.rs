@@ -10,7 +10,6 @@ use t3dd_base::{NanoDuration, ThreadStopwatch};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
 /// Handles being reserved for a projection.
-#[derive(Default)]
 pub struct HandleReservation {
     handles: Vec<EntityHandle>,
     /// The handles wanted.

@@ -64,15 +64,16 @@ pub fn with_scene_node(template: ServiceTemplate, node: SceneNode) -> ServiceTem
 
 impl SceneNode {
     /// The work of the node on the world of `track`: what the service batch counts. The flag
-    /// of the track is lowered once nothing is left for the node, and while the module is off:
-    /// the conductor no longer asks a service batch for it.
+    /// of the track is lowered once nothing is left for the node: the conductor no longer asks
+    /// a service batch for it.
     pub(crate) fn serve(&self, track: TrackId, world: &mut World) -> u32 {
+        if !has_work(world) {
+            self.flags.lower(track);
+            return 0;
+        }
         // Off, the node does nothing; the flag stays raised while work waits, so that the work
         // deposited before the module went off goes on once it is on again.
-        if !self.switched_on.load(Ordering::Acquire) || !has_work(world) {
-            if !has_work(world) {
-                self.flags.lower(track);
-            }
+        if !self.switched_on.load(Ordering::Acquire) {
             return 0;
         }
         let budget = world.batch_budget();
