@@ -601,7 +601,11 @@ impl Document {
     }
 
     /// The range `of` reads in the auxiliary record of `slot`; empty without one.
-    fn aux_range(&self, slot: ObjectSlot, of: fn(&ObjectAux) -> (u32, u32)) -> (u32, u32) {
+    pub(super) fn aux_range(
+        &self,
+        slot: ObjectSlot,
+        of: fn(&ObjectAux) -> (u32, u32),
+    ) -> (u32, u32) {
         self.record(slot)
             .and_then(|record| self.aux_of(record))
             .map_or((0, 0), of)
