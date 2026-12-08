@@ -1336,7 +1336,10 @@ T3DD_SCENE_QUERY_ANCESTOR_WINDOW=most cargo test --package t3dd_scene
 The ordinary steps compile every build setting at its default. This command plays the tests
 of each crate that reads one at both bounds. It reads the calls of `build_setting!` under the
 paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for each, the key,
-the variable, and the crate: the member of the workspace whose folder holds the file. The list
+the variable, and the crate: the member of the workspace whose folder holds the file. A member
+that compiles that file as one of its own, by a `#[path]` on a module or an `include!` of a
+literal path, compiles the setting too: its tests are played with the same variables (the macros
+of the reflection compile the file of the tables of the patterns of the reflection). The list
 is never written in the tool. Then, crate by crate, in the order of their names, it runs `cargo
 test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
 system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then

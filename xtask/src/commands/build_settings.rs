@@ -97,14 +97,17 @@ pub mod commands {
     );
 
     /// The members of the workspace at `root`, and the crates among them that read numeric
-    /// build settings, as their declarations say: the paths of `dev.hardcoded.paths` read,
-    /// with the values of the project.
+    /// build settings, as their declarations say, with the members that compile the file of a
+    /// declaration as one of their own: the paths of `dev.hardcoded.paths` read, with the
+    /// values of the project.
     fn declared(root: &Path) -> Result<(Vec<Package>, Vec<Reader>), CommandError> {
         let resolved = settings::resolve(root, &Session::new())?;
         let read = || -> crate::error::Result<(Vec<Package>, Vec<Reader>)> {
             let found = crate::hardcoded::check(root, &hardcoded::options(&resolved))?;
             let (_, members) = manifest::read_workspace(root)?;
-            let readers = build_settings::readers(root, &members, &found.build_settings)?;
+            let borrowed = build_settings::borrowed_files(root, &members, &found.build_settings)?;
+            let readers =
+                build_settings::readers(root, &members, &found.build_settings, &borrowed)?;
             Ok((members, readers))
         };
         read().map_err(|error| command_error(&error, CHECK_FAILED))
@@ -113,8 +116,9 @@ pub mod commands {
     /// Check the build settings at their bounds: the tests of each crate that reads one.
     ///
     /// Reads the crates that declare a numeric build setting (`build_setting!`) under the
-    /// paths of `dev.hardcoded.paths`, and the variable of the build of each; then, crate by
-    /// crate, runs its tests (`cargo test --package`, every feature permitted on this system on,
+    /// paths of `dev.hardcoded.paths`, and the variable of the build of each, a crate that
+    /// compiles the file of a declaration as one of its own (by a `#[path]` on a module or an
+    /// `include!`) reading its variables too; then, crate by crate, runs its tests (`cargo test --package`, every feature permitted on this system on,
     /// in `target/build-settings`) with every one of its variables set to `least`, then to
     /// `most`, which give the least and the most value each setting admits. What the tests say
     /// goes to standard error as it comes. Fails with `dev.build_settings.tests_failed` when
