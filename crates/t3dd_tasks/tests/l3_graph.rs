@@ -27,6 +27,7 @@ use l3_common::{
 };
 use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
     ExclusiveOutcome, FrameTask, GpuVariantId, GraphError, GraphSpec, MilestoneRef, ModulePresence,
@@ -76,11 +77,9 @@ fn counter() -> Arc<AtomicU64> {
     Arc::new(AtomicU64::new(0))
 }
 
-/// Whether the current thread is a worker whose name starts with `family`.
-fn on_worker(family: &str) -> bool {
-    std::thread::current()
-        .name()
-        .is_some_and(|name| name.starts_with(family))
+/// Whether the current thread is a worker of `role`.
+fn on_worker(role: WorkerRole) -> bool {
+    current_worker_role() == Some(role)
 }
 
 /// Starts a run of the graph of `slot`, in `band`, without input nor port.
@@ -1008,7 +1007,7 @@ impl FrameTask for Counted {
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        if on_worker("t3dd-frame") {
+        if on_worker(WorkerRole::Frame) {
             DROPPED_ON_FRAME_WORKER.store(true, Ordering::Release);
         }
         DROPPED.fetch_add(1, Ordering::AcqRel);
@@ -2522,7 +2521,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
                     ExclusiveOutcome::Continue
                 }),
                 par("work", TAIL_BLOCKS as u32, move |_, _| {
-                    if on_worker("t3dd-service") {
+                    if on_worker(WorkerRole::Service) {
                         ran_on_slow.store(true, Ordering::Release);
                     }
                 }),
@@ -2713,7 +2712,7 @@ impl FrameTask for Serves {
 
 impl Drop for Serves {
     fn drop(&mut self) {
-        if on_worker("t3dd-frame") {
+        if on_worker(WorkerRole::Frame) {
             SERVICE_DROPPED_ON_FRAME.store(true, Ordering::Release);
         }
         SERVICE_DROPPED.fetch_add(1, Ordering::AcqRel);

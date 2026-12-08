@@ -62,7 +62,7 @@ pub(crate) use throttle::Throttle;
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 #[cfg(test)]
 pub(crate) use worker::tests::{hold_at_point, until};
-pub(crate) use worker::{WAITED_ROLE, unpark_participant};
+pub(crate) use worker::{WAITED_ROLE, WORKER_THREAD_PREFIX, unpark_participant};
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};

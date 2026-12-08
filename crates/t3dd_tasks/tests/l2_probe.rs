@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
     SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
@@ -339,26 +340,13 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
-/// The role in the name of a waited worker (`t3dd-<role>-<place>`): a copy of the crate's
-/// `participant::worker::WAITED_ROLE`, which is not public.
-const WAITED_ROLE: &str = "waited";
-
-/// Whether `name` is one the scheduler gives a thread of the service family
-/// (`t3dd-<role>-<place>`): a worker of service, its role the name of the family, or a waited
-/// worker.
-fn of_service_family(name: &str) -> bool {
-    let role = name
-        .strip_prefix("t3dd-")
-        .and_then(|rest| rest.rsplit_once('-'))
-        .map(|(role, _)| role);
-    role == Some(Family::Service.name()) || role == Some(WAITED_ROLE)
-}
-
 /// What the test and the provider share.
 #[derive(Default)]
 struct Held {
     /// The workers of the service family kept off.
     kept: AtomicU64,
+    /// Among them, the workers of service proper, not the waited workers.
+    kept_of_service: AtomicU64,
     /// Whether they may begin.
     released: AtomicBool,
     /// Those that began and ended.
@@ -376,6 +364,11 @@ impl KeptOff {
         self.0.kept.load(Ordering::Acquire)
     }
 
+    /// The workers of service proper kept off so far, the waited workers left out.
+    fn kept_of_service(&self) -> u64 {
+        self.0.kept_of_service.load(Ordering::Acquire)
+    }
+
     /// The workers of the service family that began and ended.
     fn left(&self) -> u64 {
         self.0.left.load(Ordering::Acquire)
@@ -389,9 +382,15 @@ impl ThreadProvider for KeptOff {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let held = of_service_family(name).then(|| Arc::clone(&self.0));
+        let role = worker_role_of(name);
+        let held = role
+            .is_some_and(WorkerRole::of_service_family)
+            .then(|| Arc::clone(&self.0));
         if let Some(held) = &held {
             held.kept.fetch_add(1, Ordering::AcqRel);
+            if role == Some(WorkerRole::Service) {
+                held.kept_of_service.fetch_add(1, Ordering::AcqRel);
+            }
         }
         NativeThreads.spawn(
             name,
@@ -437,7 +436,7 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         kept_off.release();
         let scheduler = scheduler?;
         assert!(
-            kept_off.kept() > u64::from(scheduler.worker_counts().waited),
+            kept_off.kept_of_service() >= 1,
             "no worker of service, beside the waited workers, was kept off the cores"
         );
         // The measure at start is read all the same, by the starting thread.
