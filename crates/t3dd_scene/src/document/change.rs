@@ -1072,7 +1072,7 @@ impl Document {
         take: impl Fn(&str, &T) -> bool,
         list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut usize),
         out: (&mut Vec<T>, &mut String),
-        range: impl Fn(&mut ObjectAux) -> &mut (u32, u32),
+        range: fn(&mut ObjectAux) -> &mut (u32, u32),
     ) {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);

@@ -1612,7 +1612,7 @@ pub mod preview {
     /// The switch numbered `number` of `switches` put `on`; `refused` when none has that number.
     fn switched_at(
         switches: &mut [bool],
-        number: u64,
+        number: u32,
         on: bool,
         refused: impl FnOnce() -> CommandError,
     ) -> Result<NoResult, CommandError> {
@@ -1634,17 +1634,12 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        switched_at(
-            &mut editor.folders_open,
-            args.branch.into(),
-            args.on,
-            || {
-                refuse(
-                    &codes::UNKNOWN,
-                    t3dd_base::message!("no branch of this number"),
-                )
-            },
-        )
+        switched_at(&mut editor.folders_open, args.branch, args.on, || {
+            refuse(
+                &codes::UNKNOWN,
+                t3dd_base::message!("no branch of this number"),
+            )
+        })
     }
     #[plan]
     fn folder_branch_set_plan(
@@ -1747,7 +1742,7 @@ pub mod preview {
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        switched_at(&mut editor.modules, args.module.into(), args.on, || {
+        switched_at(&mut editor.modules, args.module, args.on, || {
             refuse(
                 &codes::UNKNOWN,
                 t3dd_base::message!("no module of this number"),
