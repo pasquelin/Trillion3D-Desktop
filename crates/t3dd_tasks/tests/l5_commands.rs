@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
+use t3dd_base::{HostKind, ModuleName, NanoDuration};
 use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
 use t3dd_tasks::{
@@ -622,7 +622,10 @@ fn workers_threads_lanes_and_timers_are_listed() {
             module: MODULE,
             kind: &NOTHING,
             payload: TaskPayload::default(),
-            first_due: Nanos(scheduler.clock().now().0 + 3_600_000_000_000),
+            first_due: scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(3_600_000_000_000)),
             period: None,
             tolerance_ns: None,
         }) {

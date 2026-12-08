@@ -2,7 +2,7 @@
 //! `send` without a node, the variants that add nothing when empty, the pause decided before
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{NanoDuration, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{AuthorityCheck, Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
@@ -82,7 +82,7 @@ fn step_order_is_fixed() {
         let (_, world) = add_track(&mut rig, "l3.order", &systems, false);
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let once = ["trial.second", "trial.first", "trial.third"];
         assert_eq!(order(world), once.repeat(3));
@@ -238,12 +238,12 @@ fn disabled_module_has_no_node() {
         let (_, world) = add_track(&mut rig, "l3.stopped", &systems, false);
         let start = rig.conductor.time();
         for step in 0..2 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(ran(world, "trial.second"), vec![0, 1]);
         assert!(ran(world, "trial.third").is_empty());
         stopped.set_present();
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         assert_eq!(ran(world, "trial.third"), vec![2]);
     });
 }
@@ -308,7 +308,7 @@ fn failed_step_gives_systems_back_their_state() {
         // application.
         TOUCH.store(true, core::sync::atomic::Ordering::Release);
         FAIL.store(true, core::sync::atomic::Ordering::Release);
-        let next = Nanos(start.0 + STEP_120);
+        let next = start.saturating_add(NanoDuration(STEP_120));
         rig.settle(next);
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|sim| sim.state),
@@ -391,7 +391,7 @@ fn lot_without_step_feeds_no_action() {
         );
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let lot = rig.home_lot(track);
         let mut weight = SettingValue::Empty;
@@ -401,12 +401,12 @@ fn lot_without_step_feeds_no_action() {
         assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");
         assert!(locked(&FED).is_empty());
         // Running: each step opened is fed once, at its own step.
-        let later = Nanos(start.0 + 3 * STEP_120);
+        let later = start.saturating_add(NanoDuration(3 * STEP_120));
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
             sim.resume(later);
         }
         rig.settle(later);
-        rig.settle(Nanos(later.0 + STEP_120));
+        rig.settle(later.saturating_add(NanoDuration(STEP_120)));
         let fed = locked(&FED).clone();
         assert!(!fed.is_empty());
         assert_eq!(fed, ran_steps(&rig, track));

@@ -7,7 +7,6 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::Nanos;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::ClockSourceKind;
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
@@ -248,7 +247,7 @@ fn external_track_without_a_source_keeps_its_images() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
         for step in 0..10 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(t3dd_base::NanoDuration(step * STEP_120)));
         }
         assert!(
             images.images_count() >= 9,

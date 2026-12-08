@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStatus, ConductorWaiter, FrameSettings, HelperSleepWaiter, LotChoice,
@@ -313,7 +313,7 @@ fn held_service_sleeps_instead_of_spinning() {
         let start = rig.conductor.time();
         for step in 1..=6 {
             rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(locked(&script.lots).len(), 3);
         if let Some(lot) = rig.conductor.track_lot(main) {
@@ -366,7 +366,7 @@ fn close_takes_back_a_lot_back_before_its_wait() {
         close_with_a_lot_coming_back(|scheduler| {
             Box::new(ParkWaiter::new(
                 scheduler.clock(),
-                t3dd_base::NanoDuration(0),
+                NanoDuration(0),
                 crate::l2_common::wakes(16),
             ))
         });

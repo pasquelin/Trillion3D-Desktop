@@ -1179,7 +1179,13 @@ fn the_nearest_expiry_follows_the_parked_calls() -> Outcome {
     // The second parked once the clock passed the park of the first: it expires later.
     let ttl_ns = u64::from(settings().confirmation_ttl_ms) * t3dd_base::NS_PER_MS;
     super::endpoint_waits::looked_for("the clock past the first park", || {
-        (registry.clock.now().0.saturating_add(ttl_ns) > first).then_some(())
+        (registry
+            .clock
+            .now()
+            .saturating_add(t3dd_base::NanoDuration(ttl_ns))
+            .0
+            > first)
+            .then_some(())
     })?;
     park_removal(&registry, &mut agent, "second")?;
     assert_eq!(registry.confirmations.nearest_expiry_ns(), first);

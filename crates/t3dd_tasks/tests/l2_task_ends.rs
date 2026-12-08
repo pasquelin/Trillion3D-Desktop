@@ -16,7 +16,7 @@ use std::time::Instant;
 use journal_lines::journal_lines;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
-use t3dd_base::{ModuleName, NanoDuration, Nanos};
+use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, FrameTask,
@@ -1448,7 +1448,10 @@ fn timer(scheduler: &Scheduler, kind: &'static TaskKind, periodic: bool) -> Time
         module: ModuleName("test"),
         kind,
         payload: TaskPayload::default(),
-        first_due: Nanos(scheduler.clock().now().0 + TIMER_PERIOD.0),
+        first_due: scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(TIMER_PERIOD.0)),
         period: periodic.then_some(TIMER_PERIOD),
         tolerance_ns: None,
     }

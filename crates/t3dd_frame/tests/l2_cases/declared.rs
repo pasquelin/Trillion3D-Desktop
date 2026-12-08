@@ -7,7 +7,7 @@ use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Nanos, Rate};
+use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, MAIN_OUTPUT, ParkWaiter,
@@ -510,7 +510,7 @@ fn pacing_markers_follow_their_setting() {
             rig.conductor
                 .set_pacing_markers(Some(Box::new(CountedMarkers(Arc::clone(&marks)))));
             for step in 0..10 {
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
             match marks.lock() {
                 Ok(marks) => marks.len(),

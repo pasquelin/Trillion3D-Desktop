@@ -6,7 +6,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackGraphs, codes};
 
@@ -45,7 +45,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let _service = Lift::holding(&script.hold);
         let _image = Lift::holding(&images.hold);
         rig.ask_service(main);
-        rig.cycle(Nanos(start.0 + STEP_120));
+        rig.cycle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(rig.conductor.in_flight_of(main));
         assert!(
             rig.conductor.image_input(stage).is_none(),
@@ -67,7 +67,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         }
         script.hold.store(false, Ordering::Release);
         images.hold.store(false, Ordering::Release);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Every container sized for every track and stage, from the one rule.
         let owners = rig.conductor.tracks().capacity() + 1;
         let image_slots = rig.conductor.tracks().capacity() * settings.pipeline_slots;
@@ -95,14 +95,14 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let allocations = allocation_counter::measure(|| {
             for _ in 0..MORE.len() {
                 rig.ask_service(main);
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
             for _ in 0..3 {
                 step += 1;
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
             rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         });
         assert_eq!(
             allocations.count_total, 0,

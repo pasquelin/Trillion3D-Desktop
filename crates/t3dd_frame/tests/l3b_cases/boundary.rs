@@ -10,7 +10,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
@@ -907,10 +907,10 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         let write = session_write("trial.track.weight@main", value);
         assert!(home_service(&mut rig).push(write).is_ok());
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(u64::from(round) * STEP_120)));
     }
     let quiet = u64::from(HOOK_ROUNDS);
-    let at = |step: u64| Nanos(start.0 + step * STEP_120);
+    let at = |step: u64| start.saturating_add(NanoDuration(step * STEP_120));
     for step in quiet..quiet + QUIET_WARM {
         rig.settle(at(step));
     }

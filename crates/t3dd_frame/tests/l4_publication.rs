@@ -37,7 +37,7 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
-use t3dd_base::{Nanos, Rate, RateAnchor, TickIndex};
+use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
@@ -490,7 +490,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
         let _ = rig.add_stage(key(&format!("view_{view}")), stage);
     }
     for ms in 0..VIEW_MS {
-        rig.settle(Nanos(start.0 + ms * MS));
+        rig.settle(start.saturating_add(NanoDuration(ms * MS)));
     }
     seen.iter().map(|log| locked(log).clone()).collect()
 }

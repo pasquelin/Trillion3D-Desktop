@@ -6,7 +6,7 @@
 use core::cmp::Reverse;
 use core::fmt::Write as _;
 
-use t3dd_base::{NameKey, Nanos, TickIndex, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -3107,7 +3107,7 @@ impl SettingsRegistry {
         out: &mut VersionOut,
     ) -> FactsOutcome {
         let mut outcome = FactsOutcome::default();
-        let settle = t3dd_base::NanoDuration::from_millis(u64::from(self.own.fact_settle_ms)).0;
+        let settle = NanoDuration::from_millis(u64::from(self.own.fact_settle_ms));
         let mut any = false;
         // The names and values move out of the set given: nothing is copied.
         for (name, value) in facts.drain() {
@@ -3135,11 +3135,11 @@ impl SettingsRegistry {
                 continue;
             }
             let gives_back = known.is_some_and(|fact| fact.means.gives_back(current, &value));
-            if gives_back && settle > 0 {
+            if gives_back && settle.0 > 0 {
                 self.waiting_facts.push(WaitingFact {
                     name,
                     value,
-                    due: now.saturating_add(t3dd_base::NanoDuration(settle)),
+                    due: now.saturating_add(settle),
                 });
                 outcome.waiting += 1;
             } else {

@@ -5,7 +5,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, TickIndex, TrackId};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -146,7 +146,7 @@ fn one_version_per_service_lot_published_after_s2() {
         assert_eq!(in_main.len(), 1);
         assert_eq!(in_other.len(), 1);
         assert_eq!(in_main, in_other, "one version for the lot");
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(weight(&mut rig, main), SettingValue::Unsigned(5));
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
         assert!(
@@ -165,10 +165,10 @@ fn version_dated_at_first_unplanned_step() {
         // Three steps played first: the version is born when the track's step 3 is the first
         // it has not planned.
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         let dated = rig
             .conductor
             .track_lot(other)
@@ -179,7 +179,7 @@ fn version_dated_at_first_unplanned_step() {
         );
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
         // Step 3 applies it: node 1 of the track's next lot.
-        rig.settle(Nanos(start.0 + 3 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
     });
 }
@@ -191,7 +191,7 @@ fn applied_settings_go_back_to_the_service() {
         let start = rig.conductor.time();
         rig.ask_service(main);
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Applied: the buffer is in the track's list of returns, until the next lot of service.
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
         assert_eq!(
@@ -199,7 +199,7 @@ fn applied_settings_go_back_to_the_service() {
             Some(1)
         );
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Exchanged at the launch of the lot, given back by S1: the lists are empty again.
         assert_eq!(
             rig.conductor.track_lot(other).map(|lot| lot.returns.len()),
@@ -223,12 +223,12 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
         );
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         // The second track takes a lot of three steps, 3 to 5, and is held in its first.
         // Lifted even if an assertion below fails: the worker never spins forever.
         let lift = Lift::holding(&HOLD);
-        let now = Nanos(start.0 + 5 * STEP_120);
+        let now = start.saturating_add(NanoDuration(5 * STEP_120));
         rig.cycle(now);
         wait_for("the lot of the second track is in flight", || {
             ENTERED.load(Ordering::Acquire)
@@ -263,7 +263,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
             Some(vec![TickIndex(6)])
         );
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
-        rig.settle(Nanos(start.0 + 6 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
     });
 }
@@ -311,7 +311,7 @@ fn main_track_change_keeps_settings_served() {
         rig.ask_service(other);
         let start = rig.conductor.time();
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
     });
 }
@@ -330,7 +330,7 @@ fn global_version_dated_for_each_track() {
             let _ = sim.pause(start);
         }
         for step in 1..4 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let main_next = rig
             .conductor
@@ -338,7 +338,7 @@ fn global_version_dated_for_each_track() {
             .get(main)
             .map(|sim| sim.clock.next_tick());
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + 3 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         // One buffer of the global version for each track, each dated at its own first step
         // not planned: the main track's waits for its next step; the paused track's, dated at
         // the step it is paused at, is applied by its lot of no step at once.

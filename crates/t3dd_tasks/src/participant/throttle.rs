@@ -608,7 +608,7 @@ impl Throttle {
             .next_at
             .compare_exchange(
                 next,
-                now.0.saturating_add(interval),
+                now.saturating_add(NanoDuration(interval)).0,
                 Ordering::AcqRel,
                 Ordering::Relaxed,
             )
@@ -850,7 +850,7 @@ impl Throttle {
         level.finished.store(tagged(epoch, 0), Ordering::Release);
         level.cut.store(false, Ordering::Release);
         level.deadline.store(
-            now.0.saturating_add(config.level_calibration.0),
+            now.saturating_add(config.level_calibration).0,
             Ordering::Release,
         );
         {
@@ -941,14 +941,14 @@ impl Throttle {
     /// loaded machine is not waited for longer; what it measured, still held, is left out.
     pub(crate) fn wait_measure(&self, shared: &Shared) {
         let level = &self.level;
-        let window = self.settings().level_calibration.0;
+        let window = self.settings().level_calibration;
         loop {
             let running = level.running_epoch.load(Ordering::Acquire);
             if running == NO_MEASURE {
                 return;
             }
             let deadline = Nanos(level.deadline.load(Ordering::Acquire));
-            let latest = deadline.saturating_add(t3dd_base::NanoDuration(window));
+            let latest = deadline.saturating_add(window);
             let now = shared.clock.now();
             let until = if running == CLOSING {
                 // Being read by a closer of before the start: it wakes this thread once read.

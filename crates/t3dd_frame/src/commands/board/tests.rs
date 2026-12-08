@@ -176,7 +176,7 @@ impl Rig {
         let now = self.conductor.time();
         self.cycle(now)?;
         self.finish(now)?;
-        Ok(Nanos(now.0 + STEP_120))
+        Ok(now.saturating_add(NanoDuration(STEP_120)))
     }
 
     /// The records of tracks the board built.
@@ -208,7 +208,7 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         rig.finish(now)?;
         // The cycle that took it back built it again; the cycles between, nothing.
         assert_eq!(rig.built(), launched + 1, "the lot taken back");
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
     }
     assert_eq!(
         rig.conductor.track_steps(playing),
@@ -274,7 +274,7 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         rig.cycle(now)?;
         assert_eq!(rig.reader.cycle().in_flight, 1, "the lot out is counted");
         rig.finish(now)?;
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
     }
     assert_eq!(
         rig.reader.shared.conductor.newest(),
@@ -310,7 +310,7 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
                 return Err("the lots never came back".into());
             }
         }
-        host_time = Nanos(host_time.0 + STEP_120);
+        host_time = host_time.saturating_add(NanoDuration(STEP_120));
     }
     // A last image at the same time: the lot of the step comes home, the next step is ahead.
     let last = Nanos(host_time.0 - STEP_120);

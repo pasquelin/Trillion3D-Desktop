@@ -33,7 +33,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
     Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
@@ -253,7 +253,9 @@ fn tick_played(rig: &mut Rig, track: TrackId) -> u64 {
 
 /// The instant halfway through the step `tick` of `clock`: that step is the last due then.
 fn within_step(clock: &TrackClock, tick: u64) -> Nanos {
-    Nanos(clock.due_at(TickIndex(tick)).0 + STEP_120 / 2)
+    clock
+        .due_at(TickIndex(tick))
+        .saturating_add(NanoDuration(STEP_120 / 2))
 }
 
 /// Cycles `rig` at `now` until `track` played `HELD_STEPS`, `beat` run before each cycle:
@@ -322,7 +324,7 @@ fn awake_in_external(rig: &Rig, track: TrackId, change: &str) {
 /// and taken back before the next.
 fn play_steps(rig: &mut Rig, start: Nanos, from: u64, steps: u64) {
     for step in from..from + steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
 }
 

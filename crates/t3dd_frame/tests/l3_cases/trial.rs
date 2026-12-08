@@ -5,7 +5,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsRules, TypeRegistry, World, WorldId, component_set,
@@ -355,7 +355,7 @@ pub fn main_settings(commands: &Registry, service: Box<SettingsService>) -> Main
 /// Plays the steps `steps` of the tracks of `rig`, each at its instant from `start`.
 pub fn play(rig: &mut Rig, start: Nanos, steps: Range<u64>) {
     for step in steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
 }
 

@@ -3,7 +3,7 @@
 //! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
-use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_MS, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, DropCause, LotPlan, SimSpeed, StepMode, TimeDropped,
@@ -64,7 +64,9 @@ fn on_time_for_a_second(clock: &mut TrackClock, hz: u32) {
 
 /// The real instant `lag_ms` after the next step was due.
 fn late_by(clock: &TrackClock, lag_ms: u64) -> Nanos {
-    Nanos(clock.due_at(clock.next_tick()).0 + lag_ms * NS_PER_MS)
+    clock
+        .due_at(clock.next_tick())
+        .saturating_add(NanoDuration(lag_ms * NS_PER_MS))
 }
 
 #[test]
@@ -174,7 +176,7 @@ fn resume_has_no_burst() {
     // Resuming a track already awake changes nothing: its steps keep their time.
     track.clock.complete_lot(&plan, plan.ticks);
     let due = track.clock.due_at(track.clock.next_tick());
-    track.resume(Nanos(later.0 + 1_000 * NS_PER_MS));
+    track.resume(later.saturating_add(NanoDuration(1_000 * NS_PER_MS)));
     assert_eq!(track.clock.due_at(track.clock.next_tick()), due);
 }
 

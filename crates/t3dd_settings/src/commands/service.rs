@@ -8,7 +8,7 @@
 //! service batch deposits in the dated queue of each track; S3 reads `take_changed_sets`; S5
 //! calls `free_released`, off the step.
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
@@ -553,7 +553,7 @@ impl SettingsService {
             };
             if let Some(held) = self.users.get_mut(at) {
                 if refused {
-                    held.due = now.saturating_add(t3dd_base::NanoDuration(delay));
+                    held.due = now.saturating_add(delay);
                 } else {
                     held.writing = true;
                     started = started.saturating_add(1);
@@ -571,9 +571,7 @@ impl SettingsService {
     /// The values of `profile` changed (`None`: the file of the user): its file is due
     /// `setting.user_save_delay_ms` from now, the delay starting again at each change.
     pub fn mark_user_changed(&mut self, profile: Option<UserProfileId>) {
-        let due = self
-            .now
-            .saturating_add(t3dd_base::NanoDuration(self.save_delay()));
+        let due = self.now.saturating_add(self.save_delay());
         match self.users.iter_mut().find(|save| save.profile == profile) {
             Some(save) => {
                 save.generation += 1;
@@ -612,7 +610,7 @@ impl SettingsService {
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
             if !written {
-                save.due = self.now.saturating_add(t3dd_base::NanoDuration(delay));
+                save.due = self.now.saturating_add(delay);
             }
         }
     }
@@ -707,9 +705,7 @@ impl SettingsService {
     /// is let go. A change made before or during the work stays due, never later than
     /// `setting.user_save_delay_ms` from now.
     pub fn release_user_file(&mut self, profile: Option<UserProfileId>) {
-        let by = self
-            .now
-            .saturating_add(t3dd_base::NanoDuration(self.save_delay()));
+        let by = self.now.saturating_add(self.save_delay());
         self.let_go_user_file(profile, Some(by));
     }
 
@@ -923,8 +919,8 @@ impl SettingsService {
     }
 
     /// `setting.user_save_delay_ms`, in nanoseconds.
-    fn save_delay(&self) -> u64 {
-        t3dd_base::NanoDuration::from_millis(u64::from(self.file_settings().user_save_delay_ms)).0
+    fn save_delay(&self) -> t3dd_base::NanoDuration {
+        NanoDuration::from_millis(u64::from(self.file_settings().user_save_delay_ms))
     }
 
     /// The settings of the files as the registry runs them; their defaults when the facade

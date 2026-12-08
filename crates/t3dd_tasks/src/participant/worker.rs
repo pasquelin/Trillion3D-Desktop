@@ -1596,7 +1596,7 @@ pub(super) mod tests {
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
         assert!(until(|| service.count() == 2));
-        let at = t3dd_base::Nanos(shared.clock.now().0 + 200_000_000);
+        let at = shared.clock.now().saturating_add(NanoDuration(200_000_000));
         crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
         assert!(until(
             || shared.sleep.keeper_place().is_some() && service.count() == 2
@@ -1657,7 +1657,10 @@ pub(super) mod tests {
         let shared = &scheduler.shared;
         let service = &shared.sleep.sleepers[Family::Service.index()];
         assert!(until(|| service.count() == 3));
-        let far = t3dd_base::Nanos(shared.clock.now().0 + 60_000_000_000);
+        let far = shared
+            .clock
+            .now()
+            .saturating_add(NanoDuration(60_000_000_000));
         crate::sleep::Sleep::set_deadline(
             shared,
             Some((far, &KEEPER_COUNTED_TASK, TaskPayload::default())),
@@ -2663,7 +2666,7 @@ pub(super) mod tests {
             && shared.sleep.keeper_place().is_none()
             && shared.sleep.deadline().is_none()));
         assert_eq!(scheduler.status().live_workers, 3, "a worker ended");
-        let soon = t3dd_base::Nanos(shared.clock.now().0 + 1_000_000);
+        let soon = shared.clock.now().saturating_add(NanoDuration(1_000_000));
         crate::sleep::Sleep::set_deadline_from(
             shared,
             Some((soon, &NOTED_DUE_KIND, TaskPayload::default())),
