@@ -645,18 +645,40 @@ pub struct TimedBuild {
     pub compiled: Value,
 }
 
-/// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it.
+/// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
+/// the host and at a CPU level, in its own folder, into its build folder.
 pub struct TimedProgram<'a> {
     /// The name of the bench, at the head of what the build says.
     pub bench: &'a str,
-    /// The folder of the timed program's project.
-    pub folder: PathBuf,
+    /// The folder of the timed program's project, relative to the root of the repository.
+    pub folder: &'a str,
+    /// The folder of its build, relative to the root of the repository.
+    pub build_folder: &'a str,
     /// The packages whose version, and licence, the result records.
     pub recorded_packages: &'a [&'a str],
-    /// The arguments of `cargo` that build the program at a CPU level.
-    pub build_args: fn(&CpuLevel) -> Vec<String>,
-    /// The program built, and its name.
-    pub program: (PathBuf, &'a str),
+    /// The name of the program built.
+    pub program: &'a str,
+}
+
+impl TimedProgram<'_> {
+    /// The arguments of `cargo`, run in the folder of the program, that build it for the host
+    /// and at the level of `cpu`.
+    pub fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
+        release_build_args(
+            cpu,
+            &format!("{}/{}", back_to_root(self.folder), self.build_folder),
+        )
+    }
+
+    /// The build at the level of `cpu`, as a line that runs again from the root.
+    pub fn replay(&self, cpu: &CpuLevel) -> String {
+        replay_in(self.folder, self.build_args(cpu))
+    }
+
+    /// The program built, under the root `root`.
+    pub fn program_path(&self, root: &Path) -> PathBuf {
+        released_program(&root.join(self.build_folder), self.program)
+    }
 }
 
 impl TimedBuild {
@@ -666,9 +688,9 @@ impl TimedBuild {
     pub fn build_at_machine_level(
         &mut self,
         timed: &TimedProgram<'_>,
-        raw: &Path,
+        context: &Context,
     ) -> Result<(), Stop> {
-        let folder = &timed.folder;
+        let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
         self.toolchain = json!({
@@ -681,13 +703,15 @@ impl TimedBuild {
         );
         let _seconds = logged_cargo(
             folder,
-            &(timed.build_args)(&cpu),
-            &raw.join("build.log"),
+            &timed.build_args(&cpu),
+            &context.raw.join("build.log"),
             "the build",
         )?;
-        let (program, name) = &timed.program;
-        let described =
-            output_of(name, Command::new(program).arg("--describe")).map_err(Stop::Failed)?;
+        let described = output_of(
+            timed.program,
+            Command::new(timed.program_path(&context.root)).arg("--describe"),
+        )
+        .map_err(Stop::Failed)?;
         let compiled = json_of("--describe", &described)?;
         if let Err(why) = cpu.check_release_described(&compiled) {
             return Err(Stop::Failed(format!(

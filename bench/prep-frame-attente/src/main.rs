@@ -25,18 +25,27 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, SplitMix64, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
+    Bench, Context, SplitMix64, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
 };
 use serde_json::{Value, json};
 use settings::Settings;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 /// The folder of the timed program, relative to the root, and the build folder.
 const TIMED: &str = "bench/prep-frame-attente/timed";
 const BUILD_FOLDER: &str = "target/bench/prep-frame-attente-timed";
+
+/// The timed program, its folders and the packages its result records.
+const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
+    bench: "prep-frame-attente",
+    folder: TIMED,
+    build_folder: BUILD_FOLDER,
+    recorded_packages: &RECORDED_PACKAGES,
+    program: "prep-frame-attente-timed",
+};
 /// Where the CPU level of the build is read, written in the result with it.
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
 
@@ -69,28 +78,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepFrame::default())
 }
 
-/// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
-/// timed program.
-fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args(
-        cpu,
-        &format!(
-            "{back}/{BUILD_FOLDER}",
-            back = bench_runner::back_to_root(TIMED)
-        ),
-    )
-}
-
-/// The build for the host and at the level of `cpu`, as a line that runs again from the root
-/// of the repository.
-fn replay_build(cpu: &CpuLevel) -> String {
-    bench_runner::replay_in(TIMED, build_args(cpu))
-}
-
-fn program(root: &Path) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER), "prep-frame-attente-timed")
-}
-
 impl PrepFrame {
     fn read_settings(&self) -> Result<&Settings, Stop> {
         bench_runner::read_before(&self.settings)
@@ -106,7 +93,7 @@ impl PrepFrame {
     ) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-samples.json"));
-        let status = Command::new(program(&context.root))
+        let status = Command::new(TIMED_BUILD.program_path(&context.root))
             .args(["--part", part, "--params", &params.to_string(), "--output"])
             .arg(&output)
             .arg("--raw")
@@ -150,7 +137,7 @@ fn tell(to: &mut ChildStdin, word: &str) -> Result<(), Stop> {
 /// Part C for one period: the sleeper started, counted from `start` to `stop`, watched by
 /// `top` in between.
 fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Stop> {
-    let mut child = Command::new(program(&context.root))
+    let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
         .args([
             "--part",
             "sleeper",
@@ -349,16 +336,7 @@ impl Bench for PrepFrame {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.built.build_at_machine_level(
-            &TimedProgram {
-                bench: "prep-frame-attente",
-                folder: context.root.join(TIMED),
-                recorded_packages: &RECORDED_PACKAGES,
-                build_args,
-                program: (program(&context.root), "prep-frame-attente-timed"),
-            },
-            &context.raw,
-        )
+        self.built.build_at_machine_level(&TIMED_BUILD, context)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -398,7 +376,7 @@ impl Bench for PrepFrame {
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": replay_build(cpu),
+            "build": TIMED_BUILD.replay(cpu),
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,
@@ -486,7 +464,11 @@ mod tests {
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
         let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
-        assert!(replay_build(&m2).starts_with("(cd bench/prep-frame-attente/timed && cargo build"));
+        assert!(
+            TIMED_BUILD
+                .replay(&m2)
+                .starts_with("(cd bench/prep-frame-attente/timed && cargo build")
+        );
     }
 
     #[test]
