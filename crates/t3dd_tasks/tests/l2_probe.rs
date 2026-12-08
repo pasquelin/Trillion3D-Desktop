@@ -339,9 +339,20 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
-/// The names the scheduler gives the threads of the service family: its workers of service and
-/// its waited workers.
-const SERVICE_FAMILY_THREADS: [&str; 2] = ["t3dd-service-", "t3dd-waited-"];
+/// The role in the name of a waited worker (`t3dd-<role>-<place>`): a copy of the crate's
+/// `participant::worker::WAITED_ROLE`, which is not public.
+const WAITED_ROLE: &str = "waited";
+
+/// Whether `name` is one the scheduler gives a thread of the service family
+/// (`t3dd-<role>-<place>`): a worker of service, its role the name of the family, or a waited
+/// worker.
+fn of_service_family(name: &str) -> bool {
+    let role = name
+        .strip_prefix("t3dd-")
+        .and_then(|rest| rest.rsplit_once('-'))
+        .map(|(role, _)| role);
+    role == Some(Family::Service.name()) || role == Some(WAITED_ROLE)
+}
 
 /// What the test and the provider share.
 #[derive(Default)]
@@ -355,17 +366,17 @@ struct Held {
 }
 
 impl KeptOff {
-    /// Lets the workers of service begin.
+    /// Lets the workers of the service family begin.
     fn release(&self) {
         self.0.released.store(true, Ordering::Release);
     }
 
-    /// The workers of service kept off so far.
+    /// The workers of the service family kept off so far.
     fn kept(&self) -> u64 {
         self.0.kept.load(Ordering::Acquire)
     }
 
-    /// The workers of service that began and ended.
+    /// The workers of the service family that began and ended.
     fn left(&self) -> u64 {
         self.0.left.load(Ordering::Acquire)
     }
@@ -378,10 +389,7 @@ impl ThreadProvider for KeptOff {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let held = SERVICE_FAMILY_THREADS
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-            .then(|| Arc::clone(&self.0));
+        let held = of_service_family(name).then(|| Arc::clone(&self.0));
         if let Some(held) = &held {
             held.kept.fetch_add(1, Ordering::AcqRel);
         }
@@ -429,8 +437,8 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         kept_off.release();
         let scheduler = scheduler?;
         assert!(
-            kept_off.kept() >= 1,
-            "no worker of service was kept off the cores"
+            kept_off.kept() > u64::from(scheduler.worker_counts().waited),
+            "no worker of service, beside the waited workers, was kept off the cores"
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
