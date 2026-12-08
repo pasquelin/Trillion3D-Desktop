@@ -93,6 +93,20 @@ again only at an event of a window that may change them, or at `window.display.r
 | `window.close_policy` | what closing a window does: `stop` or `notify` |
 | `window.display.max`, `window.display.read_retries` | the displays listed, and the reads of the lists without a lock |
 
+## The tests that open a window
+
+Two tests of the loop need the real loop of the system on the main thread, and open a window:
+the turns asked of the loop, and the loop left without a window once the module is switched off.
+They never run in the daily check nor in the CI, whose machines have no screen: without the
+variable `T3DD_WINDOW_LOOP_TESTS` set to `1`, their program says "skipped" and succeeds. On a
+machine with a screen:
+
+```
+T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_platform --features conformance --test winit_wait
+```
+
+They take about fifteen seconds; the window closes at their end.
+
 ## Events
 
 `window.created`, `window.destroyed`, `window.resized`, `window.moved`, `window.focus_changed`,

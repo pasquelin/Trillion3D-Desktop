@@ -10,6 +10,7 @@
 //! then reads the turn again; the windows of the system it makes are numbers, their operations
 //! written down with the thread that made them (`NativeLog`).
 
+use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,8 +23,30 @@ use crate::backend::{
     LoopWaker, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, PumpReport, WindowBackend,
     WindowError,
 };
-use crate::client::{WindowChange, WindowSpec};
+use crate::client::{PumpShared, WindowChange, WindowClient, WindowSpec};
 use crate::display::{DisplayInfo, DisplayReadOutcome, DisplaySource, DisplayTable};
+
+/// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays.
+pub fn test_client(
+    windows: NonZeroUsize,
+    requests: NonZeroUsize,
+    displays: NonZeroUsize,
+) -> WindowClient {
+    WindowClient {
+        shared: Arc::new(PumpShared::new(windows, requests, displays)),
+    }
+}
+
+/// Asks the loop of `client` to leave, as the facade does once the engine stopped.
+pub fn ask_leave(client: &WindowClient) {
+    client.shared.ask_leave();
+}
+
+/// Asks the loop of `client` to close every window, as the stop of the module does
+/// (`module.disable window`).
+pub fn ask_close_all(client: &WindowClient) {
+    client.shared.ask_close_all();
+}
 
 /// What the reference realisation did with a window of the system, and on which thread.
 #[derive(Clone, PartialEq, Debug)]
@@ -670,7 +693,7 @@ mod tests {
                 panic!("the pump is made");
             };
             if let Some(writer) = writer {
-                pump.core_for_tests().turn_writer = Some(Box::new(writer));
+                pump.write_turns_with(writer);
             }
             let _told = ready_send.send((std::thread::current().id(), passages));
             pump.run(&CountingEnd::default()).is_ok()

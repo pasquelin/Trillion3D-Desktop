@@ -142,10 +142,11 @@ impl WindowPump {
         })
     }
 
-    /// The state of the loop, for the tests: where they put the writer of the tests.
-    #[cfg(test)]
-    pub(crate) fn core_for_tests(&mut self) -> &mut PumpCore {
-        &mut self.core
+    /// Puts the writer of the tests in place of the line of the hook of the main thread (16.17
+    /// (n) (3)): behind the option of the tests only.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn write_turns_with(&mut self, writer: crate::conformance::CountingWriter) {
+        self.core.turn_writer = Some(Box::new(writer));
     }
 
     /// Runs the loop until the engine asks it to leave, or the system ends it; `end` stops the

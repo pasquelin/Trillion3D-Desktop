@@ -62,10 +62,27 @@ impl LoopWaker for ProxyWaker {
     }
 }
 
+/// What the tests read of the loop of winit (16.17 (n) (3), « la part propre à winit »): the
+/// passages winit began because the time of `WaitUntil` was reached, the passages ended, and how
+/// the loop waits after each passage, as `ActiveEventLoop::control_flow` reads it back. Behind the
+/// option of the tests only: the loop shipped counts nothing.
+#[cfg(any(test, feature = "conformance"))]
+#[derive(Debug, Default)]
+pub struct WaitProbe {
+    /// The passages begun with `StartCause::ResumeTimeReached`.
+    pub resume_time_reached: core::sync::atomic::AtomicU64,
+    /// The passages ended (`about_to_wait`).
+    pub passages: core::sync::atomic::AtomicU64,
+    /// Whether the loop waits until a time (`WaitUntil`) after its last passage; `Wait` otherwise.
+    pub waits_until: core::sync::atomic::AtomicBool,
+}
+
 /// The loop of winit, made on the main thread.
 pub struct WinitBackend {
     event_loop: EventLoop<()>,
     waker: Arc<ProxyWaker>,
+    #[cfg(any(test, feature = "conformance"))]
+    probe: Arc<WaitProbe>,
 }
 
 impl core::fmt::Debug for WinitBackend {
@@ -91,7 +108,18 @@ impl WinitBackend {
     pub fn new() -> Result<Self, WindowError> {
         let event_loop = EventLoop::new().map_err(|error| system_refused(&error))?;
         let waker = Arc::new(ProxyWaker(event_loop.create_proxy()));
-        Ok(Self { event_loop, waker })
+        Ok(Self {
+            event_loop,
+            waker,
+            #[cfg(any(test, feature = "conformance"))]
+            probe: Arc::default(),
+        })
+    }
+
+    /// What the tests read of the loop.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn probe(&self) -> Arc<WaitProbe> {
+        Arc::clone(&self.probe)
     }
 }
 
@@ -106,6 +134,8 @@ impl WindowBackend for WinitBackend {
             windows: HashMap::new(),
             posed: None,
             report: PumpReport::default(),
+            #[cfg(any(test, feature = "conformance"))]
+            probe: Arc::clone(&self.probe),
         };
         self.event_loop.run_app(&mut app).map_err(|error| {
             WindowError::new(
@@ -136,6 +166,8 @@ struct App<'a> {
     /// The time of the turn last posed as `WaitUntil`; `None` for `Wait`.
     posed: Option<Nanos>,
     report: PumpReport,
+    #[cfg(any(test, feature = "conformance"))]
+    probe: Arc<WaitProbe>,
 }
 
 /// The window of the system of a window of winit.
@@ -144,6 +176,16 @@ fn native(id: winit::window::WindowId) -> NativeWindowId {
 }
 
 impl App<'_> {
+    /// Notes a passage for the tests, and how the loop waits after it, read back from winit once
+    /// the wait of this passage is written.
+    #[cfg(any(test, feature = "conformance"))]
+    fn note_passage(&self, event_loop: &ActiveEventLoop) {
+        use core::sync::atomic::Ordering;
+        self.probe.passages.fetch_add(1, Ordering::Relaxed);
+        let until = matches!(event_loop.control_flow(), ControlFlow::WaitUntil(_));
+        self.probe.waits_until.store(until, Ordering::Relaxed);
+    }
+
     /// Hands `event` to the shared code, dated now.
     fn hand(&mut self, event: &PlatformEvent<'_>) {
         let now = self.host.now();
@@ -153,6 +195,15 @@ impl App<'_> {
 }
 
 impl ApplicationHandler for App<'_> {
+    #[cfg(any(test, feature = "conformance"))]
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            self.probe
+                .resume_time_reached
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
         self.hand(&PlatformEvent::Resumed);
     }
@@ -282,6 +333,8 @@ impl ApplicationHandler for App<'_> {
         // (c): the time read again only now, the wait written only when it changed.
         let due = self.host.next_turn_due();
         if due == self.posed {
+            #[cfg(any(test, feature = "conformance"))]
+            self.note_passage(event_loop);
             return;
         }
         self.posed = due;
@@ -293,6 +346,8 @@ impl ApplicationHandler for App<'_> {
             None => ControlFlow::Wait,
         };
         event_loop.set_control_flow(flow);
+        #[cfg(any(test, feature = "conformance"))]
+        self.note_passage(event_loop);
     }
 
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {

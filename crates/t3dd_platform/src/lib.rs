@@ -28,7 +28,6 @@ pub mod cursor;
 pub mod display;
 pub(crate) mod facts;
 pub mod full_screen_exit;
-pub mod keepalive;
 pub mod menu_band;
 pub mod module;
 pub mod pump;
@@ -58,7 +57,6 @@ pub use display::{
 pub use full_screen_exit::{
     BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
 };
-pub use keepalive::{NativeHandles, WindowKeepAlive};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
 pub use module::{MODULE, MODULE_NAME, WindowModule};
 pub use pump::{PumpOutlets, PumpProducers, WindowPump, WindowSettings};
