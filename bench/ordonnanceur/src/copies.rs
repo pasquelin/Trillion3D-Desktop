@@ -140,10 +140,7 @@ pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
         PROFILE.to_owned(),
         "--locked".to_owned(),
         "--target-dir".to_owned(),
-        format!(
-            "{back}/{BUILD_FOLDER}",
-            back = bench_runner::back_to_root(TIMED)
-        ),
+        bench_runner::back_to_root(TIMED, BUILD_FOLDER),
         "--config".to_owned(),
         cpu.rustflags_config(),
     ];

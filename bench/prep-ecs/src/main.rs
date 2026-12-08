@@ -489,11 +489,7 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
 fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!(
-            "{back}/{BUILD_FOLDER}/{}",
-            variant.name,
-            back = bench_runner::back_to_root(LOOPS)
-        ),
+        &bench_runner::back_to_root(LOOPS, &format!("{BUILD_FOLDER}/{}", variant.name)),
         bench_runner::named_level_config(cpu),
         // Every key `loops/Cargo.toml` writes, `strip` among them.
         &pinned_release_stripped(),

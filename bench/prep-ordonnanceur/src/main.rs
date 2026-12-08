@@ -230,10 +230,7 @@ impl PrepOrdonnanceur {
 /// The arguments of the build of the probe, run in its folder.
 fn probe_build_args() -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!(
-            "{back}/{PROBE_BUILD}",
-            back = bench_runner::back_to_root(PROBE)
-        ),
+        &bench_runner::back_to_root(PROBE, PROBE_BUILD),
         bench_runner::named_level_config(PROBE_CPU),
         &PINNED_RELEASE,
         "",

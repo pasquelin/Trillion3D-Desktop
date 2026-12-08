@@ -294,11 +294,7 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
         "--locked",
         "--no-default-features",
         "--target-dir",
-        &format!(
-            "{back}/{BUILD_FOLDER}/{}",
-            variant.name,
-            back = bench_runner::back_to_root(WORK)
-        ),
+        &bench_runner::back_to_root(WORK, &format!("{BUILD_FOLDER}/{}", variant.name)),
         "--config",
         &bench_runner::named_level_config(CPU),
     ]

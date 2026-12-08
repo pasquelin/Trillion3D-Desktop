@@ -150,7 +150,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         "--release".to_owned(),
         "--locked".to_owned(),
         "--target-dir".to_owned(),
-        format!("{back}/{folder}", back = bench_runner::back_to_root(TIMED)),
+        bench_runner::back_to_root(TIMED, folder),
     ];
     match wasm {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),

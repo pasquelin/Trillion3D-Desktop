@@ -364,11 +364,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 /// The arguments of the build of `variant`, run in the folder of the measured program.
 fn build_args(variant: &Variant) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!(
-            "{back}/{BUILD_FOLDER}/{}",
-            variant.name,
-            back = bench_runner::back_to_root(WORK)
-        ),
+        &bench_runner::back_to_root(WORK, &format!("{BUILD_FOLDER}/{}", variant.name)),
         bench_runner::named_level_config(CPU),
         &PINNED_RELEASE,
         variant.features,

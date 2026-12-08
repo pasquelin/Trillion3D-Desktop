@@ -368,11 +368,7 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 /// The arguments of the build of `variant`, run in the folder of the loops.
 fn build_args(variant: &Variant) -> Vec<String> {
     bench_runner::release_build_args_with(
-        &format!(
-            "{back}/{BUILD_FOLDER}/{}",
-            variant.name,
-            back = bench_runner::back_to_root(KERNELS)
-        ),
+        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
         bench_runner::named_level_config(variant.cpu),
         &PINNED_RELEASE,
         variant.features,

@@ -664,10 +664,7 @@ impl TimedProgram<'_> {
     /// The arguments of `cargo`, run in the folder of the program, that build it for the host
     /// and at the level of `cpu`.
     pub fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
-        release_build_args(
-            cpu,
-            &format!("{}/{}", back_to_root(self.folder), self.build_folder),
-        )
+        release_build_args(cpu, &back_to_root(self.folder, self.build_folder))
     }
 
     /// The build at the level of `cpu`, as a line that runs again from the root.

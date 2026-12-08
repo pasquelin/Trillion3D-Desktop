@@ -1179,11 +1179,7 @@ fn situates_the_allocators_build(n: &str) -> bool {
 /// The arguments of the build of `variant`, run in the folder of the loads.
 fn build_args(variant: &Variant) -> Vec<String> {
     let mut args = bench_runner::release_build_args_with(
-        &format!(
-            "{back}/{BUILD_FOLDER}/{}",
-            variant.name,
-            back = bench_runner::back_to_root(KERNELS)
-        ),
+        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
         bench_runner::named_level_config(CPU),
         &PINNED_RELEASE,
         variant.feature,
@@ -1191,8 +1187,8 @@ fn build_args(variant: &Variant) -> Vec<String> {
     args.extend([
         "--config".to_owned(),
         format!(
-            "build.build-dir=\"{back}/{BUILD_FOLDER}/{SHARED_BUILD}\"",
-            back = bench_runner::back_to_root(KERNELS)
+            "build.build-dir=\"{}\"",
+            bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{SHARED_BUILD}"))
         ),
     ]);
     args
@@ -3639,8 +3635,8 @@ mod tests {
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
         let (system, m3) = (build_args(&VARIANTS[0]), build_args(&VARIANTS[1]));
         let shared = format!(
-            "build.build-dir=\"{back}/{BUILD_FOLDER}/{SHARED_BUILD}\"",
-            back = bench_runner::back_to_root(KERNELS)
+            "build.build-dir=\"{}\"",
+            bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{SHARED_BUILD}"))
         );
         assert!(system.contains(&shared) && m3.contains(&shared));
         let target = |args: &[String]| {
