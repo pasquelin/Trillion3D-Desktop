@@ -180,6 +180,13 @@ struct LaneCase {
     /// Tests only: the next head held finds its place taken (amendment 48 point 11, V8).
     #[cfg(test)]
     refuses_head: AtomicBool,
+    /// Tests only: the close of the lane holds once its phase is written, while this is set
+    /// (amendment 48 point 20).
+    #[cfg(test)]
+    holds_close: AtomicBool,
+    /// Tests only: the close of the lane is held.
+    #[cfg(test)]
+    close_held: AtomicBool,
 }
 
 impl LaneCase {
@@ -202,6 +209,10 @@ impl LaneCase {
             panics_in_pop: AtomicBool::new(false),
             #[cfg(test)]
             refuses_head: AtomicBool::new(false),
+            #[cfg(test)]
+            holds_close: AtomicBool::new(false),
+            #[cfg(test)]
+            close_held: AtomicBool::new(false),
         }
     }
 
@@ -834,6 +845,8 @@ fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u6
 /// `returned` and falls without a read (amendment 48 point 2 (b) (3)).
 struct CaseRelease<'a> {
     case: &'a LaneCase,
+    /// The generation of the lane of the drain: never a lane opened again in the case since.
+    generation: u64,
     /// Whether the drain returned.
     returned: bool,
 }
@@ -842,22 +855,20 @@ impl Drop for CaseRelease<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            case_unwound(self.case);
+            case_unwound(self.case, self.generation);
         }
     }
 }
 
 /// A drain of `case` was unwound by a panic, its place given back and the borrow of its queue
-/// fallen: the case of a lane closed whose last place it was is freed — the generation read in
-/// the word of the case, and the places of that generation. Given the case, not the guard.
-/// Atomic reads and an exchange: nothing in it can panic.
+/// fallen: the case of the lane of `generation`, closed, whose last place it was is freed — never
+/// a lane opened again in the case since, whose word and places carry another generation. Given
+/// values, not the guard. Atomic reads and an exchange: nothing in it can panic.
 #[cold]
 #[inline(never)]
-fn case_unwound(case: &LaneCase) {
-    let now = case.word.load(Ordering::Acquire);
-    let generation = now >> PHASE_BITS;
+fn case_unwound(case: &LaneCase, generation: u64) {
     let places = case.active.load(Ordering::SeqCst);
-    if now & PHASE_MASK == CLOSING && of_lane(places, generation) && places_of(places) == 0 {
+    if of_lane(places, generation) && places_of(places) == 0 {
         free_case(case, generation);
     }
 }
@@ -906,6 +917,7 @@ pub(crate) fn run_drain(
     // Declared before the borrow of the queue, so that it falls after it.
     let mut release = CaseRelease {
         case,
+        generation: full,
         returned: false,
     };
     let queue = case.queue.try_borrow().ok();
@@ -1155,6 +1167,11 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     let Some(case) = table.case(index) else {
         return LaneClosed { dropped: 0 };
     };
+    // The queue borrowed before the lane is closed, and kept until what waits is dropped: a
+    // drain may free the case as soon as it is closed, and an opening that takes it again waits
+    // out this borrow before it touches the case (`put_cell`), so that nothing of the lane
+    // opened again is ever dropped here.
+    let queue = case.queue.try_borrow().ok();
     if case
         .word
         .compare_exchange(
@@ -1171,6 +1188,8 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     // head noted, a barrier, the phase read — one of the two sees the other (amendment 24
     // point 4).
     core::sync::atomic::fence(Ordering::SeqCst);
+    #[cfg(test)]
+    panic_tests::hold_close(case);
     let words = case.words(&table.waiting, generation);
     let lane = EngineLane {
         shared,
@@ -1186,9 +1205,7 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     while case.head.pop().is_some() {
         dropped += 1;
     }
-    if let Ok(queue) = case.queue.try_borrow()
-        && let Some(queue) = queue.as_ref()
-    {
+    if let Some(queue) = queue.as_ref().and_then(|queue| queue.as_ref()) {
         while queue.pop().is_some() {
             dropped += 1;
         }
@@ -1699,7 +1716,9 @@ mod panic_tests {
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
 
-    use super::{Lane, LaneCase, LaneSpec};
+    use super::{
+        CLOSING, FREE, Lane, LaneCase, LaneSpec, case_unwound, free_case, places_word, word,
+    };
     use crate::participant::until;
     use crate::test_support::{exclusive_node, installed, start_without_workers};
     use crate::{
@@ -1726,6 +1745,16 @@ mod panic_tests {
     /// fault on `case`.
     pub(super) fn head_refused(case: &LaneCase) -> bool {
         case.refuses_head.load(Ordering::Relaxed) && case.refuses_head.swap(false, Ordering::AcqRel)
+    }
+
+    /// Tests only: the close of `case` holds once its phase is written, while a test asks it,
+    /// and says so — at most the bound of `until`, so that a test that fails never leaves it
+    /// hanging.
+    pub(super) fn hold_close(case: &LaneCase) {
+        if case.holds_close.load(Ordering::Acquire) {
+            case.close_held.store(true, Ordering::Release);
+            let _let_go = until(|| !case.holds_close.load(Ordering::Acquire));
+        }
     }
 
     /// A sequencer of the band `Service`.
@@ -1901,6 +1930,101 @@ mod panic_tests {
             "the check of the head panicked out of the pump without the debug assertions, or did not with them"
         );
         assert_eq!(NEVER_KEPT_RAN.load(Ordering::Acquire), 0, "a head lost ran");
+        Ok(())
+    }
+
+    /// Amendment 48 point 20: a drain unwound frees the case of its own lane only, and only when
+    /// no place of that lane is left — never while another drain holds one, never a lane opened
+    /// again in the case since, closed in its turn with no place.
+    #[test]
+    fn a_drain_unwound_frees_only_the_last_place_of_its_own_lane() {
+        let case = LaneCase::new();
+        let lane = 1;
+        case.word.store(word(lane, CLOSING), Ordering::SeqCst);
+        case.active.store(places_word(lane, 1), Ordering::SeqCst);
+        case_unwound(&case, lane);
+        assert_eq!(
+            case.word.load(Ordering::SeqCst),
+            word(lane, CLOSING),
+            "the case was freed while another drain held a place"
+        );
+        case.word.store(word(lane + 1, CLOSING), Ordering::SeqCst);
+        case.active
+            .store(places_word(lane + 1, 0), Ordering::SeqCst);
+        case_unwound(&case, lane);
+        assert_eq!(
+            case.word.load(Ordering::SeqCst),
+            word(lane + 1, CLOSING),
+            "a drain of the lane gone freed the lane opened again in its case"
+        );
+        case.word.store(word(lane, CLOSING), Ordering::SeqCst);
+        case.active.store(places_word(lane, 0), Ordering::SeqCst);
+        case_unwound(&case, lane);
+        assert_eq!(
+            case.word.load(Ordering::SeqCst),
+            word(lane + 1, FREE),
+            "the last drain unwound left its case closed"
+        );
+    }
+
+    /// How long the opening of the case is left to go on while the close is held: a bound, not
+    /// a wait for a fact, since what it shows is that nothing happens — the opening waits.
+    const SETTLE: core::time::Duration = core::time::Duration::from_millis(100);
+    /// The pause between two looks within `SETTLE`.
+    const SETTLE_LOOK: core::time::Duration = core::time::Duration::from_millis(1);
+
+    static OPENED_AGAIN: TaskKind = TaskKind {
+        name: "test.opened_again",
+        run: never_kept,
+    };
+
+    /// Amendment 48 point 20: a lane closes; once its phase is written, its last drain frees the
+    /// case, and an opening takes it again and deposits. The close, which borrowed the queue
+    /// before it wrote the phase, empties the queue of the lane closed only: the opening waits
+    /// out that borrow, and the element of the lane opened again waits in it.
+    #[test]
+    fn a_close_never_drops_an_element_of_the_lane_opened_again() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(CORES)?;
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.lanes.max_lanes = 1;
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let lane = scheduler.open_lane(sequencer("test.closes"))?;
+        let generation = lane.generation;
+        let case = case_of(&scheduler, &lane);
+        case.holds_close.store(true, Ordering::Release);
+        let pushed = AtomicBool::new(false);
+        let (closed, again) = std::thread::scope(|scope| {
+            let closer = scope.spawn(|| lane.close());
+            assert!(
+                until(|| case.close_held.load(Ordering::Acquire)),
+                "the close never held"
+            );
+            // The last drain of the lane closed leaves, and frees the case.
+            free_case(case, generation);
+            let opener = scope.spawn(|| -> Result<Lane, TaskError> {
+                let again = scheduler.open_lane(sequencer("test.again"))?;
+                again.push(&OPENED_AGAIN, TaskPayload::default(), None)?;
+                pushed.store(true, Ordering::Release);
+                Ok(again)
+            });
+            let _pushed = t3dd_base::test_support::until_within(SETTLE, SETTLE_LOOK, &mut || {
+                pushed.load(Ordering::Acquire)
+            });
+            case.holds_close.store(false, Ordering::Release);
+            (closer.join(), opener.join())
+        });
+        let closed = closed.unwrap_or_else(|_| panic!("the close panicked"));
+        let again = again.unwrap_or_else(|_| panic!("the opening panicked"))?;
+        assert_eq!(
+            closed.dropped, 0,
+            "the close dropped an element of the lane opened again"
+        );
+        assert_eq!(
+            scheduler.lane_list().first().map(|lane| lane.waiting),
+            Some(1),
+            "the element of the lane opened again was lost"
+        );
+        drop(again);
         Ok(())
     }
 }
