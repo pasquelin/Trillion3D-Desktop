@@ -85,12 +85,11 @@ enum LevelSource {
     Key,
 }
 
-/// The pressure key, found once with its type, shared by the probes and by the signal's
-/// handler; `None` when it is missing.
+/// The pressure key, found once with its type, shared by the probes of the process; `None`
+/// when it is missing.
 static PRESSURE_CTL: OnceLock<Option<Ctl>> = OnceLock::new();
 
-/// The pressure key; found at the first call (on the service thread, before the signal is
-/// armed, so that the handler only reads it).
+/// The pressure key; found at the first call, on the service thread.
 fn pressure_key() -> Option<&'static Ctl> {
     PRESSURE_CTL
         .get_or_init(|| Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok())
@@ -98,12 +97,11 @@ fn pressure_key() -> Option<&'static Ctl> {
 }
 
 impl PressureProbe {
-    /// Finds the key, arms the system's signal, then reads the key once (two allocations, at
-    /// creation, off the frame) and gives the level to the signal: armed first, so that a
-    /// change between the two is not lost; a key unreadable then marks the level to read again.
+    /// Arms the system's signal, then reads the key once (two allocations, at creation, off the
+    /// frame) and gives the level to the signal: armed first, so that a change between the two
+    /// is not lost; a key unreadable then marks the level to read again.
     pub(crate) fn new() -> Self {
-        let _found = pressure_key();
-        let source = if t3dd_apple_pressure_signal::arm(signal_key_level) {
+        let source = if t3dd_apple_pressure_signal::arm() {
             let seen = t3dd_apple_pressure_signal::posted();
             let _settled = t3dd_apple_pressure_signal::settle(seen, system_level(read_key()));
             LevelSource::Signal
@@ -189,32 +187,43 @@ const fn system_level(reading: PressureReading) -> Option<SystemPressure> {
     })
 }
 
-/// The key's level for the signal's handler, on the system's thread, outside any frame: no
-/// lock (the key is found before the signal is armed), and nothing that can panic in practice
-/// (the one assertion of the key's library checks that the kernel gave no more bytes than it
-/// said, which an integer key never does).
-fn signal_key_level() -> Option<SystemPressure> {
-    system_level(read_key())
-}
-
 /// The kernel's level, read from its key.
 fn read_key() -> PressureReading {
     let Some(key) = pressure_key() else {
         return PressureReading::unreadable("the kernel's pressure key is missing");
     };
     match key.value().ok().as_ref().and_then(integer_of) {
-        Some(level) => PressureReading {
-            level: if level >= KERNEL_PRESSURE_CRITICAL {
-                MemoryPressure::Critical
-            } else if level >= KERNEL_PRESSURE_WARNING {
-                MemoryPressure::Warning
-            } else {
-                MemoryPressure::Normal
-            },
+        Some(value) => PressureReading {
+            level: level_of_kernel(value),
             source: PressureSource::KernelLevel,
         },
         None => PressureReading::unreadable("the kernel's pressure key cannot be read"),
     }
+}
+
+/// The engine's level of the kernel's value of the key.
+const fn level_of_kernel(value: u64) -> MemoryPressure {
+    if value >= KERNEL_PRESSURE_CRITICAL {
+        MemoryPressure::Critical
+    } else if value >= KERNEL_PRESSURE_WARNING {
+        MemoryPressure::Warning
+    } else {
+        MemoryPressure::Normal
+    }
+}
+
+/// For the tests: the level the key gives now, and the reading of the key.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) fn key_reading_now() -> PressureReading {
+    read_key()
+}
+
+/// For the tests: the level the system's signal holds now, in the engine's words.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) fn signal_level_now() -> Option<MemoryPressure> {
+    t3dd_apple_pressure_signal::posted()
+        .level()
+        .map(engine_level)
 }
 
 #[cfg(test)]

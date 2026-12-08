@@ -12,13 +12,14 @@
 //!
 //! What it does: [`arm`] creates, once per process, the memory pressure source of the system's
 //! queues on the default global queue, with a plain function as its handler, and activates it.
-//! The system calls the handler on a thread of its own at each event; the queue merges the
-//! flags of the events it holds, so the handler reads the kernel's level again through the
-//! reader's own reading of the key, and puts it in an atomic; when the key cannot be read, it
-//! takes the flag if only one is set, else keeps the level and marks it to read again.
-//! [`posted`] reads the atomic: one load, no allocation, no call to the system, no thread of
-//! the engine woken. The reader reads the key itself only while the level is not normal, or
-//! marked, and gives what it read back by [`settle`], which keeps any event posted meanwhile.
+//! The system calls the handler on a thread of its own at each event; it reads nothing of the
+//! system and allocates nothing: the level of the event's flag when only one is set, else (the
+//! queue merges the flags of the events it holds) the level kept and marked to read again, and
+//! in both cases a generation incremented, all in one atomic word. [`posted`] reads the word:
+//! one load, no allocation, no call to the system, no thread of the engine woken. The reader
+//! reads the key itself only while the level is not normal, or marked, and gives what it read
+//! back by [`settle`], a compare-and-set on the whole word, which keeps any event that came
+//! meanwhile, even of the same level.
 //!
 //! **The one `unsafe` of the crate** is the creation of the source, `DispatchSource::new`
 //! (`create`); its `// SAFETY:` says what holds each of its preconditions.
@@ -39,7 +40,7 @@ mod signal;
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub use signal::{Posted, ReadKey, SystemPressure, arm, posted, settle};
+pub use signal::{Posted, SystemPressure, arm, posted, settle};
 
 #[cfg(all(
     any(

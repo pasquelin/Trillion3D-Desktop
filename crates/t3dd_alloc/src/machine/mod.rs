@@ -57,6 +57,16 @@ pub(crate) mod psi;
 mod x86;
 
 pub(crate) use system::PressureProbe;
+#[cfg(all(
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ),
+    any(test, all(feature = "test-support", debug_assertions))
+))]
+pub(crate) use system::{key_reading_now, signal_level_now};
 
 /// What one reading of a probe gives: the pressure, and the allowed memory with how it is
 /// known, from one reading of the system (under Linux, one reading of the control group).
