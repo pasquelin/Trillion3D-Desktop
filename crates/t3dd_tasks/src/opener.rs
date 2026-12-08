@@ -15,13 +15,16 @@
 use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_topology::ThreadClass;
 
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::lane::{Lane, LaneSpec};
-use crate::participant::{Shared, TaskError, post_fixed_outside};
+use crate::participant::{AttachedThread, Shared, TaskError, attach_main, post_fixed_outside};
 use crate::priming::{Priming, PrimingSpec};
 use crate::queue::Band;
-use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
+use crate::threads::{
+    CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch,
+};
 use crate::timer::{TimerHandle, TimerSpec};
 
 /// What `TaskOpener::close_owned` did for a life of a module: the timers it disarmed, the
@@ -84,6 +87,24 @@ impl TaskOpener {
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
         crate::threads::spawn_dedicated(&self.shared()?, spec, body)
+    }
+
+    /// Attaches the calling thread, the main thread of the process, in the role `Main` at the
+    /// class `class`, posed and read back, as `Scheduler::attach_current_thread` does for the
+    /// other roles: the loop of the system's events of the module `window` attaches itself, on
+    /// the main thread the facade gave it (`presentation.md` §3.6, amendment 22). The attached
+    /// thread runs only the tasks bound to it, and never steals.
+    ///
+    /// # Errors
+    ///
+    /// As `Scheduler::attach_current_thread`: `task.too_many_threads` past
+    /// `task.attached_participants_max`, `task.stopping`; a task or a worker is never attached.
+    pub fn attach_main(
+        &self,
+        class: ThreadClass,
+        occupancy: CoreOccupancy,
+    ) -> Result<AttachedThread, TaskError> {
+        attach_main(&self.shared()?, class, occupancy)
     }
 
     /// Starts a dedicated thread for the life `owner` of a module, as `spawn_dedicated`: the

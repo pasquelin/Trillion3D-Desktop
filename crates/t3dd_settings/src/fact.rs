@@ -541,6 +541,23 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     ),
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
+    // The facts of the displays and the one of the family of accessibility the module `window`
+    // gives (docs/design/presentation.md §3.8, §3.18): its exact name wins over the family.
+    known(
+        "platform.a11y.screen_reader",
+        "window",
+        true,
+        Means::Neutral,
+    ),
+    known("display.count", "window", true, Means::Neutral),
+    known("display.max_refresh_hz", "window", true, Means::Neutral),
+    known("display.any_hdr", "window", true, Means::Neutral),
+    known(
+        "display.any_variable_refresh",
+        "window",
+        true,
+        Means::Neutral,
+    ),
     known("audio.device.*", "audio", true, Means::Neutral),
     known(fact_names::GPU_ADAPTER_COUNT, "gpu", true, Means::Neutral),
     known(fact_names::GPU_UNIFIED_MEMORY, "gpu", true, Means::Neutral),

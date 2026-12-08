@@ -47,7 +47,7 @@ pub use scheduler::{
 };
 pub use throttle::{Hysteresis, ThrottleReading};
 
-pub(crate) use attached::attach_timekeeper;
+pub(crate) use attached::{attach_main, attach_timekeeper};
 pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
