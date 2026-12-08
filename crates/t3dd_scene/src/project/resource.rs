@@ -1,0 +1,248 @@
+//! What the scene keeps in a world (docs/design/scene.md §3.15): a private resource of the
+//! module, its type never exported, so that no system can declare access to it. In the world of
+//! an edit track, the documents edited there with their maps; in any world a document is
+//! projected into, its maps; and the work waiting for the scene node of the track: what its
+//! boundary received (the ends of the background jobs, given back as internal
+//! continuations), consumed by its scene node. One writer at a time, by possession of the
+//! world: the boundary of the track, or its scene node.
+
+use std::collections::VecDeque;
+
+use t3dd_base::StableId;
+use t3dd_ecs::{
+    CreationBatch, EcsError, EntityHandle, FrozenTypes, Resource, ResourceDecl, ResourceSet, World,
+};
+use t3dd_reflect::{TypeDesc, ValueKind};
+
+use crate::compose::Resolution;
+use crate::document::{Document, DocumentKey};
+use crate::load::LoadReport;
+use crate::project::map::ProjectionMap;
+use crate::project::plan::ProjectionPlan;
+use crate::project::sources::ProjectionSources;
+use crate::settings::{Resume, Reveal, StableIds};
+
+/// Fixed (format): the name of the module the resources of the scene belong to.
+pub(crate) const SCENE_MODULE: &str = "scene";
+
+/// Fixed (format): the description of the private resource of the scene in a world.
+static SCENE_WORLD_DESC: TypeDesc =
+    TypeDesc::opaque("scene.world_state", ValueKind::Composite, None);
+
+/// The resources of the module `scene` in a world: its private state. The descriptor of the
+/// module declares this set (lot scene-L7); a world without it holds no scene.
+pub static SCENE_RESOURCES: ResourceSet = ResourceSet {
+    module: SCENE_MODULE,
+    resources: &[<SceneWorld as Resource>::DECL],
+    events: &[],
+};
+
+/// Whether a document is projected to be edited (its document lives in the world) or played
+/// (only its entities do).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ProjectionMode {
+    /// The world of the edit track of the document: it holds the document.
+    Edit,
+    /// A world that plays the document: only its entities.
+    Play,
+}
+
+/// How a projection is shown and ended, read from the settings of the track and from the
+/// caller when the loading was asked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProjectionOptions {
+    /// Edit or play.
+    pub mode: ProjectionMode,
+    /// What the world shows while the groups come (`scene.load.reveal`).
+    pub reveal: Reveal,
+    /// When a track made for the document starts to play (`scene.load.resume`).
+    pub resume: Resume,
+    /// Whether the entities carry their identity (`scene.play.stable_ids`).
+    pub identities: StableIds,
+    /// Whether the track was made for this document, and is paused until the scene resumes
+    /// it.
+    pub made_for_it: bool,
+    /// Whether the track is paused while the projection is applied: only then may `at_once`
+    /// go past the budget of the node.
+    pub paused: bool,
+    /// The entities the scene node reserves between two looks at its deadline
+    /// (`scene.load.reserve_chunk`).
+    pub reserve_chunk: u32,
+}
+
+/// A projection prepared off the frame (`load::LoadJob`, or a projection asked of a document
+/// already open): the document resolved and the plan of its rows. Owned, it travels from the
+/// background to the track, then back to the background to be filled, then to the track.
+pub struct PreparedProjection {
+    /// The document projected.
+    pub document: DocumentKey,
+    /// The documents the resolution reads: the one projected first. In edit mode, the first
+    /// is installed in the world once its projection is applied.
+    pub sources: ProjectionSources,
+    /// The document resolved.
+    pub resolution: Resolution,
+    /// The rows to create, in groups.
+    pub plan: ProjectionPlan,
+    /// The types of the world it is projected into, frozen: those the plan was made under.
+    pub types: FrozenTypes,
+    /// How it is shown and ended.
+    pub options: ProjectionOptions,
+    /// The objects at the top of a partial projection (`scene.projection.add`); empty for a
+    /// whole projection.
+    pub roots: Vec<StableId>,
+    /// What its loading reported; empty for a projection of a document already open.
+    pub report: LoadReport,
+}
+
+/// A projection whose batch is filled with its reserved handles: what the scene node of the
+/// track applies, group by group.
+pub struct FilledProjection {
+    /// The projection.
+    pub prepared: Box<PreparedProjection>,
+    /// The handle of each object of the plan, in its order.
+    pub handles: Vec<EntityHandle>,
+    /// The batch.
+    pub batch: CreationBatch,
+    /// The references written dangling: objects the world does not hold.
+    pub dangling: u64,
+}
+
+/// What the scene node of a track receives, deposited by its boundary.
+pub enum TrackWork {
+    /// A projection prepared: its handles to reserve.
+    Prepared(Box<PreparedProjection>),
+    /// A projection filled: its batch to apply.
+    Filled(Box<FilledProjection>),
+    /// The filling of a projection failed off the frame: its reserved handles to give back.
+    FillFailed {
+        /// The document.
+        document: DocumentKey,
+        /// The handles reserved for it.
+        handles: Vec<EntityHandle>,
+    },
+    /// Stop the projection of a document under way: what is applied is taken back out of the
+    /// world, what is reserved given back.
+    Cancel(DocumentKey),
+    /// Take a projected document out of the world: its entities destroyed by slices, its
+    /// document (edit mode) closed.
+    Unload(DocumentKey),
+    /// Take some objects of a projected document out of the world, with everything under
+    /// them (`scene.projection.remove`).
+    Remove {
+        /// The document.
+        document: DocumentKey,
+        /// The objects at the top of what goes.
+        objects: Vec<StableId>,
+    },
+}
+
+/// A document projected into this world.
+pub(crate) struct Projected {
+    /// The document.
+    pub(crate) key: DocumentKey,
+    /// In the world of its edit track, the document (first) and the documents its resolution
+    /// reads, with the resolution: what a partial projection and an incremental one read
+    /// again. A document played keeps none (§3.12): empty.
+    pub(crate) sources: Option<ProjectionSources>,
+    pub(crate) resolution: Resolution,
+    /// Its entities.
+    pub(crate) map: ProjectionMap,
+}
+
+/// The private state of the scene in a world.
+pub(crate) struct SceneWorld {
+    /// The documents projected into this world.
+    pub(crate) projected: Vec<Projected>,
+    /// The work received, in the order of its arrival.
+    pub(crate) inbox: VecDeque<TrackWork>,
+    /// The work under way at the node, one projection or unloading at a time.
+    pub(crate) under_way: Option<crate::project::apply::UnderWay>,
+}
+
+impl Resource for SceneWorld {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&SCENE_WORLD_DESC);
+}
+
+impl SceneWorld {
+    fn new() -> Self {
+        Self {
+            projected: Vec::new(),
+            inbox: VecDeque::new(),
+            under_way: None,
+        }
+    }
+
+    /// The projection of the document `key`.
+    pub(crate) fn find(&self, key: DocumentKey) -> Option<&Projected> {
+        self.projected.iter().find(|found| found.key == key)
+    }
+
+    /// The projection of the document `key`, to change.
+    pub(crate) fn find_mut(&mut self, key: DocumentKey) -> Option<&mut Projected> {
+        self.projected.iter_mut().find(|found| found.key == key)
+    }
+}
+
+/// Places in `world` the private state of the scene, empty: the `start` of the module in that
+/// world. A world that already holds it keeps what it holds.
+///
+/// # Errors
+///
+/// `UnknownType` when the types of the world do not declare `SCENE_RESOURCES`.
+pub fn install(world: &mut World) -> Result<(), EcsError> {
+    if world.resource::<SceneWorld>().is_ok() {
+        return Ok(());
+    }
+    world.insert_resource(SceneWorld::new())
+}
+
+/// Deposits `work` for the scene node of the track of `world`: what its boundary does with
+/// the end of a background job of the scene, given back as an internal continuation. The
+/// caller then raises the flag of the track (`PendingFlags::raise`), so that the conductor asks
+/// for its service batch.
+///
+/// # Errors
+///
+/// The world holds no state of the scene (`install` first).
+pub fn deposit(world: &mut World, work: TrackWork) -> Result<(), EcsError> {
+    world.resource_mut::<SceneWorld>()?.inbox.push_back(work);
+    Ok(())
+}
+
+/// The entity of the object `id` of the document `document` in `world`, when it is projected
+/// there.
+pub fn entity_of(world: &World, document: DocumentKey, id: StableId) -> Option<EntityHandle> {
+    let state = world.resource::<SceneWorld>().ok()?;
+    state.find(document)?.map.entity(id)
+}
+
+/// The count of objects of the document `document` projected into `world`.
+pub fn projected_len(world: &World, document: DocumentKey) -> usize {
+    world
+        .resource::<SceneWorld>()
+        .ok()
+        .and_then(|state| state.find(document).map(|found| found.map.len()))
+        .unwrap_or(0)
+}
+
+/// Calls `read` with the document `document` edited in `world`, when this world holds it.
+pub fn with_document<T>(
+    world: &World,
+    document: DocumentKey,
+    read: impl FnOnce(&Document) -> T,
+) -> Option<T> {
+    let state = world.resource::<SceneWorld>().ok()?;
+    state
+        .find(document)?
+        .sources
+        .as_ref()
+        .and_then(ProjectionSources::main)
+        .map(read)
+}
+
+/// Whether the scene node of the track of `world` has work: work received, or under way.
+pub fn has_work(world: &World) -> bool {
+    world
+        .resource::<SceneWorld>()
+        .is_ok_and(|state| !state.inbox.is_empty() || state.under_way.is_some())
+}

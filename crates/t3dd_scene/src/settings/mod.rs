@@ -21,3 +21,6 @@ pub use document::{
     QUERY_ANCESTOR_WINDOW_MOST, SceneCompositionSettings, SceneDiffSettings, SceneDocumentSettings,
     SceneDocumentsSettings, SceneIndexSettings, SceneQuerySettings, SceneSourceKeySettings,
 };
+pub use load::{
+    OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, ScenePlaySettings, StableIds,
+};
