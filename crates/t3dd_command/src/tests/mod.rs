@@ -971,7 +971,11 @@ pub(crate) fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandEr
         .ok_or_else(crate::context::no_world)
 }
 
-fn gi_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+pub(crate) fn gi_set(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;
