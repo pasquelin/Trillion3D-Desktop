@@ -5048,28 +5048,31 @@ struct StageRun {
     taken_at: u64,
 }
 
-/// Whether the stage of `run` took none of the slots of `entry` for `max` lots of steps: hidden.
-#[inline]
-fn quiet(entry: &TrackEntry, run: StageRun, max: u32) -> bool {
-    entry.lots[LotKind::Step.rank()].saturating_sub(run.taken_at) >= u64::from(max)
+impl StageRun {
+    /// Whether its stage took none of the slots of its track for `max` lots of steps, the track
+    /// at `lots`: hidden.
+    #[inline]
+    fn quiet(self, lots: u64, max: u32) -> bool {
+        lots.saturating_sub(self.taken_at) >= u64::from(max)
+    }
 }
 
 /// The slot of `entry` that `stage` waited for was taken back by a lot of steps: the stage, and
-/// those after it, lose it. A stage hidden (`quiet`) closes its run instead, and costs nothing
-/// more: it receives a complete publication when it takes a slot again (amendment 38 point 2
-/// (f)).
+/// those after it, lose it. A stage hidden (`StageRun::quiet`) closes its run instead, and costs
+/// nothing more: it receives a complete publication when it takes a slot again (amendment 38
+/// point 2 (f)).
 #[cold]
 #[inline(never)]
 fn lost_by(entry: &mut TrackEntry, stage: usize, max: u32) {
-    let Some(&run) = entry.read.get(stage) else {
+    let lots = entry.lots[LotKind::Step.rank()];
+    let Some(run) = entry.read.get_mut(stage) else {
         return;
     };
-    if quiet(entry, run, max) {
-        if let Some(run) = entry.read.get_mut(stage) {
-            run.held = None;
-        }
+    if run.quiet(lots, max) {
+        run.held = None;
     } else {
-        owe(entry, run.held);
+        let held = run.held;
+        owe(entry, held);
     }
 }
 
@@ -5084,7 +5087,7 @@ fn let_go(entry: &mut TrackEntry, max: u32) {
     entry.owed_lots = 0;
     let lots = entry.lots[LotKind::Step.rank()];
     for run in &mut entry.read {
-        if lots.saturating_sub(run.taken_at) >= u64::from(max) {
+        if run.quiet(lots, max) {
             run.held = None;
         }
     }
@@ -5115,7 +5118,7 @@ fn follow_run(entry: &mut TrackEntry, stage: usize, newest: &FrameSlot, older: u
         None => older == 0 && held.is_some(),
     };
     if goes_on {
-        if let (Some(through), Some(run)) = (publication.through(), entry.read.get_mut(stage)) {
+        if let Some(through) = publication.through() {
             run.held = Some(through);
         }
     } else {
