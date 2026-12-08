@@ -3,4 +3,8 @@
 //! conductor and the test tracks and stages of `l2_common`.
 
 mod l2_cases;
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the conductor, shared whole: this program does not read the settings service of its main track at home"
+)]
 mod l2_common;

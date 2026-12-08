@@ -590,15 +590,7 @@ impl Bench {
 
     /// The settings service of the main track, at home.
     fn service(&mut self) -> &mut SettingsService {
-        match self
-            .rig
-            .conductor
-            .main_service_load()
-            .and_then(|load| load.settings.as_deref_mut())
-        {
-            Some(service) => service,
-            None => panic!("the settings service is home"),
-        }
+        self.rig.home_settings()
     }
 
     /// The lots of service of the main track that came back having done nothing.
