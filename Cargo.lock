@@ -3564,7 +3564,6 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_math",
- "t3dd_topology",
 ]
 
 [[package]]

@@ -2032,7 +2032,7 @@ mod tests {
     /// counts them on that worker, and `task.status` sums them, the counters off or not.
     #[test]
     fn worker_panics_are_listed() -> Result<(), crate::participant::TaskError> {
-        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
+        let topology = crate::participant::given_machine(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.counters = false;
@@ -2115,8 +2115,16 @@ mod tests {
 
     /// A machine of `levels` levels of four cores, given.
     fn machine(levels: &[&'static str]) -> CpuTopology {
-        let levels: Vec<_> = levels.iter().map(|label| (*label, 4)).collect();
-        t3dd_topology::CpuTopology::given_levels(&levels).unwrap_or_else(|error| panic!("{error}"))
+        let described = levels
+            .iter()
+            .map(|label| t3dd_topology::LevelDescription::cores(label, 4))
+            .collect();
+        match CpuTopology::from_description(&t3dd_topology::TopologyDescription::of_levels(
+            described, 128, 16_384,
+        )) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     /// The list of the threads says, for a thread a module opened, the module, its life and

@@ -213,7 +213,7 @@ mod tests {
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-    use crate::participant::until;
+    use crate::participant::{given_machine, until};
     use crate::threads::priming_tests::{PLAY_NOTHING, module_of};
     use crate::{
         Band, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler, SchedulerConfig,
@@ -276,10 +276,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
         let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
@@ -371,10 +368,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {
             kind: &PLAY_NOTHING,

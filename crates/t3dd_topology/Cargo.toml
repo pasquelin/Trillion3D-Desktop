@@ -68,9 +68,6 @@ rustix = { workspace = true, features = ["process"] }
 # The generator of numbers of the tests (`test_support::Draws`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
-# The crate's own integration tests reach its machines given (`test_support`) by this
-# dependency on itself, never renamed.
-t3dd_topology = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true
