@@ -204,12 +204,7 @@ mod tests {
             text.icon(&mut canvas, Icon::Check, x, y, side, ink);
             canvas
         };
-        let pixels = |canvas: &Canvas| -> Vec<Option<crate::canvas::Pixel>> {
-            (rect.x..rect.right())
-                .flat_map(|x| (rect.y..rect.bottom()).map(move |y| (x, y)))
-                .map(|(x, y)| canvas.pixel(x, y))
-                .collect()
-        };
+        let pixels = |canvas: &Canvas| canvas.pixels_of((rect.x, rect.y, rect.w, rect.h));
         let ticked = pixels(&drawn(true, false));
         assert_ne!(ticked, pixels(&drawn(false, false)), "a mark when ticked");
         assert_eq!(

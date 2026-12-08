@@ -3,7 +3,7 @@
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
 //! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
 //! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
-//! walk, and the check of a crate's list of error codes.
+//! walk, the check of a crate's list of error codes, and what a program of the system prints.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -148,4 +148,17 @@ pub fn codes_are_distinct_in(codes: &[&crate::ErrorCode], domain: &str) {
             "{code} declared twice"
         );
     }
+}
+
+/// What `program` run with `arguments` prints, trimmed; `None` when it cannot run or fails: a
+/// trait of the machine a test reads from the system to compare with its own reading.
+pub fn printed(program: &str, arguments: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(arguments)
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
