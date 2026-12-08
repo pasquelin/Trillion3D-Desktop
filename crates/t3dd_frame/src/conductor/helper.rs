@@ -18,9 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
 use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
-use t3dd_tasks::{
-    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
-};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread, Scheduler};
 
 use super::config::within;
 use super::waiter::{
@@ -287,13 +285,7 @@ impl HelperSleepWaiter {
         let mut threads = Vec::with_capacity(count);
         for rank in 0..count {
             let serving = Arc::clone(&shared);
-            let spec = DedicatedSpec {
-                name: "t3dd-frame-wait-helper",
-                role: DedicatedRole::Service,
-                class: None,
-                stack_bytes: None,
-                occupancy: CoreOccupancy::Sleeping,
-            };
+            let spec = DedicatedSpec::sleeping_service("t3dd-frame-wait-helper");
             let started = scheduler.spawn_dedicated(
                 spec,
                 Box::new(move |context: &DedicatedContext| serving.serve(rank, context)),

@@ -18,10 +18,9 @@ use std::thread::ThreadId;
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{Registry, SourceId, TopicId};
 use t3dd_tasks::{
-    AttachedRole, Band, Choice, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, NoThreads,
-    Priming, PrimingKind, PrimingList, PrimingSpec, PrimingState, Scheduler, SchedulerConfig,
-    StatusReport, TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload, TaskTraits,
-    WorkerList, codes,
+    AttachedRole, Band, Choice, CoreOccupancy, Count, DedicatedSpec, NoThreads, Priming,
+    PrimingKind, PrimingList, PrimingSpec, PrimingState, Scheduler, SchedulerConfig, StatusReport,
+    TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload, TaskTraits, WorkerList, codes,
 };
 
 use l5_calls::result;
@@ -784,13 +783,7 @@ fn a_dedicated_thread_is_not_primed() {
         // One enlistment before the thread is made, one while it runs.
         let before = tag();
         let first = enlist(&scheduler, &RECORD, before);
-        let spec = DedicatedSpec {
-            name: "test-dedicated",
-            role: DedicatedRole::Service,
-            class: None,
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
-        };
+        let spec = DedicatedSpec::sleeping_service("test-dedicated");
         let thread = scheduler
             .spawn_dedicated(
                 spec,

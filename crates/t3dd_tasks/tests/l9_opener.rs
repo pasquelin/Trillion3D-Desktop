@@ -18,12 +18,12 @@ use std::sync::{Arc, mpsc};
 use l4_common::{one_level, until, within};
 use t3dd_base::{HasErrorCode, ModuleName, Nanos};
 use t3dd_tasks::{
-    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
-    ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, LaneSpec, NodeKind, NodeSpec,
-    OrderConstraint, OwnedReport, RunInput, Scheduler, TaskContext, TaskError, TaskFault, TaskKind,
-    TaskOpener, TaskOwner, TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
+    Band, DedicatedContext, DedicatedSpec, DedicatedThread, ExclusiveOutcome, ExclusiveTask,
+    GraphError, GraphSpec, LaneSpec, NodeKind, NodeSpec, OrderConstraint, OwnedReport, RunInput,
+    Scheduler, TaskContext, TaskError, TaskFault, TaskKind, TaskOpener, TaskOwner, TaskPayload,
+    TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
-use thread_bodies::{ended, spec, until_asked, until_released};
+use thread_bodies::{ended, until_asked, until_released};
 use workers::workers;
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
@@ -82,8 +82,11 @@ fn owned_timers_and_threads_are_closed_by_module() {
         let alpha = life("alpha", 1);
         arm(&scheduler, &opener, "test.alpha.first", "alpha")?;
         arm(&scheduler, &opener, "test.alpha.second", "alpha")?;
-        let forgotten =
-            opener.spawn_dedicated_for(alpha, spec("test-alpha-forgotten"), until_asked())?;
+        let forgotten = opener.spawn_dedicated_for(
+            alpha,
+            DedicatedSpec::sleeping_service("test-alpha-forgotten"),
+            until_asked(),
+        )?;
 
         let mut report = OwnedReport::default();
         opener.close_owned(alpha, &mut report);
@@ -120,9 +123,17 @@ fn close_owned_watches_every_living_thread() {
         let opener = scheduler.task_opener();
         let alpha = life("alpha", 1);
         let (release_forgotten, body) = until_released();
-        let forgotten = opener.spawn_dedicated_for(alpha, spec("test-alpha-forgotten"), body)?;
+        let forgotten = opener.spawn_dedicated_for(
+            alpha,
+            DedicatedSpec::sleeping_service("test-alpha-forgotten"),
+            body,
+        )?;
         let (release_asked, body) = until_released();
-        let asked = opener.spawn_dedicated_for(alpha, spec("test-alpha-asked"), body)?;
+        let asked = opener.spawn_dedicated_for(
+            alpha,
+            DedicatedSpec::sleeping_service("test-alpha-asked"),
+            body,
+        )?;
         asked.request_stop();
 
         let mut report = OwnedReport {
@@ -170,13 +181,20 @@ fn close_owned_leaves_other_modules() {
         let opener = scheduler.task_opener();
         arm(&scheduler, &opener, "test.alpha.timer", "alpha")?;
         arm(&scheduler, &opener, "test.beta.timer", "beta")?;
-        let beta = opener.spawn_dedicated_for(life("beta", 2), spec("test-beta"), until_asked())?;
-        let earlier = opener.spawn_dedicated_for(
-            life("alpha", 1),
-            spec("test-alpha-earlier"),
+        let beta = opener.spawn_dedicated_for(
+            life("beta", 2),
+            DedicatedSpec::sleeping_service("test-beta"),
             until_asked(),
         )?;
-        let nobody = opener.spawn_dedicated(spec("test-nobody"), until_asked())?;
+        let earlier = opener.spawn_dedicated_for(
+            life("alpha", 1),
+            DedicatedSpec::sleeping_service("test-alpha-earlier"),
+            until_asked(),
+        )?;
+        let nobody = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-nobody"),
+            until_asked(),
+        )?;
 
         let mut report = OwnedReport::default();
         opener.close_owned(life("alpha", 2), &mut report);
@@ -208,7 +226,10 @@ fn thread_watch_reads_the_same_thread() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let opener = scheduler.task_opener();
-        let thread = opener.spawn_dedicated(spec("test-watched"), until_asked())?;
+        let thread = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-watched"),
+            until_asked(),
+        )?;
         let watch = thread.watch();
         let other = watch.clone();
         assert!(!watch.stop_requested() && !watch.is_finished());
@@ -237,12 +258,15 @@ fn a_panicking_dedicated_thread_frees_its_place() {
                 .count()
         };
         let panicking = opener.spawn_dedicated(
-            spec("test-panicking"),
+            DedicatedSpec::sleeping_service("test-panicking"),
             Box::new(|_context| panic!("the thread panics on purpose")),
         )?;
         assert!(ended(&panicking), "the panicking thread never read ended");
         assert_eq!(dedicated(&scheduler), 0);
-        let after = opener.spawn_dedicated(spec("test-after-panic"), until_asked())?;
+        let after = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-after-panic"),
+            until_asked(),
+        )?;
         assert_eq!(dedicated(&scheduler), 1);
         after.request_stop();
         assert!(ended(&after));
@@ -265,7 +289,7 @@ fn indexed_threads_are_listed_by_index() {
             let told = told.clone();
             threads.push(opener.spawn_dedicated_indexed_for(
                 life("window", 1),
-                spec("test-window"),
+                DedicatedSpec::sleeping_service("test-window"),
                 index,
                 Box::new(move |context| {
                     let _ = told.send(context.index());
@@ -276,7 +300,7 @@ fn indexed_threads_are_listed_by_index() {
             )?);
         }
         let plain = opener.spawn_dedicated(
-            spec("test-plain"),
+            DedicatedSpec::sleeping_service("test-plain"),
             Box::new(move |context| {
                 let _ = told.send(context.index());
             }),
@@ -310,12 +334,21 @@ fn threads_of_earlier_lives_are_counted() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let opener = scheduler.task_opener();
-        let earlier =
-            opener.spawn_dedicated_for(life("pad", 1), spec("test-pad-1"), until_asked())?;
-        let current =
-            opener.spawn_dedicated_for(life("pad", 2), spec("test-pad-2"), until_asked())?;
-        let other =
-            opener.spawn_dedicated_for(life("other", 1), spec("test-other"), until_asked())?;
+        let earlier = opener.spawn_dedicated_for(
+            life("pad", 1),
+            DedicatedSpec::sleeping_service("test-pad-1"),
+            until_asked(),
+        )?;
+        let current = opener.spawn_dedicated_for(
+            life("pad", 2),
+            DedicatedSpec::sleeping_service("test-pad-2"),
+            until_asked(),
+        )?;
+        let other = opener.spawn_dedicated_for(
+            life("other", 1),
+            DedicatedSpec::sleeping_service("test-other"),
+            until_asked(),
+        )?;
         assert_eq!(opener.threads_alive(ModuleName("pad"), 2), 1);
         assert_eq!(opener.threads_alive(ModuleName("pad"), 1), 0);
         earlier.request_stop();
@@ -360,7 +393,10 @@ fn nothing_queued_outlives_scheduler_stop() {
         )?;
         assert!(until(|| began.load(Ordering::Acquire)));
 
-        let ended_thread = opener.spawn_dedicated(spec("test-held-state"), until_asked())?;
+        let ended_thread = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-held-state"),
+            until_asked(),
+        )?;
         ended_thread.request_stop();
         assert!(ended(&ended_thread));
         let held = Arc::new(());
