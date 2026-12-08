@@ -793,7 +793,7 @@ fn count_descendants(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role};
 
     use super::*;
     use crate::document::DocumentWriter;
@@ -817,9 +817,7 @@ mod tests {
     };
 
     fn opened(text: &str) -> Result<Document, Box<dyn std::error::Error>> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&THINGS);
-        let types = registry.freeze()?;
+        let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let context = DocumentRead {
             types: &types,
@@ -856,9 +854,7 @@ mod tests {
 
     #[test]
     fn the_longest_key_of_source_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&THINGS);
-        let types = registry.freeze()?;
+        let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let key = "k".repeat(20);
         let text = format!(

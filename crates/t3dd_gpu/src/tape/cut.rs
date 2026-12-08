@@ -371,7 +371,7 @@ impl CutKind {
 
     /// The kind its word says.
     fn of(word: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(word).ok()?).copied()
+        crate::tape::format::listed(&Self::ALL, word)
     }
 }
 
@@ -441,7 +441,7 @@ pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = ObjectKind::ALL.get(usize::try_from(kind).ok()?).copied()?;
+    let kind = crate::tape::format::listed(&ObjectKind::ALL, kind)?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
         ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
@@ -459,7 +459,7 @@ pub(crate) fn raw_of(index: u32, generation: u32) -> Option<RawHandle> {
 
 /// The queue of rank `rank`.
 fn queue_of(rank: u32) -> Option<QueueRole> {
-    QueueRole::ALL.get(usize::try_from(rank).ok()?).copied()
+    crate::tape::format::listed(&QueueRole::ALL, rank)
 }
 
 /// The queue `role` as a word.

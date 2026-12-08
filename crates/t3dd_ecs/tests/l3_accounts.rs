@@ -8,7 +8,7 @@ mod machine;
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, ReflectedValues, ReplicationGroup,
-    STORAGE_ACCOUNT, Storage, Tracking, TypeRegistry, World,
+    STORAGE_ACCOUNT, Storage, Tracking, World,
 };
 use t3dd_reflect::{
     Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default, value_as,
@@ -79,9 +79,7 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     // the machine of the tests, its target of chunk given, so that its cache counts for
     // nothing.
     let rules = machine::rules_with_chunk(4096, machine::rules().chunk_min_rows);
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ACCOUNT_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&ACCOUNT_TYPES])?;
     let mut world = World::new(&types, &rules)?;
     let mut born = Vec::new();
     for rank in 0..3000_u32 {

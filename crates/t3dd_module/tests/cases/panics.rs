@@ -73,14 +73,14 @@ struct Fragile {
 
 impl ModuleDefinition for Fragile {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        if let Some(set) = self.set {
-            declared.settings(set);
-        }
-        if let Some(fact) = self.gives {
-            declared.fact(fact);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            if let Some(set) = self.set {
+                declared.settings(set);
+            }
+            if let Some(fact) = self.gives {
+                declared.fact(fact);
+            }
+        })
     }
 
     fn prepare(
@@ -427,9 +427,9 @@ struct Giver {
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(self.fact);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(self.fact);
+        })
     }
 
     fn prepare(

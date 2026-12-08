@@ -44,11 +44,6 @@ static NOTE_SETS: [&SettingSetDecl; 1] = [NoteSettings::DECL];
 /// gives.
 const NOTES: usize = 1_500;
 
-/// A list of `count` notes, as JSON.
-fn notes(count: usize) -> String {
-    format!("[{}]", vec!["\"n\""; count].join(","))
-}
-
 /// The count of items of the list `name`, as `setting.get` answers it.
 fn items_of(host: &mut RunningHost, name: &str) -> usize {
     let mut person = CallSource::interface(u32::MAX);
@@ -99,11 +94,14 @@ fn the_launch_reads_a_long_list_under_a_raised_cap() {
             .join(PLAYER_FILE_NAME),
         &format!(
             "{{\"format\": \"t3dd.settings.v1\", \"values\": {{\"notes.of_player\": {}}}}}",
-            notes(NOTES)
+            t3dd_settings::test_support::notes_json(NOTES)
         ),
     );
     // The command line, read before the freeze too, gives another.
-    let set = format!("notes.of_command_line={}", notes(NOTES));
+    let set = format!(
+        "notes.of_command_line={}",
+        t3dd_settings::test_support::notes_json(NOTES)
+    );
     let mut host = project.launch(&["--set", &set], &NOTE_SETS);
     assert_eq!(items_of(&mut host, "notes.of_player"), NOTES);
     assert_eq!(items_of(&mut host, "notes.of_command_line"), NOTES);

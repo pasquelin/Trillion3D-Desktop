@@ -28,7 +28,7 @@ use t3dd_ecs::query::{
 };
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, EcsError, EcsRules, EntityHandle, ReflectedValues,
-    TypeRegistry, World, component_set,
+    World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -145,9 +145,10 @@ fn crossed(
 
 /// A world of the types of the trial.
 fn world() -> Result<World, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&SWITCHES);
-    World::new(&registry.freeze()?, &trial_rules())
+    World::new(
+        &t3dd_ecs::test_support::types_of(&[&SWITCHES])?,
+        &trial_rules(),
+    )
 }
 
 /// The versions of the step of base `base`.

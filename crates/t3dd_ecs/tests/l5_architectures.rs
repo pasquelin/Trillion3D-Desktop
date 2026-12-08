@@ -25,7 +25,7 @@ use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
     AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
     ComponentSet, EcsError, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
-    StructureRecord, TypeRegistry, World, WriterId,
+    StructureRecord, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
@@ -160,9 +160,7 @@ impl StructureObserver for Census {
 /// A world of the module `orbit`, on a machine of a cache of 128 KiB and pages of 4 KiB,
 /// its census, and the writer of its one system.
 fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ORBIT_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&ORBIT_TYPES])?;
     let rules = t3dd_ecs::test_support::test_rules();
     let mut world = World::new(&types, &rules)?;
     let census = Census::default();

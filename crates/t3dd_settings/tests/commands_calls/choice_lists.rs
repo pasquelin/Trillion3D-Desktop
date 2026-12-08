@@ -298,12 +298,6 @@ const MARKS: &str = "pick.marks";
 #[cfg(feature = "author-files")]
 const PLAYER_FILE: &str = "user:player/settings.json";
 
-/// A list of `count` notes, as JSON.
-#[cfg(feature = "author-files")]
-fn notes_list(count: usize) -> String {
-    format!("[{}]", vec!["\"n\""; count].join(","))
-}
-
 /// The file of the project that sets the cap of every list to `cap`, and nothing else.
 #[cfg(feature = "author-files")]
 fn capping_project(cap: u32) -> String {
@@ -315,7 +309,7 @@ fn capping_project(cap: u32) -> String {
 fn player_with_notes(count: usize) -> String {
     format!(
         "{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"pick.notes\":{}}}}}",
-        notes_list(count)
+        t3dd_settings::test_support::notes_json(count)
     )
 }
 
@@ -389,7 +383,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     let scene_path = "project:scenes/main.toml";
     let scene = format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.marks\" = {}\n",
-        notes_list(800)
+        t3dd_settings::test_support::notes_json(800)
     );
     let registry = host.lent.0.registry_mut();
     let index = registry.decl_index().clone();
@@ -419,10 +413,13 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     ));
     host.lot();
     host.run_jobs();
-    let after = queued(host.call(
-        "setting.set",
-        &json!({ "name": NOTES, "value": notes_list(800) }).to_string(),
-    ));
+    let after = queued(
+        host.call(
+            "setting.set",
+            &json!({ "name": NOTES, "value": t3dd_settings::test_support::notes_json(800) })
+                .to_string(),
+        ),
+    );
     host.lot();
     host.settle();
     let reload = host.answer(reload);
@@ -615,7 +612,7 @@ fn the_cap_a_reload_brings_is_the_entry_of_the_arriving_project() -> Outcome {
     // refused at it, as a launch with the same file would refuse it.
     let text = format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.notes\" = {}\n",
-        notes_list(2_000)
+        t3dd_settings::test_support::notes_json(2_000)
     );
     reload_project(&mut host, &text)?;
     assert_eq!(

@@ -71,6 +71,11 @@ impl Clock {
 
 #[crate::system(module = "unit")]
 fn advance(mut movers: Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
+    move_by_speed(&mut movers)
+}
+
+/// Moves each mover by its speed: the work of `advance` and of `drift`.
+fn move_by_speed(movers: &mut Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
     movers.for_each_chunk(|view| {
         let (mut positions, speeds) = view.split();
         positions.write_tracked_with(speeds, |p, s| Position { x: p.x + s.x });
@@ -80,10 +85,7 @@ fn advance(mut movers: Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsErro
 /// `advance`, run at each pass: the tests of the borrows run it step after step.
 #[crate::system(module = "unit", always)]
 fn drift(mut movers: Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
-    movers.for_each_chunk(|view| {
-        let (mut positions, speeds) = view.split();
-        positions.write_tracked_with(speeds, |p, s| Position { x: p.x + s.x });
-    })
+    move_by_speed(&mut movers)
 }
 
 #[crate::system(module = "unit")]

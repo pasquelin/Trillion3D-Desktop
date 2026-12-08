@@ -84,9 +84,9 @@ pub(super) struct Offerer {
 
 impl ModuleDefinition for Offerer {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.offers(RING);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.offers(RING);
+        })
     }
 
     fn prepare(
@@ -146,9 +146,9 @@ pub(super) struct Taker {
 
 impl ModuleDefinition for Taker {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.takes(self.from, RING);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.takes(self.from, RING);
+        })
     }
 
     fn prepare(
@@ -542,9 +542,9 @@ struct BlockedOfferer;
 
 impl ModuleDefinition for BlockedOfferer {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.offers(RING);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.offers(RING);
+        })
     }
 
     fn prepare(
@@ -779,9 +779,9 @@ struct Asker {
 
 impl ModuleDefinition for Asker {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.offers(RING);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.offers(RING);
+        })
     }
 
     fn prepare(

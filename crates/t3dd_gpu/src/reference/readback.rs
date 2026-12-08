@@ -616,7 +616,7 @@ mod tests {
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
-    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::retire::tests::{buffer_desc, device, reference, submitted_on};
     use crate::tape::format::{BufferRange, BufferRef};
     use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
 
@@ -659,22 +659,7 @@ mod tests {
         device: &GpuDevice,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        tape_on(device, &HEADER, record)
-    }
-
-    /// A tape of the pass `header` on `device`, what `record` writes.
-    fn tape_on(
-        device: &GpuDevice,
-        header: &PassHeader,
-        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
-    ) -> CommandTape {
-        let mut recorder = device
-            .begin_copy(header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        record(&mut recorder);
-        recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        crate::encode::tests::copy_tape(device, &HEADER, record)
     }
 
     /// A tape that reads `buffer` back into `ring`, and its ticket.
@@ -694,7 +679,7 @@ mod tests {
         buffer: BufferId,
     ) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
-        let tape = tape_on(device, header, |pass| {
+        let tape = crate::encode::tests::copy_tape(device, header, |pass| {
             ticket = pass
                 .read_back(ring, ReadSource::Buffer(whole(buffer)))
                 .map_err(|error| panic!("a read back: {error}"))
@@ -714,31 +699,12 @@ mod tests {
         queue: NativeQueue,
         tapes: &[&CommandTape],
     ) -> (NativeBatch, EncodeReport) {
-        let mut batch = NativeBatch::empty(BatchKind::Image, queue);
-        let report = reference(device).encode(
-            tapes,
-            &device.handles(),
-            0,
-            crate::HeadCuts::NONE,
-            &mut batch,
-        );
-        (batch, report)
+        crate::retire::tests::encoded_on(device, queue, BatchKind::Image, tapes)
     }
 
     /// Submits `batch` alone on the main queue: the value it signals.
     fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
         submitted_on(device, MAIN, batch)
-    }
-
-    /// Submits `batch` alone on the native queue `queue`: the value it signals.
-    fn submitted_on(
-        device: &GpuDevice,
-        queue: NativeQueue,
-        batch: NativeBatch,
-    ) -> Result<u64, GpuError> {
-        let mut list = BatchList::with_capacity(1);
-        assert!(list.push(batch).is_ok());
-        reference(device).submit(queue, &mut list, &[])
     }
 
     /// Discards `batch`, never submitted.
