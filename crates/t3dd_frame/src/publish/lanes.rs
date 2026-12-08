@@ -385,19 +385,17 @@ impl TrimShare {
     /// a share kept above zero never keeps less than it asks.
     pub(crate) fn kept(self, held: usize, room: usize) -> usize {
         match self {
-            Self::OfNeed { keep_permille } => {
-                scaled(held, keep_permille, u128::from(t3dd_base::PERMILLE))
-            }
+            Self::OfNeed { keep_permille } => scaled(held, keep_permille, t3dd_base::PERMILLE),
             Self::OfRoom {
                 keep_permille,
                 kept_permille,
-            } => scaled(room, keep_permille, u128::from(kept_permille)),
+            } => scaled(room, keep_permille, u64::from(kept_permille)),
         }
     }
 }
 
 /// `count × numerator / denominator`, rounded up; the whole count for a denominator of 0.
-fn scaled(count: usize, numerator: u32, denominator: u128) -> usize {
+fn scaled(count: usize, numerator: u32, denominator: u64) -> usize {
     if denominator == 0 {
         return count;
     }
@@ -405,7 +403,7 @@ fn scaled(count: usize, numerator: u32, denominator: u128) -> usize {
     let product = u128::try_from(count)
         .unwrap_or(u128::MAX)
         .saturating_mul(u128::from(numerator));
-    usize::try_from(product.div_ceil(denominator)).unwrap_or(usize::MAX)
+    usize::try_from(product.div_ceil(u128::from(denominator))).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]

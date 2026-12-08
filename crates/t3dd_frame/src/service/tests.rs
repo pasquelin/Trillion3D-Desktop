@@ -79,7 +79,7 @@ fn conductor_load() -> Outcome<MainServiceLoad> {
 fn counted_service_of(
     mut load: MainServiceLoad,
     rounds: u32,
-    world: World,
+    mut world: World,
     settings: SettingsService,
     for_world: bool,
     (before, after): (&mut AroundLot<'_>, &mut AroundLot<'_>),
@@ -91,7 +91,6 @@ fn counted_service_of(
     else {
         return Err("the global record and the state of node S2 open".into());
     };
-    let mut world = world;
     let mut template = ServiceTemplate::main(Arc::clone(&commands));
     if for_world {
         template = template.for_world(&StepTarget::of(&world));
