@@ -63,7 +63,12 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// tool holds the list to exactly the crates of the engine that name one of those systems, and
 /// the options of each to those behind which such code sits.
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
-    AppleMobileCrate::plain("t3dd_alloc"),
+    // The aids of its tests read the pressure the key and the signal give, on Apple's systems.
+    AppleMobileCrate {
+        name: "t3dd_alloc",
+        options: &["test-support"],
+    },
+    AppleMobileCrate::plain("t3dd_apple_pressure_signal"),
     AppleMobileCrate::plain("t3dd_collections"),
     AppleMobileCrate::plain("t3dd_engine"),
     AppleMobileCrate::plain("t3dd_gpu"),
@@ -1227,10 +1232,14 @@ mod tests {
             crates.iter().any(|name| name == "t3dd_metal_bridge"),
             "{crates:?}"
         );
+        let test_support: &[&str] = &["test-support"];
         let instrumentation: &[&str] = &["instrumentation"];
         assert_eq!(
             Selection::AppleMobile.options(&crates),
-            [("t3dd_profiling", instrumentation)]
+            [
+                ("t3dd_alloc", test_support),
+                ("t3dd_profiling", instrumentation)
+            ]
         );
         assert!(Selection::Foundation.options(&crates).is_empty());
         assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);

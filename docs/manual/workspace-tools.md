@@ -937,8 +937,9 @@ The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`,
 never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
 too. For each crate, the list also names the options of the crate (Cargo features) behind
 which such code sits: after the pass with the default options, a second pass compiles, then
-analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
-the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+analyses, those crates with their options on (today `t3dd_alloc` with `test-support`, the aids
+of its tests, which read the memory pressure on Apple's systems, and `t3dd_profiling` with
+`instrumentation`, the Tracy client). When that pass fails first, `failed_options` names its options in the result.
 
 `apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
 that does not depend on it is compiled and analysed all the same, and every step of both passes
