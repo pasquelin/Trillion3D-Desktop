@@ -22,8 +22,11 @@ The module is written; some of what this page describes waits for other parts of
   Windows).
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
-  boundaries of the systems, later. A refresh rate the system does not give is left empty, never
-  assumed.
+  boundaries of the systems and by the presentation, later. A refresh rate the system does not
+  give is left empty, never assumed, and so are the facts `display.any_hdr` and
+  `display.any_variable_refresh` until something reads them.
+- **The surface of a window is not listed yet**, nor its safe area: `window.get` says the safe
+  area is absent, and why.
 - **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
   says what the system did.
 
@@ -51,12 +54,20 @@ it is kept.
 If the loop leaves on a fault, or cannot start, every command that would make or change a window
 answers `window.loop_failed`, and `window.status` says `loop_failed`: start the engine again.
 
+**Without a display** (a session with no screen connected), no window can be made: `window.create`
+answers `window.no_display`, and `window.status` says `no_display`. The module started again
+then (switched off and on, or reloaded by a setting) is blocked by its name,
+`module.blocked { capability: "window.display" }`, and switches on by itself as soon as the loop
+sees a display. The first start of the engine cannot know it before the loop has read the
+displays once: it runs, and refuses windows until a display appears.
+
 ## From a terminal
 
 ```
 t3dd call window.create --args '{"title":"main","size_px":[1280,720]}'
-t3dd call window.list
+t3dd call window.list --args '{"limit":8}'
 t3dd call window.set --args '{"id":"0v1","cursor":"locked"}'
+t3dd call window.set --args '{"id":"0v1","cursor_icon":"pointer"}'
 t3dd call window.set --args '{"id":"0v1","mode":"borderless"}'
 t3dd call window.destroy --args '{"id":"0v1"}'
 t3dd call window.display.list
@@ -69,17 +80,36 @@ t3dd call window.status
   `window.title_max_bytes` bytes; a longer one is refused.
 - `window.set` changes the title, the size, the position, the mode (`windowed`, `borderless`,
   `exclusive`, on the display named by `display`), the cursor (`visible`, `hidden`, `confined`,
-  `locked`), the method of input, the frame, and shows, hides, minimises, maximises, brings to the
-  front, or asks the attention of the player. Every change of one call is checked before any is
-  sent, then all go to the loop together and are applied at the same turn; the answer says how
-  many (`asked`). A call without a change checks the window and asks nothing of the loop. A
-  window being destroyed is no longer listed nor read. The
-  system may adjust or refuse a change: `window.get` says what it did — a cursor mode the system
-  refused leaves the mode in force.
-- `window.destroy` answers the window as it was — its title, size, mode and display, frame and
-  input of text —, from which `window.create` makes an equal one.
+  `locked`), the shape of the cursor (`cursor_icon`: `default`, `pointer`, `text`, `crosshair`,
+  `move`, `grab`, `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`,
+  `ns-resize`, `nesw-resize`, `nwse-resize`), the method of input, the frame, and shows, hides,
+  minimises, maximises, brings to the front, or asks the attention of the player. A call changes
+  at least one of them; without one it is refused (`command.invalid_arguments`). Every change of
+  one call is checked before any is sent, then all go to the loop together and are applied at the
+  same turn; the answer says how many (`asked`), the values applied (`applied`) and those of
+  before (`before`), field by field. The system may adjust or refuse a change: `window.get` says
+  what it did — a cursor mode the system refused leaves the mode in force. The system never gives
+  the focus to a window hidden or minimised: such a `focus` is refused (`window.focus_refused`)
+  unless the same call shows the window or gives it back.
+- A display named that `window.display.list` does not have is refused
+  (`window.unknown_display`), and so is an exclusive mode on a display without a video mode of
+  its own size (`window.system_refused`): a window never says a mode it does not have.
+- `window.list` gives the windows from `cursor` (the slot its previous answer gives in
+  `next_cursor`), at most `limit` of them. Each window says the display its mode names
+  (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
+  longer listed nor read.
+- `window.destroy` answers the window as it was, from which `window.create` makes one equal in
+  what it takes: its title, size, mode and display, frame and input of text. Its position, whether
+  it was shown, minimised or maximised, and its cursor are given too, for `window.set` to apply
+  after.
 - An identifier that does not read as one, or a display named for the mode `windowed`, is a bad
   argument.
+- `window.display.reread` asks the loop to read the displays at its next turn; its answer gives
+  the reads made so far and what the last one found added, removed and changed; the events of the
+  displays say what the read asked finds.
+- `window.status` says, beside the counts, the class the loop posed on the main thread
+  (`window.pump_class`) and the class read back from the system (`not_readable` where nothing
+  reads it).
 - A full queue answers `window.busy`, and so does a read that crossed the writes of the loop:
   retry after the next turn of the loop.
 
@@ -125,9 +155,11 @@ once per batch. An event of the input allocates nothing and takes no lock. The d
 again only when a window changes display (its centre against the list kept, no call to the
 system), when its scale changes, when it shows again after being hidden, on a notice of the system
 where there is one, and at `window.display.reread`; a move or a resize within one display, or out
-of every display, reads nothing. A display keeps its identity as long as the system gives it one
-(macOS, Windows, X11, Wayland): two displays of the same model stay two; elsewhere its name says
-it.
+of every display, reads nothing. While a start waits for a display, the loop reads them at each of its passages
+that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
+(macOS, X11, Wayland): two displays of the same model stay two; elsewhere (Windows, Android,
+iOS) its name says it, by a hash that stays the same from one version of the engine to the
+next.
 
 ## Settings that matter
 
@@ -160,7 +192,7 @@ They take about fifteen seconds; the window closes at their end.
 
 `window.created`, `window.destroyed`, `window.resized`, `window.moved`, `window.focus_changed`,
 `window.occlusion_changed`, `window.visibility_changed`, `window.mode_changed`,
-`window.close_requested`, `window.display.added`, `window.display.removed`,
-`window.display.changed`. The facts `display.count`, `display.max_refresh_hz`, `display.any_hdr`
+`window.close_requested`, `window.display_changed` (the display the system gives a window
+changed), `window.display.added`, `window.display.removed`, `window.display.changed`. The facts `display.count`, `display.max_refresh_hz`, `display.any_hdr`
 and `display.any_variable_refresh` follow the displays, published at their first read and at
 each change.
