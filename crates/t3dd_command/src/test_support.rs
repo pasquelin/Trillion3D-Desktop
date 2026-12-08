@@ -6,7 +6,9 @@
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
 //! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
 //! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
-//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once.
+//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once;
+//! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
+//! amendment 61), written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -29,6 +31,8 @@ use crate::{
     SourceId, SpawnRefused, Status, TopicId, TrackCommands, apply_global_writes,
     apply_surface_writes,
 };
+
+pub mod surface_modules;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
 /// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
