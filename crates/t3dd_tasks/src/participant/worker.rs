@@ -3159,13 +3159,13 @@ mod waited_tests {
     }
 
     /// Fixed (test condition): the class of the workers of service in these tests, below the
-    /// waited class `prompt` and below `standard`, to which (e) and (r) lower it. Never `idle`:
-    /// a system may keep its lowest class off the cores for as long as the machine is busy
-    /// (macOS: the quality of service `background`, throttled), and every test here waits, at
-    /// most `LIMIT`, for a worker of service to start, to sleep, or to run a step. `economy`
-    /// is the next class up, taken by the workers of service by default where `idle` is not
-    /// (`service_class_of_host`); every class from `prompt` down needs no privilege of the
-    /// system (amendment 47).
+    /// waited class `prompt` and below `standard`, to which (e), (p), (r) and the refusal while
+    /// an application counts lower it. Never `idle`: a system may keep its lowest class off the
+    /// cores for as long as the machine is busy (macOS: the quality of service `background`,
+    /// throttled), and every test here waits, at most `LIMIT`, for a worker of service to
+    /// start, to sleep, or to run a step. `economy` is the next class up, taken by the workers
+    /// of service by default where `idle` is not (`service_class_of_host`); every class from
+    /// `prompt` down needs no privilege of the system (amendment 47).
     const SERVICE_CLASS: ThreadClass = ThreadClass::Economy;
 
     /// A scheduler of `service` workers of service at `SERVICE_CLASS`, no worker of frame, one
