@@ -3905,6 +3905,7 @@ mod tests {
     use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
+    use crate::test_support::world_of_sets;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, GroupKey,
         OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,
@@ -3952,12 +3953,7 @@ mod tests {
 
     /// A world of the module `move`, on a machine of a cache of 128 KiB.
     fn move_world() -> Result<World, EcsError> {
-        world_of(&[&MOVE_TYPES])
-    }
-
-    /// A world of the modules `sets`, on a machine of a cache of 128 KiB.
-    fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
-        crate::test_support::world_of_sets(sets)
+        world_of_sets(&[&MOVE_TYPES])
     }
 
     /// The times the columns of the stores were taken, by any change: the one counter both
@@ -4229,7 +4225,7 @@ mod tests {
     fn a_cascade_never_asks_an_empty_store() -> Result<(), EcsError> {
         let count = 12_u32;
         for filled in [false, true] {
-            let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+            let mut world = world_of_sets(&[&MOVE_TYPES, &FALL_TYPES])?;
             let cascade = chain(&mut world, count)?;
             // An entity out of the cascade: the memos hold something only on it.
             let besides = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(2.0))]))?;
@@ -4323,7 +4319,7 @@ mod tests {
     /// holds something, is never asked about an entity to find the cascade.
     #[test]
     fn a_cascade_is_found_by_the_links_that_destroy_alone() -> Result<(), EcsError> {
-        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        let mut world = world_of_sets(&[&MOVE_TYPES, &FALL_TYPES])?;
         let count = 8_u32;
         let root = knot(&mut world, count, false)?;
         crate::thread_counts::take(&super::destroy_counts::CASCADE_LINKS_ASKED);
@@ -4342,7 +4338,7 @@ mod tests {
     /// in each of their stores, allocates nothing.
     #[test]
     fn a_destruction_after_a_rekey_that_adds_types_allocates_nothing() -> Result<(), EcsError> {
-        let mut world = world_of(&[&MOVE_TYPES, &FALL_TYPES])?;
+        let mut world = world_of_sets(&[&MOVE_TYPES, &FALL_TYPES])?;
         // Every other list of a destruction given its room, by a larger knot.
         let root = knot(&mut world, 16, false)?;
         world.destroy_now(root)?;

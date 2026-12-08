@@ -517,7 +517,6 @@ mod tests {
     use crate::query::{RowsChanged, With};
     use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
-
     use crate::test_support::types_of;
 
     /// Marks of the tests, nine of them, each its own type.
