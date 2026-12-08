@@ -48,7 +48,8 @@ use t3dd_gpu::{
 };
 use t3dd_topology::CpuTopology;
 use timed_gpu::{
-    Bands, GraphNames, ImageGraph, ONE_PER_IMAGE, Reading, machine, not_as_asked, options_for, push,
+    Bands, GraphNames, ImageGraph, LotCounts, LotSums, ONE_PER_IMAGE, Reading, Refused, machine,
+    options_for, play_lots, push,
 };
 
 use bench_runner::ParamsReader;
@@ -148,16 +149,8 @@ impl Setup {
 /// Fixed (math): the nanoseconds of a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
 
-/// A lot refused: the image that did not run as asked, and why. The first image of a device,
-/// played before any lot, has no lot (`None`, written `null`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Refused {
-    lot: Option<u64>,
-    image: u64,
-    why: String,
-}
-
-/// The lots of a shape: their values, and the lot refused, when one was.
+/// The lots of a shape: their values, and the lot refused, when one was; what it sums of the
+/// images of a lot (`LotSums`), the lots themselves played by `timed_gpu::play_lots`.
 #[derive(Default)]
 struct Lots {
     /// The values of the lots kept, of the plans.
@@ -172,6 +165,30 @@ struct Lots {
     /// The participants the last plan saw.
     participants: u64,
     refused: Option<Refused>,
+    /// The sums of the current lot: the plans, the parts, the submissions, in ns, and the most
+    /// calls of the parts in one of its images.
+    current: (u64, u64, u64, u64),
+}
+
+impl LotSums for Lots {
+    fn add(&mut self, reading: &Reading) {
+        let (plan, parts, submit, calls) = &mut self.current;
+        *plan = plan.saturating_add(reading.plan_ns);
+        *parts = parts.saturating_add(reading.parts_ns);
+        *submit = submit.saturating_add(reading.submit_ns);
+        *calls = (*calls).max(reading.part_calls);
+        self.participants = reading.participants;
+    }
+
+    fn end_lot(&mut self, images: u64, kept: bool) {
+        let (plan, parts, submit, calls) = core::mem::take(&mut self.current);
+        if kept {
+            self.plan.push(plan as f64 / images as f64);
+            self.parts.push(parts as f64 / images as f64);
+            self.submit.push(submit as f64 / images as f64);
+            self.most_part_calls = self.most_part_calls.max(calls);
+        }
+    }
 }
 
 /// One shape played: its device, its scheduler, its images.
@@ -359,58 +376,18 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     })
 }
 
-/// Plays the lots of `setup` on `stage`: the warm-up, then the lots kept. The blocks expected of
-/// every plan are the parts asked: the parts divide the bands (`Setup::read`) and the floor of a
-/// block is 0, so the plan shares the bands of the main queue in as many blocks as parts.
+/// Plays the lots of `setup` on `stage` (`timed_gpu::play_lots`). The blocks expected of every
+/// plan are the parts asked: the parts divide the bands (`Setup::read`) and the floor of a block
+/// is 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let expected = u64::from(setup.parts);
-    let all = setup.warmup_lots.saturating_add(setup.lots);
-    // The first image of a device plans for the parts the one before wanted: none; its cases
-    // are taken for one part, and the next image for all. Played before the first lot.
-    if let Err(why) = stage.image()? {
-        out.refused = Some(Refused {
-            lot: None,
-            image: 0,
-            why: format!("the first image of the device: {why}"),
-        });
-        return Ok(out);
-    }
-    for lot in 0..all {
-        let (mut plan_ns, mut parts_ns, mut submit_ns, mut calls) = (0_u64, 0_u64, 0_u64, 0_u64);
-        for image in 0..setup.images {
-            let reading = match stage.image()? {
-                Ok(reading) => reading,
-                Err(why) => {
-                    out.refused = Some(Refused {
-                        lot: Some(lot),
-                        image,
-                        why,
-                    });
-                    return Ok(out);
-                }
-            };
-            if let Some(why) = not_as_asked(&reading, expected) {
-                out.refused = Some(Refused {
-                    lot: Some(lot),
-                    image,
-                    why,
-                });
-                return Ok(out);
-            }
-            plan_ns = plan_ns.saturating_add(reading.plan_ns);
-            parts_ns = parts_ns.saturating_add(reading.parts_ns);
-            submit_ns = submit_ns.saturating_add(reading.submit_ns);
-            calls = calls.max(reading.part_calls);
-            out.participants = reading.participants;
-        }
-        if lot >= setup.warmup_lots {
-            out.plan.push(plan_ns as f64 / setup.images as f64);
-            out.parts.push(parts_ns as f64 / setup.images as f64);
-            out.submit.push(submit_ns as f64 / setup.images as f64);
-            out.most_part_calls = out.most_part_calls.max(calls);
-        }
-    }
+    let counts = LotCounts {
+        images: setup.images,
+        warmup_lots: setup.warmup_lots,
+        lots: setup.lots,
+        blocks: u64::from(setup.parts),
+    };
+    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
     Ok(out)
 }
 
@@ -422,10 +399,7 @@ impl Played {
     /// A lot holds `images` images.
     fn written(&self, images: u64) -> Vec<Value> {
         let lots = &self.lots;
-        let refused = lots
-            .refused
-            .as_ref()
-            .map(|r| json!({ "lot": r.lot, "image": r.image, "why": r.why }));
+        let refused = Refused::written(lots.refused.as_ref());
         let path = |stage: &str, values: &[f64], readings: u64| {
             let readings = if values.is_empty() {
                 Value::Null

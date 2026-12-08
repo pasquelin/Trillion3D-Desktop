@@ -14,8 +14,10 @@
 //! reference backend) and `bench/gpu-encodage-copies/timed` (the parts, on Metal).
 
 mod graph;
+mod lots;
 
 pub use graph::{Bands, GraphNames, ImageGraph, push};
+pub use lots::{LotCounts, LotSums, Refused, play_lots};
 /// The topology of the machine, read on it: that of every measured program of the scheduler
 /// (`bench/timed-tasks`).
 pub use timed_tasks::machine;
@@ -171,7 +173,7 @@ pub(crate) fn config(parts: u32) -> SchedulerConfig {
 
 /// Why `reading` is not an image as asked: `expected` blocks, one plan, one submission, and a call
 /// of the parts at least.
-pub fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
+pub(crate) fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
     if reading.plans != ONE_PER_IMAGE {
         return Some(format!("{} plans, not one", reading.plans));
     }

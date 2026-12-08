@@ -36,7 +36,10 @@ use t3dd_gpu::{
     SyncCut, TextureCopy, TextureFormat, TextureId, TextureRegion,
 };
 use t3dd_topology::CpuTopology;
-use timed_gpu::{Bands, GraphNames, ImageGraph, Reading, not_as_asked, options_for, push};
+use timed_gpu::{
+    Bands, GraphNames, ImageGraph, LotCounts, LotSums, Reading, Refused, options_for, play_lots,
+    push,
+};
 
 use crate::device::{self, Maker};
 use crate::setup::{Setup, Shape};
@@ -204,15 +207,8 @@ impl Stage<'_> {
     }
 }
 
-/// A lot refused: the image that did not run as asked, and why. The first image of a device,
-/// played before any lot, has no lot (`None`, written `null`).
-struct Refused {
-    lot: Option<u64>,
-    image: u64,
-    why: String,
-}
-
-/// The lots of a shape: their values, and the lot refused, when one was.
+/// The lots of a shape: their values, and the lot refused, when one was; what it sums of the
+/// images of a lot (`LotSums`), the lots themselves played by `timed_gpu::play_lots`.
 #[derive(Default)]
 struct Lots {
     /// The values of the lots kept, in ns per image.
@@ -220,49 +216,38 @@ struct Lots {
     /// The most calls of the parts in one image of a lot kept: the readings a value sums.
     most_part_calls: u64,
     refused: Option<Refused>,
+    /// The sums of the current lot: the parts, in ns, and the most calls of the parts in one of
+    /// its images.
+    current: (u64, u64),
 }
 
-/// Plays the lots of `setup` on `stage`: the first image of the device, the warm-up, then the
-/// lots kept. The blocks expected of every plan are the parts asked: the parts divide the bands.
+impl LotSums for Lots {
+    fn add(&mut self, reading: &Reading) {
+        let (parts, calls) = &mut self.current;
+        *parts = parts.saturating_add(reading.parts_ns);
+        *calls = (*calls).max(reading.part_calls);
+    }
+
+    fn end_lot(&mut self, images: u64, kept: bool) {
+        let (parts, calls) = core::mem::take(&mut self.current);
+        if kept {
+            self.values.push(parts as f64 / images as f64);
+            self.most_part_calls = self.most_part_calls.max(calls);
+        }
+    }
+}
+
+/// Plays the lots of `setup` on `stage` (`timed_gpu::play_lots`). The blocks expected of every
+/// plan are the parts asked: the parts divide the bands.
 fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let expected = u64::from(setup.parts);
-    // The first image of a device plans for the parts the one before wanted: none; played before
-    // the first lot.
-    if let Err(why) = stage.image()? {
-        out.refused = Some(Refused {
-            lot: None,
-            image: 0,
-            why: format!("the first image of the device: {why}"),
-        });
-        return Ok(out);
-    }
-    let all = setup.warmup_lots.saturating_add(setup.lots);
-    for lot in 0..all {
-        let (mut parts_ns, mut calls) = (0_u64, 0_u64);
-        for image in 0..setup.images {
-            let as_asked = stage
-                .image()?
-                .and_then(|reading| not_as_asked(&reading, expected).map_or(Ok(reading), Err));
-            let reading = match as_asked {
-                Ok(reading) => reading,
-                Err(why) => {
-                    out.refused = Some(Refused {
-                        lot: Some(lot),
-                        image,
-                        why,
-                    });
-                    return Ok(out);
-                }
-            };
-            parts_ns = parts_ns.saturating_add(reading.parts_ns);
-            calls = calls.max(reading.part_calls);
-        }
-        if lot >= setup.warmup_lots {
-            out.values.push(parts_ns as f64 / setup.images as f64);
-            out.most_part_calls = out.most_part_calls.max(calls);
-        }
-    }
+    let counts = LotCounts {
+        images: setup.images,
+        warmup_lots: setup.warmup_lots,
+        lots: setup.lots,
+        blocks: u64::from(setup.parts),
+    };
+    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
     Ok(out)
 }
 
@@ -464,10 +449,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         "scheduler_config": scheduler_config,
     });
     drop(device);
-    let refused = played
-        .refused
-        .as_ref()
-        .map(|r| json!({ "lot": r.lot, "image": r.image, "why": r.why }));
+    let refused = Refused::written(played.refused.as_ref());
     let readings = if played.values.is_empty() {
         Value::Null
     } else {

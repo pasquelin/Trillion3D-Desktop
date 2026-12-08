@@ -980,6 +980,7 @@ name = "timed-gpu"
 version = "0.0.0"
 dependencies = [
  "bench-runner",
+ "serde_json",
  "t3dd_base",
  "t3dd_gpu",
  "t3dd_tasks",
