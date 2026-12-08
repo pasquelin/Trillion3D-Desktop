@@ -223,8 +223,8 @@ mod tests {
     use crate::participant::{given_machine, until};
     use crate::threads::priming_tests::{PLAY_NOTHING, module_of};
     use crate::{
-        Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
-        SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
+        Band, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler, SchedulerConfig,
+        TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
     };
 
     /// Whether the fixed task the opener posted ran.
@@ -302,13 +302,7 @@ mod tests {
 
         let (release, released) = mpsc::channel::<()>();
         let thread = opener.spawn_dedicated(
-            DedicatedSpec {
-                name: "test-opener-dedicated",
-                role: DedicatedRole::Service,
-                class: None,
-                stack_bytes: None,
-                occupancy: CoreOccupancy::Sleeping,
-            },
+            DedicatedSpec::sleeping_service("test-opener-dedicated"),
             Box::new(move |_context| {
                 let _ = released.recv();
             }),
@@ -352,13 +346,7 @@ mod tests {
         );
         let thread_after = opener.spawn_dedicated_for(
             owner,
-            DedicatedSpec {
-                name: "test-opener-late",
-                role: DedicatedRole::Service,
-                class: None,
-                stack_bytes: None,
-                occupancy: CoreOccupancy::Sleeping,
-            },
+            DedicatedSpec::sleeping_service("test-opener-late"),
             Box::new(|_context| {}),
         );
         assert!(matches!(thread_after, Err(TaskError::Stopping)));

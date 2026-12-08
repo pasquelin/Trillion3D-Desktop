@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, PoisonError};
 
-use super::{ServedBy, service_thread};
+use t3dd_tasks::DedicatedSpec;
+
+use super::ServedBy;
 use crate::boot::RunningHost;
 use crate::service_only::LoopWaker;
 use crate::stop::{StopReport, stop};
@@ -84,7 +86,7 @@ impl RunningHost {
         let ending = EndsOnDrop(Arc::clone(&end));
         state.serving.store(true, Ordering::Release);
         let started = service_loop.scheduler.spawn_dedicated(
-            service_thread(SERVER_THREAD),
+            DedicatedSpec::sleeping_service(SERVER_THREAD),
             Box::new(move |_context| {
                 let ending = ending;
                 let outcome = serve(served);

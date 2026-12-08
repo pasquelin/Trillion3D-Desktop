@@ -74,7 +74,7 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         measure,
         trials: NonZeroUsize::MIN,
         profile: DEFAULT_PROFILE.to_owned(),
-        modified_crate: "leaf".to_owned(),
+        modified_crate: Some("leaf".to_owned()),
         allow_dependents: false,
         // Named, relative to the fixture: never the default under the target directory, which
         // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move

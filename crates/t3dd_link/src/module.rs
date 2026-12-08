@@ -29,7 +29,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, TaskError};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
 
 use crate::doorbell::LinkDoorbell;
 use crate::endpoint::{Endpoint, EndpointHandle, HostDescription};
@@ -79,13 +79,7 @@ impl ModuleDefinition for LinkModule {
         let serving = Serving(endpoint.handle());
         #[cfg(all(test, unix))]
         lives::record(&context.shared_commands(), endpoint.handle());
-        let spec = DedicatedSpec {
-            name: THREAD_NAME,
-            role: DedicatedRole::Service,
-            class: None,
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
-        };
+        let spec = DedicatedSpec::sleeping_service(THREAD_NAME);
         let body = Box::new(move |_: &DedicatedContext| serve(endpoint));
         context
             .opener()

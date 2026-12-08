@@ -37,8 +37,8 @@ use t3dd_settings::{
 };
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
-    CoreOccupancy, Count, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
-    JobTraits, NativeThreads, Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
+    Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
+    SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
 use t3dd_topology::CpuTopology;
 
@@ -335,18 +335,6 @@ impl RunningModule for Inert {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The spec of a thread named `name` of a module of the tests: a thread of service, which
-/// sleeps.
-pub fn thread_spec(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
-}
-
 /// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
 /// is the error of the preparation that opened it.
 pub fn open_thread(
@@ -355,7 +343,7 @@ pub fn open_thread(
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, EngineError> {
     opener
-        .spawn_dedicated(thread_spec(name), body)
+        .spawn_dedicated(DedicatedSpec::sleeping_service(name), body)
         .map_err(|error| {
             EngineError::new(
                 t3dd_base::HasErrorCode::code(&error),

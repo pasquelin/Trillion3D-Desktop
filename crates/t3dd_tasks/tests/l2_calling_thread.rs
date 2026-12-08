@@ -13,9 +13,8 @@ use std::sync::{Mutex, mpsc};
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
-    Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread,
-    on_conductor_thread,
+    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, DedicatedSpec, Scheduler,
+    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread, on_conductor_thread,
 };
 
 /// The time a turn of `pump` may take.
@@ -256,13 +255,7 @@ fn other_threads_read_as_other() {
         // A dedicated thread.
         let (sender, receiver) = mpsc::channel();
         let dedicated = scheduler.spawn_dedicated(
-            DedicatedSpec {
-                name: "t3dd-test-dedicated",
-                role: DedicatedRole::Service,
-                class: None,
-                stack_bytes: None,
-                occupancy: CoreOccupancy::Sleeping,
-            },
+            DedicatedSpec::sleeping_service("t3dd-test-dedicated"),
             Box::new(move |_ctx| {
                 let _ = sender.send(calling_thread());
             }),
