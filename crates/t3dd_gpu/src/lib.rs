@@ -84,7 +84,7 @@ mod test_support;
 pub mod test_images;
 mod watch;
 
-pub use backend::objects::{EpochHold, GrowthRefusal, ServiceNote};
+pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
     BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
     DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,

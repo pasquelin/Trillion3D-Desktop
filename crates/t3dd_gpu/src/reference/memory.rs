@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
+    NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
@@ -502,6 +502,10 @@ impl ObjectBackend for ReferenceDevice {
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         self.ring.switch(ring)
+    }
+
+    fn native_table(&self) -> NativeTableReading {
+        self.objects.native_table()
     }
 }
 

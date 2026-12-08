@@ -9,9 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 use t3dd_base::NanoDuration;
 use t3dd_gpu::{
     BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, MemoryKind,
-    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
-    RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc, TextureFormat, TextureUsage,
-    UploadBytes, ViewResource,
+    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeTableReading, NativeWait,
+    NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc,
+    TextureFormat, TextureUsage, UploadBytes, ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -721,6 +721,16 @@ impl ObjectBackend for MetalDevice {
         // memory until its native object is released.
         self.upload.store(Some(Arc::clone(ring)));
         Ok(RegionOutcome::Opened)
+    }
+
+    fn native_table(&self) -> NativeTableReading {
+        // F1: two reads of the boundary, without a message to Metal.
+        let (slots, spent_slots) = self.bridge().object_slots();
+        NativeTableReading {
+            slots: u64::try_from(slots).unwrap_or(u64::MAX),
+            spent_slots,
+            reached_epoch: Some(self.bridge().reached_epoch()),
+        }
     }
 }
 
