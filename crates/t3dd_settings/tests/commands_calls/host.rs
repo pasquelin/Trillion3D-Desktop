@@ -391,14 +391,8 @@ pub struct PickSettings {
 #[cfg(feature = "author-files")]
 pub const PROJECT_FILE: &str = "settings/project.toml";
 
-/// A path of the project.
 #[cfg(feature = "author-files")]
-pub fn project_path(relative: &str) -> StoragePath {
-    match StoragePath::new(StorageRoot::Project, relative) {
-        Some(path) => path,
-        None => panic!("{relative} is a path"),
-    }
-}
+pub use t3dd_settings::test_support::project_path;
 
 /// A world of the main track: what its boundary reads.
 pub type MainWorld = ResourceList;

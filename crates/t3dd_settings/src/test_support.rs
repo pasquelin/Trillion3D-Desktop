@@ -9,7 +9,7 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
-use t3dd_command::{MemoryStorage, StoragePath};
+use t3dd_command::{MemoryStorage, StoragePath, StorageRoot};
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
@@ -220,4 +220,12 @@ pub fn reload_waits(
 /// A list of `count` short texts, as JSON: a list value long enough to meet a cap of lists.
 pub fn notes_json(count: usize) -> String {
     format!("[{}]", vec!["\"n\""; count].join(","))
+}
+
+/// The path `relative` in the project, made for a test: a path that climbs out stops the test.
+pub fn project_path(relative: &str) -> StoragePath {
+    match StoragePath::new(StorageRoot::Project, relative) {
+        Some(path) => path,
+        None => panic!("{relative} is a path"),
+    }
 }

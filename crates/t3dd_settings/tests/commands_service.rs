@@ -744,13 +744,7 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     assert!(service.user_saves().is_empty());
 }
 
-/// A path of the project.
-fn project_path(relative: &str) -> t3dd_command::StoragePath {
-    match t3dd_command::StoragePath::new(t3dd_command::StorageRoot::Project, relative) {
-        Some(path) => path,
-        None => panic!("{relative} is a path"),
-    }
-}
+use t3dd_settings::test_support::project_path;
 
 #[test]
 fn file_work_migrates_and_merges_on_the_storage() {
