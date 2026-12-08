@@ -32,7 +32,7 @@ mod readback;
 mod residency;
 mod retire;
 mod service;
-mod surface;
+pub(crate) mod surface;
 mod timelines;
 
 pub use service::service_point;
