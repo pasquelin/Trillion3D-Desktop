@@ -65,10 +65,15 @@ impl PairCommand {
     /// # Errors
     ///
     /// The environment refused.
-    pub fn settings(&mut self, read: PairSettings, output: &VariantOutput) -> Result<Value, Stop> {
+    pub fn settings(
+        &mut self,
+        mut read: PairSettings,
+        output: &VariantOutput,
+    ) -> Result<Value, Stop> {
         let environment = Pair::build_environment()?;
         output.name(&read.variant);
-        let mut written = read.written.clone();
+        // Taken: the command keeps what the frame uses, and the result writes this.
+        let mut written = core::mem::take(&mut read.written);
         written["build_environment"] = json!(environment);
         self.settings = Some(read);
         Ok(written)

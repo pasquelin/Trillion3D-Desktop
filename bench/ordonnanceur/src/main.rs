@@ -141,18 +141,14 @@ impl Bench for Ordonnanceur {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let part = bench_runner::read_before(&self.part)?.to_owned();
-        let paths = self
-            .command
-            .read()
-            .map(|s| s.paths.clone())
-            .unwrap_or_default();
+        let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let rules = Rules {
             rule: rules::RULE,
             words: rules::words(part),
             launch_fields: rules::LAUNCH_FIELDS,
             noise_rule: rules::noise_rule(),
         };
-        let pairs = part.contrasts(&paths);
+        let pairs = part.contrasts(paths);
         self.command.run(context, &rules, &|launches, cpu| Fields {
             after_decision: vec![("part", json!(part.name()))],
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],

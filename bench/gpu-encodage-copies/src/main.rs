@@ -138,11 +138,7 @@ impl Bench for GpuCopies {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let paths = self
-            .command
-            .read()
-            .map(|s| s.paths.clone())
-            .unwrap_or_default();
+        let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let encoding: Vec<&str> = SHAPE_PATHS
             .iter()
             .filter(|(shape, path)| {

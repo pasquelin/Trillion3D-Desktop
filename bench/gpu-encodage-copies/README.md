@@ -38,9 +38,9 @@ la machine de mesure de ce jour-là et pour Metal : elle n'est pas une machine d
 
 ## La question que le banc tranche
 
-L'encodage des copies d'une image sous Metal, et un tour d'une surface (son acquisition et sa
-présentation), sont-ils plus rapides, plus lents, ou dans le bruit, sur la tête que sur sa
-référence, au p50 et au p99 ?
+Sur la tête, l'encodage des copies d'une image sous Metal et un tour d'une surface (son
+acquisition et sa présentation) sont-ils plus rapides que sur sa référence, plus lents, ou dans le
+bruit, au p50 et au p99 ?
 
 ## Ce que le banc mesure
 

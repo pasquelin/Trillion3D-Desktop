@@ -17,7 +17,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    GraphSlot, GraphSpec, NodeSpec, Scheduler, SchedulerConfig, TaskContext, TaskPayload,
+    AttachedThread, GraphSlot, NodeSpec, Scheduler, SchedulerConfig, TaskContext, TaskPayload,
 };
 use t3dd_topology::CpuTopology;
 
@@ -212,7 +212,20 @@ pub fn per_unit(took: Duration, units: u64) -> f64 {
 
 /// The base settings of a scheduler, the topology of the machine read on it, one run of a graph:
 /// those every measured program of the scheduler shares (`bench/timed-tasks`).
-pub use timed_tasks::{config, machine, run_once};
+pub use timed_tasks::{config, machine};
+
+/// The words a run of the bench's graph is said with when it fails.
+const RUN_WORDS: timed_tasks::RunWords = timed_tasks::RunWords {
+    run: "a run of the bench",
+    ended: "a run ended so",
+    wait: "the wait of the conductor",
+};
+
+/// Runs the graph of `slot` once and waits for its end, from the conductor
+/// (`timed_tasks::run_once`): a run that does not end done stops the path.
+pub fn run_once(conductor: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
+    timed_tasks::run_once(conductor, slot, &RUN_WORDS)
+}
 
 /// Refuses `threads` busy threads past the units of the machine: a thread of the bench that waits
 /// for a core measures the system, not the scheduler (`timed_tasks::fits`).
@@ -221,36 +234,22 @@ pub fn fits(threads: u64, topology: &CpuTopology, what: &str) -> Result<(), Stri
 }
 
 /// Starts the scheduler of a path with `config` on `topology`, and checks it: as many workers of
-/// frame as asked, and its places of participant within the counters.
+/// frame as asked (`timed_tasks::started`), and its places of participant within the counters.
 pub fn started(
     config: &SchedulerConfig,
     topology: &CpuTopology,
     frame: u32,
     what: &str,
 ) -> Result<Scheduler, String> {
-    let scheduler =
-        Scheduler::start(config, topology).map_err(|e| format!("the scheduler of {what}: {e}"))?;
-    let counts = scheduler.worker_counts();
+    let scheduler = timed_tasks::started(config, topology, frame, what)?;
     let places = scheduler.participant_slots();
-    let refused = if counts.frame != frame || counts.service != 0 {
-        Some(format!(
-            "{what}: the scheduler runs {} workers of frame and {} of service, not {frame} and 0",
-            counts.frame, counts.service
-        ))
-    } else if places > COUNT_PLACES {
-        Some(format!(
+    if places > COUNT_PLACES {
+        scheduler.stop();
+        return Err(format!(
             "{what}: {places} places of participant, past the {COUNT_PLACES} counters of the bench"
-        ))
-    } else {
-        None
-    };
-    match refused {
-        Some(why) => {
-            scheduler.stop();
-            Err(why)
-        }
-        None => Ok(scheduler),
+        ));
     }
+    Ok(scheduler)
 }
 
 /// Spins until `done` holds, at most `limit`: whether it held. Outside the time of a lot only.
@@ -284,21 +283,9 @@ pub fn paths_of<P: Copy + PartialEq>(
     Ok(all.iter().copied().filter(|p| asked.contains(p)).collect())
 }
 
-/// Compiles, binds and installs a graph of `nodes` in a slot of its own.
+/// Compiles, binds and installs a graph of `nodes` in a slot of its own (`timed_tasks::install`).
 pub fn install(scheduler: &Scheduler, nodes: Vec<NodeSpec>) -> Result<GraphSlot, String> {
-    let compiled = scheduler
-        .compile_graph(GraphSpec::new(GRAPH, nodes))
-        .map_err(|e| format!("the graph of the bench: {e}"))?;
-    let bound = compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of the bench, node {}", refused.node))?;
-    let slot = scheduler
-        .reserve_graph_slot()
-        .map_err(|e| format!("a slot of graph: {e}"))?;
-    scheduler
-        .install_graph(slot, bound)
-        .map_err(|refused| format!("installing the graph of the bench: {}", refused.error))?;
-    Ok(slot)
+    timed_tasks::install(scheduler, GRAPH, nodes, "the bench")
 }
 
 /// The changes of the clock its step is read over, read from `params` with the other settings of

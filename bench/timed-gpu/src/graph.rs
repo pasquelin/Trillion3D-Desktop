@@ -16,9 +16,16 @@ use t3dd_topology::CpuTopology;
 
 use bench_runner::pair::PROGRAM_THREADS;
 
-use timed_tasks::{NO_SERVICE_WORKER, fits, run_once};
+use timed_tasks::{RunWords, fits, run_once, started};
 
 use crate::{Clocks, Reading, config, install};
+
+/// The words a run of the graph of an image is said with when it fails.
+const RUN_WORDS: RunWords = RunWords {
+    run: "a run of the image",
+    ended: "an image ended so",
+    wait: "the wait of an image",
+};
 
 /// The names a program gives its graph: the module of its nodes, the graph, the role of its
 /// thread attached.
@@ -131,18 +138,7 @@ impl ImageGraph {
         threads_fit(parts, topology, shape)?;
         let config = config(parts);
         // Stopped when dropped, a refusal below included; `me`, declared after it, goes first.
-        let scheduler = Running(Some(
-            Scheduler::start(&config, topology)
-                .map_err(|e| format!("the scheduler of {shape}: {e}"))?,
-        ));
-        let counts = scheduler.get()?.worker_counts();
-        if counts.frame != parts || counts.service != NO_SERVICE_WORKER {
-            return Err(format!(
-                "{shape}: the scheduler runs {} workers of frame and {} of service, not {parts} \
-                 and 0",
-                counts.frame, counts.service
-            ));
-        }
+        let scheduler = Running(Some(started(&config, topology, parts, shape)?));
         let me = scheduler
             .get()?
             .attach_current_thread(
@@ -200,7 +196,7 @@ impl ImageGraph {
         self.device
             .lend_image_tapes(tapes)
             .map_err(|_| "the tapes were not lent".to_owned())?;
-        run_once(&mut self.me, self.slot)?;
+        run_once(&mut self.me, self.slot, &RUN_WORDS)?;
         let mut tapes = self
             .device
             .take_back_image_tapes()

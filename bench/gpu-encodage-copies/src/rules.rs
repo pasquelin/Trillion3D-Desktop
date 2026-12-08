@@ -84,8 +84,8 @@ pub fn per_command(launches: &[Launch], paths: &[&str], commands: u64) -> Value 
 mod tests {
     use super::*;
     use crate::copies::FRAME;
-    use bench_runner::pair::test_support::{PathShape, run_of, spread_lots};
-    use bench_runner::pair::{self, Control, UNDECIDED};
+    use bench_runner::pair::test_support::{PathShape, passed, run_of, spread_lots};
+    use bench_runner::pair::{self, Control, NOT_SLOWER, SLOWER, UNDECIDED};
 
     /// Fixed (test): the middle of the lots, in ns per image.
     const MIDDLE: f64 = 50_000.0;
@@ -140,5 +140,26 @@ mod tests {
         assert!((each - median / COMMANDS as f64).abs() < 1e-9, "{figures}");
         let none = per_command(&launches, &["rows-encode"], COMMANDS);
         assert!(none[0]["head_p50_ns_per_command"].is_null(), "{none}");
+    }
+
+    /// By the rule of this bench (`TimesReadings`), a head faster beyond the noise is issue 1 and
+    /// names the path; a head slower, issue 2.
+    #[test]
+    fn the_rule_of_the_bench_reads_a_gain_and_a_loss() {
+        let shape = path();
+        let decided = |head: f64| {
+            let launches = run_of(
+                &shape,
+                |e| spread_lots(head, LEVEL, e),
+                |e| spread_lots(MIDDLE, LEVEL, e),
+            );
+            let paths = vec![read_path(&launches, PATH, RULE)];
+            pair::decide(&FRAME, &paths, &launches, &passed(), &words())
+        };
+        let faster = decided(MIDDLE - 10_000.0);
+        assert_eq!(faster["issue"], json!(NOT_SLOWER), "{faster}");
+        assert_eq!(faster["head_faster_on"], json!([PATH]));
+        let slower = decided(MIDDLE + 10_000.0);
+        assert_eq!(slower["issue"], json!(SLOWER), "{slower}");
     }
 }

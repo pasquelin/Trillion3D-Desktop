@@ -56,9 +56,9 @@ pub fn noise_rule() -> String {
 mod tests {
     use super::*;
     use bench_runner::pair::test_support::{
-        EXECUTIONS, PathShape, STEP, launch_of, run_of, spread_lots,
+        EXECUTIONS, PathShape, STEP, launch_of, passed, run_of, spread_lots,
     };
-    use bench_runner::pair::{self, Build, Launch, UNDECIDED};
+    use bench_runner::pair::{self, Build, Launch, NOT_SLOWER, SLOWER, UNDECIDED};
     use serde_json::{Value, json};
 
     /// The reading of one path over every launch, by the rule of this bench.
@@ -120,5 +120,32 @@ mod tests {
         }
         let read = read_path(&launches, shape.path);
         assert!(read["not_read_because"].is_array(), "{read}");
+    }
+
+    /// By the rule of this bench (`TimesReadings`), a head faster beyond the noise is issue 1 and
+    /// names the path; a head slower, issue 2.
+    #[test]
+    fn the_rule_of_the_bench_reads_a_gain_and_a_loss() {
+        let shape = path();
+        let decided = |head: f64| {
+            let launches = run_of(
+                &shape,
+                |e| spread_lots(head, LEVEL, e),
+                |e| spread_lots(MIDDLE, LEVEL, e),
+            );
+            let paths = vec![read_path(&launches, shape.path)];
+            pair::decide(
+                &crate::copies::FRAME,
+                &paths,
+                &launches,
+                &passed(),
+                &words(),
+            )
+        };
+        let faster = decided(MIDDLE - 100.0);
+        assert_eq!(faster["issue"], json!(NOT_SLOWER), "{faster}");
+        assert_eq!(faster["head_faster_on"], json!([shape.path]));
+        let slower = decided(MIDDLE + 100.0);
+        assert_eq!(slower["issue"], json!(SLOWER), "{slower}");
     }
 }

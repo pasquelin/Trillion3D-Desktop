@@ -393,7 +393,6 @@ version = "0.0.0"
 dependencies = [
  "bench-runner",
  "serde_json",
- "t3dd_alloc",
  "t3dd_base",
  "t3dd_tasks",
  "t3dd_topology",

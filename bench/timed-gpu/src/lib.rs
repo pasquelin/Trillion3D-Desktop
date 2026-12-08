@@ -31,8 +31,8 @@ use std::time::Instant;
 use t3dd_base::ModuleName;
 use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, SubmitTask};
 use t3dd_tasks::{
-    Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec,
-    PlanInput, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
+    Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, NodeKind, NodeSpec, PlanInput,
+    RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
 };
 
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
@@ -213,19 +213,7 @@ pub(crate) fn install(
         NodeSpec::new("encode", module, NodeKind::Parallel(Box::new(encode))),
         NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
     ];
-    let compiled = scheduler
-        .compile_graph(GraphSpec::new(graph, nodes))
-        .map_err(|e| format!("the graph of an image: {e}"))?;
-    let bound = compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of an image, node {}", refused.node))?;
-    let slot = scheduler
-        .reserve_graph_slot()
-        .map_err(|e| format!("a slot of graph: {e}"))?;
-    scheduler
-        .install_graph(slot, bound)
-        .map_err(|refused| format!("installing the graph of an image: {}", refused.error))?;
-    Ok(slot)
+    timed_tasks::install(scheduler, graph, nodes, "an image")
 }
 
 /// The options of a device of `parts` parts: the declared defaults of the crate built, but the
