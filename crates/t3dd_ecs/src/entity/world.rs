@@ -4353,6 +4353,9 @@ mod tests {
             &BIND_TYPES,
         ])?)?;
         let root = knot(&mut world, 4, true)?;
+        // The log keeps the removals of the first destruction out of a step: room for those of
+        // the second, as a loader makes it before a batch of destructions.
+        world.reserve_log(64)?;
         let mut outcome = Ok(());
         let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
         outcome?;

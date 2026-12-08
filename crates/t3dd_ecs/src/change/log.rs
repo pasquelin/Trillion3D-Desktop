@@ -393,7 +393,9 @@ impl StructureLog {
     /// never an end of the program.
     pub(crate) fn reserve(&mut self, records: usize, max_bytes: u64) -> Result<(), EcsError> {
         // The table of the segments counts in the bound, the segment they may start with it.
-        let room = self.room_for_records(max_bytes);
+        let room = self
+            .room_for_records(max_bytes)
+            .saturating_sub(self.promised_removals);
         let promised = self.promised.saturating_add(records).min(room);
         // The records, and the mark of the segment they may start.
         let reserved = self
@@ -415,22 +417,34 @@ impl StructureLog {
             .saturating_sub(self.kept())
     }
 
-    /// Makes room in the ring of the removals for `records` removals more than those already
-    /// made room for, as `reserve` does in the ring of every record: a loader before a batch of
-    /// destructions or of components removed, out of a frame (`World::reserve_log`); a batch
-    /// of creations makes none. `Full` when the memory is refused.
-    pub(crate) fn reserve_removals(
+    /// Makes room for a batch of `records` records that may all be removals — destructions,
+    /// components removed —, each in both rings, without an allocation later: a loader before
+    /// its batch, out of a frame (`World::reserve_log`); a batch of creations makes room in the
+    /// first ring alone (`reserve`). The two promises together never pass the records
+    /// `max_bytes` holds, each record of the batch counted twice. `Full` when the memory is
+    /// refused, nothing promised then.
+    pub(crate) fn reserve_with_removals(
         &mut self,
         records: usize,
         max_bytes: u64,
     ) -> Result<(), EcsError> {
-        let room = self.room_for_records(max_bytes);
-        let promised = self.promised_removals.saturating_add(records).min(room);
-        let reserved = self.removals.try_reserve_exact(promised);
+        let free = self
+            .room_for_records(max_bytes)
+            .saturating_sub(self.promised.saturating_add(self.promised_removals));
+        let added = records.min(free / 2);
+        let promised = self.promised.saturating_add(added);
+        let promised_removals = self.promised_removals.saturating_add(added);
+        let reserved = self
+            .records
+            .try_reserve_exact(promised)
+            .and_then(|()| self.removals.try_reserve_exact(promised_removals))
+            .and_then(|()| self.segments.try_reserve(1));
         // The room taken is counted, a refusal included.
         self.count();
         reserved.map_err(|_| EcsError::Full)?;
-        self.promised_removals = promised;
+        // Written once all are made: a refusal promises nothing.
+        self.promised = promised;
+        self.promised_removals = promised_removals;
         Ok(())
     }
 
@@ -604,23 +618,24 @@ impl StructureLog {
                 self.drop_oldest();
                 continue;
             }
-            // The oldest records the bound asks for, in one cut: the versions of a segment
-            // only grow, so the last one cut is the newest lost.
-            let cut = usize::try_from(over)
-                .unwrap_or(usize::MAX)
-                .div_ceil(RECORD_BYTES)
-                .min(segment.len);
+            // The oldest records the bound asks for, in one cut, a removal freeing its second
+            // record too: the versions of a segment only grow, so the last one cut is the
+            // newest lost. The removals among them are the first ones of their ring.
+            let (mut cut, mut cut_removals, mut freed) = (0_usize, 0_usize, 0_u64);
+            for record in self.records.range(..segment.len.min(self.records.len())) {
+                if freed >= over {
+                    break;
+                }
+                let removal = usize::from(is_removal(record));
+                freed = freed.saturating_add(bytes_of(1 + removal, RECORD_BYTES));
+                cut += 1;
+                cut_removals += removal;
+            }
+            let cut_removals = cut_removals.min(segment.removals);
             let Some(newest) = cut.checked_sub(1).and_then(|last| self.records.get(last)) else {
                 return;
             };
             let version = segment.version_of(newest);
-            // The removals among the records cut are the first ones of their ring.
-            let cut_removals = self
-                .records
-                .range(..cut)
-                .filter(|record| is_removal(record))
-                .count()
-                .min(segment.removals);
             self.records.drain(..cut);
             self.removals.drain(..cut_removals);
             segment.len -= cut;

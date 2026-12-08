@@ -16,16 +16,17 @@ const POSITION_BYTES: u64 = 12;
 const HANDLE_BYTES: u64 = 8;
 
 /// The bytes the structure log (lot L4) takes to make room for `records` records, measured on
-/// a world of its own: its records and the mark of a segment, at most.
+/// a world of its own: its records, each in both rings since each may be a removal
+/// (docs/design/ecs.md amendment 31 point 45), and the mark of a segment, at most.
 fn log_room(records: u32) -> Result<u64, EcsError> {
     let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let before = witness.status()?.resident_bytes;
     witness.reserve_log(records)?;
     let room = witness.status()?.resident_bytes - before;
-    // The format of a record, 16 bytes (docs/design/ecs.md §9), and the mark of a segment:
-    // the witness never makes more room than that.
+    // The format of a record, 16 bytes (docs/design/ecs.md §9), in both rings, and the mark of
+    // a segment: the witness never makes more room than that.
     assert!(
-        room <= u64::from(records) * 16 + 256,
+        room <= u64::from(records) * 2 * 16 + 256,
         "{room} bytes for {records} records"
     );
     Ok(room)
@@ -357,7 +358,10 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     world.trim(TrimScope::All, &mut report)?;
     assert!(report.total_bytes() > 0);
     let trimmed = world.status()?.resident_bytes;
-    assert!(trimmed < full, "{trimmed} < {full}");
+    // Out of a step, the log keeps the record of each destruction, written in both of its
+    // rings: only that stays above the populated world.
+    let kept = log_room(1024)?;
+    assert!(trimmed < full + kept, "{trimmed} < {full} + {kept}");
     // What is kept still serves: the population comes back.
     populate(&mut world, 1024)?;
     Ok(())

@@ -907,15 +907,11 @@ impl World {
         }
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
         let max_bytes = self.rules.log_max_bytes;
-        let mut log = self.cells.log.exclusive()?;
-        let promised = log.promised();
-        log.reserve(records, max_bytes)?;
-        // The records may all be removals, which the log writes a second time in their ring;
-        // refused, the promise of the first ring is given back, so that a loader that tries
-        // again never promises the same records twice.
-        log.reserve_removals(records, max_bytes).inspect_err(|_| {
-            log.withdraw_promise(promised);
-        })
+        // The records may all be removals, which the log writes a second time in their ring.
+        self.cells
+            .log
+            .exclusive()?
+            .reserve_with_removals(records, max_bytes)
     }
 
     /// Calls `f` with each record of the structure log made after `since`, in order, with its
