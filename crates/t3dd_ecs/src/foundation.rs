@@ -1,8 +1,7 @@
 //! The systems the world brings itself for the types of a build (`docs/design/ecs.md`):
 //! today the propagation of the placement, whose types every registry declares first. The
-//! template of a step puts them
-//! first among its systems, with no flag of presence; a system of the foundation added later
-//! enters every graph through this one list.
+//! template of a step puts them first among its systems, with no flag of presence; a system of
+//! the foundation added later enters every graph through this one list.
 
 use crate::registry::frozen::FrozenTypes;
 use crate::spatial::PROPAGATE;
