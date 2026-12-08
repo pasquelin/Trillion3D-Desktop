@@ -202,12 +202,17 @@ fn add_track(rig: &mut Rig, name: &str, systems: &[StepSystem]) -> TrackId {
     track
 }
 
-/// The state of `track`.
-fn state_of(rig: &Rig, track: TrackId) -> TrackState {
+/// The track `track` of the conductor: the test fails here when it is missing.
+fn track_of(rig: &Rig, track: TrackId) -> &t3dd_frame::track::SimTrack {
     match rig.conductor.tracks().get(track) {
-        Some(track) => track.state,
+        Some(found) => found,
         None => panic!("no track {track}"),
     }
+}
+
+/// The state of `track`.
+fn state_of(rig: &Rig, track: TrackId) -> TrackState {
+    track_of(rig, track).state
 }
 
 /// The steps `track` played.
@@ -237,10 +242,7 @@ fn poke_echo(rig: &mut Rig, track: TrackId) {
 
 /// The clock of `track`.
 fn clock_of(rig: &Rig, track: TrackId) -> TrackClock {
-    match rig.conductor.tracks().get(track) {
-        Some(track) => track.clock,
-        None => panic!("no track {track}"),
-    }
+    track_of(rig, track).clock
 }
 
 /// The step the world of `track`, at home, played last.
