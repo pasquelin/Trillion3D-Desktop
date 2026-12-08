@@ -2862,7 +2862,7 @@ Lot court d'outillage `P1-banc-build-feuille`, écart ouvert « mesure C-1 », (
 
 **La commande git et les faits du système écrits une fois (tours 9 et 10).** `bench_runner::git_command(folder)` est la seule commande git des bancs, de `xtask` (réexportée par son module `process`) et de `tools/conformity` (`src/repository.rs`) : elle agit sur le dépôt du dossier donné et sur nul autre, sans verrou facultatif, et retire de son environnement les variables qui redirigent git (`GIT_REDIRECTING_VARIABLES`, liste figée). **Choix fait sans le mainteneur (DEC-090)** : la liste reste figée dans `bench-runner` plutôt que demandée à git à chaque exécution, comme la conformité le faisait : une seule écriture, la couche la plus basse ; un essai de `bench-runner` compare la liste à ce que git nomme et dit la variable qui manque. `bench-runner` gagne aussi `sysctl_number(key)` (le nombre entier que le système donne pour une clé, `None` s'il ne se lit pas) et `CLASS_NAMES` (les noms des classes de service d'un fil, du module `thread_class`), que les bancs écrivaient chacun.
 
-### Amendement 37 (2026-12-08 ; brouillon écrit par l'auteur de `levee-exemples`, branche `lot/levee-exemples` ; **à valider par l'agent qui conduit (DEC-233)** ; aucune promesse retirée (DEC-264), un réglage nouveau, celui de l'amendement 26, aucun `unsafe`)
+### Amendement 37 (2026-12-08 ; écrit par l'auteur de `levee-exemples` ; **validé par l'agent qui conduit le 2026-12-08 (DEC-233), après trois tours de relecture complète et la relecture de conformité** ; aucune promesse retirée (DEC-264), un réglage nouveau, celui de l'amendement 26, aucun `unsafe`)
 
 Ce que le code de `levee-exemples` (amendements 24 point 2 et 26) fait dire à ce design. Lot : `levee-exemples`.
 
