@@ -1157,14 +1157,10 @@ mod tests {
     /// them would give itself rights.
     #[test]
     fn the_scope_settings_of_mcp_are_marked_admin() {
-        for setting in [McpSettings::GRANTS, McpSettings::CONFIRM_CLASSES] {
-            let decl = setting.decl();
-            assert!(
-                decl.is_some_and(|decl| decl.admin),
-                "{} is marked admin",
-                declared(setting).0
-            );
-        }
+        t3dd_settings::test_support::all_marked_admin(&[
+            McpSettings::GRANTS.decl(),
+            McpSettings::CONFIRM_CLASSES.decl(),
+        ]);
     }
 
     #[test]

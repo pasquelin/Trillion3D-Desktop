@@ -213,18 +213,11 @@ mod tests {
     /// agent that chose one would have the machine run a program it wrote.
     #[test]
     fn the_programs_the_engine_runs_are_marked_admin() {
-        for setting in [
-            CargoSettings::PROGRAM,
-            RustcSettings::PROGRAM,
-            crate::vcs::VcsSettings::PROGRAM,
-        ] {
-            let decl = setting.decl();
-            assert!(
-                decl.is_some_and(|decl| decl.admin),
-                "{:?} is marked admin",
-                decl.map(|decl| decl.name)
-            );
-        }
+        t3dd_settings::test_support::all_marked_admin(&[
+            CargoSettings::PROGRAM.decl(),
+            RustcSettings::PROGRAM.decl(),
+            crate::vcs::VcsSettings::PROGRAM.decl(),
+        ]);
     }
 
     #[test]
