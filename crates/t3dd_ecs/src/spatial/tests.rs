@@ -1335,8 +1335,6 @@ fn the_moves_of_one_application_by_the_writer_are_followed() -> Result<(), EcsEr
         all.extend(children.iter().filter(|&&child| child != gone));
         all.extend(below.iter().skip(1));
         assert!(is_exact(&mut world, &all)?, "{costs:?}");
-        // Read where their slots say, every row: none read through the table of the entities.
-        assert_eq!(world.hierarchy_status()?.slots_behind, 0, "{costs:?}");
     }
     Ok(())
 }

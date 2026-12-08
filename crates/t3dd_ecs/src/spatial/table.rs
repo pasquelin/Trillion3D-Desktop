@@ -4,11 +4,9 @@
 //! of the structure edits without reading the world. A resource of the world, kept by the
 //! keeper at the points of application, read by the propagation.
 //!
-//! - **A slot** holds a node: its number, its depth, its entity, and where its row was when the
-//!   keeper last wrote it. The propagation checks that place against the entity of the row, one
-//!   read, and finds the entity by the table of the entities when its row moved since: never
-//!   wrong, only slower until the keeper writes the node again (amendment 27 point 12:
-//!   `ecs-L7c` follows the moves). The subtree of a node is the slots that follow it while they
+//! - **A slot** holds a node: its number, its depth, its entity, and where its row is, which the
+//!   keeper follows at every move of the entity (amendment 27 point 12): the propagation reads
+//!   the row there, never in the table of the entities. The subtree of a node is the slots that follow it while they
 //!   are deeper: neither rank nor end is written.
 //! - **A page** holds its slots at its start and its room at its end. A full page splits in two
 //!   halves, a page under `ecs.spatial.page_merge_fill` of its room gives its slots to a
@@ -211,9 +209,6 @@ pub struct HierarchyStatus {
     pub parents_located: u64,
     /// The slots the keeper moved in the pages: a slot written at another place.
     pub slots_moved: u64,
-    /// The rows the propagation found away from the place their slot holds, a fault of the
-    /// keeping, read through the table of the entities: 0 in a world kept right.
-    pub slots_behind: u64,
     /// The rows of the world the keeper wrote: a component written, given or taken off.
     pub keeper_rows_written: u64,
     /// The links to a parent the keeper refused: a parent that is not live (and not destroyed
@@ -245,8 +240,6 @@ pub(crate) struct PropagationCounters {
     pub(crate) depth_passes: AtomicU64,
     /// The parents read and widened for children computed, in both forms.
     pub(crate) parents_located: AtomicU64,
-    /// The rows found away from the place their slot holds.
-    pub(crate) slots_behind: AtomicU64,
     /// The lookups of the table of the entities the tasks made, for the tests: by depths, one
     /// per parent named by a link; never in series, which reads the places in the slots.
     #[cfg(test)]
@@ -1334,7 +1327,6 @@ impl HierarchyTable {
             depth_passes: read(&counters.depth_passes),
             parents_located: read(&counters.parents_located),
             slots_moved: self.slots_moved,
-            slots_behind: read(&counters.slots_behind),
             keeper_rows_written: self.keeper_rows_written,
             links_refused: self.links_refused,
         }

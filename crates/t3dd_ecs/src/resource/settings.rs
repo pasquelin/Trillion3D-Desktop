@@ -186,10 +186,9 @@ impl World {
             .settings
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        crate::spatial::set_spatial_rules(
-            cells,
-            SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL)),
-        )?;
+        let rules = SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL));
+        crate::spatial::set_spatial_rules(cells, rules)?;
+        crate::spatial::say_the_passes_wait(&rules);
         *held = SettingsCopies::from_published(copies, self.version);
         cells
             .settings_version

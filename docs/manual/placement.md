@@ -44,8 +44,8 @@ A link replaced by one that names another parent moves the child and its whole s
 the new parent. `set_parent_now` checks first and changes nothing when it refuses: a parent
 that is not live, the child itself, one of its descendants, or a tree deeper than a depth can
 say (`ecs.parent_refused`). A link refused any other way (by the deferred writer, say) is taken
-off, counted (`world.hierarchy_status`, `links_refused`) and said in the journal
-(`spatial.link_refused`).
+off, counted (`links_refused` in `World::hierarchy_status`, read from Rust; the command that
+reads it comes with the lot `ecs-L7d`) and said in the journal (`spatial.link_refused`).
 
 Read the hierarchy back with `World::parent_of` and `World::for_each_child`, or as the link
 `spatial.parent`, as any link is read.
@@ -60,7 +60,11 @@ the engine chose.
 
 The engine chooses the form at each step, by costs it measured on the machine at start: in
 series, the subtrees that changed only; or by depths, the rows of each depth one after the
-other, a parent always before its children. Read what it did in `world.hierarchy_status`.
+other, a parent always before its children. Read what it did in `World::hierarchy_status`,
+from Rust; the command that reads it comes with the lot `ecs-L7d`.
+
+Today the propagation runs in one pass of the step: the form by depths does every depth in one
+task. Its passes, one per depth spread over the workers, come with the lot `ecs-L7d`.
 
 ## A jump
 
@@ -81,7 +85,9 @@ The settings of the domain `ecs.spatial` shape the propagation and the table of 
 the margin of the choice of form, the tolerance of the shear, the tree the engine measures at
 start, the pages the table keeps in reserve and when they merge, and `ecs.spatial.depth_passes`,
 the passes of the form by depths. A new value of the margin or of the tolerance takes effect
-at the next step. Their reference, defaults and bounds included, is generated from the
+at the next step. `ecs.spatial.depth_passes` has no effect on the work yet: until the lot
+`ecs-L7d`, the propagation runs in one pass whatever its value, and the journal says so when the
+settings of a world are installed with another value than 1. Their reference, defaults and bounds included, is generated from the
 registry of the settings.
 
 A system of your own may be compiled in several passes of a step, the count read in a

@@ -71,6 +71,7 @@ use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::resource::{ResourceKey, ResourceRead};
+use crate::settings::SpatialRules;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyLinks, JUMPED, ParentFrame, ParentLink, Placement,
@@ -1233,40 +1234,19 @@ fn row_jumped(meta: &ChunkMeta, row: usize) -> bool {
 }
 
 /// Where the row of the node of `node` is: the place its slot holds, which the keeper follows at
-/// each move (docs/design/ecs.md amendment 27 point 12), checked against the entity the layout
-/// holds there — the layout looked up once. A slot behind its row, a fault of the keeping, is
-/// read through the table of the entities instead and counted (`slots_behind` in the status
-/// of the table), said once in the journal: the place read is right, the slot stays as it is
-/// (a task holds the table in shared mode), until the keeper writes it at the next move of its
-/// entity.
+/// every move (docs/design/ecs.md amendment 27 point 12): no check at the read, but in a debug
+/// build.
 fn place_of(
-    run: &Run<'_>,
     trees: &TreeStores<'_>,
     node: &Slot,
 ) -> Result<(ArchetypeId, BlockIndex, usize), EcsError> {
-    if let Some((block, offset)) =
-        trees
-            .layouts
-            .block_of_entity(node.archetype, node.row, node.entity)?
-    {
-        return Ok((node.archetype, block, as_index(offset)));
-    }
-    if run
-        .table
-        .counters
-        .slots_behind
-        .fetch_add(1, Ordering::Relaxed)
-        == 0
-    {
-        t3dd_journal::journal!(
-            warn,
-            "ecs",
-            "spatial.slot_behind_its_row: the table of the hierarchy held a former place of a node; its row was found by the table of the entities (counted in slots_behind, said once)"
-        );
-    }
-    let location = run.cells.entities()?.locate(node.entity)?;
-    let (block, offset) = trees.layouts.block_of(location.archetype, location.row)?;
-    Ok((location.archetype, block, as_index(offset)))
+    let (block, offset) = trees.layouts.block_of(node.archetype, node.row)?;
+    debug_assert_eq!(
+        trees.layouts.entity_at(node.archetype, block, offset),
+        Ok(node.entity),
+        "the slot of a node holds the place of its row"
+    );
+    Ok((node.archetype, block, as_index(offset)))
 }
 
 /// Where the row of `entity` is, by the table of the entities: the parent a row of the form by
@@ -1337,7 +1317,7 @@ fn walk_dirty_subtrees<'s>(
                     .is_none_or(|own| own.owner != parent)
                 {
                     let parent_slot = table.slot_of(parent).ok_or(EcsError::NoSuchRow)?;
-                    let place = place_of(run, trees, parent_slot)?;
+                    let place = place_of(trees, parent_slot)?;
                     let frame = read_global(stores, place, held.get(at))?.as_parent();
                     if let Some(cell) = frames.get_mut(at) {
                         *cell = Some(OwnedFrame {
@@ -1379,7 +1359,7 @@ fn compute_slot<'s>(
         .and_then(|above| frames.get(above))
         .and_then(Option::as_ref)
         .map(|own| &own.frame);
-    let place = place_of(task.0, task.3, slot)?;
+    let place = place_of(task.3, slot)?;
     let kept = held
         .get_mut(usize::from(depth))
         .ok_or(EcsError::NoSuchRow)?;
@@ -1665,8 +1645,24 @@ fn count(counters: &PropagationCounters, ran: &Ran) {
 }
 
 /// Fixed (structure): the passes the step graph compiles a system in when it does not declare
-/// `passes`: one node per step. `ecs-L7c` reads their count from the attribute.
+/// `passes`: one node per step, the propagation's today (its count, once given to the system
+/// by the graph, replaces it: docs/design/ecs.md amendment 46 point 1).
 const PASSES_WITHOUT_THE_ATTRIBUTE: u32 = 1;
+
+/// Says in the journal, when the settings of a world are installed, that
+/// `ecs.spatial.depth_passes` asks other passes than the propagation is compiled in: the
+/// setting has no effect on the work yet (REG-14), the system not declaring its passes.
+pub(crate) fn say_the_passes_wait(rules: &SpatialRules) {
+    if rules.depth_passes != PASSES_WITHOUT_THE_ATTRIBUTE {
+        t3dd_journal::journal!(
+            info,
+            "ecs",
+            "spatial.depth_passes_waiting: ecs.spatial.depth_passes is {} but the propagation is compiled in {} pass: the setting has no effect on the work yet",
+            rules.depth_passes,
+            PASSES_WITHOUT_THE_ATTRIBUTE
+        );
+    }
+}
 
 /// The parameter of the propagation: the blocks its plan gives (in the first pass, one per
 /// chunk of entities alone to compute; then one for the trees in series or in one pass, or one

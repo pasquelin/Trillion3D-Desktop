@@ -43,6 +43,7 @@ pub use placement::{
     GLOBAL_PLACEMENT_BYTES, GlobalPlacement, HIERARCHY_LINKS_BYTES, HierarchyDepth, HierarchyLinks,
     PARENT_LINK_BYTES, PLACEMENT_BYTES, ParentLink, Placement,
 };
+pub(crate) use propagate::say_the_passes_wait;
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 
