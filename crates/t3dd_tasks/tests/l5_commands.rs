@@ -32,7 +32,7 @@ use t3dd_topology::{
     ThreadClass, TopologyDescription, TopologyFact,
 };
 
-use l5_calls::{call, call_from, result, source};
+use l5_calls::{call, result, source};
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
@@ -49,7 +49,7 @@ fn given(description: TopologyDescription) -> CpuTopology {
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.
 fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command::Envelope> {
-    call_from(&mut source(true), registry, request)
+    t3dd_command::test_support::call_now(registry, &mut source(true), request)
 }
 
 /// Waits until `done`, at most `LIMIT` (`poll`): whether it came.

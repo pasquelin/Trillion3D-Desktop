@@ -125,14 +125,11 @@ fn registry(reader: Option<StatusReader>) -> Registry {
 
 /// Makes `name` with `args` as a person on the machine; the envelope, at once.
 fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
-    let mut source = local_person(false);
-    match registry
-        .call(&mut source, CallRequest::json(name, args))
-        .ready()
-    {
-        Some(envelope) => envelope,
-        None => panic!("{name} answers at once"),
-    }
+    t3dd_command::test_support::call_now(
+        registry,
+        &mut local_person(false),
+        CallRequest::json(name, args),
+    )
 }
 
 /// The result of `name` called with `args`, read as `T`.

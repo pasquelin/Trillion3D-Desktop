@@ -38,6 +38,20 @@ pub fn local_person(admin: bool) -> CallSource {
     )
 }
 
+/// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits fails
+/// the test, named.
+pub fn call_now(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Box<Envelope> {
+    let name = request.name.to_owned();
+    match registry.call(source, request).ready() {
+        Some(envelope) => envelope,
+        None => panic!("{name} answers at once"),
+    }
+}
+
 /// Fixed (structure): the memory the rules of the settings of the commands of the tests read,
 /// one gibibyte.
 const TEST_MEMORY_BYTES: u64 = 1 << 30;
