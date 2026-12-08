@@ -530,7 +530,9 @@ impl StructureLog {
         if records.is_empty() {
             return false;
         }
-        let given = removals_in(records);
+        // Out of a step the bound counts the removals before they come; in a step they are
+        // counted as they are written, in one walk.
+        let given = bound.map_or(0, |_| removals_in(records));
         let mut removals = given;
         let fits = self.segments.back().is_some_and(|last| match bound {
             None => version
@@ -579,25 +581,25 @@ impl StructureLog {
             return given > 0;
         };
         let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
-        last.len = last.len.saturating_add(records.len());
-        last.removals = last.removals.saturating_add(removals);
         self.records
             .extend(records.iter().map(|record| record.at_node(node)));
-        if removals > 0 {
-            self.removals.extend(
-                records
-                    .iter()
-                    .filter(|record| is_removal(record))
-                    .map(|record| record.at_node(node)),
-            );
-        }
+        let before = self.removals.len();
+        self.removals.extend(
+            records
+                .iter()
+                .filter(|record| is_removal(record))
+                .map(|record| record.at_node(node)),
+        );
+        let written = self.removals.len() - before;
+        last.len = last.len.saturating_add(records.len());
+        last.removals = last.removals.saturating_add(written);
         self.promised = self.promised.saturating_sub(records.len());
-        self.promised_removals = self.promised_removals.saturating_sub(removals);
+        self.promised_removals = self.promised_removals.saturating_sub(written);
         if let Some(max_bytes) = bound {
             self.bound_out_of_step(max_bytes);
         }
         self.count();
-        given > 0
+        given > 0 || written > 0
     }
 
     /// Out of a step: the oldest segments past `max_bytes` go, but the segment of the last step
@@ -787,8 +789,8 @@ impl StructureLog {
     /// the versions, the segments and the windows of the readers stay, so that a reader reads
     /// after the new keys what it would have read before, at them, without a gap. A record of a
     /// type the new keys forget is kept and names no type. The removals are written again with
-    /// them, counted once. Returns the records written, and those of them that lost their type. Linear in the records kept; nothing allocated,
-    /// nothing that can fail.
+    /// them, counted once. Returns the records written, and those of them that lost their type.
+    /// Linear in the records kept; nothing allocated, nothing that can fail.
     pub(crate) fn rekey(&mut self, map: &KeyMap) -> (u64, u64) {
         let mut untyped = 0_u64;
         for record in self.records.iter_mut() {
