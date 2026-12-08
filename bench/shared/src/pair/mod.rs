@@ -1,0 +1,501 @@
+//! The frame of a bench that measures one crate of the engine on a head against its reference,
+//! written once (README.md, « Le cadre à deux bâtis »): the two copies of the repository where
+//! that crate alone changes, their builds, the launches in turn; the reading of the launches and
+//! the noise rule at p50 and p99 ([`reading`]); the control « A against A » and the conditions
+//! under which it serves a measure ([`control`]); the issues 1 to 3 ([`decide`]); the settings
+//! every such bench reads the same way ([`settings`]). Served by `bench/ordonnanceur` (the crate
+//! `t3dd_tasks`) and `bench/gpu-plan` (the crate `t3dd_gpu`); each keeps its paths, its settings,
+//! its measured program and its words of decision.
+//!
+//! The copies: one source of the measured program, built twice. Each build is made in a temporary
+//! copy of the repository at the bench's commit, outside the repository, where the crate measured
+//! is put back as it is at the head in one and at the reference in the other: every other crate,
+//! the measured program and its lock file, the manifest of the workspace, the Cargo
+//! configuration and the toolchain are the bench's, the same in both. The same profile, the same
+//! CPU level, the same command. Nothing is written in the repository; the copies and their builds
+//! go with the run folder (DEC-131).
+
+pub mod control;
+pub mod decide;
+pub mod reading;
+pub mod settings;
+
+use crate::{
+    Context, CpuLevel, Resolved, RunFolder, Stop, git_command, json_of, machine_cpu, output_of,
+    text_in,
+};
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub use control::{Control, Measure};
+pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
+pub use reading::{Launch, Reading, Side, Summary, TickRule, blocked_on, read_path};
+pub use settings::{Revision, bench_commit, enough_for_a_tail, revisions, still_the_bench_commit};
+
+/// The build folder, at the root of a copy.
+const BUILD_FOLDER: &str = "target";
+/// The name of a run folder in the bench's own folder: this, then the number of the process.
+const RUN_PREFIX: &str = "run-";
+/// Where the CPU level of the builds is read, written in the result with it.
+pub const CPU_READ_IN: &str =
+    "the folder of the measured program in the copy of the reference (its toolchain)";
+/// The part of the name of the result file of a control « A against A » (the two builds hold the
+/// same crate): never the published name, which its measure takes.
+pub const CONTROL_PART: &str = "control";
+/// The order of the launches, as a result writes it.
+pub const LAUNCH_ORDER: &str = "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next";
+
+/// What a bench of two builds is: its names, the crate it measures, its measured program, the
+/// variables of the settings the frame reads, and its build.
+#[derive(Debug)]
+pub struct Frame {
+    /// The name of the bench, as the envelope of its results writes it (`bench`), and as its
+    /// messages start.
+    pub bench: &'static str,
+    /// The crate measured, relative to the root of the repository.
+    pub crate_dir: &'static str,
+    /// The measured program, relative to the root.
+    pub timed: &'static str,
+    /// The measured program, as `ps` names it.
+    pub program: &'static str,
+    /// The folder of the profile the measured program is built with, in the build folder.
+    pub profile_folder: &'static str,
+    /// The file that marks a run folder of this bench: only such a folder is removed as left
+    /// over.
+    pub run_marker: &'static str,
+    /// The variable of the head.
+    pub head: &'static str,
+    /// The variable of the reference.
+    pub reference: &'static str,
+    /// The variable of the branch the reference is read from.
+    pub mainline: &'static str,
+    /// The variable of the result file of the control of the session.
+    pub control: &'static str,
+    /// The variable of the lots kept in a launch.
+    pub lots: &'static str,
+    /// The variable of the launches of each build.
+    pub executions: &'static str,
+    /// What the words of a decision cite after them (the point of the design that writes the
+    /// rule, ` (point 30 (e))`), or nothing.
+    pub cite: &'static str,
+    /// What a decision below the clock asks to raise (« N raised »).
+    pub raise: &'static str,
+    /// The arguments of the build at a CPU level, run in the measured program's folder of a copy.
+    pub build_args: fn(&CpuLevel) -> Vec<String>,
+    /// Whether a build is the one asked for at a CPU level, or why not.
+    pub built_as_asked: fn(&Value, &CpuLevel) -> Result<(), String>,
+}
+
+impl Frame {
+    /// The name of the crate measured (`t3dd_tasks`), the last part of its folder.
+    pub fn crate_name(&self) -> &'static str {
+        self.crate_dir.rsplit('/').next().unwrap_or(self.crate_dir)
+    }
+
+    /// The build at the level of `cpu`, as a line that runs again from the root of a copy.
+    pub fn replay_build(&self, cpu: &CpuLevel) -> String {
+        crate::replay_in(self.timed, (self.build_args)(cpu))
+    }
+
+    /// The build folder of a copy, relative to the measured program's folder.
+    pub fn target_dir(&self) -> String {
+        crate::back_to_root(self.timed, BUILD_FOLDER)
+    }
+}
+
+/// One of the two builds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Build {
+    /// The crate as the reference has it.
+    Reference,
+    /// The crate as the head has it.
+    Head,
+}
+
+impl Build {
+    /// Both builds, in the order they are made and launched first.
+    pub const BOTH: &[Build] = &[Build::Reference, Build::Head];
+
+    /// Its name, in the result and as the folder of its copy.
+    pub fn name(self) -> &'static str {
+        match self {
+            Build::Reference => "reference",
+            Build::Head => "head",
+        }
+    }
+}
+
+/// A copy of the repository for one build.
+struct WorkCopy {
+    /// Its build.
+    build: Build,
+    /// Its root.
+    root: PathBuf,
+}
+
+/// Unpacks the tree of `commit` — the `paths` of it, or all of it — into `into`, through
+/// `git archive` read by `tar`: nothing is written in the repository, not even its index.
+fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Result<(), Stop> {
+    let mut archive = git_command(repository)
+        .args(["archive", "--format=tar", commit, "--"])
+        .args(paths)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Stop::Failed(format!("git archive {commit}: {e}")))?;
+    let stream = archive
+        .stdout
+        .take()
+        .ok_or_else(|| Stop::Failed(format!("git archive {commit}: no output")))?;
+    let unpacked = Command::new("tar")
+        .args(["-x", "-f", "-", "-C"])
+        .arg(into)
+        .stdin(stream)
+        .output();
+    let archived = archive
+        .wait_with_output()
+        .map_err(|e| Stop::Failed(format!("git archive {commit}: {e}")))?;
+    let unpacked = unpacked.map_err(|e| Stop::Failed(format!("tar: {e}")))?;
+    // Both said when either failed: a `tar` that stops (a full disk) ends `git archive` on a
+    // broken pipe, and a `git archive` that fails leaves `tar` an archive cut short.
+    if !archived.status.success() || !unpacked.status.success() {
+        return Err(Stop::Failed(format!(
+            "git archive {commit}: {}: {}; tar, into {}: {}: {}",
+            archived.status,
+            String::from_utf8_lossy(&archived.stderr).trim(),
+            into.display(),
+            unpacked.status,
+            String::from_utf8_lossy(&unpacked.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// The copy of `build` in `into`, made new: the tree of `bench_commit`, then the crate of `frame`
+/// put back as it is at `crate_commit`, its files of the bench's commit removed first (a file the
+/// crate does not have at `crate_commit` is not left).
+fn make_copy(
+    frame: &Frame,
+    repository: &Path,
+    bench_commit: &str,
+    build: Build,
+    crate_commit: &str,
+    into: PathBuf,
+) -> Result<WorkCopy, Stop> {
+    let failed = |what: &Path, e: std::io::Error| Stop::Failed(format!("{}: {e}", what.display()));
+    fs::create_dir(&into).map_err(|e| failed(&into, e))?;
+    extract(repository, bench_commit, &[], &into)?;
+    let measured = into.join(frame.crate_dir);
+    fs::remove_dir_all(&measured).map_err(|e| failed(&measured, e))?;
+    extract(repository, crate_commit, &[frame.crate_dir], &into)?;
+    if !measured.join("Cargo.toml").is_file() {
+        return Err(Stop::Failed(format!(
+            "the copy of the {} has no {} of {crate_commit}",
+            build.name(),
+            frame.crate_dir
+        )));
+    }
+    Ok(WorkCopy { build, root: into })
+}
+
+impl WorkCopy {
+    /// The measured program of this copy, once built.
+    fn program(&self, frame: &Frame) -> PathBuf {
+        self.root
+            .join(BUILD_FOLDER)
+            .join(frame.profile_folder)
+            .join(format!("{}{}", frame.program, std::env::consts::EXE_SUFFIX))
+    }
+
+    /// The folder of the measured program in this copy.
+    fn timed(&self, frame: &Frame) -> PathBuf {
+        self.root.join(frame.timed)
+    }
+
+    /// Builds the measured program of this copy at the level of `cpu`.
+    fn build(&self, frame: &Frame, cpu: &CpuLevel) -> Result<(), Stop> {
+        output_of(
+            "cargo",
+            Command::new("cargo")
+                .args((frame.build_args)(cpu))
+                .current_dir(self.timed(frame)),
+        )
+        .map(drop)
+        .map_err(|e| {
+            Stop::Failed(format!(
+                "the build of the {} failed: {e}",
+                self.build.name()
+            ))
+        })
+    }
+}
+
+/// The two builds of a run: their run folder, their copies, what they were built with and for.
+pub struct Pair {
+    frame: &'static Frame,
+    /// The run folder, which holds the two copies and their builds: removed when dropped.
+    run_folder: Option<RunFolder>,
+    removed_left_runs: Vec<String>,
+    copies: Vec<WorkCopy>,
+    toolchain: Value,
+    cpu: Option<CpuLevel>,
+    compiled: Map<String, Value>,
+}
+
+/// The commits a pair is built from.
+pub struct Commits<'a> {
+    /// The bench's commit: the tree of both copies.
+    pub bench: &'a str,
+    /// The commit of the crate of the head.
+    pub head: &'a str,
+    /// The commit of the crate of the reference.
+    pub reference: &'a str,
+}
+
+impl Pair {
+    /// The pair of `frame`, nothing made yet.
+    pub fn new(frame: &'static Frame) -> Pair {
+        Pair {
+            frame,
+            run_folder: None,
+            removed_left_runs: Vec::new(),
+            copies: Vec::new(),
+            toolchain: Value::Null,
+            cpu: None,
+            compiled: Map::new(),
+        }
+    }
+
+    fn copy_of(&self, build: Build) -> Result<&WorkCopy, Stop> {
+        self.copies
+            .iter()
+            .find(|c| c.build == build)
+            .ok_or_else(|| Stop::Failed(format!("no copy of the {}", build.name())))
+    }
+
+    /// The CPU level of the machine, read by [`Pair::build`].
+    pub fn cpu(&self) -> Result<&CpuLevel, Stop> {
+        self.cpu
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))
+    }
+
+    /// Makes the two copies of `commits` in a run folder of `work` and builds the measured
+    /// program in each, for the host and at the CPU level of the machine, both read on it; checks
+    /// what each was compiled for. The bench's commit is read again first, under the machine's
+    /// lock: a commit in the measured tree since the settings stops the bench.
+    pub fn build(&mut self, root: &Path, work: &Resolved, commits: &Commits) -> Result<(), Stop> {
+        let frame = self.frame;
+        still_the_bench_commit(commits.bench, &bench_commit(root)?)?;
+        // The run folder in the bench's own folder: marked, removed at the end whatever happens;
+        // the run folders an interrupted run left, removed first.
+        let (folder, removed) =
+            RunFolder::make_marked(work, RUN_PREFIX, frame.run_marker, frame.bench)?;
+        let run = folder.path().to_path_buf();
+        self.removed_left_runs = removed;
+        self.run_folder = Some(folder);
+        for &build in Build::BOTH {
+            let commit = match build {
+                Build::Reference => commits.reference,
+                Build::Head => commits.head,
+            };
+            eprintln!(
+                "{}: the copy of the {}, {} at {} and {} at {commit}",
+                frame.bench,
+                build.name(),
+                frame.program,
+                commits.bench,
+                frame.crate_dir
+            );
+            let copy = make_copy(
+                frame,
+                root,
+                commits.bench,
+                build,
+                commit,
+                run.join(build.name()),
+            )?;
+            self.copies.push(copy);
+        }
+        let first = self.copy_of(Build::Reference)?.timed(frame);
+        let cpu = machine_cpu(&first).map_err(Stop::Failed)?;
+        self.toolchain = json!({
+            "rustc": cpu.version,
+            "cargo": text_in(&first, "cargo", &["-V"]).map_err(Stop::Failed)?,
+        });
+        for copy in &self.copies {
+            eprintln!(
+                "{}: building the {} for {} at the CPU level of the machine, {}",
+                frame.bench,
+                copy.build.name(),
+                cpu.host,
+                cpu.level
+            );
+            copy.build(frame, &cpu)?;
+            let described = output_of(
+                frame.program,
+                Command::new(copy.program(frame)).arg("--describe"),
+            )
+            .map_err(Stop::Failed)?;
+            let compiled = json_of("--describe", &described)?;
+            if let Err(why) = (frame.built_as_asked)(&compiled, &cpu) {
+                return Err(Stop::Failed(format!(
+                    "the build of the {} is not the one asked for (host {}, level {}): {why}; it \
+                     was compiled for {compiled}",
+                    copy.build.name(),
+                    cpu.host,
+                    cpu.level
+                )));
+            }
+            self.compiled.insert(copy.build.name().to_owned(), compiled);
+        }
+        self.cpu = Some(cpu);
+        Ok(())
+    }
+
+    /// One launch of the build `build` given `params`: its output, also written to the raw folder.
+    fn launch(
+        &self,
+        context: &Context,
+        rank: u64,
+        build: Build,
+        params: &Value,
+    ) -> Result<Value, Stop> {
+        let frame = self.frame;
+        eprintln!("{}: launch {rank}, the {}", frame.bench, build.name());
+        let copy = self.copy_of(build)?;
+        let printed = output_of(
+            frame.program,
+            Command::new(copy.program(frame)).args(["--params", &params.to_string()]),
+        )
+        .map_err(Stop::Failed)?;
+        let raw = context
+            .raw
+            .join(format!("launch-{rank}-{}.json", build.name()));
+        fs::create_dir_all(&context.raw)
+            .and_then(|()| fs::write(&raw, &printed))
+            .map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
+        json_of(&format!("launch {rank}"), &printed)
+    }
+
+    /// `executions` launches of each build given `params`, in turn, the reference first, the
+    /// order of each pair reversed from one pair to the next (a slow drift of the machine favours
+    /// neither build); the conditions of the machine read around each launch, which is judged at
+    /// rest by the limits of the run.
+    pub fn launches(
+        &self,
+        context: &Context,
+        executions: u64,
+        params: &Value,
+    ) -> Result<Vec<Launch>, Stop> {
+        let mut launches = Vec::new();
+        let mut order = Build::BOTH.to_vec();
+        let mut before = context.machine.conditions();
+        let mut rank = 0;
+        for _ in 0..executions {
+            for &build in &order {
+                let output = self.launch(context, rank, build, params)?;
+                let after = context.machine.conditions();
+                let not_at_rest = context.not_at_rest_around("the launch", &before, &after);
+                launches.push(Launch {
+                    rank,
+                    build,
+                    output,
+                    not_at_rest,
+                });
+                before = after;
+                rank += 1;
+            }
+            order.reverse();
+        }
+        Ok(launches)
+    }
+
+    /// What a result writes of the copies and the builds.
+    pub fn written(&self) -> Result<Value, Stop> {
+        let frame = self.frame;
+        let cpu = self.cpu()?;
+        Ok(json!({
+            "copies": {
+                "made_from": format!(
+                    "git archive of the bench's commit, then {} put back from the commit of each build",
+                    frame.crate_dir
+                ),
+                "removed_left_runs": self.removed_left_runs,
+            },
+            "toolchain": self.toolchain,
+            "cpu_level": cpu.written(CPU_READ_IN),
+            "build": frame.replay_build(cpu),
+            "compiled": self.compiled,
+            "launch_order": LAUNCH_ORDER,
+        }))
+    }
+}
+
+/// The largest step of the clock the launches wrote (`result.clock_step_ns`).
+pub fn largest_step(launches: &[Launch]) -> Option<f64> {
+    launches
+        .iter()
+        .filter_map(|l| l.output["result"]["clock_step_ns"].as_f64())
+        .reduce(f64::max)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn no_args(_: &CpuLevel) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn as_asked(_: &Value, _: &CpuLevel) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Fixed (test): a frame of a bench of the crate `t3dd_tasks`.
+    pub(crate) const FRAME: Frame = Frame {
+        bench: "test",
+        crate_dir: "crates/t3dd_tasks",
+        timed: "bench/test/timed",
+        program: "test-timed",
+        profile_folder: "release",
+        run_marker: ".test-run",
+        head: "T3DD_TEST_HEAD",
+        reference: "T3DD_TEST_REFERENCE",
+        mainline: "T3DD_TEST_MAINLINE",
+        control: "T3DD_TEST_CONTROL",
+        lots: "T3DD_TEST_LOTS",
+        executions: "T3DD_TEST_EXECUTIONS",
+        cite: "",
+        raise: "N raised",
+        build_args: no_args,
+        built_as_asked: as_asked,
+    };
+
+    #[test]
+    fn a_frame_names_its_crate_and_its_program() {
+        assert_eq!(FRAME.crate_name(), "t3dd_tasks");
+        assert_eq!(FRAME.target_dir(), "../../../target");
+        let copy = WorkCopy {
+            build: Build::Head,
+            root: PathBuf::from("/copy"),
+        };
+        assert_eq!(
+            copy.program(&FRAME),
+            PathBuf::from(format!(
+                "/copy/target/release/test-timed{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        );
+        assert_eq!(copy.timed(&FRAME), PathBuf::from("/copy/bench/test/timed"));
+    }
+
+    #[test]
+    fn the_builds_are_made_reference_first() {
+        assert_eq!(Build::BOTH, &[Build::Reference, Build::Head]);
+        assert_eq!(Build::Head.name(), "head");
+    }
+}

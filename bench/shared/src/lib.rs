@@ -66,6 +66,9 @@ mod date;
 mod fnv;
 mod load_limit;
 mod noise;
+// The frame of a bench that measures one crate on a head against its reference: two copies, two
+// builds, the launches in turn, the control « A against A », the noise rule and the issues.
+pub mod pair;
 mod profile;
 mod split_mix;
 // The aids the tests of the benches share, behind two barriers: the option `test-support`, which

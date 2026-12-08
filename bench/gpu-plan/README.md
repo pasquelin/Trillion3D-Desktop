@@ -129,8 +129,11 @@ Tout cela se reconstruit à l'identique par la commande et ses réglages, écrit
 ## Le cadre commun des deux bâtis
 
 Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où seule la crate
-`t3dd_gpu` change** — le cadre de `bench/ordonnanceur` (« Le cadre commun des deux bâtis »),
-repris pour une autre crate :
+`t3dd_gpu` change** — le cadre commun des bancs à deux bâtis, écrit une fois dans `bench/shared`
+(`bench_runner::pair`, `bench/shared/src/pair/`), que `bench/ordonnanceur` emploie aussi ; ce
+banc n'y ajoute que sa crate, son programme mesuré, son profil, sa vérification d'un bâti
+(`src/copies.rs`), ses chemins, la résolution d'un chemin et ses mots de décision
+(`src/rules.rs`) :
 
 1. Le commit du banc est lu (`HEAD` de l'arbre qui lance la commande ; l'arbre doit être propre
    pour une mesure) avec les réglages, puis relu sous le verrou de la machine, avant les
@@ -183,7 +186,7 @@ ensuite `src/encode.rs` ou `src/submit.rs`, la mesure se rejoue.**
   chaque forme de chaque lancement, après la première image de l'appareil.
 - **Répétitions** : `T3DD_GPU_PLAN_EXECUTIONS` lancements de chaque bâti (10 par défaut), chacun
   de `T3DD_GPU_PLAN_LOTS` lots gardés (500 par défaut) par forme.
-- **Statistique** (celle de `bench/ordonnanceur`) : pour chaque bâti et chaque chemin,
+- **Statistique** (celle du cadre commun, `bench/shared/src/pair/reading.rs`) : pour chaque bâti et chaque chemin,
   **l'écart interquartile est toujours celui de la grandeur comparée**. **Au p50** : la médiane
   des valeurs de tous ses lots gardés, sur tous ses lancements, et l'écart interquartile de ces
   valeurs. **Au p99** : le p99 **de chaque lancement**, tiré de ses seuls lots gardés, puis **la
@@ -326,7 +329,8 @@ Sans objet : ce banc compare deux états du moteur.
 
 L'enveloppe de `bench/shared` (machine, système, commit, commande, date, réglages, conditions
 avant et après, repos), et dans `result` : `decision` (`issue`, `words`, `control`,
-`head_faster_on`) ; `paths[]` (par chemin : `tick_ns`, `head`, `reference` avec leurs résumés,
+`head_faster_on`) ; `paths[]` (par chemin : `units_per_lot`, `resolution_ns`,
+`readings_per_unit`, `head`, `reference` avec leurs résumés,
 `p99_of_each_execution_ns` et `p99_of_the_executions`, puis `p50`, `p99` et leurs lectures, ou
 `not_read_because`) ; `noise_rule` ; `clock_step_ns` ; `bench_commit` ; `copies` ; `toolchain` ;
 `cpu_level` ; `build` (la ligne qui rebâtit) ; `profile`, `pinned_profile` ; `compiled` ;

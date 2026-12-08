@@ -116,6 +116,20 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
   réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
+- **Le cadre des bancs à deux bâtis** (`src/pair/`, `bench_runner::pair`), écrit une fois pour
+  les bancs qui mesurent une crate du moteur sur une tête contre sa référence : un banc décrit sa
+  crate, son programme mesuré, ses variables, son profil et sa vérification d'un bâti dans un
+  `Frame`, puis `Pair` fait les deux copies par `git archive` du commit du banc où la crate seule
+  est remise de chaque commit (`make_copy`), les bâtit au niveau de CPU de la machine, vérifie ce
+  pour quoi chacun a été compilé, et lance les deux bâtis en alternance, l'ordre de chaque paire
+  inversé, la machine relevée autour de chaque lancement (`Pair::launches`) ; `reading.rs` lit
+  les lancements (p50 de tous les lots, p99 de chaque lancement, l'écart interquartile de la
+  grandeur comparée, la règle du bruit au pas d'un chemin, `TickRule` : la résolution divisée par
+  les unités d'un lot, ou multipliée par les lectures qu'une valeur somme) ; `control.rs` juge le
+  contrôle « A contre A » et ses treize conditions ; `decide.rs` donne les issues 1 à 3, les mots
+  des issues 1 et 2 restant ceux du banc (`Words`) ; `settings.rs` lit la tête, la référence (la
+  base commune par défaut), le commit du banc, et refuse trop peu de lots ou de lancements pour
+  un p99. Servent : `ordonnanceur` et `gpu-plan`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `noise_iqrs()` (2 par défaut : le réglage
   `dev.bench.noise_iqr_permille`, en millièmes, lu une fois par processus) fois le plus grand des deux

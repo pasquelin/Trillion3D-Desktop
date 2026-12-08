@@ -2,15 +2,14 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
 //! side's own settings are `bench-runner`'s.
 
+use bench_runner::pair::{self, CONTROL_PART, Control, Revision};
 use bench_runner::{
-    MachineSettings, Resolved, Stop, bench_folder, git, given_folder, known_names_in,
-    machine_facts, setting_text, utc_now, whole_setting,
+    Resolved, Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 
-use crate::copies::GPU_CRATE;
-use crate::rules::{Control, Measure};
+use crate::copies::FRAME;
 
 /// The revision of the build under test (bench.gpu_plan.head): no default, a run names it.
 pub const HEAD: &str = "T3DD_GPU_PLAN_HEAD";
@@ -32,19 +31,15 @@ const PARTS: &str = "T3DD_GPU_PLAN_PARTS";
 /// R, the images of a lot (bench.gpu_plan.images).
 const IMAGES: &str = "T3DD_GPU_PLAN_IMAGES";
 /// The lots kept in a launch (bench.gpu_plan.lots).
-const LOTS: &str = "T3DD_GPU_PLAN_LOTS";
+pub const LOTS: &str = "T3DD_GPU_PLAN_LOTS";
 /// The lots of warm-up (bench.gpu_plan.warmup_lots).
 const WARMUP_LOTS: &str = "T3DD_GPU_PLAN_WARMUP_LOTS";
 /// The launches of each build (bench.gpu_plan.executions).
-const EXECUTIONS: &str = "T3DD_GPU_PLAN_EXECUTIONS";
+pub const EXECUTIONS: &str = "T3DD_GPU_PLAN_EXECUTIONS";
 /// The most the wait for the value of an image lasts (bench.gpu_plan.wait_limit_ms).
 const WAIT_LIMIT_MS: &str = "T3DD_GPU_PLAN_WAIT_LIMIT_MS";
 /// The bench's own folder in the work folder.
 pub const WORK_FOLDER: &str = "t3dd-gpu-plan";
-/// The part of the name of the result file of a control « A against A » (the two builds hold the
-/// same crate): never the published name, which its measure takes.
-const CONTROL_PART: &str = "control";
-
 /// The shapes of an image, in the order a launch plays them: the names of the measured program
 /// (`timed/src/image.rs`, `Shape::name`).
 pub const SHAPE_NAMES: &[&str] = &["plain", "kept"];
@@ -100,17 +95,6 @@ pub const DEFAULT_WAIT_LIMIT_MS: u64 = 10_000;
 /// Setting bound (bench.gpu_plan.wait_limit_ms): one millisecond at least.
 pub const LEAST_WAIT_LIMIT_MS: u64 = 1;
 
-/// A revision named, and the commit it is.
-#[derive(Clone, Debug)]
-pub struct Revision {
-    /// As given, or as the default rule found it.
-    pub named: String,
-    /// The commit.
-    pub commit: String,
-    /// The tree of `crates/t3dd_gpu` at that commit.
-    pub gpu_tree: String,
-}
-
 /// The settings, as read.
 pub struct Settings {
     /// The bench's commit: the tree of both copies, and the commit a control must have run at.
@@ -131,26 +115,6 @@ pub struct Settings {
     /// The result file's name beyond the published one (`variant_parts`).
     pub variant: Vec<String>,
     written: Value,
-}
-
-/// The reading of a revision for the setting `name`: the commit, and the tree of the crate
-/// measured there; refused when either is not in this repository.
-fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
-    let commit = git(
-        root,
-        &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
-    )
-    .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
-    let gpu_tree = git(
-        root,
-        &["rev-parse", "--verify", &format!("{commit}:{GPU_CRATE}")],
-    )
-    .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {GPU_CRATE}: {e}")))?;
-    Ok(Revision {
-        named: named.to_owned(),
-        commit,
-        gpu_tree,
-    })
 }
 
 /// What the result file of a run adds to its published name: the shapes played, when not all;
@@ -190,29 +154,9 @@ fn differing(values: &[(&str, u64, u64)]) -> Vec<String> {
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure.
 pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
-    let head_named = setting_text(HEAD)?.ok_or_else(|| {
-        Stop::Usage(format!(
-            "{HEAD} must name the revision of the build under test (a branch or a commit)"
-        ))
-    })?;
-    let head = revision(root, HEAD, &head_named)?;
-    let mainline = setting_text(MAINLINE)?.unwrap_or_else(|| DEFAULT_MAINLINE.to_owned());
-    let reference = match setting_text(REFERENCE)? {
-        Some(named) => revision(root, REFERENCE, &named)?,
-        None => {
-            let base = git(root, &["merge-base", &head.commit, &mainline]).map_err(|e| {
-                Stop::Usage(format!(
-                    "{REFERENCE} unset, and no merge base of {head_named} and {MAINLINE} \
-                     '{mainline}': {e}"
-                ))
-            })?;
-            let mut found = revision(root, REFERENCE, &base)?;
-            found.named = format!("the merge base of {head_named} and {mainline}");
-            found
-        }
-    };
+    let (head, reference, mainline) = pair::revisions(&FRAME, root, DEFAULT_MAINLINE)?;
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
-    let bench_commit = bench_commit(root)?;
+    let bench_commit = pair::bench_commit(root)?;
 
     // In the order of the measured program, each once.
     let given = known_names_in(&setting_text, SHAPES, SHAPE_NAMES)?;
@@ -233,7 +177,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
     let control_named = setting_text(CONTROL)?;
 
-    let same_crate = head.gpu_tree == reference.gpu_tree;
+    let same_crate = head.tree == reference.tree;
     let variant = variant_parts(
         &shapes,
         &differing(&[
@@ -252,13 +196,6 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "warmup_lots": warmup_lots,
         "wait_limit_ms": wait_limit_ms,
     });
-    let written_revision = |r: &Revision| {
-        json!({
-            "named": r.named,
-            "commit": r.commit,
-            "t3dd_gpu_tree": r.gpu_tree,
-        })
-    };
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let by_variable = json!({
@@ -276,20 +213,16 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         EXECUTIONS: executions,
         WAIT_LIMIT_MS: wait_limit_ms,
     });
-    let control = if same_crate {
-        Control::ThisRun
-    } else {
-        read_control(control_named.as_deref(), &bench_commit, &by_variable)?
-    };
-    if let Some(because) = control.missing_because() {
-        eprintln!(
-            "gpu-plan: warning: no passed control « A against A » ({because}); this measure will \
-             decide nothing (issue 3)"
-        );
-    }
+    let control = pair::control::of_the_run(
+        &FRAME,
+        same_crate,
+        control_named.as_deref(),
+        &bench_commit,
+        &by_variable,
+    )?;
     let written = json!({
-        "head": written_revision(&head),
-        "reference": written_revision(&reference),
+        "head": head.written(&FRAME),
+        "reference": reference.written(&FRAME),
         "mainline": mainline,
         "same_crate_both_sides": same_crate,
         "control": control.written(),
@@ -323,87 +256,18 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     })
 }
 
-/// The commit of the repository at `root` now: the bench's commit.
-pub fn bench_commit(root: &Path) -> Result<String, Stop> {
-    git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))
-}
-
-/// Stops the bench when its commit read again after the machine's lock, `now`, is not the one
-/// read with the settings, `at_start`: the copies are made of `at_start`, the result's envelope
-/// writes the commit of the lock, and a control is judged on it; the two must be one.
-pub fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
-    if at_start == now {
-        return Ok(());
-    }
-    Err(Stop::Failed(format!(
-        "the bench's commit changed between its settings ({at_start}) and the machine's lock \
-         ({now}): no commit in the measured tree during a session; run it again"
-    )))
-}
-
 /// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
 /// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
 /// spread of those percentiles from one launch to the next, is not read. A trial, which decides
 /// nothing, is refused only under one lot or one launch. The one check of both counts, with its
 /// true bound.
 fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
-    let (least_lots, least_executions, what) = if trial {
-        (1, 1, "a trial")
-    } else {
-        (LEAST_LOTS, LEAST_EXECUTIONS, "a measure")
-    };
-    if lots < least_lots {
-        return Err(Stop::Usage(format!(
-            "{LOTS} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of \
-             a launch of a measure needs a lot past it"
-        )));
-    }
-    if executions < least_executions {
-        return Err(Stop::Usage(format!(
-            "{EXECUTIONS} must be at least {least_executions} in {what}, not {executions}: the \
-             quartiles of the 99th percentiles of the launches of a measure need four of them"
-        )));
-    }
-    Ok(())
-}
-
-/// The control of a measure: the result file `named` (relative to the current folder, as
-/// `--output`), read and judged against the measure: the commit of the bench `bench_commit`, its
-/// settings `by_variable`, those of the machine side in force, the machine it runs on and the day
-/// of today (UTC). Missing, unread, or not serving: the measure decides nothing.
-fn read_control(
-    named: Option<&str>,
-    bench_commit: &str,
-    by_variable: &Value,
-) -> Result<Control, Stop> {
-    let Some(named) = named else {
-        return Ok(Control::unset());
-    };
-    let file = std::env::current_dir()
-        .map_err(|e| Stop::Usage(e.to_string()))?
-        .join(named);
-    let read = std::fs::read_to_string(&file)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", file.display()));
-    let envelope = match read {
-        Ok(envelope) => envelope,
-        Err(why) => {
-            return Ok(Control::Missing {
-                file: Some(named.to_owned()),
-                why: vec![format!("it could not be read: {why}")],
-            });
-        }
-    };
-    let measure = Measure {
-        commit: bench_commit,
-        settings: by_variable,
-        machine: &MachineSettings::from_environment()?.to_json(),
-        machine_facts: &machine_facts(),
-        now: &utc_now()?,
-    };
-    Ok(Control::judged(named, &envelope, &measure))
+    pair::enough_for_a_tail(
+        &FRAME,
+        (lots, executions),
+        (LEAST_LOTS, LEAST_EXECUTIONS),
+        trial,
+    )
 }
 
 impl Settings {
@@ -416,16 +280,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A commit in the measured tree between the settings and the lock stops the bench.
-    #[test]
-    fn a_bench_commit_that_moved_before_the_lock_stops_the_bench() {
-        assert!(still_the_bench_commit("a", "a").is_ok());
-        assert!(matches!(
-            still_the_bench_commit("a", "b"),
-            Err(Stop::Failed(_))
-        ));
-    }
 
     /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the
     /// start; a trial is not.

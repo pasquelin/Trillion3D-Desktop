@@ -107,7 +107,12 @@ Tout cela se reconstruit à l'identique par la commande et ses réglages, écrit
 ## Le cadre commun des deux bâtis
 
 Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où seule la crate
-`t3dd_tasks` change** (point 10 (2), point 30 (c)) :
+`t3dd_tasks` change** (point 10 (2), point 30 (c)). Ce cadre, la lecture des lancements, le
+contrôle « A contre A » et ses conditions, et les issues sont écrits une fois dans `bench/shared`
+(`bench_runner::pair`, `bench/shared/src/pair/`), que `bench/gpu-plan` emploie aussi pour la crate
+`t3dd_gpu` ; ce banc n'y ajoute que sa crate, son programme mesuré, son profil et sa vérification
+d'un bâti (`src/copies.rs`), ses parties et leurs réglages, et ses mots de décision, ses
+contrastes et les réglages de l'ordonnanceur de chaque bâti (`src/rules.rs`) :
 
 1. Le commit du banc est lu (`HEAD` de l'arbre qui lance la commande ; l'arbre doit être propre
    pour une mesure) avec les réglages, puis relu sous le verrou de la machine, avant les

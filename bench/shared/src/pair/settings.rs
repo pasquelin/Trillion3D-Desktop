@@ -1,0 +1,155 @@
+//! The settings every bench of two builds reads the same way: the head, which a run must name;
+//! the reference, the merge base of the head and the mainline by default; the bench's commit, read
+//! again under the machine's lock; the least lots and launches that let a 99th percentile be read.
+
+use serde_json::{Value, json};
+use std::path::Path;
+
+use super::Frame;
+use crate::{Stop, git, setting_text};
+
+/// A revision named, and the commit it is.
+#[derive(Clone, Debug)]
+pub struct Revision {
+    /// As given, or as the default rule found it.
+    pub named: String,
+    /// The commit.
+    pub commit: String,
+    /// The tree of the crate measured at that commit.
+    pub tree: String,
+}
+
+impl Revision {
+    /// As the settings of a result write it: the tree under the name of the crate of `frame`
+    /// (`t3dd_tasks_tree`).
+    pub fn written(&self, frame: &Frame) -> Value {
+        let mut written = json!({ "named": self.named, "commit": self.commit });
+        written[format!("{}_tree", frame.crate_name())] = json!(self.tree);
+        written
+    }
+}
+
+/// The reading of a revision for the setting `name`: the commit, and the tree of the crate of
+/// `frame` there; refused when either is not in this repository.
+fn revision(frame: &Frame, root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
+    let commit = git(
+        root,
+        &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
+    )
+    .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
+    let tree = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{commit}:{}", frame.crate_dir),
+        ],
+    )
+    .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {}: {e}", frame.crate_dir)))?;
+    Ok(Revision {
+        named: named.to_owned(),
+        commit,
+        tree,
+    })
+}
+
+/// The head, the reference and the mainline of a run of `frame`: the head named (no default);
+/// the mainline named, else `default_mainline`; the reference named, else the merge base of the
+/// head and the mainline, the last commit of it the head took.
+pub fn revisions(
+    frame: &Frame,
+    root: &Path,
+    default_mainline: &str,
+) -> Result<(Revision, Revision, String), Stop> {
+    let head_named = setting_text(frame.head)?.ok_or_else(|| {
+        Stop::Usage(format!(
+            "{} must name the revision of the build under test (a branch or a commit)",
+            frame.head
+        ))
+    })?;
+    let head = revision(frame, root, frame.head, &head_named)?;
+    let mainline = setting_text(frame.mainline)?.unwrap_or_else(|| default_mainline.to_owned());
+    let reference = match setting_text(frame.reference)? {
+        Some(named) => revision(frame, root, frame.reference, &named)?,
+        None => {
+            let base = git(root, &["merge-base", &head.commit, &mainline]).map_err(|e| {
+                Stop::Usage(format!(
+                    "{} unset, and no merge base of {head_named} and {} '{mainline}': {e}",
+                    frame.reference, frame.mainline
+                ))
+            })?;
+            let mut found = revision(frame, root, frame.reference, &base)?;
+            found.named = format!("the merge base of {head_named} and {mainline}");
+            found
+        }
+    };
+    Ok((head, reference, mainline))
+}
+
+/// The commit of the repository at `root` now: the bench's commit.
+pub fn bench_commit(root: &Path) -> Result<String, Stop> {
+    git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))
+}
+
+/// Stops the bench when its commit read again after the machine's lock, `now`, is not the one
+/// read with the settings, `at_start`: the copies are made of `at_start`, the result's envelope
+/// writes the commit of the lock, and a control is judged on it; the two must be one.
+pub fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
+    if at_start == now {
+        return Ok(());
+    }
+    Err(Stop::Failed(format!(
+        "the bench's commit changed between its settings ({at_start}) and the machine's lock \
+         ({now}): no commit in the measured tree during a session; run it again"
+    )))
+}
+
+/// Refuses, in a measure of `frame`, fewer lots kept in a launch than `least_lots` or fewer
+/// launches of each build than `least_executions`: under them, the 99th percentile of a launch,
+/// or the spread of those percentiles from one launch to the next, is not read. A trial, which
+/// decides nothing, is refused only under one lot or one launch. The one check of both counts,
+/// with its true bound: never a first refusal at a lesser one.
+pub fn enough_for_a_tail(
+    frame: &Frame,
+    (lots, executions): (u64, u64),
+    (least_lots, least_executions): (u64, u64),
+    trial: bool,
+) -> Result<(), Stop> {
+    // A trial lowers both to one lot and one launch: it proves the bench runs.
+    let (least_lots, least_executions, what) = if trial {
+        (1, 1, "a trial")
+    } else {
+        (least_lots, least_executions, "a measure")
+    };
+    if lots < least_lots {
+        return Err(Stop::Usage(format!(
+            "{} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of a \
+             launch of a measure needs a lot past it",
+            frame.lots
+        )));
+    }
+    if executions < least_executions {
+        return Err(Stop::Usage(format!(
+            "{} must be at least {least_executions} in {what}, not {executions}: the quartiles \
+             of the 99th percentiles of the launches of a measure need four of them",
+            frame.executions
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A commit in the measured tree between the settings and the lock stops the bench.
+    #[test]
+    fn a_bench_commit_that_moved_before_the_lock_stops_the_bench() {
+        assert!(still_the_bench_commit("a", "a").is_ok());
+        assert!(matches!(
+            still_the_bench_commit("a", "b"),
+            Err(Stop::Failed(_))
+        ));
+    }
+}

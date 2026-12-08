@@ -1,145 +1,34 @@
 //! The reading of the launches, and the rule that decides on the figures
-//! (docs/design/ordonnanceur.md, amendment 34, point 30 (e)). For each path and each build, at
-//! p50: the median of the values of every lot kept, over every launch of that build, with the
-//! interquartile range of those values; at p99: the 99th percentile of each launch, from its own
-//! lots, then the median of those percentiles and their interquartile range: the noise of the
-//! tail is read in the tail itself, from one launch to the next. The interquartile range is
-//! always that of the quantity compared. Between the two builds, the noise rule of bench/shared
-//! (DEC-103, `noise_gap`), the resolution of the path (`resolution_ns`, the finest a lot's time
-//! is read to: the step of the clock, or the sweep of `steal` when coarser, as the measured
-//! program writes it) divided by N: a lot's value is one such reading divided by N, so the case
-//! below the resolution is read at that scale. No relative threshold on top (DEC-130). The quantiles are interpolated between the two
-//! nearest ranks (`bench_runner::quantile`).
-//!
-//! A measure decides only after the control « A against A » of its session passed: a run whose
-//! two builds hold the same crate, read by the same rule, which must read no gap beyond the
-//! noise on any path ([`Control`]).
+//! (docs/design/ordonnanceur.md, amendment 34, point 30 (e)): the frame of two builds of
+//! `bench_runner::pair` — at p50 the median of every lot kept, at p99 the median of the 99th
+//! percentiles of the launches, each with the interquartile range of the quantity compared, the
+//! noise rule of bench/shared (DEC-103) at the resolution of the path (`resolution_ns`, the finest
+//! a lot's time is read to: the step of the clock, or the sweep of `steal` when coarser) divided by
+//! N, the control « A against A » and the issues 1 to 3. What is this bench's own: the words of its
+//! issues, which name the change a part measures and the paths that prove it; the settings of the
+//! scheduler of each build; the contrasts of two paths of one build; the text of its rule.
 
-use bench_runner::{
-    Gap, hide_personal, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile,
-};
+use bench_runner::noise_rule_text_with_the_clock;
+use bench_runner::pair::reading::SUMMARY;
+use bench_runner::pair::{self, Build, Launch, Side, TickRule, Words, blocked_on};
+use bench_runner::{Gap, noise_gap, noise_threshold};
 use serde_json::{Value, json};
 
-use crate::copies::Build;
+pub use bench_runner::pair::{Control, NOT_SLOWER, SLOWER};
+
+use crate::copies::FRAME;
 use crate::parts::Part;
-use crate::settings::{CONTROL, HEAD, REFERENCE};
 
-/// Fixed (math): the quantile of the median, the 50th percentile.
-const P50: f64 = 0.5;
-/// Fixed (math): the quantile of the 99th percentile.
-const P99: f64 = 0.99;
-/// Fixed (math): the quantile of the lower quartile.
-const Q1: f64 = 0.25;
-/// Fixed (math): the quantile of the upper quartile.
-const Q3: f64 = 0.75;
-/// Fixed (format): the characters of a date (`2026-12-03`) at the head of an RFC 3339 text.
-const DAY_CHARS: usize = 10;
-/// The settings a control may hold otherwise than its measure: the reference, which is its
-/// head, and the file of the control itself (point 30 (e)).
-const NOT_COMPARED: &[&str] = &[REFERENCE, CONTROL];
-/// Fixed (format): the name of this bench, as the envelope of its results writes it (`bench`).
-pub const BENCH: &str = "ordonnanceur";
-
-/// What the rule reads of a set of values.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Summary {
-    pub count: usize,
-    pub p50: f64,
-    pub p99: f64,
-    pub q1: f64,
-    pub q3: f64,
-    pub iqr: f64,
-    pub min: f64,
-    pub max: f64,
-}
-
-impl Summary {
-    pub fn of(values: &[f64]) -> Summary {
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let q = |p| quantile(&sorted, p);
-        Summary {
-            count: sorted.len(),
-            p50: q(P50),
-            p99: q(P99),
-            q1: q(Q1),
-            q3: q(Q3),
-            iqr: q(Q3) - q(Q1),
-            min: sorted.first().copied().unwrap_or(f64::NAN),
-            max: sorted.last().copied().unwrap_or(f64::NAN),
-        }
-    }
-
-    pub fn written(&self) -> Value {
-        json!({
-            "count": self.count,
-            "p50_ns": self.p50,
-            "p99_ns": self.p99,
-            "q1_ns": self.q1,
-            "q3_ns": self.q3,
-            "iqr_ns": self.iqr,
-            "min_ns": self.min,
-            "max_ns": self.max,
-        })
-    }
-}
-
-/// One launch of the measured program, as the command read it.
-pub struct Launch {
-    /// Its rank among the launches of the run.
-    pub rank: u64,
-    pub build: Build,
-    /// What the measured program printed: `result.paths`, `result.clock_step_ns`.
-    pub output: Value,
-    /// Why the machine was not at rest around it; empty when it was.
-    pub not_at_rest: Vec<String>,
-}
-
-impl Launch {
-    /// The reading of `path` in this launch.
-    fn path(&self, path: &str) -> Option<&Value> {
-        self.output["result"]["paths"]
-            .as_array()?
-            .iter()
-            .find(|p| p["path"] == json!(path))
-    }
-
-    /// The values of `path` in this launch.
-    fn values(&self, path: &str) -> Vec<f64> {
-        self.path(path)
-            .and_then(|p| p["values"].as_array())
-            .map(|v| v.iter().filter_map(Value::as_f64).collect())
-            .unwrap_or_default()
-    }
-
-    /// What this launch says of its paths, for the result: each path's summary (its `p99_ns`
-    /// is the 99th percentile of this launch the rule reads), and its lot refused.
-    pub fn written(&self, paths: &[String]) -> Value {
-        let read: Vec<Value> = paths
-            .iter()
-            .map(|path| {
-                let one = self.path(path);
-                json!({
-                    "path": path,
-                    "units_per_lot": one.map(|p| p["units_per_lot"].clone()),
-                    "resolution_ns": one.map(|p| p["resolution_ns"].clone()),
-                    "summary": Summary::of(&self.values(path)).written(),
-                    "refused": one.map(|p| p["refused"].clone()),
-                    "table": one.map(|p| p["table"].clone()),
-                    "scheduler_config": one.map(|p| p["scheduler_config"].clone()),
-                })
-            })
-            .collect();
-        json!({
-            "rank": self.rank,
-            "build": self.build.name(),
-            "clock_step_ns": self.output["result"]["clock_step_ns"],
-            "machine_at_rest": self.not_at_rest.is_empty(),
-            "not_at_rest_because": self.not_at_rest,
-            "paths": read,
-        })
-    }
-}
+/// What each launch writes of each of its paths, in this order, the summary of its values where
+/// [`SUMMARY`] stands.
+pub const LAUNCH_FIELDS: &[&str] = &[
+    "units_per_lot",
+    "resolution_ns",
+    SUMMARY,
+    "refused",
+    "table",
+    "scheduler_config",
+];
 
 /// The settings in force of the scheduler of each build, as its launches wrote them for every
 /// path (`scheduler_config`, every setting, those the bench changes and those left at the
@@ -169,565 +58,21 @@ pub fn scheduler_configs(launches: &[Launch]) -> Value {
     })
 }
 
-/// What the rule reads of one build on one path.
-struct Side {
-    /// The values of every lot kept, over every launch of the build: read at p50.
-    all: Summary,
-    /// The 99th percentile of each launch of the build, from its own lots, in launch order.
-    tails: Vec<f64>,
-    /// Those percentiles: their median and their interquartile range are read at p99.
-    tail: Summary,
-}
-
-impl Side {
-    /// The side of `build` on `path`; a launch without a value of the path adds no percentile.
-    fn of(launches: &[Launch], path: &str, build: Build) -> Side {
-        let mut all = Vec::new();
-        let mut tails = Vec::new();
-        for launch in launches.iter().filter(|l| l.build == build) {
-            let mut values = launch.values(path);
-            if values.is_empty() {
-                continue;
-            }
-            values.sort_by(f64::total_cmp);
-            tails.push(quantile(&values, P99));
-            all.extend(values);
-        }
-        Side {
-            all: Summary::of(&all),
-            tail: Summary::of(&tails),
-            tails,
-        }
-    }
-
-    fn written(&self) -> Value {
-        let mut written = self.all.written();
-        written["p99_of_each_execution_ns"] = json!(self.tails);
-        written["p99_of_the_executions"] = self.tail.written();
-        written
-    }
-}
-
-/// What the rule reads between the two builds at one percentile, each a value and the
-/// interquartile range of the quantity it is read from: the gap, and as written.
-fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> (Gap, Value) {
-    let gap = noise_gap(head, reference, Some(tick));
-    let written = json!({
-        "head_ns": head.0,
-        "head_iqr_ns": head.1,
-        "reference_ns": reference.0,
-        "reference_iqr_ns": reference.1,
-        "threshold_ns": noise_threshold(head.1, reference.1),
-        "tick_ns": tick,
-        "verdict": gap.words("the head is faster", "the head is slower"),
-        "head_slower": gap == Gap::SecondLower,
-        "head_faster": gap == Gap::FirstLower,
-        "below_the_clock": gap == Gap::BelowTheClock,
-    });
-    (gap, written)
-}
-
-/// What reading `path` on the launches of some builds finds: why it cannot be read, its units N
-/// when every launch gives one and the same, and its resolution, the largest `resolution_ns` the
-/// launches wrote for it (the finest a lot's time is read to: the step of the clock, or more for
-/// a path read by sweeps, the one source of it).
-struct Reading {
-    blocked: Vec<String>,
-    units: Option<u64>,
-    resolution: Option<f64>,
-}
-
-impl Reading {
-    /// The resolution of one unit: the resolution divided by N, when both are read.
-    fn tick(&self) -> Option<f64> {
-        Some(self.resolution? / self.units? as f64)
-    }
-}
-
-/// Reads `path` on the launches of `builds`: blocked by a launch that did not play it, a lot
-/// refused, a build without a lot kept, units that differ or none, a resolution not written;
-/// with `rest`, by a launch of those builds not at rest too (the decision says that one itself
-/// for the paths it reads).
-fn blocked_on(launches: &[Launch], path: &str, builds: &[Build], rest: bool) -> Reading {
-    let mut blocked = Vec::new();
-    let mut units = Vec::new();
-    let mut resolution: Option<f64> = None;
-    let mut resolution_missing = false;
-    let mut kept = Vec::new();
-    for launch in launches.iter().filter(|l| builds.contains(&l.build)) {
-        let (rank, build) = (launch.rank, launch.build.name());
-        if rest && !launch.not_at_rest.is_empty() {
-            blocked.push(format!(
-                "launch {rank} ({build}) not at rest: {}",
-                launch.not_at_rest.join("; ")
-            ));
-        }
-        match launch.path(path) {
-            None => blocked.push(format!("launch {rank} ({build}) did not play {path}")),
-            Some(one) => {
-                if !one["refused"].is_null() {
-                    blocked.push(format!(
-                        "launch {rank} ({build}) refused a lot of {path}: {}",
-                        one["refused"]
-                    ));
-                }
-                if let Some(n) = one["units_per_lot"].as_u64()
-                    && !units.contains(&n)
-                {
-                    units.push(n);
-                }
-                match one["resolution_ns"].as_f64() {
-                    Some(r) => resolution = Some(resolution.map_or(r, |was| was.max(r))),
-                    None => resolution_missing = true,
-                }
-                // A value kept, as `Side::of` counts it.
-                if !kept.contains(&launch.build) && !launch.values(path).is_empty() {
-                    kept.push(launch.build);
-                }
-            }
-        }
-    }
-    for &build in builds {
-        if !kept.contains(&build) {
-            blocked.push(format!("no lot of {path} kept for the {}", build.name()));
-        }
-    }
-    let n = match units.as_slice() {
-        [n] if *n > 0 => Some(*n),
-        _ => {
-            blocked.push(format!(
-                "the units of a lot of {path} differ or are none: {units:?}"
-            ));
-            None
-        }
-    };
-    let resolution = resolution.filter(|_| !resolution_missing);
-    // A launch that played the path without writing it; one that did not play it is said above.
-    if resolution_missing {
-        blocked.push(format!("the resolution of a lot of {path} was not read"));
-    }
-    Reading {
-        blocked,
-        units: n,
-        resolution,
-    }
-}
-
-/// The reading of one path over every launch: its two sides and the rule at p50 and p99, or why
-/// it cannot be read.
+/// The reading of one path over every launch: a lot's value is one reading divided by its units
+/// N, so its step is the resolution of the path divided by N.
 pub fn read_path(launches: &[Launch], path: &str) -> Value {
-    let reading = blocked_on(launches, path, Build::BOTH, false);
-    let head = Side::of(launches, path, Build::Head);
-    let reference = Side::of(launches, path, Build::Reference);
-    let mut written = json!({
-        "path": path,
-        "units_per_lot": reading.units,
-        "resolution_ns": reading.resolution,
-        "head": head.written(),
-        "reference": reference.written(),
-    });
-    match reading.tick() {
-        Some(tick) if reading.blocked.is_empty() => {
-            let (at_p50, p50) = gap_at(
-                (head.all.p50, head.all.iqr),
-                (reference.all.p50, reference.all.iqr),
-                tick,
-            );
-            let (at_p99, p99) = gap_at(
-                (head.tail.p50, head.tail.iqr),
-                (reference.tail.p50, reference.tail.iqr),
-                tick,
-            );
-            let gaps = [at_p50, at_p99];
-            written["p50"] = p50;
-            written["p99"] = p99;
-            written["head_slower"] = json!(gaps.contains(&Gap::SecondLower));
-            written["head_faster"] = json!(gaps.contains(&Gap::FirstLower));
-            written["below_the_clock"] = json!(gaps.contains(&Gap::BelowTheClock));
-        }
-        _ => {
-            written["not_read_because"] = json!(reading.blocked);
-        }
-    }
-    written
+    pair::read_path(launches, path, TickRule::DividedByUnits)
 }
 
-/// What the rule knows of the control « A against A » of the session (point 30 (e)).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Control {
-    /// This run is the control: its two builds hold the same crate.
-    ThisRun,
-    /// A measure whose control is read and passed: the file it was read from, as given, which
-    /// is not kept once the result is versed; and what the measure keeps of it
-    /// ([`control_kept`]), so that its result holds its control whole.
-    Passed { file: String, kept: Value },
-    /// A measure without a passed control: the file named, when one was, and why it does not
-    /// serve.
-    Missing {
-        file: Option<String>,
-        why: Vec<String>,
-    },
-}
-
-/// What the control of a measure is judged against: the measure, read in clear; the rule hides
-/// its personal folders as its result writes them (`as_written`).
-pub struct Measure<'a> {
-    /// The commit of the bench the measure runs at: the control must have run at it.
-    pub commit: &'a str,
-    /// Its settings by variable, as in force.
-    pub settings: &'a Value,
-    /// The settings of its machine side, as in force.
-    pub machine: &'a Value,
-    /// The machine it runs on, as `bench_runner::machine_facts` reads it at its start: the
-    /// control must have run on the same.
-    pub machine_facts: &'a Value,
-    /// Its start, in UTC, in RFC 3339: the control must be of its day.
-    pub now: &'a str,
-}
-
-/// `value` as a result file writes it, the personal folders and names hidden
-/// (`bench_runner::hide_personal`): what the measure reads in clear is compared with what the
-/// control's envelope wrote masked, under the same mask.
-fn as_written(value: &Value) -> Result<Value, String> {
-    serde_json::from_str(&hide_personal(&value.to_string()))
-        .map_err(|e| format!("hiding the personal folders of {value}: {e}"))
-}
-
-impl Control {
-    /// The control of a measure that names no file of a control.
-    pub fn unset() -> Control {
-        Control::Missing {
-            file: None,
-            why: vec![format!(
-                "{CONTROL} unset: name the result of the control « A against A » of this session"
-            )],
-        }
-    }
-
-    /// Why a measure has no passed control, the file named first when one was: none for a
-    /// control passed or for the control itself.
-    pub fn missing_because(&self) -> Option<String> {
-        let Control::Missing { file, why } = self else {
-            return None;
-        };
-        let why = why.join("; ");
-        Some(match file {
-            Some(file) => format!("{file}: {why}"),
-            None => why,
-        })
-    }
-
-    /// The control of a measure from the result file `file` of a control, as read
-    /// (`envelope`), against the `measure`.
-    pub fn judged(file: &str, envelope: &Value, measure: &Measure) -> Control {
-        let why = control_refusals(envelope, measure);
-        if why.is_empty() {
-            Control::Passed {
-                file: file.to_owned(),
-                kept: control_kept(envelope),
-            }
-        } else {
-            Control::Missing {
-                file: Some(file.to_owned()),
-                why,
-            }
-        }
-    }
-
-    /// The control as the settings of a run write it.
-    pub fn written(&self) -> Value {
-        match self {
-            Control::ThisRun => json!({ "this_run_is_the_control": true }),
-            Control::Passed { file, kept } => {
-                json!({ "read_from": file, "accepted": true, "control": kept })
-            }
-            Control::Missing { file, why } => {
-                json!({ "read_from": file, "accepted": false, "why_not": why })
-            }
-        }
-    }
-}
-
-/// What a measure keeps of the result `envelope` of its control, in its own result: the file
-/// of the control lives in the raw folder and goes with it once the result is versed, so the
-/// result holds what its decision rests on: the control's date, its commit of the bench, its
-/// heads, its decision, and for each path its readings at p50 and at p99.
-fn control_kept(envelope: &Value) -> Value {
-    let result = &envelope["result"];
-    let paths: Vec<Value> = result["paths"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|path| json!({ "path": path["path"], "p50": path["p50"], "p99": path["p99"] }))
-        .collect();
-    json!({
-        "date_utc": envelope["date_utc"],
-        "commit": envelope["commit"],
-        "head": envelope["bench_settings"]["head"],
-        "decision": result["decision"],
-        "paths": paths,
-    })
-}
-
-/// The day of a date in RFC 3339 (`2026-12-03` of `2026-12-03T08:00:00Z`); none when it is too
-/// short to hold one.
-fn day_of(date: &str) -> Option<&str> {
-    date.get(..DAY_CHARS)
-}
-
-/// Why the result `envelope` of a control does not serve the measure, empty when it does: it is
-/// not a result of this bench; the machine side set its run aside (`integrity_problems`); it
-/// does not say « control passed », or its run was not at rest;
-/// its reference is not its head; one of its settings differs from the measure's, but those of
-/// [`NOT_COMPARED`] (its head among them: another head); the settings of its machine side differ;
-/// it is not of the measure's day; it ran at another commit of the bench; it ran on another
-/// machine. What the measure reads in clear (its settings, those of its machine side, its
-/// machine) is compared under the mask its result is written with
-/// (docs/design/ordonnanceur.md, amendment 34, point 36).
-fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
-    let mut why = Vec::new();
-    let mut written = |value: &Value| {
-        as_written(value).unwrap_or_else(|e| {
-            why.push(e);
-            Value::Null
-        })
-    };
-    // Every value of the measure compared with the envelope goes under the envelope's mask, the
-    // texts as much as the objects: a commit or a date holds what a user's name may be made of.
-    let (settings, machine, facts) = (
-        written(measure.settings),
-        written(measure.machine),
-        written(measure.machine_facts),
-    );
-    let (bench, commit, now) = (
-        written(&json!(BENCH)),
-        written(&json!(measure.commit)),
-        written(&json!(measure.now)),
-    );
-    let day = now.as_str().and_then(day_of);
-    if envelope["bench"] != bench {
-        why.push(format!(
-            "it is not a result of this bench: {}",
-            envelope["bench"]
-        ));
-    }
-    if envelope["commit"] != commit {
-        why.push(format!(
-            "it ran at the commit {} of the bench, not at the measure's {}: the rule it checked \
-             is not the one that decides",
-            envelope["commit"], measure.commit
-        ));
-    }
-    let decision = &envelope["result"]["decision"];
-    if decision["control"]["passed"] != json!(true) {
-        why.push(format!(
-            "it does not say « control passed »: {}",
-            decision["words"]
-        ));
-    }
-    if envelope["integrity_problems"]
-        .as_array()
-        .is_none_or(|problems| !problems.is_empty())
-    {
-        why.push(format!(
-            "the machine side set its run aside: {}",
-            envelope["integrity_problems"]
-        ));
-    }
-    if envelope["machine_at_rest"] != json!(true) {
-        why.push(format!(
-            "its run was not at rest: {}",
-            envelope["not_at_rest_because"]
-        ));
-    }
-    let its = &envelope["bench_settings"]["settings_by_variable"];
-    if its.as_object().is_none() {
-        // Neither its reference nor any setting can be read: one reason, not one per setting.
-        why.push("it writes no settings by variable".to_owned());
-    } else {
-        why.extend(settings_refusals(its, &settings));
-    }
-    if envelope["settings"] != machine {
-        why.push(format!(
-            "the settings of its machine side differ from the measure's: {} (the measure: \
-             {machine})",
-            envelope["settings"]
-        ));
-    }
-    if envelope["machine"] != facts {
-        why.push(format!(
-            "it ran on another machine, or on this one before its system changed: {} (the \
-             measure: {facts}); the rule holds on this machine on this day only",
-            envelope["machine"]
-        ));
-    }
-    let its_day = envelope["date_utc"].as_str().and_then(day_of);
-    if day.is_none() || its_day != day {
-        why.push(format!(
-            "it is of {}, not of the measure's day {} (UTC)",
-            envelope["date_utc"],
-            day.unwrap_or("unread")
-        ));
-    }
-    why
-}
-
-/// Why the settings by variable of a control, `its`, do not serve the measure's, `settings`:
-/// its reference is not its head; a setting differs, but those of [`NOT_COMPARED`] (its head
-/// among them: another head).
-fn settings_refusals(its: &Value, settings: &Value) -> Vec<String> {
-    let mut why = Vec::new();
-    if its[REFERENCE].is_null() || its[REFERENCE] != its[HEAD] {
-        why.push(format!(
-            "its reference {} is not its head {}",
-            its[REFERENCE], its[HEAD]
-        ));
-    }
-    let mut names: Vec<&str> = its
-        .as_object()
-        .into_iter()
-        .chain(settings.as_object())
-        .flat_map(|object| object.keys().map(String::as_str))
-        .filter(|name| !NOT_COMPARED.contains(name))
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    let differing: Vec<String> = names
-        .into_iter()
-        .filter(|&name| its[name] != settings[name])
-        .map(|name| format!("{name} {} (the measure: {})", its[name], settings[name]))
-        .collect();
-    if !differing.is_empty() {
-        why.push(format!(
-            "its settings differ from the measure's: {}",
-            differing.join(", ")
-        ));
-    }
-    why
-}
-
-/// Fixed (format): the issue where the head is not slower beyond the noise on any path.
-pub const NOT_SLOWER: u64 = 1;
-/// Fixed (format): the issue where the head is slower beyond the noise on a path at least.
-pub const SLOWER: u64 = 2;
-/// Fixed (format): the issue where the bench does not decide.
-pub const UNDECIDED: u64 = 3;
-
-/// The rule of point 30 (e) over the paths read and the launches, `control` what is known of
-/// the control of the session: issue 3 when a launch was not at rest or a path could not be read
-/// (a lot refused among them), whatever else; then, for the control itself, issue 3, « control
-/// passed » when no path reads a gap beyond the noise, at p50 nor at p99, slower nor faster, or
-/// the paths where it fails; then, for a measure, issue 3 without a passed control; then issue 2
-/// when the head is slower beyond the noise on a path at least, at p50 or p99; then issue 3 when
-/// a gap is below the clock's resolution; issue 1 otherwise.
+/// The rule of point 30 (e) over the paths read and the launches (`bench_runner::pair::decide`),
+/// said in the words of the part `part`, which the decision names.
 pub fn decide(part: Part, paths: &[Value], launches: &[Launch], control: &Control) -> Value {
-    let mut undecided: Vec<String> = launches
-        .iter()
-        .filter(|l| !l.not_at_rest.is_empty())
-        .map(|l| {
-            format!(
-                "launch {} ({}) not at rest: {}",
-                l.rank,
-                l.build.name(),
-                l.not_at_rest.join("; ")
-            )
-        })
-        .collect();
-    let named = |p: &Value| p["path"].as_str().unwrap_or_default().to_owned();
-    for path in paths {
-        if let Some(why) = path["not_read_because"].as_array() {
-            undecided.extend(
-                why.iter()
-                    .map(|w| format!("{}: {}", named(path), w.as_str().unwrap_or_default())),
-            );
-        }
-    }
-    if paths.is_empty() {
-        undecided.push("no path was played".to_owned());
-    }
-    let where_read = |key: &str| -> Vec<String> {
-        paths
-            .iter()
-            .filter(|p| p[key] == json!(true))
-            .map(named)
-            .collect()
+    let words = Words {
+        loss: &|slower| loss_words(part, slower),
+        not_slower: &|faster| not_slower_words(part, faster),
+        extra: vec![("part", json!(part.name()))],
     };
-    let (slower, faster, clock) = (
-        where_read("head_slower"),
-        where_read("head_faster"),
-        where_read("below_the_clock"),
-    );
-    let mut written_control = control.written();
-    let (issue, words) = if !undecided.is_empty() {
-        if *control == Control::ThisRun {
-            written_control["passed"] = json!(false);
-        }
-        (
-            UNDECIDED,
-            format!(
-                "issue {UNDECIDED}: the bench does not decide ({}); run it again (point 30 (e))",
-                undecided.join("; ")
-            ),
-        )
-    } else if *control == Control::ThisRun {
-        let failed: Vec<String> = slower
-            .iter()
-            .map(|p| format!("{p} (the head slower)"))
-            .chain(faster.iter().map(|p| format!("{p} (the head faster)")))
-            .collect();
-        written_control["passed"] = json!(failed.is_empty());
-        written_control["failed_on"] = json!(failed);
-        written_control["below_the_clock_on"] = json!(clock);
-        let read = if failed.is_empty() {
-            "control passed: no path reads a gap beyond the noise; the measure of the session \
-             may follow, its file named by T3DD_ORDONNANCEUR_CONTROL"
-                .to_owned()
-        } else {
-            format!(
-                "the control fails on {}: the rule does not hold on this machine today; the \
-                 measure is not played (machine at rest again, or N raised)",
-                failed.join(", ")
-            )
-        };
-        (
-            UNDECIDED,
-            format!(
-                "issue {UNDECIDED}: both builds hold the same crate t3dd_tasks, a control « A \
-                 against A », which compares nothing; {read} (point 30 (e))"
-            ),
-        )
-    } else if let Some(because) = control.missing_because() {
-        (
-            UNDECIDED,
-            format!(
-                "issue {UNDECIDED}: no passed control « A against A » of this session \
-                 ({because}); the measure decides only after one (point 30 (e))"
-            ),
-        )
-    } else if !slower.is_empty() {
-        (SLOWER, loss_words(part, &slower))
-    } else if !clock.is_empty() {
-        (
-            UNDECIDED,
-            format!(
-                "issue {UNDECIDED}: below the clock's resolution on {}: the bench does not \
-                 decide; run it again with N raised (point 30 (e))",
-                clock.join(", ")
-            ),
-        )
-    } else {
-        (NOT_SLOWER, not_slower_words(part, &faster))
-    };
-    // Faster beyond the noise is read only at issue 1: elsewhere the paths faster say nothing a
-    // reader may act on.
-    let faster_written: &[String] = if issue == NOT_SLOWER { &faster } else { &[] };
-    json!({
-        "issue": issue,
-        "words": words,
-        "control": written_control,
-        "part": part.name(),
-        "head_faster_on": faster_written,
-    })
+    pair::decide(&FRAME, paths, launches, control, &words)
 }
 
 /// The words of issue 2 for the part `part`, the head slower on `slower`.
@@ -795,8 +140,8 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
             );
             // A launch not at rest is said once for the pair, with the first path.
             let (one, other) = (
-                blocked_on(launches, first, &[build], true),
-                blocked_on(launches, second, &[build], false),
+                blocked_on(launches, first, &[build], true, TickRule::DividedByUnits),
+                blocked_on(launches, second, &[build], false, TickRule::DividedByUnits),
             );
             let ticks = (one.tick(), other.tick());
             let mut blocked = one.blocked;
@@ -855,6 +200,9 @@ pub fn noise_rule() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{CONTROL, HEAD, REFERENCE};
+    use bench_runner::hide_personal;
+    use bench_runner::pair::{Measure, Summary, UNDECIDED};
 
     /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
     const STEP: f64 = 41.67;
@@ -1035,7 +383,7 @@ mod tests {
             machine_facts: facts,
             now: NOW,
         };
-        Control::judged("control.json", envelope, &measure)
+        Control::judged(&FRAME, "control.json", envelope, &measure)
     }
 
     /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
@@ -1098,7 +446,7 @@ mod tests {
     fn a_measure_without_a_passed_control_does_not_decide() {
         let loss = loss();
         assert_eq!(
-            decision(&loss, &Control::unset())["issue"],
+            decision(&loss, &Control::unset(&FRAME))["issue"],
             json!(UNDECIDED)
         );
         let failed = judged(&control_file("h", false, "2026-12-03T08:00:00Z"));
@@ -1117,7 +465,7 @@ mod tests {
     /// a file without settings by variable gives one reason, not one per setting.
     #[test]
     fn a_missing_control_is_said_once() {
-        let words = decision(&loss(), &Control::unset())["words"].to_string();
+        let words = decision(&loss(), &Control::unset(&FRAME))["words"].to_string();
         assert_eq!(
             words.matches("T3DD_ORDONNANCEUR_CONTROL").count(),
             1,
@@ -1304,7 +652,7 @@ mod tests {
         assert_eq!(configs["head"], json!(["head build"]), "{configs}");
         assert_eq!(configs["reference"], json!(["reference build"]));
         assert_eq!(configs["same_in_both_builds"], json!(false));
-        let written = launches[0].written(&["one-shot".to_owned()]);
+        let written = launches[0].written(&["one-shot".to_owned()], LAUNCH_FIELDS);
         assert_eq!(
             written["paths"][0]["scheduler_config"],
             json!("reference build")
