@@ -45,31 +45,8 @@ pub fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
                 case["id"], other["id"]
             ));
         }
-        let more = other["samples_ns_per_pass"]
-            .as_array()
-            .ok_or_else(|| format!("{}: no samples", other["id"]))?;
-        let count = more.len();
-        extend(case, "samples_ns_per_pass", more.iter().cloned())?;
-        extend(
-            case,
-            "passes_per_sample",
-            [other["passes_per_sample"].clone()],
-        )?;
-        extend(case, "samples_per_run", [json!(count)])?;
+        bench_runner::merge_samples(case, other, "samples_ns_per_pass")?;
     }
-    Ok(())
-}
-
-fn extend(
-    case: &mut Value,
-    key: &str,
-    values: impl IntoIterator<Item = Value>,
-) -> Result<(), String> {
-    let id = case["id"].to_string();
-    case[key]
-        .as_array_mut()
-        .ok_or_else(|| format!("{id}: no list {key}"))?
-        .extend(values);
     Ok(())
 }
 

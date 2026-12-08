@@ -2158,6 +2158,30 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
 }
 
+/// Adds the samples of `other`, a later run of the same timing, to `timing`: its samples under
+/// `samples_key`, its passes per sample, and how many samples that run gave (`samples_per_run`),
+/// the lists of a timing merged over its runs.
+pub fn merge_samples(timing: &mut Value, other: &Value, samples_key: &str) -> Result<(), String> {
+    let samples = other[samples_key]
+        .as_array()
+        .ok_or_else(|| format!("a run has no {samples_key}"))?;
+    let count = samples.len();
+    for (key, values) in [
+        (samples_key, samples.clone()),
+        (
+            "passes_per_sample",
+            vec![other["passes_per_sample"].clone()],
+        ),
+        ("samples_per_run", vec![json!(count)]),
+    ] {
+        timing[key]
+            .as_array_mut()
+            .ok_or_else(|| format!("a merged timing has no list {key}"))?
+            .extend(values);
+    }
+    Ok(())
+}
+
 /// Several checks, each `Some(held)` when measured, `None` when not: false as soon as one measured
 /// does not hold, otherwise unknown as soon as one is missing, otherwise true.
 pub fn all_of(checks: &[Option<bool>]) -> Option<bool> {

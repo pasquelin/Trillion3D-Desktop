@@ -123,6 +123,14 @@ pub fn until_within(
 /// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check
 /// what the compiler does not (a name refused, a type kept out of a signature).
 pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    files_ending_in(folder, "rs")
+}
+
+/// Every file under `folder` whose extension is `extension`, sub-folders included, sorted.
+pub fn files_ending_in(
+    folder: &std::path::Path,
+    extension: &str,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -130,7 +138,7 @@ pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::Pa
             let path = entry?.path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
+            } else if path.extension().is_some_and(|ending| ending == extension) {
                 found.push(path);
             }
         }

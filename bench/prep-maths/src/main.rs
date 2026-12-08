@@ -679,31 +679,9 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
             else {
                 return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
             };
-            let samples = more["samples_ns_per_element"]
-                .as_array()
-                .ok_or_else(|| format!("{}: a timing has no samples", other["id"]))?;
-            append(timing, "samples_ns_per_element", samples.iter().cloned())?;
-            append(
-                timing,
-                "passes_per_sample",
-                [more["passes_per_sample"].clone()],
-            )?;
-            append(timing, "samples_per_run", [json!(samples.len())])?;
+            bench_runner::merge_samples(timing, more, "samples_ns_per_element")?;
         }
     }
-    Ok(())
-}
-
-/// Appends `values` to the list `key` of a merged `timing`.
-fn append(
-    timing: &mut Value,
-    key: &str,
-    values: impl IntoIterator<Item = Value>,
-) -> Result<(), String> {
-    timing[key]
-        .as_array_mut()
-        .ok_or_else(|| format!("a merged timing has no list {key}"))?
-        .extend(values);
     Ok(())
 }
 
