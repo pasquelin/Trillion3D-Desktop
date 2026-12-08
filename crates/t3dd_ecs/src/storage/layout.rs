@@ -6,7 +6,6 @@
 //!
 //! Private to the storage.
 
-use crate::held::bytes_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::MemoryAccount;
@@ -690,13 +689,14 @@ impl ArchetypeLayout {
         self.free_slots.get(start..).unwrap_or(&[])
     }
 
-    /// The bytes of the lists of the layout: the entities of the rows and the lists kept for
-    /// the groups that emptied.
+    /// The bytes of the lists of the layout: the entities of the rows, the room of their list
+    /// of lists, and the lists kept for the groups that emptied.
     pub(super) fn bytes(&self) -> u64 {
-        self.entities
-            .iter()
-            .map(crate::held::held_by)
-            .fold(spare_lists_bytes(&self.spare_lists), u64::saturating_add)
+        self.entities.iter().map(crate::held::held_by).fold(
+            crate::held::held_by(&self.entities)
+                .saturating_add(spare_lists_bytes(&self.spare_lists)),
+            u64::saturating_add,
+        )
     }
 }
 
@@ -777,12 +777,12 @@ impl PartialSums {
     }
 }
 
-/// The bytes of the lists kept for the groups that emptied.
-fn spare_lists_bytes(lists: &[Vec<u32>]) -> u64 {
-    lists.iter().map(crate::held::held_by).fold(
-        bytes_of(lists.len(), size_of::<Vec<u32>>()),
-        u64::saturating_add,
-    )
+/// The bytes of the lists kept for the groups that emptied, with the room of their list.
+fn spare_lists_bytes(lists: &Vec<Vec<u32>>) -> u64 {
+    lists
+        .iter()
+        .map(crate::held::held_by)
+        .fold(crate::held::held_by(lists), u64::saturating_add)
 }
 
 impl Drop for ArchetypeLayout {
@@ -800,6 +800,33 @@ impl Drop for ArchetypeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::held::held_by;
+
+    #[test]
+    fn the_bytes_of_a_layout_count_the_room_of_its_lists_of_lists() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.layout_bytes")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
+        let made = AtomicU64::new(0);
+        let mut layout = ArchetypeLayout::new(2, 4, account);
+        for key in [1_u128, 5, 9] {
+            layout.allocate(key, EntityHandle::DANGLING, &made)?;
+        }
+        // The list of lists of entities has room of its own, past its length too.
+        assert!(layout.entities.capacity() > 0);
+        let inner: u64 = layout.entities.iter().map(held_by).sum();
+        assert_eq!(
+            layout.bytes(),
+            held_by(&layout.entities) + inner + spare_lists_bytes(&layout.spare_lists)
+        );
+        // The lists kept for the groups that emptied: their room, not their length.
+        let mut lists: Vec<Vec<u32>> = Vec::with_capacity(4);
+        lists.push(Vec::with_capacity(3));
+        assert_eq!(
+            spare_lists_bytes(&lists),
+            u64::try_from(4 * size_of::<Vec<u32>>() + 3 * size_of::<u32>()).unwrap_or(u64::MAX)
+        );
+        Ok(())
+    }
 
     #[test]
     fn partial_sums_find_the_rank_of_a_unit() {

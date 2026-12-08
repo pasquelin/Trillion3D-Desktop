@@ -2211,3 +2211,43 @@ fn a_read_back_row_follows_the_row_pitch() {
         "the second row, a pitch further"
     );
 }
+
+#[test]
+fn the_ring_in_use_is_refused_as_in_use_once_a_newer_one_is_marked() {
+    use crate::backend::objects::RegionOutcome;
+
+    let device = device(&DeviceOptions::default());
+    let realization = reference(&device);
+    let desc = BufferDesc {
+        kind: MemoryKind::Upload,
+        usage: BufferUsage::COPY_SOURCE,
+        ..buffer_desc(1 << 16)
+    };
+    let ring = || {
+        realization
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: true,
+            })
+            .unwrap_or_else(|error| panic!("a ring made: {error}"))
+    };
+    let serving = ring();
+    assert_eq!(
+        realization.switch_upload_ring(serving),
+        Ok(RegionOutcome::Opened)
+    );
+    // A newer ring carries the mark, never switched to: the one in use is refused as in use,
+    // as every realization says it, not as a buffer without the mark.
+    let newer = ring();
+    assert_eq!(
+        realization.switch_upload_ring(serving),
+        Err(GpuError::UsageMismatch {
+            what: "a switch to the upload ring in use"
+        })
+    );
+    assert_eq!(
+        realization.switch_upload_ring(newer),
+        Ok(RegionOutcome::Opened)
+    );
+}

@@ -1,5 +1,6 @@
 //! The cases of copies, fills, clears and uploads.
 
+use crate::backend::objects::RegionOutcome;
 use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{
@@ -913,33 +914,51 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })
 }
 
-/// The ring in use switched to while a slice of it is taken: refused by its name
+/// A ring of the case's own, switched to (`Opened`), the first slice of it at its start; then
+/// the ring in use switched to while a slice of it is taken: refused by its name
 /// (`gpu.usage_mismatch`, `docs/design/gpu.md` amendment 25 line 3), the region left open at its
-/// position, so that the slice after the refusal lies past the one before it and both arrive.
-/// Fault seen failing: the refusal taken out, the ring retired and published retired, the next
-/// slice refused.
+/// position, so that the slice after the refusal lies past the one before it, both counted and
+/// both arriving. The layer makes the ring of the case as a growth makes one
+/// (`GpuDevice::renew_upload_buffer`), so that it names the buffer the realization serves; a
+/// switch the realization did not refuse is undone by another new ring, so that no case after it
+/// plays on a ring the layer does not name.
+/// Faults seen failing: the ring switched to never kept as the one in use, the switch
+/// accepted (the refusal taken out).
 pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
-    stage.open_uploads()?;
     let device = stage.device;
+    // A service point first: the background regions of the ring open, which a change of its
+    // buffer waits for.
+    stage.serve_made()?;
+    let before_ring = device.upload_ring().native();
+    holds(
+        device.renew_upload_buffer() && device.upload_ring().native() != before_ring,
+        "a switch to a new ring opens it",
+    )?;
+    stage.open_uploads()?;
     let bytes = device.upload_align();
     let [before_mark, after_mark] = SWITCH_MARKS;
-    let both = bytes * u64::try_from(SWITCH_MARKS.len()).unwrap_or(u64::MAX);
+    let both = bytes.saturating_mul(u64::try_from(SWITCH_MARKS.len()).unwrap_or(u64::MAX));
     let target = stage.copy_buffer(both)?;
     let source = ReadSource::Buffer(whole(target, both));
-    let slice = |mark: u8| vec![mark; usize::try_from(bytes).unwrap_or(0)];
-    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
-        let before = upload(pass, &slice(before_mark))?;
-        let refused = device
+    let slice_len = usize::try_from(bytes).unwrap_or(0);
+    let mut answer = Ok(RegionOutcome::NotYet);
+    let recorded = stage.copies_read(QueueRole::Main, source, |pass| {
+        let before = upload(pass, &vec![before_mark; slice_len])?;
+        holds(
+            before.offset == 0,
+            "the first slice of a ring switched to lies at its start",
+        )?;
+        answer = device
             .backend_ref()
             .switch_upload_ring(device.upload_ring().native());
         holds(
-            refused
+            answer
                 == Err(GpuError::UsageMismatch {
                     what: "a switch to the upload ring in use",
                 }),
             "a switch to the ring in use is refused by its name",
         )?;
-        let after = upload(pass, &slice(after_mark))?;
+        let after = upload(pass, &vec![after_mark; slice_len])?;
         holds(
             after.offset > before.offset,
             "the region keeps its position after the refusal",
@@ -961,11 +980,17 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
         }
         pass.cuts(&[AFTER_COPY]);
         Ok(())
-    })?;
+    });
+    if answer == Ok(RegionOutcome::Opened) {
+        // The realization switched under the layer: a new ring of the layer again, which the
+        // layer names. The failure of the case is said below, whether this holds or not.
+        let _ = device.renew_upload_buffer();
+    }
+    let (tape, ticket) = recorded?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
     let read = stage.read(ticket, both)?;
-    let (first, second) = read.split_at(usize::try_from(bytes).unwrap_or(0).min(read.len()));
+    let (first, second) = read.split_at(slice_len.min(read.len()));
     holds(
         !first.is_empty()
             && first.iter().all(|byte| *byte == before_mark)
@@ -1012,6 +1037,29 @@ mod tests {
     #[test]
     fn a_switch_to_the_ring_in_use_is_refused() {
         played_on_the_reference(ConformanceCase::SwitchToTheRingInUse);
+    }
+
+    #[test]
+    fn the_cases_after_a_switch_play_on_the_ring_the_layer_names() {
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseOutcome, open_reference, play};
+
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        // Played twice in a row, then cases that upload: each new ring of the case is the one
+        // the layer names, the one it left given back before the next.
+        for case in [
+            ConformanceCase::SwitchToTheRingInUse,
+            ConformanceCase::SwitchToTheRingInUse,
+            ConformanceCase::UploadSlices,
+            ConformanceCase::BufferCopy,
+        ] {
+            let outcome = play(&device, case, PATIENCE);
+            assert!(
+                matches!(outcome, CaseOutcome::Played { .. }),
+                "{}: {outcome:?}",
+                case.name()
+            );
+        }
     }
 
     #[test]

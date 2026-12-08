@@ -310,18 +310,20 @@ impl ReferenceRing {
     /// given back after it, then each region is published
     /// closed, one generation more.
     fn switch(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
-        let marked = *self.marked.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((_, bytes)) = marked.filter(|(slot, _)| *slot == ring) else {
-            return Err(GpuError::UsageMismatch {
-                what: "a ring switched to a buffer without the mark of the upload ring",
-            });
-        };
+        // The ring in use first, as every realization says it: even once a newer ring carries
+        // the mark, the one in use is refused as in use.
         let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
         if *serving == Some(ring) {
             return Err(GpuError::UsageMismatch {
                 what: "a switch to the upload ring in use",
             });
         }
+        let marked = *self.marked.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, bytes)) = marked.filter(|(slot, _)| *slot == ring) else {
+            return Err(GpuError::UsageMismatch {
+                what: "a ring switched to a buffer without the mark of the upload ring",
+            });
+        };
         for (moved, word) in self.words.iter().enumerate() {
             let current = word.load(Ordering::Acquire);
             // Acquire on success: the end of every slice of the turn before happens before the

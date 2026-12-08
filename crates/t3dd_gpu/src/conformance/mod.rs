@@ -83,8 +83,9 @@ pub enum ConformanceCase {
     /// Uploads of several sizes, each slice marked with its own byte, each copied into its own
     /// place: no slice overlaps another.
     UploadSlices,
-    /// The ring in use switched to while a slice of it is taken: refused by its name, the
-    /// region kept open at its position.
+    /// A new ring switched to, its first slice at its start; then the ring in use switched to
+    /// while a slice of it is taken: refused by its name, the region kept open at its position,
+    /// both slices counted and arriving.
     SwitchToTheRingInUse,
     /// A buffer filled whole with a word whose four bytes are alike: every word holds it.
     OneByteFill,
