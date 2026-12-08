@@ -1059,7 +1059,7 @@ fn the_deepest_walk_holds_in_the_stack_of_a_worker() -> Result<(), EcsError> {
         .join()
         .map_err(|_| EcsError::Busy)??;
     // In the build of the tests, at the highest bound of the build setting (1 023 values): about
-    // 0.31 MiB for the table and 0.38 MiB for the judged walk, of a stack of 1 MiB.
+    // 0.28 MiB for the table and 0.41 MiB for the judged walk, of a stack of 1 MiB.
     assert!(table > 0 && judged > 0);
     for used in [table, judged] {
         assert!(used.saturating_mul(2) < stack, "{used} bytes of {stack}");

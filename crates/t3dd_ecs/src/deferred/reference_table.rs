@@ -22,7 +22,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
-use super::values::{Reach, fields_of, held_entity, is_reference, step_bytes, write_mapped};
+use super::values::{Reach, entity_in, fields_of, is_reference, step_bytes, write_mapped};
 
 /// Fixed (structure): the mark of a type, in `roots`, that holds no reference.
 const HOLDS_NONE: u32 = u32::MAX;
@@ -434,7 +434,7 @@ impl ReferenceTable {
         reach: Reach,
     ) -> Result<(), EcsError> {
         if to == IS_REFERENCE {
-            if let Some(held) = held_entity(&*value) {
+            if let Some(held) = entity_in(&*value) {
                 reach.named()?;
                 write_mapped(value, held, map);
             }
@@ -446,7 +446,7 @@ impl ReferenceTable {
     /// Reads `value`, of the part `to`, at `reach`: `enter` without a write.
     fn read(&self, to: u32, value: &dyn Reflect, reach: Reach) -> Result<(), EcsError> {
         if to == IS_REFERENCE {
-            if held_entity(value).is_some() {
+            if entity_in(value).is_some() {
                 reach.named()?;
             }
             return Ok(());
