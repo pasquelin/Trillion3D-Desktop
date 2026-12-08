@@ -58,6 +58,9 @@ const STEP_BUFFER_RANGES: u64 = 8;
 /// of the slices of the ring, so that each slice ends where the next begins: an overlap of a
 /// single byte shows.
 const SLICE_STEPS: [u64; 6] = [1, 3, 2, 1, 4, 2];
+/// Fixed (format): the marks of the slice taken before the refused switch to the ring in use
+/// and of the one taken after it.
+const SWITCH_MARKS: [u8; 2] = [1, 2];
 
 /// The pattern of `bytes` bytes the cases upload: no two neighbouring bytes alike, never 0.
 fn pattern(bytes: u64) -> Vec<u8> {
@@ -919,12 +922,13 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
     stage.open_uploads()?;
     let device = stage.device;
     let bytes = device.upload_align();
-    let target = stage.copy_buffer(2 * bytes)?;
-    let source = ReadSource::Buffer(whole(target, 2 * bytes));
-    let marks: [u8; 2] = [1, 2];
+    let [before_mark, after_mark] = SWITCH_MARKS;
+    let both = bytes * u64::try_from(SWITCH_MARKS.len()).unwrap_or(u64::MAX);
+    let target = stage.copy_buffer(both)?;
+    let source = ReadSource::Buffer(whole(target, both));
     let slice = |mark: u8| vec![mark; usize::try_from(bytes).unwrap_or(0)];
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
-        let before = upload(pass, &slice(marks[0]))?;
+        let before = upload(pass, &slice(before_mark))?;
         let refused = device
             .backend_ref()
             .switch_upload_ring(device.upload_ring().native());
@@ -935,7 +939,7 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
                 }),
             "a switch to the ring in use is refused by its name",
         )?;
-        let after = upload(pass, &slice(marks[1]))?;
+        let after = upload(pass, &slice(after_mark))?;
         holds(
             after.offset > before.offset,
             "the region keeps its position after the refusal",
@@ -960,18 +964,18 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
     })?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let read = stage.read(ticket, 2 * bytes)?;
+    let read = stage.read(ticket, both)?;
     let (first, second) = read.split_at(usize::try_from(bytes).unwrap_or(0).min(read.len()));
     holds(
         !first.is_empty()
-            && first.iter().all(|byte| *byte == marks[0])
+            && first.iter().all(|byte| *byte == before_mark)
             && second.len() == first.len()
-            && second.iter().all(|byte| *byte == marks[1]),
+            && second.iter().all(|byte| *byte == after_mark),
         "each slice arrives in its place",
     )?;
     // What the case saw, the same whatever the alignment: the two marks.
     Ok(CaseOutcome::Played {
-        footprint: footprint(&marks),
+        footprint: footprint(&SWITCH_MARKS),
     })
 }
 
