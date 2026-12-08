@@ -5,7 +5,7 @@
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
 //! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
-//! sorter, the result an answer carries and the runner that holds the background jobs for the
+//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that holds the background jobs for the
 //! test to step (amendment 50 point 2 (c)), each written once.
 
 use core::any::{Any, TypeId};
@@ -681,55 +681,6 @@ impl BackgroundRunner for HeldJobs {
     }
 }
 
-/// The events of some topics of a registry of the tests, heard from the moment of
-/// [`HeardTopics::of`]: the topics subscribed, the one sorter of the events of the registry, and
-/// the number a read since the last one starts after.
-pub struct HeardTopics {
-    topics: Vec<TopicId>,
-    sorter: EventSorter,
-    after: u64,
-}
-
-impl HeardTopics {
-    /// Subscribes `listener` to the topics `names` of `registry`, and takes its one sorter of
-    /// events ([`listen`]).
-    pub fn of(registry: &Registry, names: &[&str], listener: SourceId) -> Result<Self, String> {
-        let (topics, sorter) = listen(registry, names, listener)?;
-        Ok(Self {
-            topics,
-            sorter,
-            after: 0,
-        })
-    }
-
-    /// Every event heard since [`HeardTopics::of`], in order: the rank of its topic among the
-    /// names heard, and its words. More than `most` is refused, never cut in silence.
-    pub fn all(
-        &mut self,
-        registry: &Registry,
-        most: usize,
-    ) -> Result<Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])>, String> {
-        registry.sort_events(&mut self.sorter);
-        let read = registry.read_events(&self.topics, 0, most.saturating_add(1));
-        if read.events.len() > most {
-            return Err(format!("more than {most} events heard: they would be cut"));
-        }
-        Ok(ranked_events(&self.topics, &read))
-    }
-
-    /// The events heard since the last call, or since [`HeardTopics::of`], in order: the rank of
-    /// each topic among the names heard, and its words.
-    pub fn since_last(
-        &mut self,
-        registry: &Registry,
-    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
-        registry.sort_events(&mut self.sorter);
-        let read = registry.read_events(&self.topics, self.after, usize::MAX);
-        self.after = read.last;
-        ranked_events(&self.topics, &read)
-    }
-}
-
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
 fn ranked_events(
@@ -743,6 +694,68 @@ fn ranked_events(
             Some((rank, event.payload))
         })
         .collect()
+}
+
+/// The events of some topics of a registry a test hears from the moment of [`Heard::of`]: each
+/// reading gives those emitted since the one before.
+pub struct Heard {
+    topics: Vec<TopicId>,
+    sorter: EventSorter,
+    after: u64,
+}
+
+impl Heard {
+    /// Subscribes to the topics `names` of `registry`, and takes its one sorter of events
+    /// ([`listen`]).
+    ///
+    /// # Errors
+    ///
+    /// The text of [`listen`]: a topic not declared, the subscription refused or the sorter taken.
+    pub fn of(registry: &Registry, names: &[&str]) -> Result<Self, String> {
+        let (topics, sorter) = listen(registry, names, SourceId::live(1))?;
+        Ok(Self {
+            topics,
+            sorter,
+            after: 0,
+        })
+    }
+
+    /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
+    /// heard, and its words. More than `most` is refused, never cut in silence.
+    ///
+    /// # Errors
+    ///
+    /// More than `most` events heard.
+    pub fn all(
+        &mut self,
+        registry: &Registry,
+        most: usize,
+    ) -> Result<Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])>, String> {
+        registry.sort_events(&mut self.sorter);
+        let read = registry.read_events(&self.topics, 0, most.saturating_add(1));
+        if read.events.len() > most {
+            return Err(format!("more than {most} events heard: they would be cut"));
+        }
+        Ok(ranked_events(&self.topics, &read))
+    }
+
+    /// The events heard since the last reading, in order: the rank of each one's topic among the
+    /// names heard, and its words ([`ranked_events`]). More than `at_most` fails the test, never
+    /// cut in silence.
+    pub fn since(
+        &mut self,
+        registry: &Registry,
+        at_most: usize,
+    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        registry.sort_events(&mut self.sorter);
+        let read = registry.read_events(&self.topics, self.after, at_most.saturating_add(1));
+        assert!(
+            read.events.len() <= at_most,
+            "a test heard more than {at_most} events: they would be cut"
+        );
+        self.after = read.last;
+        ranked_events(&self.topics, &read)
+    }
 }
 
 #[cfg(test)]

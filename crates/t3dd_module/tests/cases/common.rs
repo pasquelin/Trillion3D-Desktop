@@ -14,12 +14,10 @@ use t3dd_base::{
 use t3dd_collections::ContentHash;
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
-use t3dd_command::test_support::{
-    CommandGate, HeardTopics, ResourceList, answered_now, local_person,
-};
+use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
     CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep,
-    Registry, RegistryBuilder, SourceId,
+    Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
@@ -925,7 +923,7 @@ pub struct SwitchSaid {
 
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
-    topics: HeardTopics,
+    topics: t3dd_command::test_support::Heard,
     /// Whether the topic of each rank says its code in its fourth word, and no cause.
     code_fourth: Vec<bool>,
 }
@@ -933,7 +931,7 @@ pub struct Heard {
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = HeardTopics::of(commands, names, SourceId::live(1))?;
+        let topics = t3dd_command::test_support::Heard::of(commands, names)?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))
