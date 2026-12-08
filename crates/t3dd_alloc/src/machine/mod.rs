@@ -66,7 +66,7 @@ pub(crate) use system::PressureProbe;
     ),
     any(test, all(feature = "test-support", debug_assertions))
 ))]
-pub(crate) use system::{key_reading_now, signal_level_now};
+pub use system::{kernel_pressure_now, signal_pressure_now};
 
 /// What one reading of a probe gives: the pressure, and the allowed memory with how it is
 /// known, from one reading of the system (under Linux, one reading of the control group).

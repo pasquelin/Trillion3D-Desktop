@@ -212,15 +212,17 @@ const fn level_of_kernel(value: u64) -> MemoryPressure {
     }
 }
 
-/// For the tests: the level the key gives now, and the reading of the key.
+/// On the Apple systems, the reading of the kernel's pressure key now, with the thresholds and
+/// the conversion of the probe: what the tests compare the signal's level with.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub(crate) fn key_reading_now() -> PressureReading {
+pub fn kernel_pressure_now() -> PressureReading {
     read_key()
 }
 
-/// For the tests: the level the system's signal holds now, in the engine's words.
+/// On the Apple systems, the level the system's memory pressure signal holds now, in the
+/// engine's words; `None` when nothing was posted.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub(crate) fn signal_level_now() -> Option<MemoryPressure> {
+pub fn signal_pressure_now() -> Option<MemoryPressure> {
     t3dd_apple_pressure_signal::posted()
         .level()
         .map(engine_level)

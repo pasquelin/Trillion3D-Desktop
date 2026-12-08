@@ -17,26 +17,10 @@ pub fn desktop_values(page_bytes: u32, allowed_bytes: u64) -> MemorySettingsValu
     })
 }
 
-/// On the Apple systems, the reading of the kernel's pressure key now, with the thresholds and
-/// the conversion of the probe: what the tests compare the signal's level with.
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub fn kernel_pressure_now() -> crate::PressureReading {
-    crate::machine::key_reading_now()
-}
-
-/// On the Apple systems, the level the system's memory pressure signal holds now, in the
-/// engine's words; `None` when nothing was posted.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub fn signal_pressure_now() -> Option<crate::MemoryPressure> {
-    crate::machine::signal_level_now()
-}
+pub use crate::machine::{kernel_pressure_now, signal_pressure_now};
