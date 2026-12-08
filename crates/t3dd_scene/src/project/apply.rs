@@ -540,14 +540,27 @@ fn advance(
             let stopwatch = &passage.stopwatch;
             let budget = passage.budget;
             let mut spent = || stopwatch.elapsed() >= budget;
-            let step = adding.step(world, &mut spent, left, &mut passage.progress.reserved)?;
-            if matches!(step, AddStep::Stopped) {
-                return Ok(Next::Stop(Some(UnderWay::Adding { adding, finished })));
-            }
-            if let Some(batch) = adding.batch.as_mut()
-                && !apply_groups(world, batch, false, passage, &mut finished)?
-            {
-                return Ok(Next::Stop(Some(UnderWay::Adding { adding, finished })));
+            let stepped = adding.step(world, &mut spent, left, &mut passage.progress.reserved);
+            let applied = match stepped {
+                Ok(AddStep::Stopped) => Ok(false),
+                Ok(AddStep::Filled) => match adding.batch.as_mut() {
+                    Some(batch) => apply_groups(world, batch, false, passage, &mut finished),
+                    None => Ok(true),
+                },
+                Err(error) => Err(error),
+            };
+            match applied {
+                Ok(true) => {}
+                Ok(false) => return Ok(Next::Stop(Some(UnderWay::Adding { adding, finished }))),
+                // A fault: what it reserved is given back and what it made taken back out,
+                // never left in the world without a map.
+                Err(error) => {
+                    let made = adding.cancel(world)?;
+                    for entity in made {
+                        world.destroy_now(entity)?;
+                    }
+                    return Err(error);
+                }
             }
             said_collisions(&finished);
             finished.entities = adding.install(world)?;
@@ -559,12 +572,26 @@ fn advance(
             mut finished,
             at_once,
         } => {
-            if !apply_groups(world, &mut filled.batch, at_once, passage, &mut finished)? {
-                return Ok(Next::Stop(Some(UnderWay::Applying {
-                    filled,
-                    finished,
-                    at_once,
-                })));
+            match apply_groups(world, &mut filled.batch, at_once, passage, &mut finished) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(Next::Stop(Some(UnderWay::Applying {
+                        filled,
+                        finished,
+                        at_once,
+                    })));
+                }
+                // A fault: what is reserved is given back and what is made taken back out,
+                // never left in the world without a map.
+                Err(error) => {
+                    world.cancel_creation_batch(&mut filled.batch)?;
+                    for &entity in &filled.handles {
+                        if world.contains(entity) {
+                            world.destroy_now(entity)?;
+                        }
+                    }
+                    return Err(error);
+                }
             }
             said_collisions(&finished);
             // Made entities are counted by what the world holds: a refused row holds none.
