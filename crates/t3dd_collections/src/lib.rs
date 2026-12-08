@@ -23,6 +23,7 @@ mod names;
 mod order;
 mod queue;
 mod rank_stock;
+mod segments;
 pub mod rules;
 mod sequenced;
 pub mod settings;
@@ -43,6 +44,7 @@ pub use names::{
 pub use order::{OnCycle, reversed, stable_order};
 pub use queue::BoundedQueue;
 pub use rank_stock::RankStock;
+pub use segments::doubling_segment;
 pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};
 pub use settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
 pub use spsc::{SpscConsumer, SpscRing};

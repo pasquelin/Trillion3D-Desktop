@@ -421,14 +421,7 @@ pub(crate) struct GraphRuntime {
 /// never 0: `task.graphs.initial` starts at 2, refused below at start.
 #[inline]
 fn locate(index: u32, initial: u32) -> (usize, usize) {
-    let initial = u64::from(initial);
-    let step = u64::from(index) / initial + 1;
-    let segment = step.ilog2();
-    let first = initial * ((1_u64 << segment) - 1);
-    (
-        segment as usize,
-        usize::try_from(u64::from(index) - first).unwrap_or(usize::MAX),
-    )
+    t3dd_collections::doubling_segment(index as usize, initial as usize)
 }
 
 /// The slots of segment `segment`.
