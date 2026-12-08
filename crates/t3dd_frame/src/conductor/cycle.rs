@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::{
-    FrameIndex, MonotonicClock, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId,
+    FrameIndex, ModuleName, MonotonicClock, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId,
 };
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
@@ -17,6 +17,7 @@ use t3dd_tasks::{
     RunInput, RunOutcome, RunReport, Scheduler, TaskError, VersionBase,
 };
 
+use super::activity::{ActivityReleaser, OutputActivity, OutputBoard};
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
@@ -24,9 +25,12 @@ use super::lot::{
     ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot, reloads_for,
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
-use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
+use super::output::{
+    FrameLoad, FrameLoadCell, ImageReason, ImageReport, ImageRequest, OutputId, OutputRedraw,
+    OutputStage,
+};
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
-use super::request::{ImageRequestHandle, ImageRequests};
+use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
@@ -37,6 +41,7 @@ use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
+use crate::settings::OutputBoardSettings;
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
@@ -155,6 +160,10 @@ struct TrackEntry {
     /// (`ConductorStatus::cycles`), the step, the instant. Read again by the deadline of that
     /// cycle only.
     wake_seen: Option<(u64, TickIndex, Nanos)>,
+    /// The real instant the end of its last step that changed something is reached at: a stage
+    /// that draws on demand draws until its image shows that instant (`frame.md` amendment 22
+    /// point 2 (a)). Read at the publication of each slot, never compared with what it holds.
+    changed_until: Option<Nanos>,
 }
 
 /// What the board of the state reads of the entry of a track, copied in one search.
@@ -202,6 +211,35 @@ struct StageEntry {
     /// Whether the system asked it for an image since its last one left: its next image leaves
     /// with `redraw` set, even without a new step.
     system_asked: bool,
+    /// How it draws (`OutputStage::redraw`), read when it is added and after each image.
+    redraw: OutputRedraw,
+    /// The delay of display it says (`OutputStage::shown_delay`), read with `redraw`.
+    shown_delay: NanoDuration,
+    /// Since when the conductor put it at rest, a stage that draws on demand whose due image it
+    /// refused for want of news (`frame.md` amendment 22 point 10 (a)).
+    rested_at: Option<Nanos>,
+    /// The time of display asked of it (`request_at`) that no image that left has served yet:
+    /// while it holds one, its `next_due` counts at rest (point 10 (a) (3)).
+    dated: Option<Nanos>,
+    /// Why its last image left.
+    reason: Option<ImageReason>,
+    /// When its last image left.
+    last_image: Option<Nanos>,
+}
+
+/// The drawing of an output stage, as the conductor keeps it (`FrameConductor::output_drawing`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct OutputDrawing {
+    /// How it draws.
+    pub redraw: OutputRedraw,
+    /// Why its last image left.
+    pub reason: Option<ImageReason>,
+    /// When its last image left.
+    pub last_image: Option<Nanos>,
+    /// Since when it rests, if it does.
+    pub rested_at: Option<Nanos>,
+    /// The time of display asked of it that no image served yet.
+    pub dated: Option<Nanos>,
 }
 
 /// Where the lockstep cycle is (§3.16): the steps of an image, then the image, then
@@ -527,8 +565,14 @@ pub struct FrameConductor {
     /// `MainServiceLoad::reloaded` when that lot leaves. Room for every reload of every track,
     /// reserved when a track is added.
     reloaded: Vec<SettingsEntry>,
-    /// The images the system asks for, by stage: read once per cycle.
-    image_requests: Arc<ImageRequests>,
+    /// The board of the outputs: the images the system asks for, by stage, read once per cycle,
+    /// and the places of activity of each stage.
+    board: OutputBoard,
+    /// By rank in the rings, whether the stage there draws only on news: a slot that changed
+    /// nothing passes it (`FrameRing::publish`). Grows only with the stages.
+    news_only: Vec<bool>,
+    /// The stages at rest: none, and no stage is looked at for news at a cycle.
+    resting: u32,
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
 }
@@ -754,8 +798,36 @@ impl FrameConductor {
         scheduler: &Scheduler,
         drive: ConductorDrive,
     ) -> Result<Self, FrameError> {
+        let board = OutputBoard::new(
+            waiter.wake_handle(),
+            scheduler.clock(),
+            0,
+            &OutputBoardSettings::default(),
+        );
+        Self::with_output_board(settings, waiter, attached, scheduler, drive, board)
+    }
+
+    /// The same, on `board`, the board of the outputs the host made before it, on the thread
+    /// that leads it, with the wake of `waiter` (`frame.md` amendment 24 point 4): the modules
+    /// installed before took their handles from it.
+    ///
+    /// # Errors
+    ///
+    /// Those of `new`; `frame.board_of_another_wait` when `board` wakes another wait than
+    /// `waiter`'s, whose requests would never wake this conductor.
+    pub fn with_output_board(
+        settings: &FrameSettings,
+        waiter: Box<dyn ConductorWaiter>,
+        attached: AttachedThread,
+        scheduler: &Scheduler,
+        drive: ConductorDrive,
+        board: OutputBoard,
+    ) -> Result<Self, FrameError> {
         settings.check()?;
         let wake = waiter.wake_handle();
+        if !board.requests().wakes_through(&wake) {
+            return Err(errors::board_of_another_wait());
+        }
         let capacity =
             NonZeroUsize::new(settings.tracks_limit.saturating_add(1)).unwrap_or(NonZeroUsize::MIN);
         let port = Arc::new(FrameCompletionPort::new(capacity, wake.clone()));
@@ -790,10 +862,10 @@ impl FrameConductor {
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
-            main_load: Some(Box::new(MainServiceLoad::new(
-                owners,
-                settings.tracks_initial,
-            ))),
+            main_load: Some(Box::new(MainServiceLoad {
+                output: Some(board.clone()),
+                ..MainServiceLoad::new(owners, settings.tracks_initial)
+            })),
             kept_service_hook: None,
             kept_settings: None,
             status_board: None,
@@ -832,7 +904,9 @@ impl FrameConductor {
             costs_owed: 0,
             clock_fresh: 0,
             reloaded: Vec::with_capacity(reloads_for(settings.tracks_initial)),
-            image_requests: Arc::new(ImageRequests::new(wake.clone())),
+            board,
+            news_only: Vec::new(),
+            resting: 0,
             rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -901,7 +975,37 @@ impl FrameConductor {
     /// behalf of the system: the window, the presentation, the graphics card. Taken at their
     /// installation, off the frame.
     pub fn image_requests(&self) -> ImageRequestHandle {
-        ImageRequestHandle::new(Arc::clone(&self.image_requests))
+        self.board.image_requests()
+    }
+
+    /// The activity of `module` on `stage` (`frame.md` amendment 22 point 3): a view of its board
+    /// (`OutputBoard::output_activity`).
+    ///
+    /// # Errors
+    ///
+    /// Those of `OutputBoard::output_activity`.
+    pub fn output_activity(
+        &self,
+        stage: OutputId,
+        module: ModuleName,
+    ) -> Result<OutputActivity, FrameError> {
+        self.board.output_activity(stage, module)
+    }
+
+    /// Gives back every place of activity of `module`, after the host stopped it: the places
+    /// given back (`ActivityReleaser::release`).
+    pub fn release_activities(&self, module: ModuleName) -> u32 {
+        self.board.activity_releaser().release(module)
+    }
+
+    /// The handle that gives back the places of a module without holding the conductor.
+    pub fn activity_releaser(&self) -> ActivityReleaser {
+        self.board.activity_releaser()
+    }
+
+    /// The board of its outputs, to publish for the commands `frame.output.activity.*`.
+    pub fn output_board(&self) -> OutputBoard {
+        self.board.clone()
     }
 
     /// The request that stops `run`.
@@ -1094,7 +1198,7 @@ impl FrameConductor {
     /// The counts of the conductor.
     pub fn status(&self) -> ConductorStatus {
         ConductorStatus {
-            system_image_wakes: self.image_requests.wakes(),
+            system_image_wakes: self.board.requests().wakes(),
             ..self.status
         }
     }
@@ -1127,6 +1231,19 @@ impl FrameConductor {
     /// The steps `output` skipped (`frame.output.steps_skipped`).
     pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
         Some(self.stages.get(usize::from(output.0))?.skipped)
+    }
+
+    /// What `frame.status` says of the drawing of `output` (`frame.md` amendment 22 point 2): why
+    /// its last image left and when, and since when it rests, if it does.
+    pub fn output_drawing(&self, output: OutputId) -> Option<OutputDrawing> {
+        let stage = self.stages.get(usize::from(output.0))?;
+        Some(OutputDrawing {
+            redraw: stage.redraw,
+            reason: stage.reason,
+            last_image: stage.last_image,
+            rested_at: stage.rested_at,
+            dated: stage.dated,
+        })
     }
 
     /// Orders the stages in the rings: the phase master first, then
@@ -1172,6 +1289,24 @@ impl FrameConductor {
             }
             if let Some((_, asked)) = asked_ring(entry) {
                 *asked = ring_order;
+            }
+        }
+    }
+
+    /// Says to the rings which stages draw only on news, by their rank in the rings, when a stage
+    /// is added or one changes its rule: the slots that changed nothing and wait for such a stage
+    /// pass it. Grows only when a stage is added.
+    fn tell_news_only(&mut self) {
+        self.news_only.clear();
+        self.news_only.extend(self.ring_stages.iter().map(|&stage| {
+            self.stages
+                .get(usize::from(stage))
+                .is_some_and(|stage| stage.redraw == OutputRedraw::OnDemand)
+        }));
+        for entry in self.entries.iter_mut().flatten() {
+            entry.ring.pass_unchanged(&self.news_only);
+            if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                ring.pass_unchanged(&self.news_only);
             }
         }
     }
@@ -1409,6 +1544,7 @@ impl FrameConductor {
             clock_fresh: false,
             master_moved: None,
             wake_seen: None,
+            changed_until: None,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1593,6 +1729,14 @@ impl FrameConductor {
             .map_or_else(PublishedCopies::default, |service: &mut SettingsService| {
                 service.registry_mut().output_born(name)
             });
+        // The places of activity of the stage: the bound of its scope, or the board's.
+        let holders = copies
+            .get(OutputBoardSettings::DECL)
+            .and_then(|set| {
+                set.read(OutputBoardSettings::ACTIVITY_HOLDERS_MAX.field)
+                    .as_unsigned()
+            })
+            .and_then(|holders| u32::try_from(holders).ok());
         let input = ImageInput::new(
             output,
             copies,
@@ -1616,14 +1760,25 @@ impl FrameConductor {
             every_step,
             skipped: 0,
             system_asked: false,
+            redraw: OutputRedraw::Continuous,
+            shown_delay: NanoDuration(0),
+            rested_at: None,
+            dated: None,
+            reason: None,
+            last_image: None,
         });
-        self.image_requests.reserve(usize::from(raw));
+        if let Some(entry) = self.stages.last_mut() {
+            entry.redraw = entry.stage.redraw();
+            entry.shown_delay = entry.stage.shown_delay();
+        }
+        self.board.reserve_stage(usize::from(raw), holders);
         self.touched
             .reserve(self.tracks.capacity(), self.stages.len());
         // The phase master may change: every stage says whether it is.
         self.touched.every_stage(self.stages.len());
         self.master = self.find_phase_master();
         self.order_stages();
+        self.tell_news_only();
         // The rings grow now, off the frame, to their effective count.
         self.grow_rings();
         self.spare_returns.push(SettingsReturns::new(
@@ -1978,7 +2133,7 @@ impl FrameConductor {
                 until = earlier(until, retry);
             }
         }
-        if self.rest.armed() && self.image_requests.rest() {
+        if self.rest.armed() && self.board.requests().rest() {
             // At rest, the system asked for an image since the cycle read the summary: served at
             // once, by the next cycle.
             self.status.sleeps_skipped += 1;
@@ -2091,7 +2246,7 @@ impl FrameConductor {
     #[inline]
     fn leave_rest(&mut self) {
         if self.rest.leave() {
-            self.image_requests.leave_rest();
+            self.board.requests().leave_rest();
         }
     }
 
@@ -2277,9 +2432,13 @@ impl FrameConductor {
             self.beat_image = None;
         }
         self.deliver_route(now);
-        if self.image_requests.raised() {
+        if self.board.requests().raised() {
             // The system asked for images: one atomic read per cycle while it asks nothing.
             self.serve_image_requests();
+        }
+        if self.resting != 0 {
+            // Stages at rest: each looked at for the news the conductor holds itself.
+            self.wake_resting();
         }
         // The master's image first: it takes what is published before the lots of the cycle
         // take their slots, so that a lot never continues the slot it was about to read; it loses
@@ -2347,19 +2506,60 @@ impl FrameConductor {
     /// Serves the images the system asked for, before any stage is asked for its image: the
     /// summary lowered, then each stage asked called once, and marked, so that its next image
     /// leaves with `redraw` set, even without a new step, and wakes no track.
+    ///
+    /// A stage at rest asked an image leaves the rest first (`rest(false)`); a time of display
+    /// asked (`request_at`) is given to the stage, the nearest kept, and does not take it out of
+    /// the rest (`frame.md` amendment 22 point 10 (a) (5), (c)).
     fn serve_image_requests(&mut self) {
-        let every = self.image_requests.take();
+        let requests = self.board.requests();
+        let every = requests.take();
         self.status.system_image_requests += 1;
         // Each flag is taken in every case: a request for every stage answers its own. The walk
         // stops with the stages.
-        for (stage, flagged) in self
+        for (rank, (stage, taken)) in self
             .stages
             .iter_mut()
-            .zip(self.image_requests.take_in_order())
+            .zip(requests.take_in_order())
+            .enumerate()
         {
-            if flagged || every {
+            if taken.asked || every {
+                if stage.rested_at.take().is_some() {
+                    stage.stage.rest(false);
+                    self.resting = self.resting.saturating_sub(1);
+                    self.touched.stage(rank);
+                }
                 stage.stage.system_image_requested();
                 stage.system_asked = true;
+            }
+            if let Some(at) = taken.dated {
+                stage.dated = Some(stage.dated.map_or(at, |held| held.min(at)));
+                stage.stage.system_image_requested_at(at);
+            }
+        }
+    }
+
+    /// Takes out of the rest each stage at rest that has news the conductor holds itself (`frame.md`
+    /// amendment 22 point 10 (a) (4)): a slot that changed something waiting for it, an input for
+    /// its image, an activity held. A request takes a stage out of the rest where it is served.
+    fn wake_resting(&mut self) {
+        for (rank, stage) in self.stages.iter_mut().enumerate() {
+            if stage.rested_at.is_none() {
+                continue;
+            }
+            let in_ring = self.ring_rank.get(rank).copied().unwrap_or(u16::MAX);
+            let news = image_input(&mut stage.carrier)
+                .is_some_and(|input| !input.mailbox.is_empty())
+                || self
+                    .entries
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.ring.has_changed_for(in_ring))
+                || self.board.activity_total(rank) > 0;
+            if news {
+                stage.rested_at = None;
+                stage.stage.rest(false);
+                self.resting = self.resting.saturating_sub(1);
+                self.touched.stage(rank);
             }
         }
     }
@@ -2561,7 +2761,13 @@ impl FrameConductor {
         }
         core::mem::swap(&mut sim.queue, &mut lot.queue);
         if let Some(slot) = lot.slot.take() {
-            entry.ring.publish(slot);
+            // Two flags and a comparison per slot: the end of its last step that changed
+            // something, which a stage that draws on demand draws until.
+            if let Some(step) = slot.last_change() {
+                let until = step.real.map_or(now, |real| real.real_at(step.clock.end));
+                entry.changed_until = Some(entry.changed_until.map_or(until, |was| was.max(until)));
+            }
+            entry.ring.publish(slot, &self.news_only);
         }
         entry.version_base = back.report.version_base_end;
         entry.steps = entry.steps.saturating_add(u64::from(played));
@@ -3192,7 +3398,7 @@ impl FrameConductor {
         // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
-                entry.ring.read_by(slot, in_ring);
+                entry.ring.read_by(slot, in_ring, &self.news_only);
             }
         }
         if input.taken.capacity() < slots_target
@@ -3231,6 +3437,15 @@ impl FrameConductor {
         stage.stage.image_done(&report, &input.copies);
         // Another cadence taken from its settings: the period is computed again.
         self.period_stale |= stage.stage.rate() != rate;
+        stage.shown_delay = stage.stage.shown_delay();
+        let redraw = stage.stage.redraw();
+        let redraw_changed = redraw != stage.redraw;
+        stage.redraw = redraw;
+        if redraw_changed && redraw == OutputRedraw::Continuous && stage.rested_at.take().is_some()
+        {
+            stage.stage.rest(false);
+            self.resting = self.resting.saturating_sub(1);
+        }
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
         }
@@ -3269,6 +3484,10 @@ impl FrameConductor {
                 entry.blocked = Blocked::No;
             }
             self.blocked = 0;
+        }
+        if redraw_changed {
+            // Another rule of drawing from its settings: the rings told, no allocation.
+            self.tell_news_only();
         }
     }
 
@@ -4054,14 +4273,14 @@ impl FrameConductor {
         // the ring and the clock as it was, nothing lost.
         let Some(mut carrier) = entry.carrier.take() else {
             if let Some(slot) = slot {
-                entry.ring.publish(slot);
+                entry.ring.publish(slot, &self.news_only);
             }
             sim.clock = clock_before;
             return StepsLaunch::Nothing;
         };
         let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
             if let Some(slot) = slot {
-                entry.ring.publish(slot);
+                entry.ring.publish(slot, &self.news_only);
             }
             entry.carrier = Some(carrier);
             sim.clock = clock_before;
@@ -4117,7 +4336,7 @@ impl FrameConductor {
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     core::mem::swap(&mut lot.queue, &mut sim.queue);
                     if let Some(slot) = lot.slot.take() {
-                        entry.ring.publish(slot);
+                        entry.ring.publish(slot, &self.news_only);
                     }
                 }
                 entry.carrier = Some(input);
@@ -4239,22 +4458,71 @@ impl FrameConductor {
             };
             // Asked by the system: drawn even without news, and said so to its image.
             request.redraw |= stage.system_asked;
-            let news = request.redraw
-                || self.rest.any_awake()
-                || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
-                || self
-                    .entries
-                    .iter()
-                    .flatten()
-                    .any(|entry| entry.ring.has_for(in_ring));
-            if !news {
+            let input =
+                image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty());
+            let reason = match stage.redraw {
+                // The rule before the drawing on demand: a track awake or a slot waiting is news.
+                OutputRedraw::Continuous => (request.redraw
+                    || input
+                    || self.rest.any_awake()
+                    || self
+                        .entries
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.ring.has_for(in_ring)))
+                .then_some(ImageReason::Continuous),
+                // On demand (`frame.md` amendment 22 point 2): each term read only while the
+                // ones before it are false.
+                OutputRedraw::OnDemand => {
+                    let half = half_period(stage.stage.rate());
+                    if request.redraw {
+                        Some(
+                            if stage
+                                .dated
+                                .is_some_and(|dated| serves(&request, half, dated))
+                            {
+                                ImageReason::DatedRequest
+                            } else {
+                                ImageReason::Request
+                            },
+                        )
+                    } else if input {
+                        Some(ImageReason::Input)
+                    } else if self
+                        .entries
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.ring.has_changed_for(in_ring))
+                    {
+                        Some(ImageReason::ChangedStep)
+                    } else if self.entries.iter().flatten().any(|entry| {
+                        entry
+                            .changed_until
+                            .is_some_and(|until| now < until.saturating_add(stage.shown_delay))
+                    }) {
+                        Some(ImageReason::Interpolating)
+                    } else if self.board.activity_total(rank) > 0 {
+                        Some(ImageReason::Activity)
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(reason) = reason else {
                 if from_beat {
                     // Nothing to show at this beat: it is spent, the next one replaces it.
                     self.beat_image = None;
                 }
+                if stage.redraw == OutputRedraw::OnDemand && stage.rested_at.is_none() {
+                    // A due image refused for want of news: the stage rests, told once.
+                    stage.rested_at = Some(now);
+                    stage.stage.rest(true);
+                    self.resting = self.resting.saturating_add(1);
+                    self.touched.stage(rank);
+                }
                 continue;
-            }
-            self.launch_image(output, request, now, report);
+            };
+            self.launch_image(output, request, reason, now, report);
             if from_beat
                 && self
                     .stages
@@ -4267,11 +4535,12 @@ impl FrameConductor {
         }
     }
 
-    /// Launches an image of `output`: it takes every slot published for it.
+    /// Launches an image of `output`, for `reason`: it takes every slot published for it.
     fn launch_image(
         &mut self,
         output: OutputId,
         request: ImageRequest,
+        reason: ImageReason,
         now: Nanos,
         report: &mut CycleReport,
     ) {
@@ -4333,6 +4602,17 @@ impl FrameConductor {
                 stage.retry_at = None;
                 // One image answers every request of the system that came before it left.
                 stage.system_asked = false;
+                stage.reason = Some(reason);
+                stage.last_image = Some(now);
+                // A time of display held is served only by the image aimed at it: one that
+                // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
+                let half = half_period(stage.stage.rate());
+                if stage
+                    .dated
+                    .is_some_and(|dated| serves(&request, half, dated))
+                {
+                    stage.dated = None;
+                }
                 stage.left_over_half = over_half;
                 count_change(&mut self.returns_over_half, over_half, false);
                 count_change(&mut self.out_over_half, false, over_half);
@@ -4362,7 +4642,7 @@ impl FrameConductor {
                     // cycle, which the deadline of the retry below brings; without a cadence of
                     // its own nor a period of the images (no track, no stage at a cadence), the
                     // retry has none, and the next wake, whatever brings it, does.
-                    self.image_requests.ask_again(usize::from(output.0));
+                    self.board.requests().ask_again(usize::from(output.0));
                 }
                 let own = stage.stage.rate().map(period_of);
                 stage.retry_at = Some(retry_at(now, own, period));
@@ -4477,7 +4757,13 @@ impl FrameConductor {
                 // Refused without a cadence nor a period: tried again at the next wake.
                 Some(Retry::OnWake) => {}
                 Some(Retry::At(_)) | None => {
-                    if !paced_master && let Some(next) = stage.stage.next_due() {
+                    // At rest, its next due image waits for news, unless it holds a time of
+                    // display (`frame.md` amendment 22 point 10 (a) (3)).
+                    let sleeps = stage.rested_at.is_some() && stage.dated.is_none();
+                    if !paced_master
+                        && !sleeps
+                        && let Some(next) = stage.stage.next_due()
+                    {
                         deadline = earlier(deadline, next.max(now));
                     }
                 }
@@ -4507,6 +4793,28 @@ impl FrameConductor {
         }
         deadline
     }
+}
+
+/// Fixed (math): the parts of a period whose one is the tolerance of a time of display, half a
+/// period (`frame.md` amendment 22 point 10 (c)).
+const HALVES: u64 = 2;
+
+/// Half the period of a stage at `rate`; none for a stage without a cadence of its own.
+#[inline]
+fn half_period(rate: Option<Rate>) -> u64 {
+    rate.map_or(0, |rate| period_of(rate).0 / HALVES)
+}
+
+/// Whether the image of `request` serves the time of display `dated`: its time of display
+/// aimed at (its start when it says none) is not earlier than `dated` by more than `half`, half
+/// the period of its stage (`frame.md` amendment 22 point 10 (c)).
+#[inline]
+fn serves(request: &ImageRequest, half: u64, dated: Nanos) -> bool {
+    request
+        .display_at
+        .unwrap_or(request.at)
+        .saturating_add(NanoDuration(half))
+        >= dated
 }
 
 /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage

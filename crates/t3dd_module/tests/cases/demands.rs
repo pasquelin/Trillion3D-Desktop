@@ -37,6 +37,7 @@ fn start_failure_is_said_with_its_invocation() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "failing", true, FAILING_INVOCATION)?;
     let mut failed = 0;
@@ -90,6 +91,7 @@ fn disable_during_preparation_says_both() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "crossed", true, CROSSED_ON)?;
     serve(&mut host, &mut ctx);
@@ -144,6 +146,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "next_service", true, 37)?;
     assert!(behind(&scheduler)?);
@@ -184,6 +187,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "twice", true, 34)?;
     serve(&mut host, &mut ctx);
@@ -241,6 +245,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "kid", true, KID_INVOCATION)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
@@ -304,6 +309,7 @@ fn the_launch_recipe_is_generation_one() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     // Prepared, its graphs not in force yet: not installed.
     let early = serve_only(&mut host, &mut ctx);
@@ -386,6 +392,7 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "undone_on", true, 71)?;
     assert!(serve_until(

@@ -16,6 +16,7 @@ use super::{
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings,
     FramePublishSettings, FrameReloadSettings, FrameServiceSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+    OutputBoardSettings,
 };
 use crate::step::FRAME_MODULE;
 
@@ -37,6 +38,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameMailboxSettings::DECL,
     FrameClockSourceSettings::DECL,
     FrameOutputSettings::DECL,
+    OutputBoardSettings::DECL,
     FramePacingSettings::DECL,
     FrameWaitSettings::DECL,
     FrameFamilySettings::DECL,

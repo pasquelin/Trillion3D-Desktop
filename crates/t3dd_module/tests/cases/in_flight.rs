@@ -28,6 +28,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert_eq!(serve(&mut host, &mut ctx).installed, 2);
     ask(&host, "leaving", false, 13)?;

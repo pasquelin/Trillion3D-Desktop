@@ -335,6 +335,25 @@ pub struct FrameOutputSettings {
     pub phase_master: NameKey,
 }
 
+/// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
+/// activity, read when a stage is added.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.output_board_settings", version = 1, default)]
+#[settings(domain = "frame.output", group = none)]
+pub struct OutputBoardSettings {
+    /// The places of activity of an output stage: the modules that hold the image of the stage
+    /// moving (a camera, the effects, the interface, the accumulation of the render) each take
+    /// one, given back when their key drops at the end of their module. Reserved when the stage
+    /// is added: no allocation when a place is taken. Past them, a module is refused
+    /// (`frame.activity_holders_full`) and draws by its requests.
+    #[reflect(range(1..=1024), unit = "count(holders)")]
+    #[setting(default = 32, machine = none,
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
+    pub activity_holders_max: u32,
+}
+
 /// The settings `frame.pacing.*` that the conductor reads.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.pacing_settings", version = 1, default)]

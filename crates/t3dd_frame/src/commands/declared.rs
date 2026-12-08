@@ -3,7 +3,9 @@
 //! which the host publishes with the registry (`StatusReader`).
 
 pub use set::{
-    ConductorEntry, FrameStatus, OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry,
+    ActivityClearArgs, ActivityClearResult, ActivityListArgs, ActivityPlaceEntry,
+    ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus, OUTPUT_ACTIVITY_RELEASED,
+    OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry,
     TrackList, TrackListEntry,
 };
 
@@ -14,14 +16,17 @@ mod set {
 
     use t3dd_base::{Rate, TrackId};
     use t3dd_collections::NameId;
-    use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
+    use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
         ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
-    use crate::conductor::{LotKind, WaitMethod, WaitPrecision};
+    use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
+    use crate::conductor::{
+        ImageReason, LotKind, OutputBoard, OutputId, WaitMethod, WaitPrecision,
+    };
     use crate::track::codes::UNKNOWN_TRACK;
 
     /// Fixed (format): the longest name of a track an argument gives, the highest bound of
@@ -471,10 +476,24 @@ mod set {
         pub gpu_ns: Option<u64>,
         /// The time between the starts of its last two images, in nanoseconds.
         pub period_ns: u64,
+        /// How it draws (`frame.output.redraw`): `on_demand` or `continuous`.
+        #[reflect(trusted)]
+        pub redraw: String,
+        /// Why its last image left: `changed_step`, `interpolating`, `input`, `activity`,
+        /// `request`, `dated_request` or `continuous`; none before its first image.
+        #[reflect(trusted)]
+        pub last_image_reason: Option<String>,
+        /// When its last image left, on the clock of the engine, in nanoseconds.
+        pub last_image_ns: Option<u64>,
+        /// Since when it rests, on the clock of the engine, in nanoseconds: none while it draws.
+        pub resting_since_ns: Option<u64>,
+        /// Who holds its activity (`frame.output.activity.list` says each place).
+        #[reflect(untrusted)]
+        pub activity_holders: Vec<String>,
     }
 
     impl OutputEntry {
-        fn of(record: &OutputRecord) -> Self {
+        fn of(record: &OutputRecord, board: Option<&OutputBoard>) -> Self {
             Self {
                 output: u32::from(record.output),
                 phase_master: record.master,
@@ -484,9 +503,290 @@ mod set {
                 cpu_ns: record.cpu_ns,
                 gpu_ns: record.gpu_ns,
                 period_ns: record.period_ns,
+                redraw: redraw_text(record.on_demand).to_owned(),
+                last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
+                last_image_ns: record.last_image_ns,
+                resting_since_ns: record.rested_at_ns,
+                activity_holders: board
+                    .map(|board| {
+                        board
+                            .list(Some(OutputId(record.output)))
+                            .into_iter()
+                            .flat_map(|stage| stage.places)
+                            .map(|place| place.holder.to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }
         }
     }
+
+    /// The text of a rule of drawing.
+    const fn redraw_text(on_demand: bool) -> &'static str {
+        if on_demand { "on_demand" } else { "continuous" }
+    }
+
+    /// The text of the reason of rank `rank`.
+    fn reason_text(rank: u64) -> Option<&'static str> {
+        ImageReason::ALL
+            .iter()
+            .find(|reason| reason.rank() == rank)
+            .map(|reason| reason.name())
+    }
+
+    /// The board of the outputs the host published, or why there is none.
+    fn output_board_of(registry: &t3dd_command::Registry) -> Result<&OutputBoard, CommandError> {
+        published::<OutputBoard>(registry).ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "this host has no board of the outputs: no stage holds an activity"
+                ),
+            )
+        })
+    }
+
+    /// The stage of number `output`, within the numbers of a stage.
+    fn output_of(output: u32) -> Result<OutputId, CommandError> {
+        u16::try_from(output).map(OutputId).map_err(|_| {
+            CommandError::new(
+                UNKNOWN_OUTPUT,
+                t3dd_base::message!("no output stage {output}", output = output;
+                                    hint = "read the stages"; hint_command = "frame.status"),
+            )
+        })
+    }
+
+    /// The arguments of `frame.output.activity.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.output_activity_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityListArgs {
+        /// Only this output stage, by its number; every stage when absent.
+        #[reflect(range(0..=65535))]
+        pub output: Option<u32>,
+    }
+
+    /// One place of activity, as `frame.output.activity.list` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_activity_place", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityPlaceEntry {
+        /// Its holder, as its module named it.
+        #[reflect(untrusted)]
+        pub holder: String,
+        /// The module that holds it.
+        #[reflect(untrusted)]
+        pub module: String,
+        /// Its holds out.
+        pub holds: u64,
+        /// For how long the place is taken, in nanoseconds.
+        pub taken_for_ns: u64,
+        /// The generation of its holds: it moves on at each reset.
+        pub generation: u64,
+    }
+
+    /// One output stage, as `frame.output.activity.list` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_activity_stage", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityStageEntry {
+        /// Its number.
+        pub output: u32,
+        /// How it draws: `on_demand` or `continuous`; empty before the conductor's first cycle.
+        #[reflect(trusted)]
+        pub redraw: String,
+        /// Since when it rests, on the clock of the engine, in nanoseconds: none while it draws.
+        pub resting_since_ns: Option<u64>,
+        /// Why its last image left.
+        #[reflect(trusted)]
+        pub last_image_reason: Option<String>,
+        /// The holds out on every place.
+        pub holds: u64,
+        /// Its places (`frame.output.activity_holders_max` when it was added).
+        pub places_max: u32,
+        /// The places refused at that bound (`frame.activity_holders_full`).
+        pub refused: u64,
+        /// The resets of a place (`frame.output.activity.clear`).
+        pub resets: u64,
+        /// The places taken.
+        pub places: Vec<ActivityPlaceEntry>,
+    }
+
+    /// What `frame.output.activity.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_activity_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct OutputActivityList {
+        /// The stages, in the order of their numbers.
+        pub outputs: Vec<ActivityStageEntry>,
+    }
+
+    /// Activities of the output stages: who keeps each stage drawing, and whether it rests.
+    ///
+    /// Per stage: whether it rests and since when, why its last image left, each place of activity
+    /// taken (its holder, its module, its holds, for how long, its generation), the places refused
+    /// at the bound and the resets. A stage that draws on demand draws while a hold is out.
+    #[command(
+        name = "frame.output.activity.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_OUTPUT),
+        example(args = "{}"),
+    )]
+    fn frame_output_activity_list(
+        args: &ActivityListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<OutputActivityList, CommandError> {
+        let board = output_board_of(ctx.registry())?;
+        let output = args.output.map(output_of).transpose()?;
+        // The state of drawing of each stage, as the last cycle of the conductor left it: none
+        // before its first cycle, or in a host that publishes no board of the state.
+        let mut drawn = Vec::new();
+        if let Some(reader) = published::<StatusReader>(ctx.registry()) {
+            reader.outputs(|record| drawn.push(record));
+        }
+        let stages = board.list(output);
+        if let Some(output) = output
+            && stages.is_empty()
+        {
+            return Err(CommandError::new(
+                UNKNOWN_OUTPUT,
+                t3dd_base::message!("no output stage {output}", output = output.to_raw();
+                                    hint = "read the stages"; hint_command = "frame.status"),
+            ));
+        }
+        let outputs = stages
+            .into_iter()
+            .map(|stage| {
+                let record = drawn.iter().find(|record| record.output == stage.output);
+                ActivityStageEntry {
+                    output: u32::from(stage.output),
+                    redraw: record
+                        .map(|record| redraw_text(record.on_demand).to_owned())
+                        .unwrap_or_default(),
+                    resting_since_ns: record.and_then(|record| record.rested_at_ns),
+                    last_image_reason: record
+                        .and_then(|record| record.reason)
+                        .and_then(reason_text)
+                        .map(str::to_owned),
+                    holds: stage.total,
+                    places_max: stage.bound,
+                    refused: stage.refused,
+                    resets: stage.resets,
+                    places: stage
+                        .places
+                        .into_iter()
+                        .map(|place| ActivityPlaceEntry {
+                            holder: place.holder.to_owned(),
+                            module: place.module.to_owned(),
+                            holds: place.holds,
+                            taken_for_ns: place.since_ns,
+                            generation: place.generation,
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        Ok(OutputActivityList { outputs })
+    }
+
+    /// The arguments of `frame.output.activity.clear`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.output_activity_clear_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityClearArgs {
+        /// The output stage, by its number.
+        #[reflect(range(0..=65535))]
+        pub output: u32,
+        /// The holder whose holds are cleared, as `frame.output.activity.list` names it.
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
+        pub holder: String,
+    }
+
+    /// What `frame.output.activity.clear` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_activity_clear_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityClearResult {
+        /// The output stage.
+        pub output: u32,
+        /// The holder.
+        #[reflect(untrusted)]
+        pub holder: String,
+        /// The holds cleared.
+        pub holds: u64,
+    }
+
+    /// Clear the holds of one place of activity, which stays taken.
+    ///
+    /// For a module still running whose hold stayed out (a task blocked): the generation of the
+    /// holds of the place moves on, its key stays valid, and the holds that follow count. The
+    /// holds cleared do not come back; the module takes a hold again if its output still moves.
+    #[command(
+        name = "frame.output.activity.clear",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        errors(UNKNOWN_OUTPUT, UNKNOWN_ACTIVITY_HOLDER),
+        example(args = "{\"output\":0,\"holder\":\"camera\"}"),
+    )]
+    fn frame_output_activity_clear(
+        args: &ActivityClearArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ActivityClearResult, CommandError> {
+        let board = output_board_of(ctx.registry())?;
+        let output = output_of(args.output)?;
+        let holds = board
+            .reset(output, &args.holder)
+            .map_err(CommandError::from)?;
+        Ok(ActivityClearResult {
+            output: args.output,
+            holder: args.holder.clone(),
+            holds,
+        })
+    }
+
+    /// What `frame.output.activity.clear` would clear.
+    #[plan]
+    fn frame_output_activity_clear_plan(
+        args: &ActivityClearArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let board = output_board_of(ctx.registry())?;
+        let output = output_of(args.output)?;
+        let holds = board
+            .holds_of(output, &args.holder)
+            .map_err(CommandError::from)?;
+        Ok(Plan {
+            summary: format!(
+                "the {holds} holds of the place of {} on the output stage {} would be cleared; the place and its key would stay",
+                args.holder, args.output
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// The words of an event of the domain, as the reader of events gives them: for
+    /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
+    /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
+    /// `command`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.event_words", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct FrameEventWords {
+        /// The words.
+        pub words: Vec<u64>,
+    }
+
+    /// The holds of a place of activity of an output stage ended at once.
+    ///
+    /// Its stage, its holder, its module, the holds it had, and why: its key dropped, its module
+    /// stopped, or a reset by command.
+    #[event_topic(name = "frame.output_activity_released")]
+    pub type OutputActivityReleased = FrameEventWords;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]
@@ -552,7 +852,8 @@ mod set {
         };
         // The board keeps no count of the stages either.
         let mut outputs = Vec::new();
-        reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
+        let board = published::<OutputBoard>(ctx.registry());
+        reader.outputs(|record| outputs.push(OutputEntry::of(&record, board)));
         Ok(FrameStatus {
             conductor: ConductorEntry::of(&conductor, &reader.cycle(), reader.wait_precision()),
             tracks,

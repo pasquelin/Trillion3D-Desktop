@@ -127,6 +127,17 @@ pub struct SlotPublication {
     settings: SlotSettings,
 }
 
+/// What closing a step in the lanes gives its entry of the slot's index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct StepClose {
+    /// Where its segments end.
+    pub(crate) ends: SegmentEnds,
+    /// Whether it is a complete publication.
+    pub(crate) complete: bool,
+    /// Whether it changed anything an image shows.
+    pub(crate) changed: bool,
+}
+
 /// The end of a step's segments in the two families of lanes, as the slot's index keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SegmentEnds {
@@ -301,16 +312,24 @@ impl SlotPublication {
     }
 
     /// Closes the step under way in the lanes: where its segments end, the end of its values
-    /// in each channel, and whether it is a complete publication. By the slot's index alone
+    /// in each channel, whether it is a complete publication, and whether it changed anything
+    /// an image shows: a segment of its own in either family of lanes (`before`, where the step
+    /// before ended), a value in a channel, or a set of settings of the render copied at its
+    /// extraction (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
     /// (`FrameSlot::close_tick`).
     #[inline]
-    pub(crate) fn close_step(&mut self) -> (SegmentEnds, bool) {
-        self.channels.close_step();
+    pub(crate) fn close_step(&mut self, before: SegmentEnds) -> StepClose {
+        let wrote_channels = self.channels.close_step();
         let ends = SegmentEnds {
             transforms: self.transforms.used(),
             sets: self.sets.used(),
         };
-        (ends, core::mem::take(&mut self.complete))
+        let changed = ends != before || wrote_channels || self.settings.take_copied_in_step();
+        StepClose {
+            ends,
+            complete: core::mem::take(&mut self.complete),
+            changed,
+        }
     }
 
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their

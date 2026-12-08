@@ -92,7 +92,8 @@ next boundary, without making the wait again.
 Some images are needed although no step changed anything: a window shown again, resized,
 moved to another screen or to another scale, a surface made again, a resource of the
 graphics card that became ready. They all take one route, the loop's. A module receives a
-handle to it when it is installed (`FrameConductor::image_requests`) and asks for an image
+handle to it when it is installed, from the board of the outputs its installation lends it
+(`ServiceContext::output`, then `OutputBoard::image_requests`), and asks for an image
 of one output stage (`request`) or of every stage (`request_all`), from any thread.
 
 - The conductor looks once per cycle at whether anything was asked: when nothing is, that is
@@ -112,6 +113,79 @@ of one output stage (`request`) or of every stage (`request_all`), from any thre
 `frame.status` counts the cycles that found an image asked for (`system_image_requests`), the
 requests that woke the loop at rest (`system_image_wakes`), and the sleeps the loop skipped
 because a lot was already back or, at rest, an image was already asked for (`sleeps_skipped`).
+
+### An image for a time of display
+
+A video is decoded ahead of time: asking for its image when it is decoded would show it too
+early. `request_at(stage, display_at)` asks for an image to be shown at `display_at`. The stage
+draws it at its first due image whose time of display is not earlier than `display_at` by more
+than half of its period, and only once. The stage keeps only the nearest time asked: a producer
+asks for its next time only, and asks again at each image it prepares. A stage at rest serves
+the time without leaving the rest, and the request wakes a loop at rest.
+
+## Drawing only when something changed
+
+A stage that draws on demand (`frame.output.redraw = on_demand`) draws an image only when it
+has something new to show:
+
+- a step that changed something it shows (a record, a value of a channel, a setting of the
+  render), not shown yet;
+- the time it shows that has not yet reached the end of the last such step: a movement is
+  always finished on screen, whatever the rate of the simulation;
+- an input for its image;
+- an activity held (see below);
+- an image asked for, by the system or for a time of display.
+
+A track that is awake but changes nothing draws nothing. When a due image has nothing new,
+the stage rests: it is told once, a window then pauses its signal, and the loop stops counting
+the stage's next image in its sleep. The first piece of news — a changed step, an input, a
+request, an activity held — ends the rest. `frame.status` says, per stage, how it draws, why
+its last image left (`changed_step`, `interpolating`, `input`, `activity`, `request`,
+`dated_request`, `continuous`) and when, since when it rests, and who holds its activity.
+
+**What this asks of a module.** What changes the image without publishing a step must say so,
+or the image freezes:
+
+- what changes continuously — a free camera that moves while the game is paused, a stick held,
+  an effect running, an animation of the interface, a temporal accumulation of the render —
+  holds an **activity** of the stage while its output moves;
+- what delivers once — a layout ready, a texture or a shader made, an asset loaded, a change of
+  display — **asks for one image** (`request`, `request_all`), or for an image at a time of
+  display (`request_at`).
+
+### Activities
+
+A module receives the board of the outputs (`OutputBoard`) when it is installed
+(`ServiceContext::output`; none in a host without a loop) and keeps a clone of it. For a stage
+it knows, it takes its activity (`OutputBoard::output_activity(stage, module)`) and, off the
+frame, a place with the name of what holds it (`register("camera")`). The place gives a key that
+belongs to the module; each `hold()` of the key keeps the stage drawing until it is dropped, even
+by a panic that unwinds. The first hold out wakes a resting stage; when the last one drops, the
+stage draws one last image, then rests.
+
+- A stage has `frame.output.activity_holders_max` places (32 by default), reserved when the stage
+  is added: taking and holding allocate nothing. A key dropped gives its place back, every hold
+  still out with it, so stopping and starting a module never uses the places up.
+- Past the bound, `register` is refused with `frame.activity_holders_full`, said once per module in
+  the journal: the module keeps working, and asks for an image at each image it prepares instead.
+- When a module stops, its host gives back every place it still holds
+  (`ActivityReleaser::release`), even a key kept elsewhere by mistake.
+- `frame.output.activity.list` shows, per stage, whether it rests, why its last image left, and
+  each place: its holder, its module, its holds, for how long, its generation; with the places
+  refused at the bound and the clears.
+- `frame.output.activity.clear {output, holder}` clears the holds of a place that stayed held
+  (a task blocked) while its module runs: the place and its key stay, the holds that follow
+  count. The holds cleared do not come back. Each place given back or cleared emits the event
+  `frame.output_activity_released {output, holder, module, holds, cause}`, its cause
+  `key_dropped`, `module_stopped` or `command`.
+
+```sh
+t3dd call frame.output.activity.list --args '{}'
+t3dd call frame.output.activity.clear --args '{"output":0,"holder":"camera"}'
+```
+
+Until the presentation gives each window its setting, a stage draws by the rule before: an
+image whenever a track is awake or a step waits for it.
 
 ## Swapping the game code
 
@@ -156,3 +230,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |
+| `frame.activity_holders_full` | every place of activity of the stage is taken: the module draws by its requests; `frame.output.activity.list` shows who holds them |
+| `frame.unknown_activity_holder` | no place of the stage has this holder: `frame.output.activity.list` names them |
+| `frame.unknown_output` | no output stage has this number |
+| `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |

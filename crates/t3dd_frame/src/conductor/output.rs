@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_tasks::GraphSlot;
 
 /// The identifier of an output stage: its place among the stages, in the order they were
@@ -106,6 +106,112 @@ pub trait OutputStage: Send {
     /// called all the same: were it not, a request served while it is led would be lost when
     /// the lead ends before the led image leaves.
     fn system_image_requested(&mut self) {}
+
+    /// The system asked an image of this stage for the time of display `display_at`
+    /// (`ImageRequestHandle::request_at`): the image of a video. The stage serves it at its first
+    /// due image whose time of display aimed at is not earlier than `display_at` by more than half
+    /// its period, and once; at rest too, which it does not leave for it. Called by the conductor
+    /// at most once per cycle, with the nearest time asked. By default, the image at once
+    /// (`system_image_requested`), for a stage that knows nothing of the time.
+    ///
+    /// A stage that follows `next_due` and holds a dated time while at rest gives in `next_due`
+    /// the deadline of the first due image that serves it: the conductor counts it again until
+    /// that image leaves.
+    fn system_image_requested_at(&mut self, display_at: Nanos) {
+        let _ = display_at;
+        self.system_image_requested();
+    }
+
+    /// How the stage draws (`frame.output.redraw`): read when it is added and again after each of
+    /// its images. `Continuous` by default, which keeps the rule of the conductor before the
+    /// drawing on demand, until the presentation gives each stage its setting.
+    fn redraw(&self) -> OutputRedraw {
+        OutputRedraw::Continuous
+    }
+
+    /// What the stage shows of the time of the simulation lags behind the start of its image: the
+    /// delay of display of its interpolation, read with `redraw`. A stage that draws on demand
+    /// draws, after the last step that changed something, until its image shows the end of that
+    /// step. None by default: a stage that shows the newest step it takes.
+    fn shown_delay(&self) -> NanoDuration {
+        NanoDuration(0)
+    }
+
+    /// Told by the conductor alone, for a stage that draws on demand: `true` once, at a due image
+    /// refused for want of news; `false` at the first news. At rest, the stage lowers what would
+    /// make it due without a new signal (a window pauses its signal and lowers its flag of
+    /// departure), never a dated time it holds. Nothing by default.
+    fn rest(&mut self, resting: bool) {
+        let _ = resting;
+    }
+}
+
+/// How an output stage draws (`frame.output.redraw`, `docs/design/frame.md` amendment 22
+/// points 1 and 2).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OutputRedraw {
+    /// An image only with news: a step published that changed something and is not shown yet,
+    /// an instant shown that has not reached the last such step, an input for the image, an
+    /// activity held, a request of the system or of the stage. Otherwise the stage rests.
+    OnDemand,
+    /// The rule of the conductor before the drawing on demand: an image when a track is awake or
+    /// a slot waits for the stage, as well as with an input or a request.
+    Continuous,
+}
+
+/// Why an image of a stage left, as `frame.status` says it (`frame.md` amendment 22 point 2).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ImageReason {
+    /// A step published that changed something, not yet shown.
+    ChangedStep,
+    /// The instant shown had not reached the last step that changed something.
+    Interpolating,
+    /// An input arrived for the image.
+    Input,
+    /// An activity of the stage was held.
+    Activity,
+    /// The system or the stage asked an image.
+    Request,
+    /// An image asked for its time of display.
+    DatedRequest,
+    /// The stage draws continuously.
+    Continuous,
+}
+
+impl ImageReason {
+    /// The name of the reason, as `frame.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ChangedStep => "changed_step",
+            Self::Interpolating => "interpolating",
+            Self::Input => "input",
+            Self::Activity => "activity",
+            Self::Request => "request",
+            Self::DatedRequest => "dated_request",
+            Self::Continuous => "continuous",
+        }
+    }
+
+    /// Fixed (format): every reason, in the order of their ranks, as the board of the state keeps
+    /// them.
+    pub const ALL: [Self; 7] = [
+        Self::ChangedStep,
+        Self::Interpolating,
+        Self::Input,
+        Self::Activity,
+        Self::Request,
+        Self::DatedRequest,
+        Self::Continuous,
+    ];
+
+    /// The rank of the reason in `ALL`, as the board of the state keeps it.
+    pub fn rank(self) -> u64 {
+        Self::ALL
+            .iter()
+            .position(|&reason| reason == self)
+            .and_then(|rank| u64::try_from(rank).ok())
+            .unwrap_or(u64::MAX)
+    }
 }
 
 /// Which side limits a stage's images.
