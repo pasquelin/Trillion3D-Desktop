@@ -24,7 +24,7 @@ use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
     AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
-    ComponentSet, EcsError, EcsRules, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
+    ComponentSet, EcsError, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
     StructureRecord, TypeRegistry, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
