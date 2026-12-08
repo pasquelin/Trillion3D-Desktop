@@ -27,8 +27,12 @@ use t3dd_mcp::{
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "common/channel_input.rs"]
+mod channel_input;
 #[path = "common/lines.rs"]
 mod lines;
+
+use channel_input::ChannelInput;
 
 use lines::{
     ChannelOutput, FACT_WAIT, LONG_WAIT_MS, asleep_at_rest, cancel, catalogue_of, done,
@@ -1301,9 +1305,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
 /// The input of a plan B the test feeds, line by line: closed when the test drops its sender.
 /// Its thread is recorded at each read; when `held`, its drop waits for the word of the test.
 struct FedInput {
-    lines: Receiver<Vec<u8>>,
-    buffer: Vec<u8>,
-    read: usize,
+    lines: ChannelInput,
     readers: Arc<Mutex<HashSet<ThreadId>>>,
     /// Said to the test when its drop begins, and the word it waits for then.
     held: Option<(Sender<()>, Receiver<()>)>,
@@ -1326,15 +1328,11 @@ impl BufRead for FedInput {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(std::thread::current().id());
-        if self.read == self.buffer.len() {
-            self.buffer = self.lines.recv().unwrap_or_default();
-            self.read = 0;
-        }
-        Ok(&self.buffer[self.read..])
+        self.lines.fill_buf()
     }
 
     fn consume(&mut self, taken: usize) {
-        self.read = (self.read + taken).min(self.buffer.len());
+        self.lines.consume(taken);
     }
 }
 
@@ -1369,9 +1367,7 @@ impl Serving {
         let readers = Arc::new(Mutex::new(HashSet::new()));
         let dropped = Arc::new(AtomicBool::new(false));
         let input = FedInput {
-            lines,
-            buffer: Vec::new(),
-            read: 0,
+            lines: ChannelInput::new(lines),
             readers: Arc::clone(&readers),
             held,
             dropped: Arc::clone(&dropped),
