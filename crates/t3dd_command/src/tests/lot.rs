@@ -200,12 +200,11 @@ fn command_call_runs_the_named_command() -> Outcome {
 // --- Storage ---------------------------------------------------------------------------
 
 fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(Arc::clone(storage)));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    builder.add_set(&PROBE_SET)?;
-    Ok(builder.freeze()?)
+    registry_on_storage(
+        Box::new(Arc::clone(storage)),
+        &settings(),
+        &[&DEMO_SET_OF, &PROBE_SET],
+    )
 }
 
 #[test]

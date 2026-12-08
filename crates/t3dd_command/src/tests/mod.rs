@@ -619,6 +619,21 @@ pub(crate) fn settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, 8 << 30)
 }
 
+/// A registry over `storage`, of `values`, of the foundation then of `sets` in this order.
+pub(crate) fn registry_on_storage(
+    storage: Box<dyn crate::persist::StorageBackend>,
+    values: &CommandSettingsValues,
+    sets: &[&'static CommandSet],
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
+    builder.with_storage(storage);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    for set in sets {
+        builder.add_set(set)?;
+    }
+    Ok(builder.freeze()?)
+}
+
 /// A registry of the foundation and the module `demo`.
 pub(crate) fn registry() -> Result<Registry, crate::error::RegistrationError> {
     registry_with(&settings(), host(true), |_| Ok(()))
