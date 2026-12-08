@@ -486,6 +486,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         }),
         main,
         journal_file,
+        journal_closed_by: None,
         cause: ExitCause::Asked,
         _journal_wake: journal_wake,
     })

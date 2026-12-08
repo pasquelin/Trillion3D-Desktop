@@ -29,6 +29,40 @@ const LEAVE_BOUND: std::time::Duration = std::time::Duration::from_secs(600);
 /// Set by a test: the thread of the conductor panics once ordered to run.
 static PANIC_ON_RUN: AtomicBool = AtomicBool::new(false);
 
+/// The requests of the stop the main thread made to the conductor.
+static STOP_REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+/// Counts a request of the stop the main thread made to the conductor.
+pub(super) fn stop_requested() {
+    STOP_REQUESTS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The last words the threads of the conductor sent, counted as each is let go.
+static LAST_WORDS: AtomicU32 = AtomicU32::new(0);
+
+/// Counts a last word sent by a thread of the conductor.
+pub(super) fn last_word_sent() {
+    LAST_WORDS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Arms the panic of the thread of the conductor for one test: lowered at its drop, the test
+/// failed or not, so that no later test inherits it.
+struct PanicArmed;
+
+impl PanicArmed {
+    /// The panic armed.
+    fn arm() -> Self {
+        PANIC_ON_RUN.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for PanicArmed {
+    fn drop(&mut self) {
+        PANIC_ON_RUN.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Panics when a test asked it: a panic of the thread of the conductor, which no module can make
 /// there.
 pub(super) fn panic_if_asked() {
@@ -49,6 +83,8 @@ enum Leaving {
     AsksTheStop,
     /// When the facade asks it, after it asked the stop by the end it is lent, serving on.
     AsksItsEnd,
+    /// As `AsksItsEnd`, then asks the stop again once asked to leave, the run ended.
+    AsksItsEndTwice,
     /// When the facade asks it, asking nothing.
     WhenAsked,
     /// On a fault.
@@ -195,6 +231,11 @@ impl MainThreadLoop for ProbeLoop {
                 end.ask_stop();
                 PROBE.wait_for_leave();
             }
+            Leaving::AsksItsEndTwice => {
+                end.ask_stop();
+                PROBE.wait_for_leave();
+                end.ask_stop();
+            }
             Leaving::WhenAsked => PROBE.wait_for_leave(),
             Leaving::Fails => {
                 return Err(EngineError::new(
@@ -298,9 +339,22 @@ fn started(
     profile: HostProfile,
     present: &'static [&'static PresentModule],
 ) -> (Engine, RemovedFolder) {
+    started_with(name, profile, present, &[])
+}
+
+/// An engine as `started` makes it, its arguments then `more`.
+fn started_with(
+    name: &str,
+    profile: HostProfile,
+    present: &'static [&'static PresentModule],
+    more: &[&str],
+) -> (Engine, RemovedFolder) {
     let folder = std::env::temp_dir().join(format!("t3dd-main-{name}-{}", std::process::id()));
     let removed = RemovedFolder(folder.clone());
-    let launch = launch_in(&folder, None);
+    let mut launch = launch_in(&folder, None);
+    launch
+        .arguments
+        .extend(more.iter().map(|argument| (*argument).to_owned()));
     let started = EngineBuilder::new(HostKind::Game, profile)
         .arguments(launch.arguments)
         .modules(present, &DIRECTORY, BuildMark(""))
@@ -453,8 +507,9 @@ fn a_panic_of_the_loop_gives_the_hand_back() {
 #[test]
 fn a_panic_of_the_conductor_makes_the_loop_leave() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    PANIC_ON_RUN.store(true, Ordering::SeqCst);
+    let armed = PanicArmed::arm();
     let (engine, run, _folder) = ran("panic", Leaving::WhenAsked);
+    drop(armed);
     let refused = run
         .err()
         .unwrap_or_else(|| panic!("the run says the panic"));
@@ -475,7 +530,13 @@ fn an_engine_away_dropped_without_a_run_stops_in_order() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     PROBE.ready(Leaving::Alone);
     let (engine, _folder) = started("dropped", HostProfile::Development, &WITH_WINDOW);
+    let words = LAST_WORDS.load(Ordering::SeqCst);
     drop(engine);
+    assert_eq!(
+        LAST_WORDS.load(Ordering::SeqCst),
+        words + 1,
+        "the thread of the conductor ended before the drop returned"
+    );
     assert_eq!(
         PROBE
             .seen
@@ -509,4 +570,32 @@ fn without_a_window_the_conductor_stays_on_the_calling_thread() {
         assert!(!PROBE.door_found.load(Ordering::SeqCst), "{name}: no door");
         assert!(engine.stop().stop.is_some(), "{name}");
     }
+}
+
+/// The stop of the conductor is asked only while a run ordered has not ended: a stop without a
+/// run only orders it, so that the stop plays the tasks of the service left (only a run spends a
+/// request, `FrameConductor::play_service_left` reads it), and the end lent to the loop asks
+/// nothing once the run ended. A host with a module always has a worker of the service (its
+/// preparation is a blocking task): the play without one is not reached here, the request is
+/// counted instead.
+#[test]
+fn the_stop_is_asked_only_while_a_run_goes_on() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::Alone);
+    let (engine, _folder) = started("no-run", HostProfile::Development, &WITH_WINDOW);
+    let requests = STOP_REQUESTS.load(Ordering::SeqCst);
+    assert!(engine.stop().stop.is_some());
+    assert_eq!(
+        STOP_REQUESTS.load(Ordering::SeqCst),
+        requests,
+        "a stop without a run asks no stop of the conductor"
+    );
+    let (engine, run, _folder) = ran("asked-late", Leaving::AsksItsEndTwice);
+    assert_eq!(cause_of(run), ExitCause::Asked);
+    assert_eq!(
+        STOP_REQUESTS.load(Ordering::SeqCst),
+        requests + 1,
+        "the loop's second request, after the run ended, asks nothing"
+    );
+    assert!(engine.stop().stop.is_some());
 }

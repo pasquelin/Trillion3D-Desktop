@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
 
 use t3dd_base::{EngineError, HostProfile, ModuleName, message};
@@ -101,16 +101,20 @@ fn conductor_panicked() -> EngineError {
 /// What the thread of the conductor runs: the start of the conductor, then the order of the main
 /// thread. A panic is caught at the edge of the thread, as it is its last frame: the host is
 /// stopped as it unwinds, as when it ran on the main thread.
-fn conduct(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) -> AwayEnd {
-    catch_unwind(AssertUnwindSafe(|| drive(parts, to_main, orders)))
+fn conduct(parts: StartParts, word: &LastWord) -> AwayEnd {
+    catch_unwind(AssertUnwindSafe(|| drive(parts, word)))
         .unwrap_or_else(|_panic| AwayEnd::panicked())
 }
 
 /// The start of the conductor, said to the main thread, then the run and the stop, or the stop
 /// alone; the last word for the main thread. The file of the journal the host opened is left open
-/// by the stop: the main thread closes it once its loop left, so that what the loop says at its
-/// end is written.
-fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) -> AwayEnd {
+/// by the stop, which writes in `word` whether there is one: the main thread closes it once its
+/// loop left, so that what the loop says at its end is written. Once the run ended, a request to
+/// stop of the main thread is no longer posed: only a run spends it, and the stop would read it.
+fn drive(parts: StartParts, word: &LastWord) -> AwayEnd {
+    let (to_main, Some(orders)) = (&word.to_main, word.taken.as_ref()) else {
+        return AwayEnd::panicked();
+    };
     let refused = |refusal| AwayEnd {
         run: Some(Err(refusal)),
         report: ExitReport::of_run(ExitCause::Asked),
@@ -120,6 +124,7 @@ fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) 
         Ok(engine) => engine,
         Err(refusal) => return refused(refusal),
     };
+    engine.leave_journal_open(Arc::clone(&word.journal_file));
     let Some(stop) = engine.stop_handle() else {
         return refused(error::part(
             "the conductor",
@@ -132,32 +137,56 @@ fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) 
         Ok(Order::Run) => {
             #[cfg(test)]
             tests::panic_if_asked();
-            Some(engine.run())
+            let run = engine.run();
+            word.run_over.store(true, Ordering::Release);
+            Some(run)
         }
         Ok(Order::Stop) | Err(RecvError) => None,
     };
-    let journal_file = engine.journal_file.swap(false, Ordering::Relaxed);
     AwayEnd {
         run,
         report: engine.stop(),
-        journal_file,
+        journal_file: false,
     }
 }
 
 /// The last word of the thread of the conductor, sent as it is let go: at the end of the body,
-/// or as a panic of the body unwinds (the request to the loop to leave), so that the main thread
-/// is always told. What the body holds besides is let go before; its hold of `alive` goes last,
-/// which tells the main thread the body ended.
+/// or as a panic of the body unwinds, so that the main thread is always told. As it is let go, it
+/// asks the loop to leave (a panic of that request caught), then lets go of that request and of
+/// the queue of the orders, and only then sends the word; its hold of `alive` goes last, which
+/// tells the main thread the body ended.
 struct LastWord {
     to_main: Sender<ToMain>,
     end: Option<AwayEnd>,
+    /// Whether the journal writes a file the main thread closes, written by the stop.
+    journal_file: Arc<AtomicBool>,
+    /// Raised once the run of the conductor ended.
+    run_over: Arc<AtomicBool>,
+    leave: Option<LeaveAsker>,
+    taken: Option<Receiver<Order>>,
     _alive: Sender<()>,
+}
+
+impl LastWord {
+    /// Keeps `end`, the word sent as this is let go.
+    fn says(&mut self, end: AwayEnd) {
+        self.end = Some(end);
+    }
 }
 
 impl Drop for LastWord {
     fn drop(&mut self) {
-        let end = self.end.take().unwrap_or_else(AwayEnd::panicked);
+        drop(self.taken.take());
+        if let Some(leave) = self.leave.take() {
+            // The loop never runs on without an engine behind it.
+            let _asked = catch_unwind(AssertUnwindSafe(|| leave.ask()));
+            drop(leave);
+        }
+        let mut end = self.end.take().unwrap_or_else(AwayEnd::panicked);
+        end.journal_file = self.journal_file.load(Ordering::Relaxed);
         let _told = self.to_main.send(ToMain::Ended(Box::new(end)));
+        #[cfg(test)]
+        tests::last_word_sent();
     }
 }
 
@@ -192,19 +221,21 @@ pub(super) fn start_away(
     let scheduler = Arc::clone(&parts.scheduler);
     let (orders, taken) = channel();
     let (alive_held, alive) = channel();
+    let run_over = Arc::new(AtomicBool::new(false));
+    let mut word = LastWord {
+        to_main,
+        end: None,
+        journal_file: Arc::new(AtomicBool::new(false)),
+        run_over: Arc::clone(&run_over),
+        leave: Some(leave),
+        taken: Some(taken),
+        _alive: alive_held,
+    };
     let made = scheduler.spawn_dedicated(
         spec,
         Box::new(move |_thread| {
-            let mut word = LastWord {
-                to_main,
-                end: None,
-                _alive: alive_held,
-            };
-            word.end = Some(conduct(parts, &word.to_main, &taken));
-            drop(taken);
-            // The loop never runs on without an engine behind it.
-            leave.ask();
-            drop(leave);
+            let end = conduct(parts, &word);
+            word.says(end);
         }),
     );
     if let Err(refused) = made {
@@ -229,6 +260,8 @@ pub(super) fn start_away(
                     queue,
                     alive,
                     conductor,
+                    ran: false,
+                    run_over: Arc::clone(&run_over),
                     waiting,
                     loop_fault: RefCell::new(None),
                     end: RefCell::new(None),
@@ -290,6 +323,10 @@ pub(crate) struct AwayEngine {
     /// Falls when the body of the thread of the conductor ended.
     alive: Receiver<()>,
     conductor: ConductorStop,
+    /// Whether a run was ordered.
+    ran: bool,
+    /// Raised by the thread of the conductor once its run ended.
+    run_over: Arc<AtomicBool>,
     /// A loop given during the start, before the run.
     waiting: Option<Box<dyn MainThreadLoop>>,
     /// The fault the loop left on, until the run gives it.
@@ -303,7 +340,7 @@ struct MainEnd<'a>(&'a AwayEngine);
 
 impl EngineEnd for MainEnd<'_> {
     fn ask_stop(&self) {
-        self.0.conductor.request();
+        self.0.ask_conductor_stop();
     }
 
     fn stop_and_wait(&self) {
@@ -319,6 +356,7 @@ impl AwayEngine {
         if self.end.get_mut().is_none() {
             // Refused, the thread has ended: its last word is in the queue.
             let _ordered = self.orders.send(Order::Run);
+            self.ran = true;
             let mut next = self.waiting.take();
             while self.end.get_mut().is_none() {
                 if let Some(run) = next.take() {
@@ -344,7 +382,10 @@ impl AwayEngine {
             .map_or(Ok(ExitReport::of_run(ExitCause::Asked)), |end| {
                 match (end.run.take(), fault) {
                     (Some(Ok(_)), Some(fault)) => {
-                        end.report.cause = ExitCause::LoopFailed;
+                        // A stop on a panic keeps its cause: the loop fault only replaces `Asked`.
+                        if end.report.cause == ExitCause::Asked {
+                            end.report.cause = ExitCause::LoopFailed;
+                        }
                         Err(fault)
                     }
                     (Some(run), _) => run,
@@ -394,8 +435,20 @@ impl AwayEngine {
     /// Asks the conductor to stop, then waits for its last word; at once once it came.
     fn stop_and_wait(&self) {
         if self.end.borrow().is_none() {
-            self.conductor.request();
+            self.ask_conductor_stop();
             self.await_end();
+        }
+    }
+
+    /// Asks the run of the conductor to stop, while a run was ordered and has not ended: only a
+    /// run spends the request, and a request left after it would end the play of the tasks of the
+    /// service the stop leaves to the conductor. A request that comes between the end of the run
+    /// and the flag raised after it is that of a stop asked meanwhile, as `engine.stop` would.
+    fn ask_conductor_stop(&self) {
+        if self.ran && !self.run_over.load(Ordering::Acquire) {
+            self.conductor.request();
+            #[cfg(test)]
+            tests::stop_requested();
         }
     }
 
@@ -444,12 +497,13 @@ impl AwayEngine {
     }
 
     /// Stops the host if its thread runs, waits for its end, and closes the file of the journal.
-    /// A loop given and never run is let go first. The conductor is asked to stop as well as
-    /// ordered: a run left by a panic of the loop reads no order.
+    /// A loop given and never run is let go first. A run ordered and not ended is asked to stop as
+    /// well as ordered: a run left by a panic of the loop reads no order; without a run, the order
+    /// alone, so that the stop plays the tasks of the service left.
     fn finish(&mut self) {
         if self.end.get_mut().is_none() {
             drop(self.waiting.take());
-            self.conductor.request();
+            self.ask_conductor_stop();
             // Refused, the thread has ended: its last word is in the queue.
             let _ordered = self.orders.send(Order::Stop);
             self.await_end();

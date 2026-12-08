@@ -230,6 +230,9 @@ pub(crate) struct LocalEngine {
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
+    /// When another thread closes the file of the journal (the main thread, once its loop left,
+    /// amendment 46): the stop leaves it open and writes here whether the journal writes one.
+    journal_closed_by: Option<Arc<AtomicBool>>,
     /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
@@ -238,6 +241,12 @@ pub(crate) struct LocalEngine {
 }
 
 impl LocalEngine {
+    /// Leaves the file of the journal open at the stop: the stop writes in `closer` whether the
+    /// journal writes one, for the thread that closes it.
+    pub(crate) fn leave_journal_open(&mut self, closer: Arc<AtomicBool>) {
+        self.journal_closed_by = Some(closer);
+    }
+
     /// The request to stop its conductor, while it runs.
     pub(crate) fn stop_handle(&self) -> Option<t3dd_frame::conductor::ConductorStop> {
         self.running
@@ -362,12 +371,17 @@ impl LocalEngine {
         {
             self.cause = ExitCause::StoppedOnPanic;
         }
-        finish(
-            scheduler,
-            commands,
-            self.journal_file.load(Ordering::Relaxed),
-            &mut report,
-        );
+        // Whether the journal writes a file, read now: closed here, or, when another thread closes
+        // it, said to that thread.
+        let holds_file = self.journal_file.load(Ordering::Relaxed);
+        let close_here = match &self.journal_closed_by {
+            Some(closer) => {
+                closer.store(holds_file, Ordering::Relaxed);
+                false
+            }
+            None => holds_file,
+        };
+        finish(scheduler, commands, close_here, &mut report);
         (report, status)
     }
 }
