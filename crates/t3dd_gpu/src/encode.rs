@@ -3513,17 +3513,10 @@ pub(crate) mod tests {
         let leased = device
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a lease: {error}"));
-        let lease = {
-            let header = PassHeader::main(40, leased.pass_region());
-            let mut pass = device
-                .begin_copy(&header)
-                .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let header = PassHeader::main(40, leased.pass_region());
+        let lease = ImageTape::Recorded(copy_tape(&device, &header, |pass| {
             pass.fill_buffer(word_of(first), 40);
-            ImageTape::Recorded(
-                pass.finish()
-                    .unwrap_or_else(|error| panic!("a tape: {error}")),
-            )
-        };
+        }));
         for skipped in [
             ImageTape::Recorded(empty_tape(&device, QueueRole::Main)),
             lease,

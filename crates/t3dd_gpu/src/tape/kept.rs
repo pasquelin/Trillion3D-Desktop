@@ -882,13 +882,9 @@ pub(crate) mod tests {
         let device = device(&DeviceOptions::default());
         let range = whole(buffer(&device, 16), 16);
         let parts = device.free_kept_parts();
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        recorder.fill_buffer(range, 1);
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+            recorder.fill_buffer(range, 1);
+        });
         let counted = allocation_counter::measure(|| {
             let kept = tape.keep();
             assert!(kept.as_ref().is_ok_and(|kept| kept.part.is_some()));
@@ -908,28 +904,20 @@ pub(crate) mod tests {
         let ring = device
             .create_readback_ring(2, 16)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
-        assert!(ticket.is_ok(), "{ticket:?}");
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+            let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
+            assert!(ticket.is_ok(), "{ticket:?}");
+        });
         let before = device.tape_chunks().free;
         let parts = device.free_kept_parts();
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeWritesReadback));
         assert!(device.tape_chunks().free > before, "its chunks come back");
         assert_eq!(device.free_kept_parts(), parts, "no part taken");
         // Nor does the realization keep one.
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
-        assert!(ticket.is_ok(), "{ticket:?}");
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+            let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
+            assert!(ticket.is_ok(), "{ticket:?}");
+        });
         let main = device.objects.queues.native(QueueRole::Main);
         let made = reference(&device).encode_kept(&tape, &device.handles(), main);
         assert_eq!(made.err(), Some(GpuError::KeptTapeWritesReadback));
@@ -942,39 +930,31 @@ pub(crate) mod tests {
         assert!(device.begin_upload_region(0).is_ok());
         let parts = device.free_kept_parts();
         // A copy from an upload.
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let sent = recorder
-            .upload(16, &mut |_| {})
-            .unwrap_or_else(|error| panic!("an upload: {error}"));
-        recorder.copy_buffer(&BufferCopy {
-            from: sent,
-            to: target,
-            to_offset: 0,
+        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+            let sent = recorder
+                .upload(16, &mut |_| {})
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            recorder.copy_buffer(&BufferCopy {
+                from: sent,
+                to: target,
+                to_offset: 0,
+            });
         });
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
         let before = device.tape_chunks().free;
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeNamesUploadRing));
         assert!(device.tape_chunks().free > before, "its chunks come back");
         // A copy whose source names the ring by hand.
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        recorder.copy_buffer(&BufferCopy {
-            from: BufferRange {
-                buffer: BufferRef::Upload,
-                offset: 0,
-                bytes: 16,
-            },
-            to: target,
-            to_offset: 0,
+        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+            recorder.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    buffer: BufferRef::Upload,
+                    offset: 0,
+                    bytes: 16,
+                },
+                to: target,
+                to_offset: 0,
+            });
         });
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
         let before = device.tape_chunks().free;
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeNamesUploadRing));
         assert!(device.tape_chunks().free > before, "its chunks come back");
