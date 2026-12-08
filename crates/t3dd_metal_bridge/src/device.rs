@@ -1054,6 +1054,11 @@ impl BridgeDevice {
         let resident = self.table.is_ready(desc.resource)?;
         let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
+            // A texture of a layer has no view (`docs/design/gpu.md` amendment 16 line 15 (i)):
+            // refused before any count is taken.
+            if matches!(resource, NativeObject::LayerTexture(_)) {
+                return Err(BridgeError::UsageMismatch);
+            }
             // A shader reads a buffer by its address up to its own length, which no neutral
             // buffer has: a view of a buffer waits for nothing, its buffer is ready first.
             if !resident && matches!(resource, NativeObject::Buffer(_)) {
@@ -1085,19 +1090,11 @@ impl BridgeDevice {
     }
 
     /// Retires the object of `slot`, from any thread (F11 `retire`, P28): refused, and nothing
-    /// marked, for a slot of another device, stale, or already retiring, and for a texture of the
-    /// layer of a surface, which its surface alone retires (`gpu.usage_mismatch`; read before the
-    /// generation of the slot, so a stale slot whose rank holds such a texture now is refused by
-    /// this code too). It is given back by the service point once no batch nor the GPU can still
-    /// name it.
+    /// marked, for a slot of another device, stale, or already retiring, and, once its generation
+    /// is checked, for a texture of the layer of a surface, which its surface alone retires
+    /// (`gpu.usage_mismatch`; a mark of the word the retirement reads already). It is given back
+    /// by the service point once no batch nor the GPU can still name it.
     pub fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
-        if slot.device() == self.id.tag()
-            && self.table.with_object(slot.rank(), |object| {
-                matches!(object, Some(NativeObject::LayerTexture(_)))
-            })
-        {
-            return Err(BridgeError::UsageMismatch);
-        }
         self.table.retire(slot)
     }
 

@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 44] = [
+    const TESTS: [Test<Body>; 46] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -299,6 +299,16 @@ mod apple {
             name: "inscriptions_leave_the_table_at_recreate_and_at_the_end",
             allocation: false,
             body: inscriptions_leave_the_table_at_recreate_and_at_the_end,
+        },
+        Test {
+            name: "lowered_images_give_their_inscriptions_back",
+            allocation: false,
+            body: lowered_images_give_their_inscriptions_back,
+        },
+        Test {
+            name: "a_stale_slot_of_a_layer_texture_is_stale",
+            allocation: false,
+            body: a_stale_slot_of_a_layer_texture_is_stale,
         },
         Test {
             name: "present_reserves_come_and_go_with_the_surface",
@@ -1920,6 +1930,127 @@ mod apple {
             "an inscription is retired by the end of its surface",
         )?;
         given_back(&mut made.opened, after)?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `lowered_images_give_their_inscriptions_back` (`docs/design/gpu.md` amendment 46 line 5):
+    /// on a surface of the path `compose` made with three images, three images taken at once
+    /// inscribe three textures; `configure` with two retires every inscription, and the service
+    /// point gives each back, the third among them, which no place would take again; the next
+    /// image is inscribed anew. On each path. Fault seen failing: `configure` that keeps the
+    /// inscriptions when only the number changes, the slots stay live.
+    fn lowered_images_give_their_inscriptions_back(main: MainThreadMarker) -> Ran {
+        each_path(main, lowered_images_on)
+    }
+
+    fn lowered_images_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let three = LayerDesc {
+            final_copy: FinalCopy::Compose,
+            images: Some(image_count(THREE_IMAGES)?),
+            ..COPY_LAYER
+        };
+        let two = LayerDesc {
+            images: Some(image_count(TWO_IMAGES)?),
+            ..three
+        };
+        let Some(mut made) = made_with(main, api, &three)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let mut drawn = some(made.surface.take(), "the surface")?;
+        let mut taken = Vec::with_capacity(THREE_IMAGES as usize);
+        for _ in 0..THREE_IMAGES {
+            taken.push(some(
+                drawn.acquire(),
+                "an image of the layer made with three",
+            )?);
+        }
+        let mut slots = Vec::with_capacity(THREE_IMAGES as usize);
+        for image in taken {
+            let (_, slot, _) = some(
+                must(image.slot(), "the inscription of the image")?,
+                "an inscription on the path compose",
+            )?;
+            slots.push(slot);
+            must(
+                compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
+                "an image presented",
+            )?;
+        }
+        check(
+            drawn.counters().fresh_images == u64::from(THREE_IMAGES),
+            "three images out at once inscribe three textures",
+        )?;
+        must(drawn.configure(&two), "configure, two images")?;
+        for &slot in &slots {
+            check(
+                made.opened.device.is_ready(slot) == Err(BridgeError::NotLive),
+                "every inscription is retired when the number of images changes",
+            )?;
+        }
+        for slot in slots {
+            given_back(&mut made.opened, slot)?;
+        }
+        let (_, _, anew) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
+        check(anew, "the next image is inscribed anew")?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `a_stale_slot_of_a_layer_texture_is_stale` (`docs/design/gpu.md` amendment 46 line 2): a
+    /// slot of the device given back, whose rank now holds a texture of a layer, is refused by
+    /// `retire` as stale, not as a texture of a layer: the generation is read first. On each
+    /// path. Fault seen failing: the mark read before the generation, `UsageMismatch`.
+    fn a_stale_slot_of_a_layer_texture_is_stale(main: MainThreadMarker) -> Ran {
+        each_path(main, stale_layer_slot_on)
+    }
+
+    fn stale_layer_slot_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        // The output of the presenter is left alone: a texture of its own, retired and given
+        // back, gives its rank to the next creation, the inscription below.
+        let gone = must(
+            made.opened.device.create_texture(&TextureDesc {
+                width: PIXELS,
+                height: PIXELS,
+                format: COPY_LAYER.format,
+                usage: TextureUsage::RENDER_TARGET,
+                kind: MemoryKind::Device,
+            }),
+            "a texture",
+        )?;
+        must(made.opened.device.retire(gone), "the texture retired")?;
+        // Given back by its caller, in two steps (out of the residency set, then gone).
+        let opened = &mut made.opened;
+        let mut released = false;
+        for _ in 0..ROUNDS {
+            must(opened.service.service(&opened.device), "the service point")?;
+            if opened.service.release(&opened.device, gone).is_ok() {
+                released = true;
+                break;
+            }
+        }
+        check(released, "the texture retired is given back")?;
+        let (_parent, mut drawn) = compose_surface(main, &made.opened.device)?;
+        let image = some(drawn.acquire(), "an image to draw")?;
+        let (_, slot, _) = some(
+            must(image.slot(), "the inscription of the image")?,
+            "an inscription on the path compose",
+        )?;
+        check(
+            made.opened.device.retire(slot) == Err(BridgeError::UsageMismatch),
+            "the caller cannot retire a texture of a layer",
+        )?;
+        check(
+            made.opened.device.retire(gone) == Err(BridgeError::StaleHandle),
+            "a stale slot is refused as stale, whatever its rank holds now",
+        )?;
+        must(
+            compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
+            "the image presented",
+        )?;
         Ok(Outcome::Passed)
     }
 

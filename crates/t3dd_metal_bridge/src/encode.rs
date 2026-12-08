@@ -2355,7 +2355,9 @@ impl NativeBatch {
     /// commands of this batch wrote it, nothing copied (`docs/design/gpu.md` amendment 16 line 16
     /// (b)): the commands that write the texture of the image (its inscription,
     /// [`SurfaceImage::slot`]) are encoded in this batch, before its submission, so that under
-    /// Metal 4 they run after the queue waited for the drawable. Refused: an image of another
+    /// Metal 4 they run after the queue waited for the drawable; a write of the slot encoded in
+    /// another batch, or after this presentation, is a fault of the caller the boundary does not
+    /// check (the contract of [`SurfaceImage::slot`]). Refused: an image of another
     /// surface or of a generation of the chain passed (`gpu.stale_handle`); its texture not of the
     /// size, the format and the path of the layer (`BridgeSurface::fits`), the image then let go,
     /// never held (`gpu.surface.image_stale`: made before a change of the layer, delivered after

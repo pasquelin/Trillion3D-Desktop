@@ -553,7 +553,7 @@ fn place_for_inscription(places: impl Iterator<Item = (Option<u64>, bool)>) -> O
 /// it ([`BridgeDevice::retire`] refuses it): the retirement fails only for a slot its caller gave
 /// back already, which is then not sent.
 fn retire_inscription(table: &NativeTable<NativeObject>, core: &ServiceHome, slot: NativeSlot) {
-    if table.retire(slot).is_ok() {
+    if table.retire_owned(slot).is_ok() {
         core.retire_inscription(slot);
     }
 }
@@ -1562,7 +1562,9 @@ impl BridgeSurface {
     /// `acquire` when it comes back held. A change of the format or of the path lets go the images
     /// waiting (held, of the newest update, in the sink), of the layer as it was, and retires the
     /// inscriptions of the textures of the layer (on the path `compose`: their textures are of
-    /// the layer as it was); any other change keeps them. A change of the color space or of the
+    /// the layer as it was); a change of the number of images in service retires those
+    /// inscriptions too, so that a place Core Animation no longer gives a texture to holds none;
+    /// any other change keeps them. A change of the color space or of the
     /// range takes off the metadata of extended range set before (P112): none stays on a space it
     /// does not describe. A color space
     /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
@@ -1625,6 +1627,10 @@ impl BridgeSurface {
         }
         if remade {
             self.let_go_waiting();
+        }
+        // A number of images changed may leave a place never taken again, its texture held:
+        // the textures of the layer are inscribed anew (`docs/design/gpu.md` amendment 46 line 5).
+        if remade || images.is_some() {
             self.retire_inscriptions();
         }
         Ok(())
@@ -1709,15 +1715,20 @@ impl BridgeSurface {
     /// Inscribes `texture` in the table, as a texture of its layer the boundary never destroys
     /// (one `Arc`), on a free place, else on the place acquired least recently among those no
     /// image acquired or held holds, whose inscription is retired after the last batch that may
-    /// name it; gives the place. Refused, nothing inscribed and nothing retired: every place held
-    /// (`gpu.out_of_bounds`, a fault the count of the images makes impossible), the device gone
-    /// (`gpu.use_after_destroy`), the table full (`gpu.table_full`). Off the steady state: at most
-    /// as many times per chain as the layer has images while Core Animation gives its textures
-    /// again; it allocates.
+    /// name it; gives the place. Refused, nothing inscribed and nothing retired: a texture whose
+    /// format is no longer the layer's (`gpu.surface.image_stale`; one message, read here only,
+    /// never on the steady state); every place held (`gpu.out_of_bounds`, a fault the count of
+    /// the images makes impossible); the device gone or being destroyed (`gpu.use_after_destroy`:
+    /// its table gone, or its service point closed, which would never give the inscription
+    /// back); the table full (`gpu.table_full`). Off the steady state: at most as many times per
+    /// chain as the layer has images while Core Animation gives its textures again; it allocates.
     fn inscribe(
         &mut self,
         texture: &Retained<ProtocolObject<dyn MTLTexture>>,
     ) -> Result<usize, BridgeError> {
+        if texture.pixelFormat() != self.desc.format.native() {
+            return Err(BridgeError::SurfaceImageStale);
+        }
         let held = &self.shared.held_places;
         let place = place_for_inscription(self.inscriptions.iter().zip(held.iter()).map(
             |(place, held)| {
@@ -1730,6 +1741,9 @@ impl BridgeSurface {
         ))
         .ok_or(BridgeError::OutOfBounds)?;
         let table = self.table.upgrade().ok_or(BridgeError::NotLive)?;
+        if !self.core.is_open() {
+            return Err(BridgeError::NotLive);
+        }
         let reservation = table.reserve(None)?;
         if let Some(kept) = self.inscriptions.get_mut(place).and_then(Option::take) {
             retire_inscription(&table, &self.core, kept.slot);
@@ -1745,7 +1759,7 @@ impl BridgeSurface {
             usage: TextureUsage::RENDER_TARGET,
             placed: false,
         });
-        let slot = reservation.publish(Arc::new(object), false, false);
+        let slot = reservation.publish_owned(Arc::new(object));
         if let Some(free) = self.inscriptions.get_mut(place) {
             *free = Some(Inscription {
                 texture: SharedTexture(Retained::clone(texture)),
@@ -2189,9 +2203,20 @@ impl SurfaceImage {
     /// format of the image, which a batch names to write it before it presents it) and whether
     /// the inscription was made for this acquisition (`true`) or taken again from an acquisition
     /// before (`false`); on the path `copy`, `None`. The inscription refused at the acquisition,
-    /// its refusal: every place held (`gpu.out_of_bounds`, a fault), the device gone
+    /// its refusal: a texture whose format is no longer the layer's (`gpu.surface.image_stale`),
+    /// every place held (`gpu.out_of_bounds`, a fault), the device gone or being destroyed
     /// (`gpu.use_after_destroy`), the table full (`gpu.table_full`); the image is still the
     /// caller's, held again if let go. Read without a message.
+    ///
+    /// **The contract of the caller** (`docs/design/gpu.md` amendment 46 line 3): the commands
+    /// that write the slot are encoded in the batch that presents this image
+    /// ([`crate::NativeBatch::present`]), before it, and never after its presentation nor in
+    /// another batch. The boundary does not check it, so as to pay nothing more on the path of an
+    /// image: the slot stays live while its place keeps the texture, so a write encoded after the
+    /// presentation, or in a batch submitted before the one that presents (under Metal 4, before
+    /// the queue waited for the drawable), may write an image the screen holds; a fault of the
+    /// caller that gives a wrong image, never a fault of memory (the texture lives while its slot
+    /// does).
     pub fn slot(&self) -> Result<Option<(u32, NativeSlot, bool)>, BridgeError> {
         match self.inscribed {
             Inscribed::Nowhere => Ok(None),

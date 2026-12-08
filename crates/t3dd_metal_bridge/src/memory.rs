@@ -462,11 +462,12 @@ impl NativeObject {
     }
 
     /// Whether it holds a native object of its own: a view of a buffer and the anchor of a heap
-    /// hold none; a texture of a layer holds one count of it.
+    /// hold none; a texture of a layer is its layer's, which the device does not count as kept at
+    /// its destruction (`kept_at_close`).
     pub(crate) fn holds_native(&self) -> bool {
         matches!(
             self,
-            Self::Buffer(_) | Self::Texture(_) | Self::TextureView { .. } | Self::LayerTexture(_)
+            Self::Buffer(_) | Self::Texture(_) | Self::TextureView { .. }
         )
     }
 

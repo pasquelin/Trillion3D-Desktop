@@ -209,7 +209,7 @@ impl ServiceHome {
     /// point gives it back once the epoch of its retirement is reached; the device destroyed,
     /// nothing is left to give back (the table went with the device, or keeps its objects).
     pub(crate) fn retire_inscription(&self, slot: NativeSlot) {
-        if self.closed.load(Ordering::SeqCst) == HOME_OPEN {
+        if self.is_open() {
             self.inscriptions.push(slot);
         }
     }
@@ -266,6 +266,11 @@ impl ServiceHome {
         } else {
             end.keep()
         }
+    }
+
+    /// Whether the device is open: its destruction has not begun. One atomic read.
+    pub(crate) fn is_open(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) == HOME_OPEN
     }
 
     /// Whether the device was destroyed once the GPU reached every value (F3): what comes back
