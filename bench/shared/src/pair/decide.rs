@@ -116,9 +116,9 @@ pub fn decide(
         (
             UNDECIDED,
             format!(
-                "issue {UNDECIDED}: both builds hold the same crate {}, a control « A against \
+                "issue {UNDECIDED}: both builds hold the same {}, a control « A against \
                  A », which compares nothing; {read}{cite}",
-                frame.crate_name()
+                frame.crates_said()
             ),
         )
     } else if let Some(because) = control.missing_because() {
@@ -195,7 +195,7 @@ pub(crate) mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
         let control = decision(&same, &Control::ThisRun);
-        let crate_named = format!("same crate {}", FRAME.crate_name());
+        let crate_named = format!("same {}", FRAME.crates_said());
         assert!(
             control["words"]
                 .as_str()

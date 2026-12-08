@@ -22,7 +22,7 @@ pub const TIMED_PROGRAM: &str = "gpu-plan-timed";
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
     bench: "gpu-plan",
-    crate_dir: GPU_CRATE,
+    crates: &[GPU_CRATE],
     timed: TIMED,
     program: TIMED_PROGRAM,
     profile: PROFILE,

@@ -34,37 +34,37 @@ pub struct Revision {
     pub named: String,
     /// The commit.
     pub commit: String,
-    /// The tree of the crate measured at that commit.
-    pub tree: String,
+    /// The tree of each crate measured at that commit, in the order of the frame.
+    pub tree: Vec<String>,
 }
 
 impl Revision {
-    /// As the settings of a result write it: the tree under the name of the crate of `frame`
+    /// As the settings of a result write it: each tree under the name of its crate of `frame`
     /// (`t3dd_tasks_tree`).
     pub fn written(&self, frame: &Frame) -> Value {
         let mut written = json!({ "named": self.named, "commit": self.commit });
-        written[format!("{}_tree", frame.crate_name())] = json!(self.tree);
+        for (name, tree) in frame.crate_names().zip(&self.tree) {
+            written[format!("{name}_tree")] = json!(tree);
+        }
         written
     }
 }
 
-/// The reading of a revision for the setting `name`: the commit, and the tree of the crate of
-/// `frame` there; refused when either is not in this repository.
+/// The reading of a revision for the setting `name`: the commit, and the tree of each crate of
+/// `frame` there; refused when one is not in this repository.
 fn revision(frame: &Frame, root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
     let commit = git(
         root,
         &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
     )
     .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
-    let tree = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("{commit}:{}", frame.crate_dir),
-        ],
-    )
-    .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {}: {e}", frame.crate_dir)))?;
+    let mut tree = Vec::with_capacity(frame.crates.len());
+    for dir in frame.crates {
+        tree.push(
+            git(root, &["rev-parse", "--verify", &format!("{commit}:{dir}")])
+                .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {dir}: {e}")))?,
+        );
+    }
     Ok(Revision {
         named: named.to_owned(),
         commit,
