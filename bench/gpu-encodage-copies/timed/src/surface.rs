@@ -11,8 +11,9 @@
 //! and one after, the acquisition of the image of that update (`GpuSurface::acquire`, where the
 //! realization takes the times of presentation the boundary gives, line 2 (c)) and its present
 //! (`GpuSurface::present`, the copy of an output into the image, a small submission of its own,
-//! where the realization finds the output by its tables, line 1 (e)); then plays a service point,
-//! not timed. A lot is R turns; its value is their time, summed, divided by R: ns per turn.
+//! where the realization finds the output by its tables, line 1 (e)). Before it, not timed, the
+//! present of the turn before is waited for and a service point played, which gives its
+//! background reserve back, as the module's service point does once the card reached it. A lot is R turns; its value is their time, summed, divided by R: ns per turn.
 //!
 //! Without a screen, without an adapter at the floor, or without an update of the display link
 //! within its limit (the screen asleep or locked, the window hidden), the launch stops with the
@@ -126,9 +127,9 @@ impl Presenter {
         }
     }
 
-    /// One turn: the update waited for, then its acquisition and its present timed, then a service
-    /// point. The inner error refuses the lot (no image at an update); the outer one stops the
-    /// launch.
+    /// One turn: the update waited for, the present before reached and a service point played,
+    /// then the acquisition and the present timed. The inner error refuses the lot (no image at an
+    /// update); the outer one stops the launch.
     fn turn(&mut self, surface: &mut GpuSurface) -> Result<Result<u64, String>, String> {
         if !self.next_update(surface) {
             return Err(if self.visible.load(Ordering::Acquire) {
@@ -142,6 +143,15 @@ impl Presenter {
                     .to_owned()
             });
         }
+        // The present before reached by the card, then a service point: the background reserve
+        // of that present given back, as the module's service point gives it once the card
+        // reached it. Not timed.
+        if let Some(point) = self.last.take() {
+            self.device
+                .wait_until(point, device::millis(self.setup.wait_limit_ms))
+                .map_err(|e| format!("the value of a present: {e}"))?;
+        }
+        device::serve(&self.device)?;
         self.frame += 1;
         let start = Instant::now();
         let acquired = surface
@@ -165,7 +175,6 @@ impl Presenter {
             .map_err(|e| format!("a present: {e}"))?;
         let took = start.elapsed();
         self.last = Some(ticket.point);
-        device::serve(&self.device)?;
         Ok(Ok(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX)))
     }
 

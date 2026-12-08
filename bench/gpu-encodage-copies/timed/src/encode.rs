@@ -57,9 +57,10 @@ const GRAPH: &str = "bench.gpu_copies.image";
 const ATTACHED: &str = "bench.gpu_copies";
 /// Fixed (format): the format of the texture of the rows, four bytes a texel.
 const ROWS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
-/// Fixed (format): the word the source holds, its four bytes unlike: a copy that did not arrive
-/// leaves another word.
-const SOURCE_WORD: u32 = 0x5A3C_A5C3;
+/// Fixed (format): the word the source holds, its four bytes alike, since Metal fills by a byte
+/// (a word whose bytes differ is a path blocked there): a copy that did not arrive leaves the
+/// cleared word, or what the card held.
+const SOURCE_WORD: u32 = 0xA5A5_A5A5;
 /// Fixed (format): the word the destination buffer is cleared to before the first image.
 const CLEARED_WORD: u32 = 0;
 /// Fixed (format): the bytes of a word.

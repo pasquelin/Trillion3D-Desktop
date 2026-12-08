@@ -65,7 +65,7 @@ le lot natif, là où la réalisation cherche chaque ressource). Rien d'autre n'
 le plan, ni l'enregistrement des bandes, ni la soumission, ni l'attente, ni le point de service.
 
 **La vérification des copies.** Avant la première image, le tampon source est rempli d'un mot
-(`0x5A3C_A5C3`) et la destination effacée (tampon) ou passée à la disposition d'une destination de
+(`0xA5A5_A5A5`, ses quatre octets égaux : Metal remplit par octet) et la destination effacée (tampon) ou passée à la disposition d'une destination de
 copie (texture). Après le dernier lot, la destination est relue (`ReadbackRing`) : **chaque place
 écrite doit tenir le mot de la source**. Sinon des commandes ont été sautées à l'encodage (une
 ressource pas encore résidente, par exemple), le temps lu n'est pas celui des copies demandées,
@@ -80,7 +80,9 @@ du programme tient la fenêtre et le lien d'affichage (`display_link`, à `T3DD_
 latence `T3DD_GPU_COPIES_LINK_LATENCY`), un fil de présentation joue les tours. Un tour attend la
 mise à jour suivante du lien (non chronométré), puis chronomètre d'un seul tenant
 `GpuSurface::acquire` et `GpuSurface::present` (le chemin `copy`, d'une sortie `Bgra8Unorm` de la
-taille de la surface), puis joue un point de service (non chronométré). La cadence de l'écran
+taille de la surface) ; avant eux, non chronométrés, la présentation du tour d'avant est attendue
+et un point de service joué, qui rend sa réserve de fond (ce que fait le point de service du
+module une fois la carte arrivée à sa valeur). La cadence de l'écran
 rythme les tours ; elle n'entre pas dans le temps lu.
 
 **Ce que le banc ne mesure pas** :

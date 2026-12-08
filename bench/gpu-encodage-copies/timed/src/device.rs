@@ -136,8 +136,9 @@ impl<'d> Maker<'d> {
     }
 }
 
-/// Records a pass of copies outside an image with `record`, submits it on the main queue and
-/// waits for its value, at most `limit`.
+/// Records a pass of copies outside an image with `record`, submits it on the main queue, waits
+/// for its value, at most `limit`, then plays a service point, which gives its background reserve
+/// back for the next submission outside an image.
 pub fn run_outside(
     device: &GpuDevice,
     limit: NanoDuration,
@@ -160,7 +161,8 @@ pub fn run_outside(
     };
     device
         .wait_until(point, limit)
-        .map_err(|e| format!("the value {} outside an image: {e}", point.value))
+        .map_err(|e| format!("the value {} outside an image: {e}", point.value))?;
+    serve(device)
 }
 
 /// The point of the last value submitted on the main queue.
