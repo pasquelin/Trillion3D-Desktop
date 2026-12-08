@@ -27,11 +27,11 @@ mod copies;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{Fields, Pair, Run};
+use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
-use serde_json::{Map, Value, json};
-use settings::{ENCODING_SHAPES, SHAPE_PATHS, Settings};
+use serde_json::{Value, json};
+use settings::{ENCODING_SHAPES, SHAPE_PATHS};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -47,18 +47,17 @@ const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-encodage-copies.json");
 
 struct GpuCopies {
-    settings: Option<Settings>,
-    environment: Map<String, Value>,
-    /// The two builds: their copies and their run folder, removed when dropped.
-    pair: Pair,
+    /// The settings read and the two builds, the frame's.
+    command: PairCommand,
+    /// The commands of an image of an encoding shape, read with the settings.
+    commands_per_image: u64,
 }
 
 impl Default for GpuCopies {
     fn default() -> Self {
         GpuCopies {
-            settings: None,
-            environment: Map::new(),
-            pair: Pair::new(&FRAME),
+            command: PairCommand::new(&FRAME),
+            commands_per_image: 0,
         }
     }
 }
@@ -129,43 +128,36 @@ impl Bench for GpuCopies {
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
-        let s = settings::read(root, trial)?;
-        self.environment = Pair::build_environment()?;
-        OUTPUT.name(&s.variant);
-        let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
-        self.settings = Some(s);
-        Ok(written)
+        let read = settings::read(root, trial)?;
+        self.commands_per_image = read.commands_per_image;
+        self.command.settings(read.common, &OUTPUT)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        self.pair.build(&context.root, &s.session)
+        self.command.build(&context.root)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        let words = rules::words();
-        let run = Run {
-            executions: s.executions,
-            params: &s.params,
-            paths: &s.paths,
-            rule: rules::RULE,
-            control: &s.control,
-            words: &words,
-            launch_fields: rules::LAUNCH_FIELDS,
-            bench_commit: &s.session.bench_commit,
-            noise_rule: rules::noise_rule(),
-        };
+        let paths = self
+            .command
+            .read()
+            .map(|s| s.paths.clone())
+            .unwrap_or_default();
         let encoding: Vec<&str> = SHAPE_PATHS
             .iter()
             .filter(|(shape, path)| {
-                ENCODING_SHAPES.contains(shape) && s.paths.iter().any(|p| p == path)
+                ENCODING_SHAPES.contains(shape) && paths.iter().any(|p| p == path)
             })
             .map(|(_, path)| *path)
             .collect();
-        let commands = s.commands_per_image;
-        self.pair.run(context, &run, &|launches, _| Fields {
+        let commands = self.commands_per_image;
+        let rules = Rules {
+            rule: rules::RULE,
+            words: rules::words(),
+            launch_fields: rules::LAUNCH_FIELDS,
+            noise_rule: rules::noise_rule(),
+        };
+        self.command.run(context, &rules, &|launches, _| Fields {
             after_paths: vec![(
                 "per_command",
                 rules::per_command(launches, &encoding, commands),

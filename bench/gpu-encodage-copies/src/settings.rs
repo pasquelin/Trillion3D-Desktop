@@ -2,9 +2,9 @@
 //! which a run must name; read and checked before the lock and the build (README.md,
 //! « Réglages »). The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, Control, Session};
+use bench_runner::pair::{self, PairSettings, Session};
 use bench_runner::{Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::Path;
 
 use crate::copies::FRAME;
@@ -186,24 +186,12 @@ pub const LEAST_MOST_LINK_CALLS: u64 = 1;
 /// many still far under a turn of a screen.
 pub const MOST_MOST_LINK_CALLS: u64 = 1_000;
 
-/// The settings, as read.
+/// The settings, as read: those the frame uses, and the commands of an image.
 pub struct Settings {
-    /// The bench's commit, the head, the reference and the work folder.
-    pub session: Session,
-    /// The launches of each build.
-    pub executions: u64,
-    /// The paths played, in the order the measured program plays them.
-    pub paths: Vec<String>,
+    /// What the frame uses.
+    pub common: PairSettings,
     /// The commands of an image of an encoding shape: the bands times the copies.
     pub commands_per_image: u64,
-    /// The control of the session: this run, or the one a measure read.
-    pub control: Control,
-    /// What each launch of the measured program is given (`--params`), but the changes of the
-    /// clock, which the machine side reads.
-    pub params: Value,
-    /// The result file's name beyond the published one (`bench_runner::pair::variant_parts`).
-    pub variant: Vec<String>,
-    written: Value,
 }
 
 /// The paths of `shapes`, in the order of the measured program.
@@ -446,27 +434,22 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         },
     });
     Ok(Settings {
-        session: Session {
-            bench_commit,
-            head,
-            reference,
-            work,
+        common: PairSettings {
+            session: Session {
+                bench_commit,
+                head,
+                reference,
+                work,
+            },
+            executions,
+            paths: paths_of(&shapes),
+            params,
+            control,
+            variant,
+            written,
         },
-        executions,
-        paths: paths_of(&shapes),
         commands_per_image: bands.saturating_mul(copies),
-        params,
-        control,
-        variant,
-        written,
     })
-}
-
-impl Settings {
-    /// The settings as the result writes them.
-    pub fn written(&self) -> Value {
-        self.written.clone()
-    }
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@
 //! CPU level, the same command. Nothing is written in the repository; the copies and their builds
 //! go with the run folder (DEC-131).
 
+pub mod command;
 pub mod control;
 pub mod decide;
 pub mod reading;
@@ -35,6 +36,7 @@ use std::process::{Command, Stdio};
 
 use settings::still_the_bench_commit;
 
+pub use command::{PairCommand, PairSettings, Rules};
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{

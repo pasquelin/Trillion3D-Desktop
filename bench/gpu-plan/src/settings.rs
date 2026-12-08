@@ -2,9 +2,9 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
 //! side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, Control, Session};
+use bench_runner::pair::{self, PairSettings, Session};
 use bench_runner::{Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::Path;
 
 use crate::copies::FRAME;
@@ -94,24 +94,6 @@ pub const DEFAULT_WAIT_LIMIT_MS: u64 = 10_000;
 /// Setting bound (bench.gpu_plan.wait_limit_ms): one millisecond at least.
 pub const LEAST_WAIT_LIMIT_MS: u64 = 1;
 
-/// The settings, as read.
-pub struct Settings {
-    /// The bench's commit, the head, the reference and the work folder.
-    pub session: Session,
-    /// The launches of each build.
-    pub executions: u64,
-    /// The paths played, in the order the measured program plays them.
-    pub paths: Vec<String>,
-    /// The control of the session: this run, or the one a measure read.
-    pub control: Control,
-    /// What each launch of the measured program is given (`--params`), but the changes of the
-    /// clock, which the machine side reads.
-    pub params: Value,
-    /// The result file's name beyond the published one (`bench_runner::pair::variant_parts`).
-    pub variant: Vec<String>,
-    written: Value,
-}
-
 /// The paths of `shapes`: one per shape and per stage, in the order of the measured program.
 fn paths_of(shapes: &[String]) -> Vec<String> {
     shapes
@@ -128,7 +110,7 @@ fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure.
-pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
+pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     let (head, reference, mainline) = pair::revisions(&FRAME, root, DEFAULT_MAINLINE)?;
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
     let bench_commit = pair::bench_commit(root)?;
@@ -222,7 +204,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
         },
     });
-    Ok(Settings {
+    Ok(PairSettings {
         session: Session {
             bench_commit,
             head,
@@ -250,13 +232,6 @@ fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop
         (LEAST_LOTS, LEAST_EXECUTIONS),
         trial,
     )
-}
-
-impl Settings {
-    /// The settings as the result writes them.
-    pub fn written(&self) -> Value {
-        self.written.clone()
-    }
 }
 
 #[cfg(test)]

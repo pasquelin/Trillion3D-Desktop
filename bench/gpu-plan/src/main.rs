@@ -25,11 +25,10 @@ mod copies;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{Fields, Pair, Run};
+use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
-use serde_json::{Map, Value, json};
-use settings::Settings;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -44,18 +43,14 @@ const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-plan.json");
 
 struct GpuPlan {
-    settings: Option<Settings>,
-    environment: Map<String, Value>,
-    /// The two builds: their copies and their run folder, removed when dropped.
-    pair: Pair,
+    /// The settings read and the two builds, the frame's.
+    command: PairCommand,
 }
 
 impl Default for GpuPlan {
     fn default() -> Self {
         GpuPlan {
-            settings: None,
-            environment: Map::new(),
-            pair: Pair::new(&FRAME),
+            command: PairCommand::new(&FRAME),
         }
     }
 }
@@ -112,35 +107,22 @@ impl Bench for GpuPlan {
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
-        let s = settings::read(root, trial)?;
-        self.environment = Pair::build_environment()?;
-        OUTPUT.name(&s.variant);
-        let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
-        self.settings = Some(s);
-        Ok(written)
+        let read = settings::read(root, trial)?;
+        self.command.settings(read, &OUTPUT)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        self.pair.build(&context.root, &s.session)
+        self.command.build(&context.root)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        let words = rules::words();
-        let run = Run {
-            executions: s.executions,
-            params: &s.params,
-            paths: &s.paths,
+        let rules = Rules {
             rule: rules::RULE,
-            control: &s.control,
-            words: &words,
+            words: rules::words(),
             launch_fields: rules::LAUNCH_FIELDS,
-            bench_commit: &s.session.bench_commit,
             noise_rule: rules::noise_rule(),
         };
-        self.pair.run(context, &run, &|_, _| Fields {
+        self.command.run(context, &rules, &|_, _| Fields {
             after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],
             last: vec![(
                 "designed_not_measured_here",
