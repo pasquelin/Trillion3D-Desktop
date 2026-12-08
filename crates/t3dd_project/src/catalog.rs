@@ -785,7 +785,12 @@ impl Fields for TomlFields<'_> {
         let found = table
             .get(field)
             .map(|found| found.as_str().map(str::to_owned));
-        converted(|| self.place(), &format!("{key}.{field}"), found, "a text")
+        converted(
+            || self.place(),
+            format_args!("{key}.{field}"),
+            found,
+            "a text",
+        )
     }
 }
 
@@ -803,10 +808,11 @@ impl JsonFields<'_> {
 }
 
 /// A field `key` read as `what`: `found` is none when the field is absent, and holds none when
-/// it is there but of another kind, refused at `place`.
+/// it is there but of another kind, refused at `place`. The key and the place are only written
+/// out for a refusal.
 fn converted<T>(
     place: impl FnOnce() -> String,
-    key: &str,
+    key: impl std::fmt::Display,
     found: Option<Option<T>>,
     what: &str,
 ) -> Result<Option<T>, EngineError> {
@@ -862,7 +868,12 @@ impl Fields for JsonFields<'_> {
                 let found = table
                     .given(field)
                     .map(|found| found.as_str().map(str::to_owned));
-                converted(|| self.place(), &format!("{key}.{field}"), found, "a text")
+                converted(
+                    || self.place(),
+                    format_args!("{key}.{field}"),
+                    found,
+                    "a text",
+                )
             }
             Some(_) => Err(invalid(&self.place(), &format!("`{key}` is not a table"))),
         }
