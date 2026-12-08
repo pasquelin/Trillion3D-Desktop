@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `--describe` prints what the build was compiled for; `--params` plays the shapes of an image it
-//! names (`image.rs`) and prints their lots, one JSON object on the standard output. Nothing is
+//! names (`image.rs`), times the plan, the parts and the submission of each image (the latter with
+//! the execution of the reference backend), and prints their lots, one JSON object on the standard
+//! output. Nothing is
 //! written to a file.
 
 mod image;

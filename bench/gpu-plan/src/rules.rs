@@ -3,9 +3,11 @@
 //! of every lot kept, at p99 the median of the 99th percentiles of the launches, each with the
 //! interquartile range of the quantity compared, the noise rule of bench/shared (DEC-103), the
 //! control « A against A » and the issues 1 to 3. What is this bench's own: the step of a path,
-//! the step of the clock times the readings of the clock one image's value sums (one for a plan,
-//! the calls of the parts for the parts), since each reading is read to one step; the words of its
-//! issues; the fields a launch writes; the text of its rule.
+//! the step of the clock times the readings of the clock one image's value sums (one for a plan or
+//! a submission, the calls of the parts for the parts), since each reading is read to one step;
+//! the words of its issues; the fields a launch writes; the text of its rule. The paths `*-submit`
+//! hold the execution of the reference backend, and the kept paths an upper bound of the gain of
+//! line 8 (README.md).
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::reading::SUMMARY;
@@ -67,7 +69,9 @@ pub fn noise_rule() -> String {
     format!(
         "{}; the step given is the resolution of the value of one image: the largest step of \
          the clock the launches wrote, times the readings of the clock that value sums (one for \
-         a plan, the calls of the parts of an image for the parts); the head is first, the \
+         a plan or a submission, the calls of the parts of an image for the parts); a path \
+         `*-submit` holds the execution of the reference backend, and the kept paths read an \
+         upper bound of the gain of line 8, a band kept never chosen; the head is first, the \
          reference second; at p50, the median of all the values of a build with their \
          interquartile range; at p99, the median of the 99th percentiles of the executions of a \
          build, each from its own lots, with the interquartile range of those percentiles; no \
@@ -106,8 +110,8 @@ mod tests {
     /// Fixed (test): the path of the tests.
     const PATH: &str = "kept-plan";
 
-    /// A launch of `build` that played `PATH` with `values`, refused or not.
-    fn launch(rank: u64, build: Build, values: &[f64], refused: bool) -> Launch {
+    /// A launch of `build` that played `PATH` with `values`, one reading of the clock a value.
+    fn launch(rank: u64, build: Build, values: &[f64]) -> Launch {
         Launch {
             rank,
             build,
@@ -119,7 +123,7 @@ mod tests {
                     "resolution_ns": STEP,
                     "readings_per_unit": 1,
                     "values": values,
-                    "refused": if refused { json!({ "lot": 0, "image": 0, "why": "test" }) } else { Value::Null },
+                    "refused": Value::Null,
                     "table": {},
                     "scheduler_config": "test",
                 }],
@@ -140,8 +144,8 @@ mod tests {
     fn run(head: f64, reference: f64) -> Vec<Launch> {
         let mut launches = Vec::new();
         for e in 0..EXECUTIONS {
-            launches.push(launch(2 * e, Build::Reference, &lots(reference, e), false));
-            launches.push(launch(2 * e + 1, Build::Head, &lots(head, e), false));
+            launches.push(launch(2 * e, Build::Reference, &lots(reference, e)));
+            launches.push(launch(2 * e + 1, Build::Head, &lots(head, e)));
         }
         launches
     }
@@ -195,7 +199,7 @@ mod tests {
     /// the clock, issue 3; the step is that of the clock times the readings one value sums.
     #[test]
     fn a_gap_below_the_clock_is_issue_3() {
-        let flat = |rank, build, value| launch(rank, build, &[value; 100], false);
+        let flat = |rank, build, value| launch(rank, build, &[value; 100]);
         let mut launches = Vec::new();
         for e in 0..EXECUTIONS {
             launches.push(flat(2 * e, Build::Reference, MIDDLE));

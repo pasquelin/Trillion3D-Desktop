@@ -8,8 +8,8 @@ soumission (`submit_image`, `crates/t3dd_gpu/src/submit.rs`), là où l'amendeme
 - **ligne 7** (« gpu O1 : le plan ne reprend plus un tour que la soumission a vidé en
   entier ») : la boucle de rejet du plan, qui récrit chaque case du tour d'avant alors que la
   soumission (`fill_lists`) les a déjà toutes prises ; en retour, `fill_lists` pose un drapeau
-  (`round_taken`) dans le nœud de soumission : du travail retiré du plan, du travail ajouté à la
-  soumission, l'un et l'autre mesurés ;
+  (`round_taken`) dans le nœud de soumission : du travail retiré du plan, mesuré, et du travail
+  ajouté à la soumission, que le banc ne peut pas isoler (voir les chemins `*-submit`) ;
 - **ligne 8** (« gpu O2 : la forme gardée choisie lue une fois par bande et par image ») : la
   lecture `ImageTape::resubmitted` (`KeptTape::is_chosen`), faite quatre fois par bande gardée
   et par image (les deux passes de `share`, `mark`, et `encode_parts` sur les fils des parts).
@@ -74,8 +74,8 @@ chronométré : ni l'enregistrement des bandes, ni la prise des cases, ni l'atte
 | `plain-parts` | les appels des parts de la même image, sommés | rien de la ligne 7 ; de la ligne 8, la lecture d'un booléen au lieu de `resubmitted` sur une bande non gardée : attendu dans le bruit |
 | `kept-plan` | le plan d'une image de B bandes gardées | les **lignes 7 et 8 ensemble** : la boucle de rejet, et trois lectures `is_chosen` (`Arc::ptr_eq`, une indexation, une lecture `Relaxed`) de moins par bande, une écriture de plus |
 | `kept-parts` | les appels des parts de la même image, sommés | la **ligne 8** côté parts : une lecture `is_chosen` de moins par bande |
-| `plain-submit` | la soumission de l'image de B bandes enregistrées | ce que la **ligne 7** ajoute à la soumission : `fill_lists` pose `round_taken` quand il a pris chaque case du tour |
-| `kept-submit` | la soumission de l'image de B bandes gardées | la même chose sur la forme gardée ; la ligne 8 n'y change rien |
+| `plain-submit` | la soumission de l'image de B bandes enregistrées, **exécution de la réalisation de référence comprise** | la soumission de la référence exécute sur le processeur toutes les commandes de l'image : ce chemin comprend cette exécution, ne vaut pas pour une carte et **ne peut pas montrer le coût du drapeau** de la ligne 7 (`round_taken`, posé par `fill_lists`, qu'aucun appel public ne chronomètre seul) ; il dit seulement si la soumission entière change au-delà du bruit |
+| `kept-submit` | la même chose pour l'image de B bandes gardées | de même ; la ligne 8 n'y change rien |
 
 **Pour séparer les lignes 7 et 8** sur `kept-plan` : `plain-plan` donne la ligne 7 seule (plus
 l'écriture `false` de la ligne 8, une par bande) ; et si le lot code chaque ligne dans son propre
@@ -240,11 +240,12 @@ Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite (l
   bruit : la ligne 7 ne se voit pas dans le plan de cette image (aux défauts, le tour d'avant n'a
   que P = 8 cases) ; le rapport l'écrit « dans le bruit ». Plus lent : une perte (DEC-080), le
   drapeau coûte plus que la boucle qu'il évite.
-- `plain-submit` et `kept-submit` : **ce que la ligne 7 ajoute** à la soumission (le drapeau
-  `round_taken` posé par `fill_lists`). Dans le bruit : le drapeau ne coûte rien de mesurable ;
-  plus lent au-delà du bruit : une perte (DEC-080), à lire avec `plain-plan` — la ligne 7 ne se
-  garde telle quelle que si l'image entière n'y perd pas, le gain du plan devant passer le coût de
-  la soumission.
+- `plain-submit` et `kept-submit` : la soumission entière, **exécution de la référence
+  comprise** ; ils ne montrent pas le coût du drapeau `round_taken` de la ligne 7, qui s'y noie.
+  Dans le bruit : la soumission ne change pas au-delà du bruit, rien de plus. **Plus lent au-delà
+  du bruit : une issue 2, comme sur tout autre chemin** (c'est ce que la règle commune écrit) :
+  une perte (DEC-080), le code n'est pas gardé tel quel ; aucun gain d'un autre chemin ne la
+  compense.
 - `kept-plan` plus rapide au-delà du bruit, et plus que `plain-plan` : **la ligne 8 paie** dans
   le plan. Dans le bruit alors que `plain-plan` gagne : le gain de `kept-plan` est celui de la
   ligne 7 seule. Plus lent : une perte, le tableau `tape_chosen` coûte plus que les lectures

@@ -346,16 +346,17 @@ pub fn of_the_run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pair::decide::tests::{decision, loss};
+    use crate::pair::decide::tests::decision;
     use crate::pair::decide::{SLOWER, UNDECIDED};
+    use crate::pair::test_support::loss;
     use crate::pair::tests::FRAME;
 
-    /// Fixed (test): the variable of the head of the frame of the tests.
-    const HEAD: &str = "T3DD_TEST_HEAD";
-    /// Fixed (test): the variable of its reference.
-    const REFERENCE: &str = "T3DD_TEST_REFERENCE";
-    /// Fixed (test): the variable of its control.
-    const CONTROL: &str = "T3DD_TEST_CONTROL";
+    /// The variable of the head of the frame of the tests.
+    const HEAD: &str = FRAME.head;
+    /// The variable of its reference.
+    const REFERENCE: &str = FRAME.reference;
+    /// The variable of its control.
+    const CONTROL: &str = FRAME.control;
 
     /// The settings of a measure by variable, its reference `reference`.
     fn measure(reference: &str) -> Value {

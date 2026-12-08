@@ -246,9 +246,10 @@ mod tests {
         ("incremental", "false"),
     ];
 
-    /// The pins are the release profile of the root, `strip` apart; a key pinned and not written
-    /// there is Cargo's default there, so the pin must be that default (a key taken out of the
-    /// root profile falls back to the default, and the pin would then part from the engine).
+    /// The pins of `game-release` are the effective profile of the root (its lines over those of
+    /// `release`, which it inherits), `strip` apart; a key pinned and written in neither is Cargo's
+    /// default of the release profile, which `game-release` inherits too. Its panic unwinds, where
+    /// the pinned release aborts.
     #[test]
     fn the_pinned_game_release_is_the_engine_s() {
         let root = include_str!("../../../Cargo.toml");
@@ -256,10 +257,40 @@ mod tests {
             pinned_profile_mismatch(root, "game-release", &PINNED_GAME_RELEASE),
             None
         );
-        // The release profile pinned is not the game's: its panic aborts.
-        assert!(pinned_profile_mismatch(root, "game-release", &PINNED_RELEASE).is_some());
+        let game = profile_table(root, "[profile.game-release]");
+        let release = profile_table(root, "[profile.release]");
+        let effective = |key: &str| {
+            game.iter()
+                .chain(release.iter())
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(effective("panic").as_deref(), Some("\"unwind\""));
+        assert!(PINNED_RELEASE.contains(&"profile.release.panic=\"abort\""));
+        assert!(PINNED_GAME_RELEASE.contains(&"profile.game-release.panic=\"unwind\""));
+        for setting in PINNED_GAME_RELEASE {
+            let pin = setting
+                .strip_prefix("profile.game-release.")
+                .and_then(|s| s.split_once('='));
+            assert!(pin.is_some(), "{setting}");
+            let Some((key, value)) = pin else { continue };
+            if effective(key).is_some() {
+                continue;
+            }
+            let default = CARGO_RELEASE_DEFAULTS
+                .iter()
+                .find_map(|(k, v)| (*k == key).then_some(*v));
+            assert_eq!(
+                default,
+                Some(value),
+                "{key} is pinned, not in the root profile"
+            );
+        }
     }
 
+    /// The pins are the release profile of the root, `strip` apart; a key pinned and not written
+    /// there is Cargo's default there, so the pin must be that default (a key taken out of the
+    /// root profile falls back to the default, and the pin would then part from the engine).
     #[test]
     fn the_pinned_release_is_the_engine_s() {
         let root = include_str!("../../../Cargo.toml");

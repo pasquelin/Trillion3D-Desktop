@@ -1,6 +1,6 @@
 //! The command of the bench `gpu-plan`: the plan of an image of the crate `t3dd_gpu`
-//! (`ImageWork::plan`) and the calls of its parts, measured on the crate of a head against that of
-//! its reference, and the rule that decides on the figures (README.md of the bench;
+//! (`ImageWork::plan`), the calls of its parts and its submission (the latter with the execution
+//! of the reference backend), measured on the crate of a head against that of its reference, and the rule that decides on the figures (README.md of the bench;
 //! docs/design/gpu.md, amendment 34, lines 7 and 8).
 //!
 //! From the root of the repository, the head named:
@@ -80,6 +80,12 @@ fn designed_not_measured_here() -> Vec<Value> {
             "status": "not measured",
             "why": "the plan is the same code above every backend, measured on the reference \
                     backend; a realization changes the parts and the submission, not the plan",
+        }),
+        json!({
+            "case": "the cost of the flag line 7 adds to the submission",
+            "status": "not measured",
+            "why": "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
+                    issue 2"
         }),
     ]
 }

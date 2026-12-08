@@ -19,6 +19,9 @@ pub mod control;
 pub mod decide;
 pub mod reading;
 pub mod settings;
+// The aids the tests of the benches of two builds share, behind the two barriers of the test aids.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 
 use crate::{
     Context, CpuLevel, Resolved, RunFolder, Stop, git_command, json_of, machine_cpu, output_of,

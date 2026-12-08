@@ -1,5 +1,6 @@
 # The measured program of the bench `gpu-plan` (README.md of the bench): the plan of an image of
-# the crate `t3dd_gpu` and the calls of its parts, timed in the graph of an image run on the
+# the crate `t3dd_gpu`, the calls of its parts and its submission (the latter with the execution of
+# the reference backend), timed in the graph of an image run on the
 # reference backend, for two shapes of image (bands recorded, bands kept). Built twice by the
 # bench's command (`bench/gpu-plan/`), once against the crate `t3dd_gpu` of the head and once
 # against the crate of the reference, each in a temporary copy of the repository where only

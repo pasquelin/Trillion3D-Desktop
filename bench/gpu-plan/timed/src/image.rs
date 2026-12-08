@@ -20,13 +20,18 @@
 //!   the kept table; the plan reads whether its form is chosen (`ImageTape::resubmitted`) three
 //!   times per band, the parts once more (line 8). No form is ever made: forms are made at the
 //!   service point of the module alone (`serve_kept_forms`, inside the crate), which no public
-//!   call reaches; the reads of line 8 are the same instructions whether the form is chosen or
-//!   not (README.md, « Ce que le banc ne mesure pas »).
+//!   call reaches; each read of line 8 is the same instructions whether the form is chosen or
+//!   not, but a band whose form is chosen is not read again by the parts: the kept paths read an
+//!   upper bound of the gain of line 8 per band (README.md, « Ce que le banc ne mesure pas »).
+//!
+//! The submission on the reference backend runs every command of the image on the processor: the
+//! paths `*-submit` hold that execution, and cannot show the cost of the flag line 7 sets there.
 //!
 //! A lot is R images; its value is the time of their plans (or of their parts, or of their
-//! submissions), summed, divided by R: ns per image. A lot whose image did not run as asked (a plan that did not run once, a plan
-//! of another count of blocks than the parts asked, a refused claim, a value not submitted or not
-//! reached) is refused, and the shape stops on it.
+//! submissions), summed, divided by R: ns per image. A lot whose image did not run as asked (a
+//! plan or a submission that did not run once, a plan of another count of blocks than the parts
+//! asked, a claim refused for want of a free case, a value not submitted or not reached) is
+//! refused, and the shape stops on it.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -736,9 +741,10 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
 }
 
 impl Played {
-    /// The two paths of the shape as the command reads them: `<shape>-plan` and `<shape>-parts`.
-    /// `readings_per_unit` is the readings of the clock one image's value sums: one for a plan,
-    /// the calls of the parts for the parts; `null` when no lot was kept, none having been read.
+    /// The three paths of the shape as the command reads them: `<shape>-plan`, `<shape>-parts` and
+    /// `<shape>-submit`. `readings_per_unit` is the readings of the clock one image's value sums:
+    /// one for a plan or a submission, the calls of the parts for the parts; `null` when no lot
+    /// was kept, none having been read.
     /// A lot holds `images` images.
     fn written(&self, images: u64) -> Vec<Value> {
         let lots = &self.lots;

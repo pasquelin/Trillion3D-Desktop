@@ -162,6 +162,7 @@ pub fn decide(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::pair::test_support::{MIDDLE, MOST_TAIL, launch, lots, passed, run, tail_share};
     use crate::pair::tests::FRAME;
     use crate::pair::{Build, TickRule, read_path};
 
@@ -176,84 +177,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
-    pub(crate) const STEP: f64 = 41.67;
-    /// Fixed (test): N, the fires of a lot.
-    pub(crate) const FIRES: u64 = 1000;
-    /// Fixed (test): the launches of each build.
-    pub(crate) const EXECUTIONS: u64 = 10;
-    /// Fixed (test): the middle of the lots, in ns per fire.
-    pub(crate) const MIDDLE: f64 = 30.0;
-    /// Fixed (test): the step between the ten levels of the middle of the lots: an
-    /// interquartile range of all the lots of five of them.
-    pub(crate) const LEVEL: f64 = 1e-5;
-    /// Fixed (test): the most a lot of the tail is lengthened by, a share of the middle: 2 %.
-    pub(crate) const MOST_TAIL: f64 = 0.02;
-
-    /// A launch of `build` that played `one-shot` with `values`, refused or not.
-    pub(crate) fn launch(rank: u64, build: Build, values: &[f64], refused: bool) -> Launch {
-        Launch {
-            rank,
-            build,
-            output: json!({ "result": {
-                "clock_step_ns": STEP,
-                "paths": [{
-                    "path": "one-shot",
-                    "units_per_lot": FIRES,
-                    "resolution_ns": STEP,
-                    "values": values,
-                    "refused": if refused { json!({ "lot": 0, "expected": FIRES, "counted": FIRES - 1 }) } else { Value::Null },
-                    "table": {},
-                    "scheduler_config": format!("{} build", build.name()),
-                }],
-            }}),
-            not_at_rest: Vec::new(),
-        }
-    }
-
-    /// The 100 lots of one launch: the middle at `around`, on ten levels; the last lot, 1 % of
-    /// them, lengthened by the share `tail` of the middle (none at 0).
-    pub(crate) fn lots(around: f64, tail: f64) -> Vec<f64> {
-        (0..100)
-            .map(|i| {
-                if i == 99 {
-                    around * (1.0 + tail)
-                } else {
-                    around + f64::from(i % 10) * LEVEL
-                }
-            })
-            .collect()
-    }
-
-    /// The launches of a run, the two builds in turn: launch `e` of the head plays
-    /// `head(e)`, launch `e` of the reference `reference(e)`.
-    pub(crate) fn run(
-        head: impl Fn(u64) -> Vec<f64>,
-        reference: impl Fn(u64) -> Vec<f64>,
-    ) -> Vec<Launch> {
-        (0..EXECUTIONS)
-            .flat_map(|e| {
-                [
-                    launch(2 * e, Build::Reference, &reference(e), false),
-                    launch(2 * e + 1, Build::Head, &head(e), false),
-                ]
-            })
-            .collect()
-    }
-
-    /// The share execution `e` lengthens its tail by, from 0 to `MOST_TAIL`, `shift` tenths of
-    /// the range further: the same deterministic rule, a different share in each execution.
-    pub(crate) fn tail_share(e: u64, shift: u64) -> f64 {
-        MOST_TAIL * (e + shift) as f64 / EXECUTIONS as f64
-    }
-
-    pub(crate) fn passed() -> Control {
-        Control::Passed {
-            file: "control.json".to_owned(),
-            kept: Value::Null,
-        }
-    }
-
     pub(crate) fn decision(launches: &[Launch], control: &Control) -> Value {
         let paths = vec![read_path(launches, "one-shot", TickRule::DividedByUnits)];
         decide(&FRAME, &paths, launches, control, &words())
@@ -263,12 +186,44 @@ pub(crate) mod tests {
         decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
     }
 
-    /// The net loss the measures of these tests read: issue 2 when a control serves.
-    pub(crate) fn loss() -> Vec<Launch> {
-        run(
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+    /// The words of a control name the crate of the frame; the bench's fields stand between
+    /// `control` and `head_faster_on`.
+    #[test]
+    fn the_frame_and_the_bench_say_their_part() {
+        let same = run(
             |e| lots(MIDDLE, tail_share(e, 0)),
-        )
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let control = decision(&same, &Control::ThisRun);
+        let crate_named = format!("same crate {}", FRAME.crate_name());
+        assert!(
+            control["words"]
+                .as_str()
+                .is_some_and(|w| w.contains(&crate_named)),
+            "{control}"
+        );
+        let paths = vec![read_path(&same, "one-shot", TickRule::DividedByUnits)];
+        let words = Words {
+            extra: vec![("part", json!("fire")), ("shape", json!("kept"))],
+            ..words()
+        };
+        let decided = decide(&FRAME, &paths, &same, &passed(), &words);
+        let keys: Vec<&String> = decided
+            .as_object()
+            .map(|o| o.keys().collect())
+            .unwrap_or_default();
+        assert_eq!(
+            keys,
+            [
+                "issue",
+                "words",
+                "control",
+                "part",
+                "shape",
+                "head_faster_on"
+            ]
+        );
+        assert_eq!(decided["part"], json!("fire"));
     }
 
     /// Both builds drawn from the same rule: the middle of the lots equal, and in each execution
