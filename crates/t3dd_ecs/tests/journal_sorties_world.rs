@@ -1,7 +1,8 @@
 //! The removals of the structure log (docs/design/ecs.md amendment 31 point 45): written a second
 //! time in a ring of their own, read by `removals_since` alone — the destructions and the
 //! components removed, never the creations, the additions or the links —, with the gap of the
-//! log, and nothing allocated once the rings hold their room.
+//! log, by the world and by a share of the storage in a step, and nothing allocated once the
+//! rings hold their room.
 
 use t3dd_base::{Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -207,5 +208,54 @@ fn removals_allocate_nothing_once_warm() -> Outcome {
     // Each step reads its 32 destructions and 16 marks removed.
     assert_eq!(outcome?, 48);
     assert_eq!(allocations, 0);
+    Ok(())
+}
+
+#[test]
+fn a_share_reads_the_removals_in_a_step() -> Outcome {
+    let mut world = world()?;
+    // A share of the storage, kept from one step to the next as a node keeps it.
+    let share = world.storage_binding()?.share();
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    let mut made = [EntityHandle::DANGLING; 16];
+    let mut cursor = world.version();
+    // Each step creates and destroys entities at its node 2; its node 3 reads the removals by
+    // the share, in the step, from the version it read last.
+    let mut frame = |world: &mut World, cursor: &mut WorldVersion| -> Result<u64, EcsError> {
+        let step = in_node(world, 2)?;
+        for (at, slot) in (0_u32..).zip(made.iter_mut()) {
+            *slot = world.create_now(&mut One(Some(Mark(at))))?;
+        }
+        for &entity in &made {
+            world.destroy_now(entity)?;
+        }
+        world.enter_node(WorldVersion(step.start.0 + 3))?;
+        let read = share.removals_since(*cursor, &mut |_, _| {})?;
+        assert_eq!(read.gap, None);
+        *cursor = world.version();
+        world.written_in(step, &ran);
+        Ok(read.records)
+    };
+    // Once the window of the log is full, a read by the share allocates nothing.
+    for _ in 0..=2 * world.rules().log_window() {
+        frame(&mut world, &mut cursor)?;
+    }
+    let before = cursor;
+    let mut outcome = Ok(0);
+    let allocations =
+        allocation_counter::measure(|| outcome = frame(&mut world, &mut cursor)).count_total;
+    assert_eq!(outcome?, 16);
+    assert_eq!(allocations, 0);
+    // Steps without a change past the window: a reader from before the last destructions is
+    // told the versions it lost, by the share as by the world.
+    for _ in 0..=world.rules().log_window() {
+        let empty = in_node(&mut world, 0)?;
+        close_step(&mut world, empty);
+    }
+    let read = share.removals_since(before, &mut |_, _| {})?;
+    assert_eq!(read.records, 0);
+    let gap = read.gap.ok_or("no gap")?;
+    assert!(gap.contains(WorldVersion(before.0 + 1)), "{gap:?}");
     Ok(())
 }
