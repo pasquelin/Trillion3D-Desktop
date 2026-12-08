@@ -5,6 +5,7 @@
 
 use t3dd_base::ErrorCode;
 
+use crate::document::DocumentKey;
 use crate::format::{ReadReport, SourceSpot, codes as format_codes};
 use crate::load::hosts::ModulesNotHosted;
 
@@ -17,6 +18,9 @@ pub struct LoadIssue {
     pub spot: SourceSpot,
     /// What it names: a type, a key, a field.
     pub subject: String,
+    /// The document it lies in: `None` for the document loaded, the identity of a source of
+    /// its compositions otherwise.
+    pub document: Option<DocumentKey>,
 }
 
 /// What a loading reports.
@@ -54,12 +58,23 @@ impl LoadReport {
     /// The report of a reading `read`: the blocks of a module of `not_hosted` counted, not
     /// said; at most `max_detailed` remarks in detail.
     pub fn of(read: &ReadReport, not_hosted: &ModulesNotHosted, max_detailed: u32) -> Self {
-        let mut report = Self {
-            objects: read.objects,
-            components: read.components,
-            kept: read.kept,
-            ..Self::default()
-        };
+        let mut report = Self::default();
+        report.add((None, read), not_hosted, max_detailed);
+        report
+    }
+
+    /// Adds what the reading `read` of the document `document` (`None` for the one loaded, a
+    /// source otherwise) met: each remark says the document it lies in.
+    pub fn add(
+        &mut self,
+        (document, read): (Option<DocumentKey>, &ReadReport),
+        not_hosted: &ModulesNotHosted,
+        max_detailed: u32,
+    ) {
+        let report = self;
+        report.objects = report.objects.saturating_add(read.objects);
+        report.components = report.components.saturating_add(read.components);
+        report.kept = report.kept.saturating_add(read.kept);
         let remarks = &read.remarks;
         for remark in remarks.list() {
             let subject = remarks.subject(remark);
@@ -77,9 +92,9 @@ impl LoadReport {
                     code: remark.code,
                     spot: remark.spot,
                     subject: subject.to_owned(),
+                    document,
                 });
             }
         }
-        report
     }
 }

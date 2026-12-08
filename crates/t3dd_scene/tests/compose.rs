@@ -336,7 +336,14 @@ impl Open {
             sources: self,
             types: &self.types,
             migrations: &self.migrations,
-            limits: ResolveLimits::new(max_depth, self.keep_ratio)?,
+            // A bound the setting refuses is said as a depth refused for this document: the
+            // tests ask depths within the range.
+            limits: ResolveLimits::new(max_depth, self.keep_ratio).map_err(|_| {
+                ComposeError::DepthExceeded {
+                    document: root,
+                    max_depth,
+                }
+            })?,
             expanded,
         };
         resolver.resolve(root, &context, out)

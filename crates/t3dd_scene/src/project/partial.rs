@@ -53,6 +53,8 @@ pub struct AddRequest {
 /// What a loading of objects of a document already projected carries: shared frozen versions,
 /// never copies.
 pub struct PartialLoad {
+    /// The document.
+    pub document: DocumentKey,
     /// The objects at the top of what is projected.
     pub roots: Vec<StableId>,
     /// The documents the resolution reads, the one projected first, as the world holds them.
@@ -105,6 +107,7 @@ pub(crate) fn snapshot(
         max_reported_errors: request.max_reported_errors,
         not_hosted: request.not_hosted.clone(),
         partial: Some(PartialLoad {
+            document: request.document,
             roots: request.objects.clone(),
             sources: Arc::clone(sources),
             expanded: Arc::clone(expanded),

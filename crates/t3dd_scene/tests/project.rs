@@ -386,11 +386,14 @@ impl Inline {
 impl SceneService for Inline {
     fn prepare(&self, _track: TrackId, request: LoadRequest) {
         let job = LoadJob::new(request, Box::new(self.kept.clone()));
-        if let Ok(handle) = self.kept.spawn(&self.spawner, Box::new(job))
-            && self.stop_prepare.load(Ordering::Acquire)
-        {
-            self.spawner.cancel_job(handle);
+        if self.stop_prepare.load(Ordering::Acquire) {
+            // A job dropped before its first step, as a scheduler that stops drops it: its
+            // end is said by its drop, every time, without a race with its steps.
+            self.kept.running.fetch_add(1, Ordering::AcqRel);
+            drop(job);
+            return;
         }
+        let _ = self.kept.spawn(&self.spawner, Box::new(job));
     }
 
     fn cancelled(&self, _track: TrackId, finished: &ProjectionFinished) {
@@ -1227,6 +1230,83 @@ fn a_failed_preparation_frees_the_track() -> Outcome {
     deposit(&mut world, TrackWork::Unload(KEY))?;
     settle(&mut world, &service, AMPLE)?;
     assert_eq!(lock(&service.heard).removed.as_slice(), [(KEY, 2)]);
+    Ok(())
+}
+
+#[test]
+fn a_whole_projection_never_answers_an_addition() -> Outcome {
+    // A whole projection of the document arrives while an addition to it waits for its
+    // preparation: it waits its turn, and is refused once the addition is done; each end is
+    // said once, and no entity is made twice.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
+    deposit(
+        &mut world,
+        TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
+    )?;
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    queue(&mut world, &deferred_room(), options(ProjectionMode::Play))?;
+    settle(&mut world, &service, AMPLE)?;
+    assert_eq!(
+        service.finished().len(),
+        2,
+        "the projection and the addition"
+    );
+    let codes: Vec<_> = lock(&service.heard)
+        .failed
+        .iter()
+        .map(|(_, error)| error.code())
+        .collect();
+    assert_eq!(codes, [t3dd_scene::project::codes::ALREADY_PROJECTED]);
+    assert_eq!(projected_len(&world, KEY), 4);
+    assert_eq!(world.status()?.entities, 4);
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+#[test]
+fn an_object_projected_before_its_parent_goes_with_it() -> Outcome {
+    // The box and its lid are deferred, the lid on its own too: asked first, the lid waits in
+    // the map for the box, which adopts it when it comes; the box goes with its lid.
+    let text = deferred_room().replace(
+        "name = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\n",
+        "name = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\nload = \"deferred\"\n",
+    );
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(&mut world, &text, options(ProjectionMode::Edit), &service)?;
+    deposit(
+        &mut world,
+        TrackWork::Add(Box::new(add_request(&[id(0x14)]))),
+    )?;
+    settle(&mut world, &service, AMPLE)?;
+    deposit(
+        &mut world,
+        TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
+    )?;
+    settle(&mut world, &service, AMPLE)?;
+    assert!(world.find_stable(id(0x11)).is_some());
+    assert!(world.find_stable(id(0x14)).is_some());
+    deposit(
+        &mut world,
+        TrackWork::Remove {
+            document: KEY,
+            objects: vec![id(0x11)],
+        },
+    )?;
+    settle(&mut world, &service, AMPLE)?;
+    assert!(world.find_stable(id(0x11)).is_none());
+    assert!(
+        world.find_stable(id(0x14)).is_none(),
+        "the lid went with the box"
+    );
+    assert_eq!(projected_len(&world, KEY), 2);
     Ok(())
 }
 

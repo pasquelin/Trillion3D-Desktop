@@ -273,14 +273,6 @@ pub enum ComposeError {
     Reflect(ReflectError),
     /// A type of the build refused.
     Ecs(EcsError),
-    /// A bound given by hand out of the range of its setting (`ResolveLimits::new`).
-    OutOfRange(crate::settings::SettingOutOfRange),
-}
-
-impl From<crate::settings::SettingOutOfRange> for ComposeError {
-    fn from(error: crate::settings::SettingOutOfRange) -> Self {
-        Self::OutOfRange(error)
-    }
 }
 
 impl From<DocumentError> for ComposeError {
@@ -334,7 +326,6 @@ impl HasErrorCode for ComposeError {
             Self::Document(error) => error.code(),
             Self::Reflect(error) => error.code(),
             Self::Ecs(error) => error.code(),
-            Self::OutOfRange(error) => error.code(),
         }
     }
 }
@@ -431,7 +422,6 @@ impl fmt::Display for ComposeError {
                 "the detachment refused by {first} could not be given back ({revert}): the \
                  document is left changed"
             ),
-            Self::OutOfRange(error) => write!(f, "{error}"),
             Self::Document(_) | Self::Reflect(_) | Self::Ecs(_) | Self::Scene(_) => Ok(()),
         }
     }

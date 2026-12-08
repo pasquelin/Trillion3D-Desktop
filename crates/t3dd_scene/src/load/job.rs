@@ -92,6 +92,11 @@ pub struct LoadJob {
     /// The documents the resolution reads, frozen.
     sources: Option<Arc<ProjectionSources>>,
     report: LoadReport,
+    /// What the sources read met, each with its document.
+    sources_read: Vec<(Option<DocumentKey>, ReadReport)>,
+    /// For objects of a document already open, the document: its track waits for the end of
+    /// the job, whatever it is. Kept from the start of the job.
+    partial_of: Option<DocumentKey>,
     resolution: Resolution,
     back: Box<dyn WorkReturn>,
 }
@@ -100,6 +105,7 @@ impl LoadJob {
     /// The loading of `request`, its end given by `back`.
     pub fn new(request: LoadRequest, back: Box<dyn WorkReturn>) -> Self {
         // Objects of a document already open: its frozen version is read as it is, no text.
+        let partial_of = request.partial.as_ref().map(|partial| partial.document);
         let (stage, key, sources) = match request.partial.as_ref() {
             Some(partial) => (
                 Stage::Resolve,
@@ -120,6 +126,8 @@ impl LoadJob {
             building: None,
             sources,
             report: LoadReport::default(),
+            sources_read: Vec::new(),
+            partial_of,
             resolution: Resolution::new(),
             back,
         }
@@ -193,7 +201,9 @@ impl LoadJob {
                     // Its remarks go to the report of the loading: they are said, and count for
                     // `scene.load.on_error`.
                     let mut document = Document::new();
-                    document.read(source, &context, &mut self.reader, &mut self.read)?;
+                    let mut read = ReadReport::new();
+                    document.read(source, &context, &mut self.reader, &mut read)?;
+                    self.sources_read.push((document.key(), read));
                     if let Some(building) = self.building.as_mut() {
                         building.push(document);
                     }
@@ -248,19 +258,19 @@ impl LoadJob {
             return Err(ProjectionError::Unidentified);
         };
         let request = &mut self.request;
-        let partial = request.partial.take();
         let mut plan = ProjectionPlan::new();
+        let partial = request.partial.as_ref();
         plan.prepare(
             &self.resolution,
             &*sources,
             &request.types,
             PlanOptions {
                 identities: request.options.identities,
-                roots: partial.as_ref().map(|partial| partial.roots.as_slice()),
-                projected: partial.as_ref().map(|partial| &*partial.projected),
+                roots: partial.map(|partial| partial.roots.as_slice()),
+                projected: partial.map(|partial| &*partial.projected),
             },
         )?;
-        let (roots, projected, revision) = match partial {
+        let (roots, projected, revision) = match request.partial.take() {
             Some(partial) => (
                 partial.roots,
                 Some(partial.projected),
@@ -286,11 +296,18 @@ impl LoadJob {
         Ok(())
     }
 
-    /// The report of what was read so far; refused for a document played with errors when
-    /// `scene.load.on_error` is `fail`.
+    /// The report of what was read so far, each remark with the document it lies in; refused
+    /// for a document played with errors when `scene.load.on_error` is `fail`.
     fn judge(&mut self) -> Result<(), ProjectionError> {
         let request = &self.request;
         self.report = LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
+        for (document, read) in &self.sources_read {
+            self.report.add(
+                (*document, read),
+                &request.not_hosted,
+                request.max_reported_errors,
+            );
+        }
         let play = matches!(request.options.mode, ProjectionMode::Play);
         if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
             return Err(ProjectionError::LoadFailed {
@@ -308,9 +325,10 @@ impl LoadJob {
             return;
         }
         self.stage = Stage::Done;
-        if self.request.partial.is_some()
-            && let Some(document) = self.key
-        {
+        if let Some(document) = self.partial_of {
+            // What it held goes before its word: nothing of it outlives its end.
+            self.request.partial = None;
+            self.sources = None;
             self.back.give(
                 self.request.track,
                 TrackWork::PrepareFailed {
