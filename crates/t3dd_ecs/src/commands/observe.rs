@@ -157,6 +157,8 @@ pub(crate) struct Destruction {
     /// The children detached, each with the parent it leaves; the children of one parent side by
     /// side, so that the write reads the place of that parent once.
     pub(crate) detached: Vec<(EntityHandle, EntityHandle)>,
+    /// The entities destroyed, by index.
+    pub(crate) gone: BitSet,
 }
 
 /// Fixed (format): the ancestors of an entity at most, the bound of a walk up a tree: the
@@ -232,15 +234,14 @@ pub(crate) fn destruction(
     Ok(Destruction {
         destroyed,
         detached,
+        gone: taken,
     })
 }
 
-/// Whether one of `destroyed` is the target of a link that destroys its source with it: then
-/// more entities go than `destroyed` names. What the plan says; the write counts the cascade as
-/// it goes.
-fn may_cascade(cells: &WorldCells, destroyed: &[EntityHandle]) -> Result<bool, CommandError> {
-    // The entities destroyed already, by index: a source among them goes by itself.
-    let mut gone: Option<BitSet> = None;
+/// Whether an entity `decided` destroys is the target of a link that destroys its source with
+/// it, a source not destroyed already: then more entities go than `decided` names. What the plan
+/// says; the write counts the cascade as it goes.
+fn may_cascade(cells: &WorldCells, decided: &Destruction) -> Result<bool, CommandError> {
     for &key in cells.relations_by_name.iter() {
         let destroys = cells
             .types
@@ -260,17 +261,11 @@ fn may_cascade(cells: &WorldCells, destroyed: &[EntityHandle]) -> Result<bool, C
         if pairs.len() == 0 {
             continue;
         }
-        let gone = gone.get_or_insert_with(|| {
-            let mut gone = BitSet::with_capacity(0);
-            for &entity in destroyed {
-                gone.insert(index_of(entity));
-            }
-            gone
-        });
         let mut found = false;
-        for &entity in destroyed {
+        for &entity in &decided.destroyed {
+            // A source destroyed already goes by itself.
             pairs.sources_of(entity, &mut |source, _| {
-                found |= !gone.contains(index_of(source));
+                found |= !decided.gone.contains(index_of(source));
             });
             if found {
                 return Ok(true);
@@ -301,7 +296,7 @@ pub(crate) fn entity_destroy_plan(
             .take(limit)
             .map(|(child, _)| format!("detach {child}")),
     );
-    let cascade = if may_cascade(cells, &decided.destroyed)? {
+    let cascade = if may_cascade(cells, &decided)? {
         ", more if links destroy their sources with them,"
     } else {
         ""

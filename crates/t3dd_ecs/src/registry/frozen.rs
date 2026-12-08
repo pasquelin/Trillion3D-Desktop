@@ -561,38 +561,29 @@ impl FrozenTypes {
 }
 
 impl FrozenTypes {
-    /// Whether `other` holds, rank by rank, the very declarations and descriptions this freeze
-    /// holds — the same addresses — for each type, resource and event: what says a freeze gives
-    /// the world nothing new (`world.types.reload`). Anything else a declaration or a description
-    /// says (a name, a former name, a range, a length, a pattern, a starting value, the texts,
-    /// a flag) is then the same. A declaration equal in all but its address gives a renumbering
-    /// more, at a reload only. Compared as they are read, without a list of either.
+    /// Whether `other` holds, rank by rank, the very declarations this freeze holds — the same
+    /// addresses, so the same descriptions — for each type, resource and event: what says a
+    /// freeze gives the world nothing new (`world.types.reload`). Anything else a declaration or
+    /// its description says (a name, a former name, a range, a length, a pattern, a starting
+    /// value, the texts, a flag) is then the same. A declaration equal in all but its address
+    /// gives a renumbering more, at a reload only. Compared as they are read, without a list of
+    /// either.
     pub(crate) fn same_declarations(&self, other: &FrozenTypes) -> bool {
-        let components = self.entries.len() == other.entries.len()
-            && self.entries.iter().zip(&other.entries).all(|(was, is)| {
-                core::ptr::eq(was.decl, is.decl) && core::ptr::eq(was.decl.desc, is.decl.desc)
-            });
         let (resources, new_resources) = (self.resources(), other.resources());
-        let same_resources = resources.len() == new_resources.len()
-            && resources.keys().zip(new_resources.keys()).all(|(was, is)| {
-                match (resources.decl(was), new_resources.decl(is)) {
-                    (Some(was), Some(is)) => {
-                        core::ptr::eq(was, is) && core::ptr::eq(was.desc, is.desc)
-                    }
-                    _ => false,
-                }
-            });
         let (events, new_events) = (self.events(), other.events());
-        let same_events = events.len() == new_events.len()
-            && events.keys().zip(new_events.keys()).all(|(was, is)| {
-                match (events.decl(was), new_events.decl(is)) {
-                    (Some(was), Some(is)) => {
-                        core::ptr::eq(was, is) && core::ptr::eq(was.desc, is.desc)
-                    }
-                    _ => false,
-                }
-            });
-        components && same_resources && same_events
+        same_at_each_rank(
+            (self.entries.len(), other.entries.len()),
+            self.entries.iter().map(|entry| Some(entry.decl)),
+            other.entries.iter().map(|entry| Some(entry.decl)),
+        ) && same_at_each_rank(
+            (resources.len(), new_resources.len()),
+            resources.keys().map(|key| resources.decl(key)),
+            new_resources.keys().map(|key| new_resources.decl(key)),
+        ) && same_at_each_rank(
+            (events.len(), new_events.len()),
+            events.keys().map(|key| events.decl(key)),
+            new_events.keys().map(|key| new_events.decl(key)),
+        )
     }
 
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
@@ -630,6 +621,19 @@ impl FrozenTypes {
         let events = self.events.key_table_to(&new.events)?;
         Ok(KeyMap::new(components, resources, events))
     }
+}
+
+/// Whether two lists of declarations, `lens` long, hold rank by rank the very same declaration
+/// — the same address — and none missing (`FrozenTypes::same_declarations`).
+fn same_at_each_rank<D: 'static>(
+    lens: (usize, usize),
+    was: impl Iterator<Item = Option<&'static D>>,
+    is: impl Iterator<Item = Option<&'static D>>,
+) -> bool {
+    lens.0 == lens.1
+        && was
+            .zip(is)
+            .all(|pair| matches!(pair, (Some(was), Some(is)) if core::ptr::eq(was, is)))
 }
 
 /// Whether two descriptions of one type of value have the same shape and the same version:
