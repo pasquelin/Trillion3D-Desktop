@@ -755,6 +755,8 @@ pub struct StatusReport {
     pub frame_searching: u32,
     /// The workers of the service family searching for work.
     pub service_searching: u32,
+    /// The waited workers applied (`task.waited_workers`, `ordonnanceur.md` amendment 42).
+    pub waited_workers: u32,
     /// The counters, summed over the participants: tasks by band, steals, sleeps, wakes,
     /// overflows, blocking waits, probes.
     pub counters: Vec<CounterValue>,
@@ -815,6 +817,14 @@ pub struct StatusReport {
     /// The name of the last job whose step overran; empty for none.
     #[reflect(trusted)]
     pub last_step_overran: String,
+    /// The steps of the jobs of the commands declared `interactive` the waited workers played
+    /// (`ordonnanceur.md` amendment 42 point 16).
+    pub waited_tasks_run: u64,
+    /// The longest time between the post of such a step on the shelf of the waited steps and
+    /// its start, in nanoseconds, whoever played it.
+    pub waited_start_delay_ns_max: u64,
+    /// The jobs sent back to the workers of service past `task.waited_job_budget_ms`.
+    pub waited_jobs_demoted: u64,
     /// The timers armed.
     pub timers_armed: u32,
     /// The rounds of departures of the timers: the wakes they cost.
@@ -850,6 +860,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         service_asleep: status.asleep[1],
         frame_searching: status.searching[0],
         service_searching: status.searching[1],
+        waited_workers: status.counts.waited,
         counters: counter_values(|counter| status.counter(counter)),
         counters_on: status.counters_on,
         worker_panics: panic_values([
@@ -883,6 +894,9 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         step_overruns: jobs.step_overruns,
         job_demotions: jobs.demotions,
         last_step_overran: jobs.last_overran.unwrap_or_default().to_owned(),
+        waited_tasks_run: jobs.waited_tasks_run,
+        waited_start_delay_ns_max: jobs.waited_start_delay_ns_max,
+        waited_jobs_demoted: jobs.waited_jobs_demoted,
         timers_armed: status.timers.armed,
         timer_rounds: status.timers.rounds,
         timers_fired: status.timers.fired,
@@ -1455,6 +1469,7 @@ fn pin_name(pin: PinState) -> String {
 fn kind_name(kind: ThreadKind) -> String {
     match kind {
         ThreadKind::Worker(family) => format!("worker:{}", family.name()),
+        ThreadKind::WaitedWorker => format!("worker:{}", crate::participant::WAITED_ROLE),
         ThreadKind::Attached(AttachedRole::Conductor) => "attached:conductor".to_owned(),
         ThreadKind::Attached(AttachedRole::Main) => "attached:main".to_owned(),
         ThreadKind::Attached(AttachedRole::Participant(name)) => format!("attached:{name}"),
@@ -1589,7 +1604,8 @@ pub(crate) fn threads_of(scheduler: &Scheduler) -> ThreadList {
 pub struct WorkerEntry {
     /// Its place among the participants.
     pub participant: u64,
-    /// `frame`, `service`, `attached` or `main`.
+    /// `frame`, `service`, `waited` (a waited worker of the service family, `ordonnanceur.md`
+    /// amendment 42), `attached` or `main`.
     #[reflect(trusted)]
     pub role: String,
     /// `running` a task; `asleep`, its bit posed among the sleepers of a family; `searching`,
@@ -1629,6 +1645,13 @@ pub struct WorkerEntry {
 pub struct WorkerList {
     /// The participants.
     pub workers: Vec<WorkerEntry>,
+    /// The waited workers alive and not leaving (`ordonnanceur.md` amendment 42 point 16).
+    pub waited_workers: u32,
+    /// Why none runs, when none does: `no_service_worker`, `none_asked`,
+    /// `service_class_not_below`, `no_thread`, `class_refused` or
+    /// `waiting_for_a_higher_creator`; empty while one runs.
+    #[reflect(trusted)]
+    pub waited_absent: String,
 }
 
 /// The role of an occupant.
@@ -1639,6 +1662,7 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
         Occupant::ServiceWorker => Some(Family::Service.name()),
         Occupant::AttachedParticipant => Some("attached"),
         Occupant::AttachedMain => Some("main"),
+        Occupant::WaitedWorker => Some(crate::participant::WAITED_ROLE),
     }
 }
 
@@ -1659,7 +1683,7 @@ fn worker_entry(
     let entry_bytes = wide(size_of::<<Hardware as Atomics>::I64>());
     let worker = matches!(
         slot.occupant(),
-        Occupant::FrameWorker | Occupant::ServiceWorker
+        Occupant::FrameWorker | Occupant::ServiceWorker | Occupant::WaitedWorker
     );
     let (last_priming, priming_asked) = crate::priming::of_participant(slot);
     WorkerEntry {
@@ -1695,6 +1719,7 @@ fn worker_entry(
 
 /// `task.worker.list`, read off the frame: the participants of `family`, or all.
 pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> WorkerList {
+    let waited_workers = scheduler.shared.occupants_staying(Occupant::WaitedWorker);
     let threads = scheduler.thread_list();
     let slots = &scheduler.shared.slots;
     // The thread of each place, found in one pass rather than once per place.
@@ -1708,9 +1733,11 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
             *found = Some(record);
         }
     }
-    // The sleepers of each family, in one walk of each mask rather than once per place.
+    // The sleepers of each family and the waited workers asleep, in one walk of each mask
+    // rather than once per place.
     let mut asleep = vec![false; slots.len()];
-    for sleepers in &scheduler.shared.sleep.sleepers {
+    let sleep = &scheduler.shared.sleep;
+    for sleepers in sleep.sleepers.iter().chain([&sleep.waited_sleepers]) {
         sleepers.each_from(0, usize::MAX, Within::All, |place| {
             if let Some(found) = asleep.get_mut(place) {
                 *found = true;
@@ -1733,6 +1760,12 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
                 })
             })
             .collect(),
+        waited_workers,
+        waited_absent: if waited_workers == 0 {
+            scheduler.shared.waited_absence().name().to_owned()
+        } else {
+            String::new()
+        },
     }
 }
 

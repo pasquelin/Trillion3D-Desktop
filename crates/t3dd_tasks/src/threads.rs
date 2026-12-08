@@ -198,6 +198,9 @@ impl DedicatedSpec {
 pub enum ThreadKind {
     /// A worker of a family.
     Worker(Family),
+    /// A waited worker of the service family, at `task.waited_class` (`ordonnanceur.md`
+    /// amendment 42): role `waited`.
+    WaitedWorker,
     /// A thread attached, of a role.
     Attached(AttachedRole),
     /// A dedicated thread, of a role.

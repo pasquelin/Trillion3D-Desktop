@@ -7,7 +7,10 @@
 //! warm. The boxes of the jobs are made before the window, as their owners make them off the
 //! frame. One test in this program, so that no other test allocates while its window is open.
 //! The change of stage itself (the reset of the arenas by stage) is measured by the programs
-//! `l2_no_allocation` and `l3_no_allocation`.
+//! `l2_no_allocation` and `l3_no_allocation`. A third phase posts the steps of jobs a person
+//! waits for (`ordonnanceur.md` amendment 42, test (k)): their post on the shelf of the waited
+//! steps, the wake of the waited worker, the count of their time against their budget and their
+//! return to the workers of service past it allocate nothing either.
 
 mod bound;
 mod l4_common;
@@ -21,11 +24,12 @@ use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
+use t3dd_tasks::test_support::spawn_command_steps;
 use t3dd_tasks::{
     Band, JobTraits, LaneSpec, Scheduler, SchedulerConfig, SteppedJob, SteppedJobState,
     TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
 };
-use t3dd_topology::{EnergyState, ThermalLevel};
+use t3dd_topology::{EnergyState, ThermalLevel, ThreadClass};
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -101,11 +105,41 @@ const COUNTED_ROUNDS: u64 = 200;
 const JOBS: u64 = 8;
 const ELEMENTS_EACH: u64 = 16;
 
+/// A step that lasts `WAITED_STEP_LASTS`, past the budget of the third phase: the steps of a
+/// job of `WAITED_STEPS` steps after the first go back to the workers of service.
+struct Lasting(u32);
+
+impl SteppedJob for Lasting {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        // Spun, not slept: a sleep may allocate on some systems.
+        let began = std::time::Instant::now();
+        while began.elapsed() < WAITED_STEP_LASTS {
+            core::hint::spin_loop();
+        }
+        STEPS.fetch_add(1, Ordering::AcqRel);
+        self.0 = self.0.saturating_sub(1);
+        if self.0 == 0 {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+/// The third phase: rounds of warm-up then counted, jobs per round, steps of each, the time of
+/// each step and the budget of a job on the waited workers it passes.
+const WAITED_WARM_ROUNDS: u64 = 10;
+const WAITED_COUNTED_ROUNDS: u64 = 40;
+const WAITED_JOBS: u64 = 2;
+const WAITED_STEPS: u32 = 3;
+const WAITED_STEP_LASTS: Duration = Duration::from_millis(2);
+const WAITED_BUDGET_MS: u32 = 1;
+
 #[test]
 fn job_steps_allocate_nothing() {
-    let (ticks, timers_only, steps) =
-        within(|| Ok::<_, TaskError>((timers_only()?, steps_and_lanes()?)))
-            .map(|((ticks, timers_only), steps)| (ticks, timers_only, steps))
+    let (ticks, timers_only, steps, waited) =
+        within(|| Ok::<_, TaskError>((timers_only()?, steps_and_lanes()?, waited_steps()?)))
+            .map(|((ticks, timers_only), steps, waited)| (ticks, timers_only, steps, waited))
             .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         ticks >= TICKS_AT_LEAST,
@@ -119,6 +153,72 @@ fn job_steps_allocate_nothing() {
         steps, 0,
         "bytes allocated by the steps, the lanes and the timers"
     );
+    assert_eq!(
+        waited, 0,
+        "bytes allocated by the post, the wake, the budget and the return to the service of the waited steps"
+    );
+}
+
+/// The third phase (test (k)): jobs a person waits for, each passing its budget at its first
+/// step, posted, woken, counted and sent back to the service; the bytes allocated by the
+/// process during the counted rounds.
+fn waited_steps() -> Result<usize, TaskError> {
+    let mut config = SchedulerConfig::for_tests(1, 1);
+    config.service_class = Some(ThreadClass::Idle);
+    config.waited_workers = 1;
+    config.waited_job_budget_ms = WAITED_BUDGET_MS;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let spawner = scheduler.job_spawner();
+    let rounds = WAITED_WARM_ROUNDS + WAITED_COUNTED_ROUNDS;
+    // The boxes, made before: their owners make them off the frame.
+    let mut boxes: Vec<Box<dyn SteppedJob>> = (0..rounds * WAITED_JOBS)
+        .map(|_| Box::new(Lasting(WAITED_STEPS)) as Box<dyn SteppedJob>)
+        .collect();
+    let mut handles = Vec::with_capacity(usize::try_from(WAITED_JOBS).unwrap_or(0));
+    scheduler.advance_stage();
+    let mut round = || -> Result<(), TaskError> {
+        handles.clear();
+        for _ in 0..WAITED_JOBS {
+            let job = boxes.pop().ok_or(TaskError::Stopping)?;
+            handles.push(spawn_command_steps(
+                &scheduler,
+                job,
+                JobPriority::Interactive,
+            )?);
+        }
+        assert!(
+            until(|| handles
+                .iter()
+                .all(|handle| spawner.job_state(*handle) == SteppedJobState::Finished)),
+            "a round of waited jobs did not end"
+        );
+        Ok(())
+    };
+    for _ in 0..WAITED_WARM_ROUNDS {
+        round()?;
+    }
+    // Read before the window: reading the status allocates.
+    let warm = scheduler.status().jobs;
+    let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+    for _ in 0..WAITED_COUNTED_ROUNDS {
+        round()?;
+    }
+    let allocated = window.allocated_bytes();
+    // Under a load, a first step may go to a worker of service while the waited worker is not
+    // free yet, and its job is then never sent back: the counted rounds, the window open, must
+    // have played some on the waited worker and sent some back — never nothing, which would
+    // prove nothing.
+    let jobs = scheduler.status().jobs;
+    assert!(
+        jobs.waited_tasks_run > warm.waited_tasks_run,
+        "no step played by the waited worker in the window"
+    );
+    assert!(
+        jobs.waited_jobs_demoted > warm.waited_jobs_demoted,
+        "no job sent back to the service in the window"
+    );
+    drop(scheduler);
+    Ok(allocated)
 }
 
 /// The periodic timer of 1 ms, tolerance 0, of both phases: its first due one period away.

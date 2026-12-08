@@ -12,6 +12,9 @@
 //! set, parks until it. Woken at the deadline, it runs what is due and poses the next deadline
 //! without waking anyone: it sees it when it sleeps again, or hands the role over if it takes
 //! work instead — a periodic timer costs one wake per period (amendment 22 point 1).
+//!
+//! The waited workers (amendment 42) sleep apart, in a mask of their own, without a deadline:
+//! they never keep time and never spin; what wakes them is written in `participant::take`.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -89,6 +92,9 @@ pub(crate) struct Sleep {
     pub(crate) sleepers: [ParticipantMask; Family::COUNT],
     /// Per family, the workers searching for work.
     searching: [CacheAligned<AtomicU32>; Family::COUNT],
+    /// The waited workers asleep (amendment 42 point 5 (h)): counted free in
+    /// `Shared::waited_free`, never among the searchers of a family.
+    pub(crate) waited_sleepers: ParticipantMask,
     /// The keeper of time, plus one; 0 when none.
     keeper: CacheAligned<AtomicU64>,
     /// The worker of service running what was due as the keeper of time, plus one; 0 when
@@ -133,6 +139,7 @@ impl Sleep {
         Self {
             sleepers: core::array::from_fn(|_| ParticipantMask::new(participants)),
             searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
+            waited_sleepers: ParticipantMask::new(participants),
             keeper: CacheAligned(AtomicU64::new(0)),
             returning_keeper: AtomicU64::new(0),
             deadline: CacheAligned(AtomicU64::new(NO_DEADLINE)),
@@ -424,6 +431,31 @@ pub(crate) fn prewake(shared: &Shared, family: Family, count: u32) {
     }
 }
 
+/// Wakes one waited worker asleep, from `start` (amendment 42 point 5 (h)): its bit taken, then
+/// its thread unparked; whether one was. Nobody asleep, one read of the mask and no write. A
+/// waited worker asleep counts free as one awake does: nothing is counted here.
+pub(crate) fn wake_waited(shared: &Shared, start: usize) -> bool {
+    let sleepers = &shared.sleep.waited_sleepers;
+    if sleepers.is_empty(Ordering::SeqCst) {
+        return false;
+    }
+    match sleepers.take_one(start) {
+        Some(sleeper) => {
+            unpark_participant(shared, sleeper);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Wakes every waited worker asleep: a class changed, which each poses again at its wake.
+pub(crate) fn wake_every_waited(shared: &Shared) {
+    // The class written, then the mask read: a waited worker that falls asleep meanwhile reads
+    // the epoch of the class after its own barrier (`participant::take`, the sleep (S)).
+    fence(Ordering::SeqCst);
+    while wake_waited(shared, 0) {}
+}
+
 /// Wakes every sleeper of both families (a stop, a measure of every core).
 pub(crate) fn wake_all(shared: &Shared) {
     // After a write the sleepers read (a measure launched): ordered before the masks.
@@ -531,6 +563,8 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
             // Dropped last, a panic that unwinds included: after the attachment below.
             let end = end;
             let shared = &end.shared;
+            // What a growth from this thread reads (amendment 42 point 5 (g)).
+            crate::participant::note_posed_class(class);
             let read_back = t3dd_topology::apply_class_to_current_thread(class).map_or_else(
                 |_| t3dd_topology::current_thread_class(),
                 |report| report.read_back,

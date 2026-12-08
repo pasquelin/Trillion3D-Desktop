@@ -236,6 +236,17 @@ pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
         config.attached_inbox_slots,
         T::ATTACHED_INBOX_SLOTS_RANGE,
     )?;
+    // The waited workers (amendment 42 point 10): their class is checked with the classes.
+    within(
+        T::WAITED_WORKERS,
+        config.waited_workers,
+        T::WAITED_WORKERS_RANGE,
+    )?;
+    within(
+        T::WAITED_JOB_BUDGET_MS,
+        config.waited_job_budget_ms,
+        T::WAITED_JOB_BUDGET_MS_RANGE,
+    )?;
     check_spinning(config)?;
     within(
         T::WAKE_BURST_RATIO,
@@ -732,6 +743,12 @@ fn check_choices(config: &SchedulerConfig) -> Result<(), TaskError> {
         DedicatedClass::class,
         class_name,
     )?;
+    chosen(
+        T::WAITED_CLASS,
+        config.waited_class,
+        DedicatedClass::class,
+        class_name,
+    )?;
     if let Some(service) = config.service_class {
         chosen(T::SERVICE_CLASS, service, ServiceClass::class, class_name)?;
     }
@@ -790,6 +807,9 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         conductor_class: _,
         timekeeper_class: _,
         service_class: _,
+        waited_workers: _,
+        waited_class: _,
+        waited_job_budget_ms: _,
         dedicated_class: _,
         peripheral_class: _,
         peripheral_clock_class: _,

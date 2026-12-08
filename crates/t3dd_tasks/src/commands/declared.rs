@@ -622,7 +622,8 @@ mod set {
 
     /// The numbers of workers applied changed.
     ///
-    /// The workers of the frame and of the service, the blocking tasks allowed, the changes.
+    /// The workers of the frame and of the service, the blocking tasks allowed, the changes, the
+    /// waited workers.
     #[event_topic(name = "task.workers.changed")]
     pub type WorkersChanged = TaskEventWords;
 

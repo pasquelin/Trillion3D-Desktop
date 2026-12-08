@@ -3,11 +3,13 @@
 //! at start; full, a post is refused or run on the spot, by the rule of the poster and the
 //! band, never lost and never waited for.
 //!
-//! One queue per band, and three more shelves that keep apart what only one family may
-//! take: the background work that frame workers take between two runs (§3.13), and the
+//! One queue per band, and four more shelves that keep apart what only one family may
+//! take: the background work that frame workers take between two runs (§3.13), the
 //! blocking tasks of the two service bands, taken by the service family only and capped by
-//! `task.service.max_blocking` (§3.10): a worker that may not take a task never pops it,
-//! so nothing is ever put back.
+//! `task.service.max_blocking` (§3.10), and the steps of the jobs of the commands declared
+//! `interactive`, which a person waits for, taken first by the waited workers of the service
+//! family (amendment 42): a worker that may not take a task never pops it, so nothing is ever
+//! put back.
 
 use core::num::NonZeroUsize;
 
@@ -26,6 +28,10 @@ pub(crate) enum Shelf {
     DeferredForFrame,
     /// A blocking task of the band `Service` or `Deferred`.
     Blocking(Band),
+    /// A step of a job of a command declared `interactive` (amendment 42 point 5): taken by
+    /// a waited worker while one is free, by the other workers of service otherwise; each step
+    /// holds a place of `task.service.max_blocking`.
+    Waited,
 }
 
 /// The place of the shelf of steps, after those of the bands.
@@ -34,10 +40,12 @@ const STEPS_AT: usize = Band::COUNT;
 const BLOCKING_AT: usize = STEPS_AT + 1;
 /// The place of the shelf of the deferred blocking tasks.
 const DEFERRED_BLOCKING_AT: usize = BLOCKING_AT + 1;
+/// The place of the shelf of the waited steps.
+const WAITED_AT: usize = DEFERRED_BLOCKING_AT + 1;
 
 impl Shelf {
     /// The shelves.
-    const COUNT: usize = DEFERRED_BLOCKING_AT + 1;
+    const COUNT: usize = WAITED_AT + 1;
 
     /// Its place.
     #[inline]
@@ -47,6 +55,7 @@ impl Shelf {
             Self::DeferredForFrame => STEPS_AT,
             Self::Blocking(Band::Deferred) => DEFERRED_BLOCKING_AT,
             Self::Blocking(_) => BLOCKING_AT,
+            Self::Waited => WAITED_AT,
         }
     }
 
@@ -56,7 +65,7 @@ impl Shelf {
         match self {
             Self::Band(band) => band,
             Self::DeferredForFrame | Self::Blocking(Band::Deferred) => Band::Deferred,
-            Self::Blocking(_) => Band::Service,
+            Self::Blocking(_) | Self::Waited => Band::Service,
         }
     }
 }
@@ -67,10 +76,14 @@ pub(crate) struct GlobalQueues {
 }
 
 impl GlobalQueues {
-    /// Shelves of `slots` slots each, all reserved now.
-    pub(crate) fn new(slots: NonZeroUsize) -> Self {
+    /// Shelves of `slots` slots each, but the shelf of the waited steps, of `waited_slots`
+    /// (`JobConfig::command_places`: only the steps of the jobs of the commands go there, one
+    /// token per place at a time); all reserved now.
+    pub(crate) fn new(slots: NonZeroUsize, waited_slots: NonZeroUsize) -> Self {
         Self {
-            shelves: core::array::from_fn(|_| BoundedQueue::new(slots)),
+            shelves: core::array::from_fn(|at| {
+                BoundedQueue::new(if at == WAITED_AT { waited_slots } else { slots })
+            }),
         }
     }
 
@@ -101,7 +114,7 @@ impl GlobalQueues {
         self.shelves[shelf.index()].is_empty()
     }
 
-    /// The slots of each shelf.
+    /// The slots of each shelf but the shelf of the waited steps.
     pub(crate) fn capacity(&self) -> usize {
         self.shelves[0].capacity()
     }
@@ -115,7 +128,7 @@ mod tests {
 
     #[test]
     fn shelves_are_apart_and_bounded() {
-        let queues = GlobalQueues::new(NonZeroUsize::MIN);
+        let queues = GlobalQueues::new(NonZeroUsize::MIN, NonZeroUsize::MIN);
         assert_eq!(queues.capacity(), 1);
         let shelves = [
             Shelf::Band(Band::Urgent),
@@ -125,6 +138,7 @@ mod tests {
             Shelf::DeferredForFrame,
             Shelf::Blocking(Band::Service),
             Shelf::Blocking(Band::Deferred),
+            Shelf::Waited,
         ];
         for (at, shelf) in shelves.iter().enumerate() {
             let slot = u32::try_from(at).unwrap_or(0);
@@ -138,5 +152,17 @@ mod tests {
         }
         assert_eq!(Shelf::Blocking(Band::Service).band(), Band::Service);
         assert_eq!(Shelf::DeferredForFrame.band(), Band::Deferred);
+        assert_eq!(Shelf::Waited.band(), Band::Service);
+    }
+
+    /// The shelf of the waited steps has its own capacity.
+    #[test]
+    fn the_waited_shelf_has_its_own_capacity() {
+        let two = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
+        let queues = GlobalQueues::new(NonZeroUsize::MIN, two);
+        assert_eq!(queues.push(Shelf::Waited, TaskRef::pooled(1)), Ok(()));
+        assert_eq!(queues.push(Shelf::Waited, TaskRef::pooled(2)), Ok(()));
+        assert!(queues.push(Shelf::Waited, TaskRef::pooled(3)).is_err());
+        assert_eq!(queues.len(Shelf::Waited), 2);
     }
 }

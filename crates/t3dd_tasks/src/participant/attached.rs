@@ -419,7 +419,13 @@ impl AttachedThread {
             let Err(payload) = turned else {
                 break;
             };
-            if let Err(payload) = frontier.caught(&shared, place, Family::Service, payload) {
+            if let Err(payload) = frontier.caught(
+                &shared,
+                place,
+                Family::Service,
+                Family::Service.name(),
+                payload,
+            ) {
                 std::panic::resume_unwind(payload);
             }
         }
