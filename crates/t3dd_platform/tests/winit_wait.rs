@@ -1,6 +1,6 @@
 //! The two tests of the loop of the module `window` that need the real loop of winit on the main
-//! thread (`docs/design/presentation.md` 16.17 (n) (3), « la part propre à winit », and §3.3,
-//! « Allumer et éteindre en marche »; amendment 22 point 9), without the harness: winit makes its
+//! thread (`docs/design/presentation.md` 16.17 (n) (3), the part that is winit's own, and §3.3,
+//! switching on and off in operation; amendment 22 point 9), without the harness: winit makes its
 //! loop on the main thread only, once per process, and the standard harness runs each test on a
 //! thread of its own. Both run in the one loop of this process, one after the other, driven by a
 //! thread of the test while the main thread runs the loop.
@@ -57,6 +57,21 @@ const LOOK_PAUSE: Duration = Duration::from_millis(1);
 /// The bound of the creation and the closing of a window.
 const WINDOW_WAIT: Duration = Duration::from_secs(5);
 
+/// The bytes of the title of a window of these tests.
+const TITLE_BYTES: usize = 64;
+
+/// The pixels of a line of the wheel of these tests.
+const PIXELS_PER_LINE: f32 = 16.0;
+
+/// Asks the loop of its client to leave as it drops.
+struct LeaveOnDrop(WindowClient);
+
+impl Drop for LeaveOnDrop {
+    fn drop(&mut self) {
+        ask_leave(&self.0);
+    }
+}
+
 /// The loop never stops the engine here: the driver asks it to leave.
 struct NoEnd;
 
@@ -86,7 +101,7 @@ fn wait_follows_the_turn_asked(
     failures: &mut Vec<String>,
 ) -> Option<t3dd_platform::WindowId> {
     let spec = WindowSpec {
-        title: t3dd_collections::intern("t3dd winit_wait").ok()?,
+        title: "t3dd winit_wait".into(),
         size_px: Some([320, 200]),
         mode: WindowMode::Windowed,
         decorations: true,
@@ -132,8 +147,9 @@ fn wait_follows_the_turn_asked(
         check(failures, *at >= asked_at, || {
             "a turn came before its time".to_owned()
         });
-        check(failures, at.0 - asked_at.0 <= TURN_LATE_LIMIT.0, || {
-            format!("a turn came {} ns after its time", at.0 - asked_at.0)
+        let late = at.0.saturating_sub(asked_at.0);
+        check(failures, late <= TURN_LATE_LIMIT.0, || {
+            format!("a turn came {late} ns after its time")
         });
         asked_at = at.saturating_add(TURN_GAP);
     }
@@ -206,7 +222,7 @@ fn main() -> ExitCode {
         }
     };
     let probe = backend.probe();
-    let client = test_client(sized(4), sized(16), sized(2));
+    let client = test_client(sized(4), sized(16), sized(2), sized(TITLE_BYTES));
     let clock = MonotonicClock::start();
     let writer = CountingWriter::default();
     writer.remaining.store(NEXT_TURNS, Ordering::Relaxed);
@@ -215,9 +231,11 @@ fn main() -> ExitCode {
         max: sized(4),
         request_capacity: sized(16),
         display_max: sized(2),
+        title_max_bytes: sized(TITLE_BYTES),
         read_retries: 4,
         close_policy: ClosePolicy::Notify,
         initial_size_permille: 500,
+        pixels_per_line: PIXELS_PER_LINE,
     };
     let Ok(mut pump) = WindowPump::new(
         None,
@@ -234,13 +252,14 @@ fn main() -> ExitCode {
     pump.write_turns_with(writer.clone());
     let driver_client = client.clone();
     let driver = std::thread::spawn(move || {
+        // The loop is asked to leave however the driver ends, a panic included.
+        let _leave = LeaveOnDrop(driver_client.clone());
         let mut failures = Vec::new();
         if let Some(id) =
             wait_follows_the_turn_asked(&driver_client, &writer, &probe, clock, &mut failures)
         {
             off_in_operation(&driver_client, id, &probe, &mut failures);
         }
-        ask_leave(&driver_client);
         failures
     });
     let ran = pump.run(&NoEnd);

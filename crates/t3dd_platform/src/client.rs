@@ -3,20 +3,25 @@
 //! for a window asked, writes each request into a bounded queue of several writers, and wakes the
 //! loop once per batch; it reads the table and the displays without a lock. The main thread
 //! applies the requests at its next turn.
+//!
+//! **The link of the loop** (`LoopLink`) outlives the lives of the module: the loop is given the
+//! main thread once per engine (`core.md` amendment 46), so a module switched off then on again
+//! hands its new state to the loop already running (`presentation.md` amendment 22), and what
+//! wakes the loop, asks it to leave, and says it left on a fault is the same for every life.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::define_handle;
-use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_collections::BoundedQueue;
 
 use crate::backend::{LoopWaker, PAIR, WindowError};
 use crate::codes;
 use crate::cursor::CursorMode;
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
 use crate::settings::ClosePolicy;
-use crate::window::{SlotState, WindowBoard};
+use crate::window::{BoardRead, SlotState, WindowBoard};
 
 define_handle! {
     /// A window of the table: its slot and its generation. A handle of a window destroyed is
@@ -44,6 +49,25 @@ pub enum WindowMode {
     },
 }
 
+impl WindowMode {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::Borderless { .. } => "borderless",
+            Self::Exclusive { .. } => "exclusive",
+        }
+    }
+
+    /// The display it names.
+    pub const fn display(self) -> Option<DisplayKey> {
+        match self {
+            Self::Windowed => None,
+            Self::Borderless { display } | Self::Exclusive { display } => display,
+        }
+    }
+}
+
 /// How a window asks the attention of the player without taking the focus.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AttentionKind {
@@ -54,10 +78,11 @@ pub enum AttentionKind {
 }
 
 /// What a window is created with.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct WindowSpec {
-    /// Its title.
-    pub title: NameId,
+    /// Its title, at most `window.title_max_bytes` bytes: kept in the slot of the window, never in
+    /// the table of the names.
+    pub title: Box<str>,
     /// The size of its inner area, in pixels; the system's choice when absent, a part of the
     /// display (`window.initial_size_permille`).
     pub size_px: Option<[u32; PAIR]>,
@@ -71,10 +96,10 @@ pub struct WindowSpec {
 
 /// A change of a window, applied on the main thread at its next turn: the system may adjust or
 /// refuse, and `window.get` says what it did.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum WindowChange {
-    /// Its title.
-    Title(NameId),
+    /// Its title, at most `window.title_max_bytes` bytes.
+    Title(Box<str>),
     /// The size of its inner area, in pixels.
     Size([u32; PAIR]),
     /// The position of its outer frame, in pixels.
@@ -100,7 +125,7 @@ pub enum WindowChange {
 }
 
 /// What a thread asks of the loop.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Request {
     /// Create the window of the slot reserved.
     Create {
@@ -109,12 +134,12 @@ pub(crate) enum Request {
         /// What it is created with.
         spec: WindowSpec,
     },
-    /// Change a window.
+    /// Change a window: every change of one command in one request, checked before it was sent.
     Change {
         /// The window.
         id: WindowId,
-        /// The change.
-        change: WindowChange,
+        /// The changes, in their order.
+        changes: Box<[WindowChange]>,
     },
     /// Destroy a window.
     Destroy {
@@ -145,95 +170,167 @@ pub(crate) struct PumpCounts {
     pub synthetic_keys: AtomicU64,
     /// Batches of requests applied.
     pub request_turns: AtomicU64,
+    /// Reads of the displays made by the loop.
+    pub display_reads: AtomicU64,
+    /// Changes of the displays the loop published (facts and events).
+    pub display_changes_published: AtomicU64,
 }
 
-/// What the loop and every client share: the table, the displays, the queue of the requests,
-/// the waker of the loop and the request to leave.
+/// What a life of the module hands the loop already running when it is switched on again.
+pub(crate) type NextLife = Box<dyn core::any::Any + Send>;
+
+/// What every life of the module shares with the loop, for the life of the engine: what wakes it,
+/// what asks it to leave, whether it left on a fault, and the state of a next life.
+pub(crate) struct LoopLink {
+    /// What wakes the loop: set by the loop as it starts, on the main thread.
+    pub(crate) waker: OnceLock<Arc<dyn LoopWaker>>,
+    /// Whether the loop is asked to leave.
+    pub(crate) leave: AtomicBool,
+    /// Whether the loop left on a fault: the clients refuse then (`window.loop_failed`).
+    pub(crate) failed: AtomicBool,
+    /// The state of the next life of the module, waiting for the loop to take it at its next turn:
+    /// one place, a newer life replacing an older one not taken yet.
+    pub(crate) next: BoundedQueue<NextLife>,
+}
+
+impl LoopLink {
+    /// A link without a next life.
+    pub(crate) fn new() -> Self {
+        Self {
+            waker: OnceLock::new(),
+            leave: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            next: BoundedQueue::new(NonZeroUsize::MIN),
+        }
+    }
+
+    /// Wakes the loop once it set its waker; before, nothing: the loop reads the queue and the
+    /// flags as it starts.
+    pub(crate) fn wake(&self) {
+        if let Some(waker) = self.waker.get() {
+            waker.wake();
+        }
+    }
+
+    /// Asks the loop to leave, from any thread: the flag, a fence, then the waker read. A loop
+    /// that has not started finds the flag as it starts and leaves at once (`core.md` amendment
+    /// 46 point 10 (d)): it sets its waker, a fence, then reads the flag, so one of the two sides
+    /// sees the other.
+    pub(crate) fn ask_leave(&self) {
+        self.leave.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Hands the loop the state of a next life of the module, and wakes it: an older one not
+    /// taken yet is dropped.
+    pub(crate) fn hand_next(&self, life: NextLife) {
+        let mut life = life;
+        while let Err(back) = self.next.push(life) {
+            drop(self.next.pop());
+            life = back;
+        }
+        self.wake();
+    }
+}
+
+/// What the loop and every client of one life share: the table, the displays, the queue of the
+/// requests, and the link of the loop.
 pub(crate) struct PumpShared {
     pub(crate) board: WindowBoard,
     pub(crate) displays: DisplayBoard,
     pub(crate) requests: BoundedQueue<Request>,
-    /// What wakes the loop: set by the loop as it starts, on the main thread.
-    pub(crate) waker: OnceLock<Arc<dyn LoopWaker>>,
+    pub(crate) link: Arc<LoopLink>,
     /// Whether a wake is posted that the loop has not served: a batch of requests wakes it once.
     pub(crate) wake_posted: AtomicBool,
-    /// Whether the loop is asked to leave.
-    pub(crate) leave: AtomicBool,
-    /// Whether the loop is asked to close every window: the module `window` stops. A flag, not a
-    /// request, so that a full queue never keeps a window open.
+    /// Whether the loop is asked to end this life: every window closed, the devices of the window
+    /// detached, the ring given back; the module `window` stops. A flag, not a request, so that a
+    /// full queue never keeps a window open.
     pub(crate) close_all: AtomicBool,
     /// `window.close_policy` is `stop`, as the module last applied it.
     pub(crate) close_stops: AtomicBool,
     /// `window.initial_size_permille`, as the module last applied it.
     pub(crate) size_permille: AtomicU32,
+    /// The bits of `window.scroll.pixels_per_line`, as the module last applied it.
+    pub(crate) pixels_per_line: AtomicU32,
     pub(crate) counts: PumpCounts,
 }
 
+/// The sizes of the state of one life.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Sizes {
+    /// `window.max`.
+    pub(crate) windows: NonZeroUsize,
+    /// `window.request_capacity`.
+    pub(crate) requests: NonZeroUsize,
+    /// `window.display.max`.
+    pub(crate) displays: NonZeroUsize,
+    /// `window.title_max_bytes`.
+    pub(crate) title_bytes: NonZeroUsize,
+}
+
 impl PumpShared {
-    /// The state of `windows` slots, a queue of `requests` places and `displays` slots for the
-    /// displays.
-    pub(crate) fn new(
-        windows: NonZeroUsize,
-        requests: NonZeroUsize,
-        displays: NonZeroUsize,
-    ) -> Self {
+    /// The state of one life, of `sizes`, on the link of the loop `link`.
+    pub(crate) fn new(sizes: Sizes, link: Arc<LoopLink>) -> Self {
         Self {
-            board: WindowBoard::new(windows),
-            displays: DisplayBoard::new(displays),
-            requests: BoundedQueue::new(requests),
-            waker: OnceLock::new(),
+            board: WindowBoard::new(sizes.windows, sizes.title_bytes),
+            displays: DisplayBoard::new(sizes.displays),
+            requests: BoundedQueue::new(sizes.requests),
+            link,
             wake_posted: AtomicBool::new(false),
-            leave: AtomicBool::new(false),
             close_all: AtomicBool::new(false),
             close_stops: AtomicBool::new(true),
             size_permille: AtomicU32::new(0),
+            pixels_per_line: AtomicU32::new(1.0_f32.to_bits()),
             counts: PumpCounts::default(),
         }
     }
 
     /// Wakes the loop, once per batch: the first request after a turn wakes it, the others find
     /// the wake posted. Before the loop runs, the request waits in its queue, which the loop reads
-    /// as it starts.
+    /// as it starts. Sequentially consistent with the lowering of the loop, so that a request
+    /// pushed while the loop reads its queue is never left without a wake.
     pub(crate) fn wake(&self) {
-        if !self.wake_posted.swap(true, Ordering::AcqRel) {
-            self.wake_now();
+        if !self.wake_posted.swap(true, Ordering::SeqCst) {
+            self.link.wake();
         }
     }
 
-    /// Wakes the loop once it set its waker; before, nothing: the loop reads the queue and the
-    /// flags as it starts.
-    fn wake_now(&self) {
-        if let Some(waker) = self.waker.get() {
-            waker.wake();
-        }
-    }
-
-    /// Applies `window.close_policy` and `window.initial_size_permille`, as the module last read
-    /// them: by the loop as it is made, by the module when the settings change.
-    pub(crate) fn apply_base(&self, close_policy: ClosePolicy, initial_size_permille: u16) {
+    /// Applies `window.close_policy`, `window.initial_size_permille` and
+    /// `window.scroll.pixels_per_line`, as the module last read them: by the loop as it is made,
+    /// by the module when the settings change.
+    pub(crate) fn apply_base(
+        &self,
+        close_policy: ClosePolicy,
+        initial_size_permille: u16,
+        pixels_per_line: f32,
+    ) {
         self.close_stops
             .store(close_policy == ClosePolicy::Stop, Ordering::Relaxed);
         self.size_permille
             .store(u32::from(initial_size_permille), Ordering::Relaxed);
+        self.pixels_per_line
+            .store(pixels_per_line.to_bits(), Ordering::Relaxed);
     }
 
-    /// Asks the loop to leave, from any thread: the flag first, then the wake. A loop that has
-    /// not started finds the flag as it starts and leaves at once (`core.md` amendment 46 point 10
-    /// (d)): it sets its waker before it reads the flag, so one of the two sides sees the other.
-    pub(crate) fn ask_leave(&self) {
-        self.leave.store(true, Ordering::SeqCst);
-        self.wake_now();
+    /// `window.scroll.pixels_per_line`.
+    pub(crate) fn pixels_per_line(&self) -> f32 {
+        f32::from_bits(self.pixels_per_line.load(Ordering::Relaxed))
     }
 
-    /// Asks the loop to close every window, from any thread, never waiting: the module stops.
+    /// Asks the loop to end this life, from any thread, never waiting: the module stops; its
+    /// windows close and its ring goes back to the module `input` at the next turn of the loop.
     pub(crate) fn ask_close_all(&self) {
-        self.close_all.store(true, Ordering::Release);
-        self.wake_posted.store(true, Ordering::Release);
-        self.wake_now();
+        self.close_all.store(true, Ordering::SeqCst);
+        self.wake_posted.store(true, Ordering::SeqCst);
+        self.link.wake();
     }
 
     /// Pushes `request` and wakes the loop.
     pub(crate) fn post(&self, request: Request) -> Result<(), WindowError> {
+        if self.link.failed.load(Ordering::Acquire) {
+            return Err(loop_failed());
+        }
         if self.requests.push(request).is_err() {
             self.counts.busy.fetch_add(1, Ordering::Relaxed);
             return Err(busy());
@@ -243,11 +340,11 @@ impl PumpShared {
     }
 }
 
-/// The refusal of a full queue of requests.
+/// The refusal of a full queue of requests, or of a read that crossed the writes of the loop.
 pub(crate) fn busy() -> WindowError {
     let mut error = WindowError::new(
         codes::BUSY,
-        t3dd_base::message!("the queue of the requests to the loop of the windows is full";
+        t3dd_base::message!("the loop of the windows is busy: its queue is full, or it was writing what was read";
             hint = "retry after the next turn of the loop, or raise window.request_capacity"),
     );
     error.0.retryable = true;
@@ -272,15 +369,24 @@ pub(crate) fn table_full() -> WindowError {
     )
 }
 
+/// The refusal of a loop that left on a fault.
+pub(crate) fn loop_failed() -> WindowError {
+    WindowError::new(
+        codes::LOOP_FAILED,
+        t3dd_base::message!("the loop of the windows left on a fault: no window can be made or changed until the engine starts again";
+            hint = "read the journal of the engine, then start it again"),
+    )
+}
+
 /// What a client reads of one window.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct WindowView {
     /// The window.
     pub id: WindowId,
     /// Asked and not yet created, open, or closing.
     pub created: bool,
     /// Its title.
-    pub title: Option<NameId>,
+    pub title: String,
     /// The size of its inner area, in pixels.
     pub size_px: [u32; PAIR],
     /// The position of its outer frame, in pixels.
@@ -301,8 +407,10 @@ pub struct WindowView {
     pub cursor: CursorMode,
     /// Whether the method of input is open for it.
     pub ime: bool,
-    /// Whether it is in the whole display.
-    pub borderless: bool,
+    /// How it takes the screen, and the display it names.
+    pub mode: WindowMode,
+    /// Whether the system draws its frame.
+    pub decorations: bool,
     /// The holders of its native window: the main thread, and its surface.
     pub holders: u32,
 }
@@ -326,26 +434,37 @@ impl WindowClient {
     ///
     /// # Errors
     ///
-    /// `window.table_full`; `window.busy` (`retryable`).
+    /// `window.table_full`; `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
+        if self.shared.link.failed.load(Ordering::Acquire) {
+            return Err(loop_failed());
+        }
         let id = self.shared.board.claim().ok_or_else(table_full)?;
-        if let Err(refused) = self.shared.post(Request::Create { id, spec: *spec }) {
+        let request = Request::Create {
+            id,
+            spec: spec.clone(),
+        };
+        if let Err(refused) = self.shared.post(request) {
             self.shared.board.unclaim(id);
             return Err(refused);
         }
         Ok(id)
     }
 
-    /// Asks a change of a window.
+    /// Asks changes of a window, in one request: every one applied at the same turn, in order.
     ///
     /// # Errors
     ///
-    /// `window.stale_handle`; `window.busy` (`retryable`).
-    pub fn request_change(&self, id: WindowId, change: &WindowChange) -> Result<(), WindowError> {
+    /// `window.stale_handle`; `window.busy` (`retryable`); `window.loop_failed`.
+    pub fn request_changes(
+        &self,
+        id: WindowId,
+        changes: &[WindowChange],
+    ) -> Result<(), WindowError> {
         self.live(id)?;
         self.shared.post(Request::Change {
             id,
-            change: *change,
+            changes: changes.into(),
         })
     }
 
@@ -353,7 +472,7 @@ impl WindowClient {
     ///
     /// # Errors
     ///
-    /// `window.stale_handle`; `window.busy` (`retryable`).
+    /// `window.stale_handle`; `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_destroy(&self, id: WindowId) -> Result<(), WindowError> {
         self.live(id)?;
         self.shared.post(Request::Destroy { id })
@@ -363,7 +482,7 @@ impl WindowClient {
     ///
     /// # Errors
     ///
-    /// `window.busy` (`retryable`).
+    /// `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_display_reread(&self) -> Result<(), WindowError> {
         self.shared.post(Request::RereadDisplays)
     }
@@ -393,20 +512,26 @@ impl WindowClient {
     ///
     /// # Errors
     ///
-    /// `window.stale_handle`.
+    /// `window.stale_handle`; `window.busy` (`retryable`): the read crossed the writes of the
+    /// loop `window.display.read_retries` times.
     pub fn window(&self, id: WindowId) -> Result<WindowView, WindowError> {
-        self.shared
+        match self
+            .shared
             .board
             .view(id, self.shared.displays.read_retries())
-            .ok_or_else(stale)
+        {
+            BoardRead::Read(view) => Ok(view),
+            BoardRead::Stale => Err(stale()),
+            BoardRead::Busy => Err(busy()),
+        }
     }
 
-    /// Every window of the table, in the order of the slots: written into `out`, which is
-    /// cleared first.
+    /// Every window of the table that could be read, in the order of the slots: written into
+    /// `out`, which is cleared first.
     pub fn windows(&self, out: &mut Vec<WindowView>) {
         out.clear();
         for slot in 0..self.shared.board.len() {
-            if let Some(view) = self
+            if let BoardRead::Read(view) = self
                 .shared
                 .board
                 .view_slot(slot, self.shared.displays.read_retries())
@@ -416,8 +541,11 @@ impl WindowClient {
         }
     }
 
-    /// Whether `id` names a window asked or open.
+    /// Whether `id` names a window asked or open, the loop serving.
     fn live(&self, id: WindowId) -> Result<(), WindowError> {
+        if self.shared.link.failed.load(Ordering::Acquire) {
+            return Err(loop_failed());
+        }
         match self.shared.board.state_of(id) {
             Some(SlotState::Asked | SlotState::Open) => Ok(()),
             _ => Err(stale()),

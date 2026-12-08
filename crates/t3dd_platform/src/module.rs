@@ -6,10 +6,17 @@
 //! and gives the door a loop: on the main thread, that loop attaches the thread in the role
 //! `Main`, makes the realisation of the system there, and runs until it is asked to leave.
 //!
+//! **One loop per engine** (`presentation.md` amendment 22): the door passes one loop. A module
+//! switched off then on again, or started again by a setting that reloads it, does not give the
+//! door a second loop: its preparation hands the state of its new life (its table, its ring of
+//! the window, its settings) to the loop already running, by the link the host keeps for it
+//! between its lives; the loop takes it at its next turn.
+//!
 //! **Without a door** — the conductor kept the main thread, `window` being off at the start or
 //! the profile without a window —, the module is blocked by its name (`window.main_thread`): the
 //! main thread does not change hands in operation. Under tvOS and visionOS, where winit has no
-//! path, it is blocked by its name too (`window.system`).
+//! path, it is blocked by its name too (`window.system`). A loop that left on a fault refuses a
+//! next life (`window.loop_failed`).
 //!
 //! **Its stop** asks the loop to close every window, its surfaces first, and never waits: the
 //! loop goes on serving until the facade asks it to leave, once the modules stopped (point 10
@@ -17,6 +24,7 @@
 //! windows as it left.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -30,12 +38,13 @@ use t3dd_module::{
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
-use crate::client::{PumpShared, WindowClient};
+use crate::backend::{WindowBackend, WindowError};
+use crate::client::{LoopLink, PumpShared, WindowClient, loop_failed};
 use crate::codes;
 use crate::commands::{self, STATE_RESOURCE, TOPICS, WINDOW_RESOURCES, WindowState};
 use crate::facts::FACTS;
-use crate::pump::{PumpOutlets, PumpProducers, WindowSettings};
-use crate::settings::{WindowBaseSettings, WindowDisplaySettings};
+use crate::pump::{LifeState, PumpOutlets, PumpProducers, WindowPump, WindowSettings};
+use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSettings};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_platform`).
@@ -49,14 +58,50 @@ const INPUT_MODULE: &str = t3dd_input::MODULE_NAME.0;
 const MAIN_THREAD_CAPABILITY: &str = "window.main_thread";
 
 /// The sets of settings of the module, in the order they are declared.
-const SETTING_SETS: &[&SettingSetDecl] = &[WindowBaseSettings::DECL, WindowDisplaySettings::DECL];
+const SETTING_SETS: &[&SettingSetDecl] = &[
+    WindowBaseSettings::DECL,
+    WindowDisplaySettings::DECL,
+    WindowScrollSettings::DECL,
+];
 
-/// The module `window`.
-#[derive(Debug, Default)]
-pub struct WindowModule;
+/// What makes the realisation of the loop, on the main thread.
+pub type BackendMaker = fn() -> Result<Box<dyn WindowBackend>, WindowError>;
 
-/// The module `window`, which the generated list of a game names.
-pub static MODULE: WindowModule = WindowModule;
+/// The module `window`, over the maker of its realisation: winit here, a kit elsewhere, the
+/// reference realisation in the tests.
+pub struct WindowModule {
+    make_backend: BackendMaker,
+}
+
+impl WindowModule {
+    /// The module whose loop runs on the realisation `make_backend` makes.
+    pub const fn new(make_backend: BackendMaker) -> Self {
+        Self { make_backend }
+    }
+}
+
+impl core::fmt::Debug for WindowModule {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WindowModule").finish_non_exhaustive()
+    }
+}
+
+/// The module `window` on winit, which the generated list of a game names.
+#[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
+pub static MODULE: WindowModule = WindowModule::new(crate::winit_backend::boxed);
+
+/// The module `window` where winit has no path: its preparation blocks it by its name.
+#[cfg(any(target_os = "tvos", target_os = "visionos"))]
+pub static MODULE: WindowModule = WindowModule::new(no_backend);
+
+/// No realisation: winit has no path on this system (W8).
+#[cfg(any(target_os = "tvos", target_os = "visionos"))]
+fn no_backend() -> Result<Box<dyn WindowBackend>, WindowError> {
+    Err(WindowError::new(
+        codes::SYSTEM_REFUSED,
+        t3dd_base::message!("no library of windows carries this system yet"),
+    ))
+}
 
 /// The values of the settings of the module, as its preparation was given them.
 fn settings_of(
@@ -64,15 +109,18 @@ fn settings_of(
 ) -> Result<(WindowBaseSettings, WindowSettings), EngineError> {
     let base: WindowBaseSettings = context.settings_or_default(WindowBaseSettings::DECL);
     let display: WindowDisplaySettings = context.settings_or_default(WindowDisplaySettings::DECL);
+    let scroll: WindowScrollSettings = context.settings_or_default(WindowScrollSettings::DECL);
     let sized = |count: usize| NonZeroUsize::new(count).ok_or_else(out_of_bounds);
     let settings = WindowSettings {
         pump_class: base.pump_class,
         max: sized(usize::from(base.max))?,
         request_capacity: sized(usize::try_from(base.request_capacity).unwrap_or(0))?,
         display_max: sized(usize::from(display.max))?,
+        title_max_bytes: sized(usize::try_from(base.title_max_bytes).unwrap_or(0))?,
         read_retries: display.read_retries,
         close_policy: base.close_policy,
         initial_size_permille: base.initial_size_permille,
+        pixels_per_line: scroll.pixels_per_line,
     };
     Ok((base, settings))
 }
@@ -83,7 +131,7 @@ fn out_of_bounds() -> EngineError {
     EngineError::new(
         t3dd_settings::codes::OUT_OF_RANGE,
         t3dd_base::message!(
-            "the settings window.max, window.request_capacity and window.display.max give no size to the table of the windows";
+            "the settings window.max, window.request_capacity, window.display.max and window.title_max_bytes give no size to the table of the windows";
             hint = "give each setting a value within its bounds"
         ),
     )
@@ -109,123 +157,145 @@ impl ModuleDefinition for WindowModule {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(prepared(context)?))
+        Ok(Box::new(self.prepared(context)?))
     }
 }
 
-/// The preparation of the module, off the frame and off the main thread: the door found, the
-/// table and the queue reserved, the ring taken, and the loop given to the door.
-#[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
-fn prepared(context: &mut PrepareContext<'_>) -> Result<Prepared, EngineError> {
-    let commands = context.shared_commands();
-    let Some(door) = t3dd_command::published::<MainThreadDoor>(&commands) else {
-        return Err(context.blocked(
-            MAIN_THREAD_CAPABILITY,
+impl WindowModule {
+    /// The preparation of the module, off the frame and off the main thread: the door found, the
+    /// table and the queue reserved, the ring taken; for the first life, the loop given to the
+    /// door; for a next one, its state handed to the loop already running.
+    #[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
+    fn prepared(&self, context: &mut PrepareContext<'_>) -> Result<Prepared, EngineError> {
+        let commands = context.shared_commands();
+        let Some(door) = t3dd_command::published::<MainThreadDoor>(&commands) else {
+            return Err(context.blocked(
+                MAIN_THREAD_CAPABILITY,
+                t3dd_base::message!(
+                    "the conductor holds the main thread since the start";
+                    hint = "take the module window on at the start, then start again"
+                ),
+                None,
+            ));
+        };
+        let kept = context
+            .kept_for_host()
+            .and_then(|kept| kept.downcast::<LoopLink>().ok());
+        let first_life = kept.is_none();
+        let link = kept.unwrap_or_else(|| Arc::new(LoopLink::new()));
+        if link.failed.load(Ordering::Acquire) {
+            return Err(loop_failed().0);
+        }
+        let (base, settings) = settings_of(context)?;
+        let client = WindowClient {
+            shared: Arc::new(PumpShared::new(settings.sizes(), Arc::clone(&link))),
+        };
+        let producers =
+            PumpProducers::of_lease(context.take_offer(INPUT_MODULE, t3dd_input::WINDOW_RING)?);
+        let topics = TOPICS
+            .iter()
+            .map(|topic| context.emitter(topic))
+            .collect::<Result<Vec<_>, _>>()?;
+        let life = LifeState {
+            client: client.clone(),
+            producers,
+            outlets: PumpOutlets {
+                facts: Some(context.facts_out().clone()),
+                topics,
+            },
+            settings,
+        };
+        if first_life {
+            let given = PumpLoop {
+                opener: context.opener().clone(),
+                life,
+                clock: context.clock(),
+                make_backend: self.make_backend,
+            };
+            door.give(Box::new(given), Arc::new(PumpLeave(Arc::clone(&link))))?;
+            context.keep_for_host(link);
+        } else {
+            link.hand_next(Box::new(life));
+        }
+        Ok(Prepared {
+            state: WindowState::new(client, &base),
+        })
+    }
+
+    /// Under tvOS and visionOS winit has no path (W8): the module is blocked by its name.
+    #[cfg(any(target_os = "tvos", target_os = "visionos"))]
+    fn prepared(&self, context: &mut PrepareContext<'_>) -> Result<Prepared, EngineError> {
+        Err(context.blocked(
+            "window.system",
             t3dd_base::message!(
-                "the conductor holds the main thread since the start";
-                hint = "take the module window on at the start, then start again"
+                "no library of windows carries this system yet";
+                hint = "a stable version of winit that carries it opens the module by the code of iOS"
             ),
             None,
-        ));
-    };
-    let (base, settings) = settings_of(context)?;
-    let shared = Arc::new(PumpShared::new(
-        settings.max,
-        settings.request_capacity,
-        settings.display_max,
-    ));
-    let client = WindowClient {
-        shared: Arc::clone(&shared),
-    };
-    let producers =
-        PumpProducers::of_lease(context.take_offer(INPUT_MODULE, t3dd_input::WINDOW_RING)?);
-    let topics = TOPICS
-        .iter()
-        .map(|topic| context.emitter(topic))
-        .collect::<Result<Vec<_>, _>>()?;
-    let outlets = PumpOutlets {
-        facts: Some(context.facts_out().clone()),
-        topics,
-    };
-    let given = PumpLoop {
-        opener: context.opener().clone(),
-        client: client.clone(),
-        producers,
-        outlets,
-        settings,
-        clock: context.clock(),
-    };
-    door.give(Box::new(given), Arc::new(PumpLeave(Arc::clone(&shared))))?;
-    Ok(Prepared {
-        state: WindowState {
-            client,
-            initial_mode: base.initial_mode,
-            ime_default: base.ime_default,
-            request_capacity: base.request_capacity,
-        },
-    })
-}
-
-/// Under tvOS and visionOS winit has no path (W8): the module is blocked by its name.
-#[cfg(any(target_os = "tvos", target_os = "visionos"))]
-fn prepared(context: &mut PrepareContext<'_>) -> Result<Prepared, EngineError> {
-    Err(context.blocked(
-        "window.system",
-        t3dd_base::message!(
-            "no library of windows carries this system yet";
-            hint = "a stable version of winit that carries it opens the module by the code of iOS"
-        ),
-        None,
-    ))
+        ))
+    }
 }
 
 /// The loop given the main thread: on that thread, it attaches it, makes the realisation of the
-/// system, and runs.
-#[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
+/// system, and runs with the first life of the module.
 struct PumpLoop {
     opener: ModuleOpener,
-    client: WindowClient,
-    producers: PumpProducers,
-    outlets: PumpOutlets,
-    settings: WindowSettings,
+    life: LifeState,
     clock: MonotonicClock,
+    make_backend: BackendMaker,
 }
 
-#[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
 impl MainThreadLoop for PumpLoop {
     fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError> {
         let Self {
             opener,
-            client,
-            producers,
-            outlets,
-            settings,
+            life,
             clock,
+            make_backend,
         } = *self;
         // Asked to leave before it started: it leaves at once, attaching nothing.
-        if client
-            .shared
-            .leave
-            .load(core::sync::atomic::Ordering::SeqCst)
-        {
+        let link = Arc::clone(&life.client.shared.link);
+        if link.leave.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let attached = opener
-            .attach_main_thread(settings.pump_class, t3dd_tasks::CoreOccupancy::Sleeping)
-            .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
-        let backend = crate::winit_backend::WinitBackend::new()?;
-        let pump = crate::pump::WindowPump::new(
-            Some(attached),
-            Box::new(backend),
-            producers,
-            &client,
-            outlets,
-            &settings,
-            clock,
-        )?;
+        // A loop that cannot start is a loop that left on a fault: the clients refuse then.
+        let pump = started(&opener, life, clock, make_backend).inspect_err(|_| {
+            link.failed.store(true, Ordering::Release);
+        })?;
         pump.run(end)?;
         Ok(())
     }
+}
+
+/// The loop of the life `life`, on the main thread: the thread attached, the realisation made.
+fn started(
+    opener: &ModuleOpener,
+    life: LifeState,
+    clock: MonotonicClock,
+    make_backend: BackendMaker,
+) -> Result<WindowPump, EngineError> {
+    let attached = opener
+        .attach_main_thread(
+            life.settings.pump_class,
+            t3dd_tasks::CoreOccupancy::Sleeping,
+        )
+        .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
+    let backend = make_backend()?;
+    let LifeState {
+        client,
+        producers,
+        outlets,
+        settings,
+    } = life;
+    Ok(WindowPump::new(
+        Some(attached),
+        backend,
+        producers,
+        &client,
+        outlets,
+        &settings,
+        clock,
+    )?)
 }
 
 /// The refusal of the attachment of the main thread.
@@ -236,8 +306,8 @@ fn attach_refused() -> t3dd_base::ErrorMessage {
     )
 }
 
-/// What asks the loop to leave, from any thread.
-struct PumpLeave(Arc<PumpShared>);
+/// What asks the loop to leave, from any thread: the link every life shares.
+struct PumpLeave(Arc<LoopLink>);
 
 impl LoopLeave for PumpLeave {
     fn leave(&self) {
@@ -300,13 +370,20 @@ impl RunningModule for Running {
     ) {
         let shared = &self.client.shared;
         if let Some(base) = value_as::<WindowBaseSettings>(values) {
-            shared.apply_base(base.close_policy, base.initial_size_permille);
+            shared.apply_base(
+                base.close_policy,
+                base.initial_size_permille,
+                shared.pixels_per_line(),
+            );
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
-                state.initial_mode = base.initial_mode;
-                state.ime_default = base.ime_default;
+                state.follow(base);
             }
         } else if let Some(display) = value_as::<WindowDisplaySettings>(values) {
             shared.displays.set_read_retries(display.read_retries);
+        } else if let Some(scroll) = value_as::<WindowScrollSettings>(values) {
+            shared
+                .pixels_per_line
+                .store(scroll.pixels_per_line.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -320,20 +397,29 @@ impl RunningModule for Running {
 
 #[cfg(test)]
 mod tests {
+    use core::time::Duration;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
+    use t3dd_base::test_support::until_within;
+    use t3dd_base::{
+        HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
+    };
     use t3dd_command::{HostFacts, Registry};
-    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module};
+    use t3dd_ecs::test_support::test_world;
+    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
     use t3dd_module::{
-        EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost, ModuleState,
-        PresentModule,
+        ChangeCause, EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost,
+        ModuleState, PresentModule, ServeLent, ServiceContext, Switch, SwitchSense,
     };
     use t3dd_settings::FactSet;
     use t3dd_tasks::test_support::test_scheduler;
     use t3dd_topology::CpuTopology;
 
-    use super::{MAIN_THREAD_CAPABILITY, MODULE};
+    use super::{MAIN_THREAD_CAPABILITY, WindowModule};
+    use crate::backend::{WindowBackend, WindowError};
+    use crate::client::{WindowMode, WindowSpec};
+    use crate::commands::WindowState;
+    use crate::conformance::{NativeLog, ReferenceBackend};
 
     type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -342,6 +428,25 @@ mod tests {
 
     /// Fixed (structure): the dedicated threads the scheduler of the tests holds at once.
     const DEDICATED_THREADS: usize = 8;
+
+    /// The track of the tests.
+    const TRACK: TrackId = TrackId::from_raw(0);
+
+    /// The bound of a wait for a state: long beside any load of the machine, a failure only when
+    /// the state never comes.
+    const STATE_WAIT: Duration = Duration::from_secs(30);
+
+    /// The pause between two looks of a wait.
+    const LOOK_PAUSE: Duration = Duration::from_millis(1);
+
+    /// The reference realisation, made on the thread of the loop.
+    fn reference() -> Result<Box<dyn WindowBackend>, WindowError> {
+        Ok(Box::new(
+            ReferenceBackend::new(NativeLog::default(), Vec::new()).0,
+        ))
+    }
+
+    static ON_REFERENCE: WindowModule = WindowModule::new(reference);
 
     static P_INPUT: PresentModule = present_module(
         "input",
@@ -353,7 +458,7 @@ mod tests {
         "window",
         &["input"],
         HostSet::of(&[HostKind::Game]),
-        &MODULE,
+        &ON_REFERENCE,
     );
 
     /// The loops given the main thread, kept by the door of the tests.
@@ -422,6 +527,46 @@ mod tests {
         Ok((host, given, asker, scheduler))
     }
 
+    /// Serves `host` until `name` is in `state`, the graphs of each generation put in force as
+    /// node S3 does: whether it came within `STATE_WAIT`.
+    fn serve_until(
+        host: &mut ModuleHost,
+        ctx: &mut ServiceContext<'_>,
+        name: &str,
+        state: ModuleState,
+    ) -> bool {
+        until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            let wanted = host.board().wanted_generation();
+            host.graphs_in_force(wanted);
+            host.serve(
+                ctx,
+                ServeLent {
+                    settings: None,
+                    budget: None,
+                },
+            );
+            host.board().state_of(name) == Some(state)
+        })
+    }
+
+    /// Switches `name` on or off by the board, for the invocation `invocation`.
+    fn switch(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+        let sense = if on {
+            SwitchSense::On
+        } else {
+            SwitchSense::Off { cascade: false }
+        };
+        drop(host.board().request(
+            name,
+            Switch {
+                sense,
+                admin: true,
+                invocation,
+            },
+        )?);
+        Ok(())
+    }
+
     /// Counts nothing: the loop of the tests never stops the engine.
     struct NoEnd;
 
@@ -472,6 +617,65 @@ mod tests {
         };
         let ran = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         assert!(ran.join().unwrap_or(false));
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_module_switched_off_then_on_hands_its_new_life_to_the_loop() -> Outcome {
+        let (mut host, given, asker, scheduler) = prepared(true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        // The loop runs before the module is switched off, as in an engine, where it starts with
+        // the engine: its waker set.
+        let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || link
+            .waker
+            .get()
+            .is_some()));
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        // No second loop at the door: the new life went to the loop already running.
+        assert!(
+            given
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        let spec = WindowSpec {
+            title: "second life".into(),
+            size_px: Some([320, 200]),
+            mode: WindowMode::Windowed,
+            decorations: true,
+            ime: false,
+        };
+        let id = client
+            .request_create(&spec)
+            .map_err(|refused| refused.to_string())?;
+        assert!(
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+                .window(id)
+                .is_ok_and(|view| view.created)),
+            "the loop serves the new life"
+        );
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
         scheduler.stop();
         Ok(())
     }

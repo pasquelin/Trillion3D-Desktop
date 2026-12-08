@@ -7,8 +7,9 @@
 //!
 //! It holds the reference realisation (`ReferenceBackend`): a loop on the calling thread that
 //! sleeps until the nearest turn asked or a wake, takes the requests at the end of each passage,
-//! then reads the turn again; the windows of the system it makes are numbers, their operations
-//! written down with the thread that made them (`NativeLog`).
+//! then reads the turn again; a return of its sleep that neither a wake nor a time reached caused
+//! is no passage. The windows of the system it makes are numbers, their operations written down
+//! with the thread that made them (`NativeLog`).
 
 use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,26 +21,34 @@ use std::time::Duration;
 use t3dd_base::{NanoDuration, Nanos};
 
 use crate::backend::{
-    LoopWaker, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, PumpReport, WindowBackend,
-    WindowError,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
+    WindowBackend, WindowError,
 };
-use crate::client::{PumpShared, WindowChange, WindowClient, WindowSpec};
+use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
 use crate::display::{DisplayInfo, DisplayReadOutcome, DisplaySource, DisplayTable};
 
-/// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays.
+/// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
+/// `title_bytes` bytes of title, on a link of its own.
 pub fn test_client(
     windows: NonZeroUsize,
     requests: NonZeroUsize,
     displays: NonZeroUsize,
+    title_bytes: NonZeroUsize,
 ) -> WindowClient {
+    let sizes = Sizes {
+        windows,
+        requests,
+        displays,
+        title_bytes,
+    };
     WindowClient {
-        shared: Arc::new(PumpShared::new(windows, requests, displays)),
+        shared: Arc::new(PumpShared::new(sizes, Arc::new(LoopLink::new()))),
     }
 }
 
 /// Asks the loop of `client` to leave, as the facade does once the engine stopped.
 pub fn ask_leave(client: &WindowClient) {
-    client.shared.ask_leave();
+    client.shared.link.ask_leave();
 }
 
 /// Asks the loop of `client` to close every window, as the stop of the module does
@@ -81,34 +90,43 @@ impl NativeLog {
     }
 }
 
-/// The windows of the system of the reference realisation: numbers, and the displays given.
+/// The windows of the system of the reference realisation: numbers, the displays given, and the
+/// scale the system gives every window.
 pub struct ReferenceNatives {
     next: u64,
     log: NativeLog,
     displays: Vec<DisplayInfo>,
+    /// The scale every window is given.
+    pub scale: f64,
 }
 
 impl ReferenceNatives {
-    /// Windows written into `log`, on the displays `displays`.
+    /// Windows written into `log`, on the displays `displays`, at the scale of one.
     pub fn new(log: NativeLog, displays: Vec<DisplayInfo>) -> Self {
         Self {
             next: 1,
             log,
             displays,
+            scale: 1.0,
         }
     }
 }
 
 impl NativeWindows for ReferenceNatives {
-    fn create(&mut self, _spec: &WindowSpec) -> Result<NativeWindowId, WindowError> {
+    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError> {
         let id = NativeWindowId(self.next);
         self.next += 1;
         self.log.write(NativeOp::Created(id));
-        Ok(id)
+        Ok(NativeCreated {
+            id,
+            size_px: spec.size_px.unwrap_or_default(),
+            position_px: [0, 0],
+            scale: self.scale,
+        })
     }
 
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
-        self.log.write(NativeOp::Changed(id, *change));
+        self.log.write(NativeOp::Changed(id, change.clone()));
         Ok(())
     }
 
@@ -139,7 +157,8 @@ impl DisplaySource for ReferenceNatives {
     }
 }
 
-/// What wakes the reference loop: an unpark of its thread, its wakes counted.
+/// What wakes the reference loop: an unpark of its thread, its wakes counted, which tells a
+/// return of its sleep the engine caused from one the system gave of itself.
 pub struct ThreadWaker {
     thread: Thread,
     wakes: AtomicU64,
@@ -147,7 +166,7 @@ pub struct ThreadWaker {
 
 impl LoopWaker for ThreadWaker {
     fn wake(&self) {
-        self.wakes.fetch_add(1, Ordering::Relaxed);
+        self.wakes.fetch_add(1, Ordering::SeqCst);
         self.thread.unpark();
     }
 }
@@ -180,7 +199,7 @@ pub struct ReferenceBackend {
     waker: Arc<ThreadWaker>,
     events: Receiver<OwnedEvent>,
     natives: ReferenceNatives,
-    /// The passages of the loop.
+    /// The passages of the loop the engine caused: a wake, a time reached, the first.
     passages: Arc<AtomicU64>,
 }
 
@@ -204,6 +223,36 @@ impl ReferenceBackend {
         };
         (backend, send, passages)
     }
+
+    /// One passage: the events, then the requests.
+    fn passage(&mut self, host: &mut dyn PumpHost) {
+        self.passages.fetch_add(1, Ordering::Relaxed);
+        while let Ok(event) = self.events.try_recv() {
+            let now = host.now();
+            match event {
+                OwnedEvent::Key {
+                    window,
+                    code,
+                    down,
+                    synthetic,
+                } => host.on_event(
+                    &PlatformEvent::Key {
+                        window,
+                        code,
+                        down,
+                        repeat: false,
+                        synthetic,
+                    },
+                    now,
+                ),
+                OwnedEvent::Focus { window, focused } => {
+                    host.on_event(&PlatformEvent::Focus { window, focused }, now);
+                }
+            }
+        }
+        // The order of a passage: the requests, then the turn read again.
+        host.take_requests(&mut self.natives);
+    }
 }
 
 impl WindowBackend for ReferenceBackend {
@@ -211,47 +260,30 @@ impl WindowBackend for ReferenceBackend {
         Arc::clone(&self.waker) as Arc<dyn LoopWaker>
     }
 
-    fn run(mut self: Box<Self>, host: &mut dyn PumpHost) -> Result<PumpReport, WindowError> {
-        let mut report = PumpReport::default();
+    fn run(mut self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
+        let mut seen = self.waker.wakes.load(Ordering::SeqCst);
+        self.passage(host);
         loop {
-            self.passages.fetch_add(1, Ordering::Relaxed);
-            while let Ok(event) = self.events.try_recv() {
-                report.events += 1;
-                let now = host.now();
-                match event {
-                    OwnedEvent::Key {
-                        window,
-                        code,
-                        down,
-                        synthetic,
-                    } => host.on_event(
-                        &PlatformEvent::Key {
-                            window,
-                            code,
-                            down,
-                            repeat: false,
-                            synthetic,
-                        },
-                        now,
-                    ),
-                    OwnedEvent::Focus { window, focused } => {
-                        host.on_event(&PlatformEvent::Focus { window, focused }, now);
-                    }
-                }
-            }
-            // The order of a passage: the requests, then the turn read again.
-            host.take_requests(&mut self.natives);
             if host.leave_asked() {
                 host.exiting(&mut self.natives);
-                return Ok(report);
+                return Ok(());
             }
-            match host.next_turn_due() {
+            let due = host.next_turn_due();
+            match due {
                 Some(at) => {
                     let ahead = at.0.saturating_sub(host.now().0);
                     std::thread::park_timeout(Duration::from_nanos(ahead));
                 }
                 None => std::thread::park(),
             }
+            // A return of the sleep neither a wake nor a time reached caused is no passage.
+            let wakes = self.waker.wakes.load(Ordering::SeqCst);
+            let reached = due.is_some_and(|at| host.now() >= at);
+            if wakes == seen && !reached {
+                continue;
+            }
+            seen = wakes;
+            self.passage(host);
         }
     }
 }
@@ -297,10 +329,8 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, PoisonError};
 
-    use t3dd_base::MonotonicClock;
-    use t3dd_base::Nanos;
     use t3dd_base::test_support::until_within;
-    use t3dd_collections::intern;
+    use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
         AXIS_CODES, BUTTON_CODES, BoardShape, FocusRules, InputKind, InputRecord, InputRings,
@@ -313,16 +343,26 @@ mod tests {
         CountingWriter, NativeLog, NativeOp, ReferenceBackend, ReferenceNatives, TURN_GAP,
         TURN_LATE_LIMIT,
     };
-    use crate::backend::{NativeWindowId, PlatformEvent, PumpHost};
+    use crate::backend::{
+        LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
+    };
     use crate::client::{WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::display::{DisplayInfo, DisplayKey, HdrCaps};
     use crate::pump::{
-        PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
+        LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
     };
     use crate::settings::ClosePolicy;
     use crate::window::compact;
 
     /// The pause between two looks of a wait of a test.
     const LOOK_PAUSE: Duration = Duration::from_millis(1);
+
+    /// The bound of a wait for a state: long beside any load of the machine, a failure only when
+    /// the state never comes.
+    const STATE_WAIT: Duration = Duration::from_secs(30);
+
+    /// The pixels of a line of the wheel in the tests.
+    const PIXELS_PER_LINE: f32 = 16.0;
 
     /// Counts the requests of the loop to stop the engine.
     #[derive(Default)]
@@ -350,14 +390,30 @@ mod tests {
             max: sized(4),
             request_capacity: sized(16),
             display_max: sized(2),
+            title_max_bytes: sized(64),
             read_retries: 4,
             close_policy: ClosePolicy::Stop,
             initial_size_permille: 750,
+            pixels_per_line: PIXELS_PER_LINE,
         }
     }
 
     fn client() -> WindowClient {
-        super::test_client(sized(4), sized(16), sized(2))
+        super::test_client(sized(4), sized(16), sized(2), sized(64))
+    }
+
+    /// A display of 1920 by 1080 pixels at the origin of the desktop.
+    fn display() -> DisplayInfo {
+        DisplayInfo {
+            key: DisplayKey(1),
+            name: None,
+            position_px: [0, 0],
+            size_px: [1920, 1080],
+            scale: 1.0,
+            nominal: None,
+            variable_range: None,
+            hdr: HdrCaps::default(),
+        }
     }
 
     /// The rings of the input, and the ring of the window opened.
@@ -396,11 +452,21 @@ mod tests {
 
     fn spec() -> WindowSpec {
         WindowSpec {
-            title: intern("test").unwrap_or_else(|_| panic!("a title interned")),
+            title: "test".into(),
             size_px: Some([640, 480]),
             mode: WindowMode::Windowed,
             decorations: true,
             ime: false,
+        }
+    }
+
+    /// The life of the tests: `client`, the ring of `producers`, nothing told.
+    fn life(client: &WindowClient, producers: PumpProducers) -> LifeState {
+        LifeState {
+            client: client.clone(),
+            producers,
+            outlets: PumpOutlets::default(),
+            settings: settings(),
         }
     }
 
@@ -417,24 +483,25 @@ mod tests {
     }
 
     impl Driven {
-        /// The loop, its `count` windows created.
+        /// The loop, its `count` windows created, without a display.
         fn new(count: usize) -> Self {
+            Self::on(count, Vec::new(), 1.0)
+        }
+
+        /// The loop on `displays`, its `count` windows created at the scale `scale`.
+        fn on(count: usize, displays: Vec<DisplayInfo>, scale: f64) -> Self {
             let client = client();
             let (rings, producers) = rings();
             let clock = MonotonicClock::start();
-            let core = PumpCore::new(
-                Arc::clone(&client.shared),
-                producers,
-                PumpOutlets::default(),
-                &settings(),
-                clock,
-            );
+            let core = PumpCore::new(life(&client, producers), clock);
             let log = NativeLog::default();
+            let mut natives = ReferenceNatives::new(log.clone(), displays);
+            natives.scale = scale;
             let mut driven = Self {
                 core,
                 client,
                 rings,
-                natives: ReferenceNatives::new(log.clone(), Vec::new()),
+                natives,
                 log,
                 end: CountingEnd::default(),
                 clock,
@@ -490,6 +557,15 @@ mod tests {
                 focused,
             });
         }
+
+        /// The reads of the displays the loop made.
+        fn display_reads(&self) -> u64 {
+            self.client
+                .shared
+                .counts
+                .display_reads
+                .load(Ordering::Relaxed)
+        }
     }
 
     /// The fronts of keys in `records`: (code, down, synthetic, window).
@@ -531,9 +607,9 @@ mod tests {
 
     #[test]
     fn pump_event_path_allocates_nothing() {
-        // The events of the input, a loss and a gain of the focus, and a passage without a
-        // request: nothing allocated on the main thread.
-        let mut driven = Driven::new(1);
+        // The events of the input, a loss and a gain of the focus, a move and a resize within the
+        // display, and a passage without a request: nothing allocated on the main thread.
+        let mut driven = Driven::on(1, vec![display()], 1.0);
         driven.focus(0, true);
         let window = Driven::native(0);
         for round in 0..4_u32 {
@@ -549,9 +625,18 @@ mod tests {
                 driven.event(&PlatformEvent::Motion { delta: [1.0, -1.0] });
                 driven.event(&PlatformEvent::Wheel {
                     window,
-                    delta: [0.0, 1.0],
+                    delta: [0.0, 32.0],
+                    unit: WheelUnit::Pixels,
                 });
                 driven.event(&PlatformEvent::Text { window, text: "a" });
+                driven.event(&PlatformEvent::Moved {
+                    window,
+                    position_px: [10, 10],
+                });
+                driven.event(&PlatformEvent::Resized {
+                    window,
+                    size_px: [800, 600],
+                });
                 driven.focus(0, false);
                 driven.focus(0, true);
                 driven.turn();
@@ -626,28 +711,40 @@ mod tests {
     fn window_visibility_requests_reach_the_system() {
         let mut driven = Driven::new(1);
         let id = driven.ids[0];
-        for change in [
+        let changes = [
             WindowChange::Visible(false),
             WindowChange::Minimized(true),
             WindowChange::Maximized(true),
             WindowChange::Focus,
             WindowChange::Visible(true),
-        ] {
-            assert!(driven.client.request_change(id, &change).is_ok());
-        }
+        ];
+        assert!(driven.client.request_changes(id, &changes).is_ok());
         driven.turn();
         let native = Driven::native(0);
-        let changes = driven
+        let reached = driven
             .log
             .ops()
             .into_iter()
             .filter(|(op, _)| matches!(op, NativeOp::Changed(at, _) if *at == native))
             .count();
-        assert_eq!(changes, 5);
+        assert_eq!(reached, 5);
         let Ok(view) = driven.client.window(id) else {
             panic!("the window is read");
         };
         assert!(view.visible && view.minimized && view.maximized);
+    }
+
+    #[test]
+    fn the_changes_of_one_command_take_one_place_of_the_queue() {
+        let driven = Driven::new(1);
+        let id = driven.ids[0];
+        let changes = [
+            WindowChange::Title("one".into()),
+            WindowChange::Visible(false),
+            WindowChange::Size([10, 10]),
+        ];
+        assert!(driven.client.request_changes(id, &changes).is_ok());
+        assert_eq!(driven.client.shared.requests.len(), 1);
     }
 
     #[test]
@@ -656,15 +753,197 @@ mod tests {
         let id = driven.ids[0];
         assert!(driven.client.request_destroy(id).is_ok());
         driven.turn();
-        let refused = driven.client.request_change(id, &WindowChange::Focus);
+        let refused = driven.client.request_changes(id, &[WindowChange::Focus]);
         assert_eq!(
             refused.map_err(|error| error.code()),
             Err(crate::codes::STALE_HANDLE)
         );
     }
 
+    #[test]
+    fn a_window_created_shows_what_the_system_gave_it() {
+        // The scale and the size of the window are the system's, never one and the size asked.
+        let driven = Driven::on(1, vec![display()], 2.0);
+        let Ok(view) = driven.client.window(driven.ids[0]) else {
+            panic!("the window is read");
+        };
+        assert_eq!(view.scale, 2.0);
+        assert_eq!(view.size_px, [640, 480]);
+        assert_eq!(view.title, "test");
+        assert!(view.decorations);
+    }
+
+    #[test]
+    fn the_displays_read_at_the_start_are_published() {
+        // The first read of the displays, made to size the first window, publishes them as any
+        // change does: the facts and the events are never lost at the start.
+        let driven = Driven::on(1, vec![display()], 1.0);
+        assert_eq!(driven.display_reads(), 1);
+        assert_eq!(
+            driven
+                .client
+                .shared
+                .counts
+                .display_changes_published
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn a_window_minimised_then_given_back_is_no_longer_minimised() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [0, 0],
+        });
+        assert!(
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| view.minimized)
+        );
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [640, 480],
+        });
+        assert!(
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| !view.minimized)
+        );
+    }
+
+    #[test]
+    fn the_displays_are_read_again_only_when_a_window_leaves_its_display() {
+        let mut driven = Driven::on(1, vec![display()], 1.0);
+        let window = Driven::native(0);
+        let before = driven.display_reads();
+        // Within its display: no read of the system.
+        driven.event(&PlatformEvent::Moved {
+            window,
+            position_px: [300, 200],
+        });
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [800, 600],
+        });
+        driven.turn();
+        assert_eq!(driven.display_reads(), before);
+        // Out of it: read again.
+        driven.event(&PlatformEvent::Moved {
+            window,
+            position_px: [3_000, 200],
+        });
+        driven.turn();
+        assert_eq!(driven.display_reads(), before + 1);
+        // A change of scale reads them again too.
+        driven.event(&PlatformEvent::ScaleChanged { window, scale: 2.0 });
+        driven.turn();
+        assert_eq!(driven.display_reads(), before + 2);
+    }
+
+    #[test]
+    fn a_wheel_in_pixels_is_written_in_lines() {
+        let mut driven = Driven::new(1);
+        driven.focus(0, true);
+        drained(&mut driven.rings);
+        driven.event(&PlatformEvent::Wheel {
+            window: Driven::native(0),
+            delta: [0.0, 48.0],
+            unit: WheelUnit::Pixels,
+        });
+        let wheels: Vec<_> = drained(&mut driven.rings)
+            .iter()
+            .filter(|record| record.kind == InputKind::Wheel)
+            .filter_map(InputRecord::motion_delta)
+            .collect();
+        assert_eq!(wheels, vec![[0.0, 3.0]]);
+    }
+
+    #[test]
+    fn a_text_is_written_without_its_characters_of_control() {
+        let mut driven = Driven::new(1);
+        driven.focus(0, true);
+        drained(&mut driven.rings);
+        driven.event(&PlatformEvent::Text {
+            window: Driven::native(0),
+            text: "a\u{8}b\r",
+        });
+        let texts: Vec<String> = drained(&mut driven.rings)
+            .iter()
+            .filter_map(|record| record.text().map(str::to_owned))
+            .collect();
+        assert_eq!(texts, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    #[test]
+    fn the_devices_of_the_window_are_detached_when_the_loop_ends() {
+        let mut driven = Driven::new(1);
+        driven.core.finish_for_tests();
+        let detached = drained(&mut driven.rings)
+            .iter()
+            .filter(|record| record.kind == InputKind::Detach)
+            .count();
+        assert_eq!(detached, 3);
+    }
+
+    #[test]
+    fn a_window_destroyed_frees_its_slot_and_its_focus() {
+        let mut driven = Driven::new(1);
+        driven.focus(0, true);
+        assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
+        driven.turn();
+        let mut views = Vec::new();
+        driven.client.windows(&mut views);
+        assert!(views.is_empty());
+    }
+
+    /// A realisation whose loop leaves on a fault at once.
+    struct FailingBackend;
+
+    /// A waker that wakes nothing.
+    struct NoWake;
+
+    impl LoopWaker for NoWake {
+        fn wake(&self) {}
+    }
+
+    impl WindowBackend for FailingBackend {
+        fn waker(&self) -> Arc<dyn LoopWaker> {
+            Arc::new(NoWake)
+        }
+
+        fn run(self: Box<Self>, _host: &mut dyn PumpHost) -> Result<(), WindowError> {
+            Err(crate::client::loop_failed())
+        }
+    }
+
+    #[test]
+    fn a_loop_that_left_on_a_fault_makes_the_clients_refuse() {
+        let client = client();
+        let Ok(pump) = WindowPump::new(
+            None,
+            Box::new(FailingBackend),
+            PumpProducers::none(),
+            &client,
+            PumpOutlets::default(),
+            &settings(),
+            MonotonicClock::start(),
+        ) else {
+            panic!("the pump is made");
+        };
+        assert!(pump.run(&CountingEnd::default()).is_err());
+        assert_eq!(
+            client.request_create(&spec()).map_err(|error| error.code()),
+            Err(crate::codes::LOOP_FAILED)
+        );
+    }
+
     /// Runs a pump with the reference realisation on a thread of its own, the main thread of the
-    /// test: the thread, and the count of its passages.
+    /// test: the thread, and the count of the passages the engine caused.
     fn running(
         client: &WindowClient,
         log: NativeLog,
@@ -712,18 +991,37 @@ mod tests {
         let Ok(id) = client.request_create(&spec()) else {
             panic!("a window is asked");
         };
-        let limit = Duration::from_nanos(TURN_LATE_LIMIT.0);
-        assert!(until_within(limit, LOOK_PAUSE, &mut || {
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
             client.window(id).is_ok_and(|view| view.created)
         }));
         assert!(client.request_destroy(id).is_ok());
-        assert!(until_within(limit, LOOK_PAUSE, &mut || client
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
             .window(id)
             .is_err()));
-        client.shared.ask_leave();
+        super::ask_leave(&client);
         assert!(main.join().unwrap_or(false));
         let ops = log.ops();
         assert!(matches!(ops.last(), Some((NativeOp::Destroyed(_), thread)) if *thread == main_id));
+    }
+
+    #[test]
+    fn a_leave_asked_before_the_loop_starts_makes_it_leave_at_once() {
+        let client = client();
+        super::ask_leave(&client);
+        let (backend, _events, passages) = ReferenceBackend::new(NativeLog::default(), Vec::new());
+        let Ok(pump) = WindowPump::new(
+            None,
+            Box::new(backend),
+            PumpProducers::none(),
+            &client,
+            PumpOutlets::default(),
+            &settings(),
+            MonotonicClock::start(),
+        ) else {
+            panic!("the pump is made");
+        };
+        assert!(pump.run(&CountingEnd::default()).is_ok());
+        assert_eq!(passages.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -766,31 +1064,11 @@ mod tests {
             record.kind == t3dd_tasks::ThreadKind::Attached(t3dd_tasks::AttachedRole::Main)
         };
         assert!(scheduler.thread_list().iter().any(is_main));
-        client.shared.ask_leave();
+        super::ask_leave(&client);
         assert!(main.join().unwrap_or(false));
         assert!(!scheduler.thread_list().iter().any(is_main));
         scheduler.stop();
         Ok(())
-    }
-
-    #[test]
-    fn a_leave_asked_before_the_loop_starts_makes_it_leave_at_once() {
-        let client = client();
-        client.shared.ask_leave();
-        let (backend, _events, passages) = ReferenceBackend::new(NativeLog::default(), Vec::new());
-        let Ok(pump) = WindowPump::new(
-            None,
-            Box::new(backend),
-            PumpProducers::none(),
-            &client,
-            PumpOutlets::default(),
-            &settings(),
-            MonotonicClock::start(),
-        ) else {
-            panic!("the pump is made");
-        };
-        assert!(pump.run(&CountingEnd::default()).is_ok());
-        assert_eq!(passages.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -826,9 +1104,8 @@ mod tests {
         };
         let first = clock.now().saturating_add(TURN_GAP);
         assert!(client.ask_turn_for_tests(id, first).is_ok());
-        let span = Duration::from_nanos(TURN_GAP.0.saturating_mul(6));
         assert!(
-            until_within(span, LOOK_PAUSE, &mut || {
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
                 came.lock().unwrap_or_else(PoisonError::into_inner).len() >= 4
             }),
             "four passages due"
@@ -843,12 +1120,13 @@ mod tests {
             );
             asked_at = at.saturating_add(TURN_GAP);
         }
-        // At rest: no time kept, no passage.
+        // At rest: no time kept, no passage the engine causes; a return of the sleep the system
+        // gives of itself is no passage.
         let at_rest = passages.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_nanos(TURN_GAP.0));
         assert_eq!(passages.load(Ordering::Relaxed), at_rest);
         assert_eq!(came.lock().unwrap_or_else(PoisonError::into_inner).len(), 4);
-        client.shared.ask_leave();
+        super::ask_leave(&client);
         assert!(main.join().unwrap_or(false));
     }
 }

@@ -38,8 +38,8 @@ pub(crate) mod window;
 pub mod winit_backend;
 
 pub use backend::{
-    LoopWaker, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, PumpReport, WindowBackend,
-    WindowError,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, PumpReport,
+    WheelUnit, WindowBackend, WindowError,
 };
 pub use button_plan::{
     ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
@@ -58,7 +58,7 @@ pub use full_screen_exit::{
     BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
 };
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
-pub use module::{MODULE, MODULE_NAME, WindowModule};
+pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule};
 pub use pump::{PumpOutlets, PumpProducers, WindowPump, WindowSettings};
 
 /// The error codes of the domain `window`.

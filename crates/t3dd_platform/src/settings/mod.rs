@@ -3,4 +3,7 @@
 
 mod base;
 
-pub use base::{ClosePolicy, InitialMode, WindowBaseSettings, WindowDisplaySettings};
+pub use base::{
+    ClosePolicy, InitialMode, TITLE_MAX_BYTES_LEAST, TITLE_MAX_BYTES_MOST, WindowBaseSettings,
+    WindowDisplaySettings, WindowScrollSettings,
+};

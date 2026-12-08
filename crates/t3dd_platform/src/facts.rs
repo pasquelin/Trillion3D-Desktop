@@ -4,20 +4,13 @@
 
 use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_settings::FactValue;
+use t3dd_settings::fact_names::{
+    DISPLAY_ANY_HDR, DISPLAY_ANY_VARIABLE_REFRESH, DISPLAY_COUNT, DISPLAY_MAX_REFRESH_HZ,
+};
 
 use crate::backend::PAIR;
 use crate::client::WindowId;
 use crate::display::{DisplayInfo, pack};
-
-/// Fixed (format): `display.count`, the displays read.
-pub(crate) const DISPLAY_COUNT: &str = "display.count";
-/// Fixed (format): `display.max_refresh_hz`, the highest cadence read, nominal or top of a range.
-pub(crate) const DISPLAY_MAX_REFRESH_HZ: &str = "display.max_refresh_hz";
-/// Fixed (format): `display.any_hdr`, whether a display shows more than the standard range.
-pub(crate) const DISPLAY_ANY_HDR: &str = "display.any_hdr";
-/// Fixed (format): `display.any_variable_refresh`, whether a display refreshes at a variable
-/// cadence.
-pub(crate) const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
 
 /// The facts the module `window` gives.
 pub(crate) const FACTS: &[&str] = &[
@@ -52,9 +45,6 @@ pub(crate) fn display_facts(
         ),
     ]
 }
-
-/// The thousandths of a whole, read from the units of the engine.
-pub(crate) use t3dd_base::PERMILLE;
 
 /// An event of the windows: its rank among the emitters, in the order of the topics the set of
 /// commands declares (`commands::TOPICS`).

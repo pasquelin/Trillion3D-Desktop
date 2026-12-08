@@ -3,21 +3,23 @@
 //!
 //! - **the board**, shared: the state and the generation of each slot, changed by exchange (a
 //!   client reserves a slot for a window asked, the main thread opens and frees it), and what the
-//!   commands read of a window (its size, its flags, its title), written by the main thread alone
-//!   under a sequence number, read by any thread without a lock, a read that crosses a write
-//!   trying again;
-//! - **the table**, the main thread's alone: the window of the system of each slot, its focus,
-//!   and the turn asked for it (16.17 (n) (3)), the nearest kept in one field.
+//!   commands read of a window (its title, its size, its flags, its mode), written by the main
+//!   thread alone under a sequence number, read by any thread without a lock, a read that crosses
+//!   a write trying again. The title lives in the slot, in `window.title_max_bytes` bytes, never
+//!   in the table of the names, which keeps a name for the life of the process;
+//! - **the table**, the main thread's alone: the window of the system of each slot, its focus, the
+//!   bounds of the display it is on, and the turn asked for it (16.17 (n) (3)), the nearest kept
+//!   in one field.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use t3dd_base::{Nanos, RawHandle};
-use t3dd_collections::NameId;
 
 use crate::backend::{NativeWindowId, PAIR};
-use crate::client::{WindowId, WindowView};
+use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::CursorMode;
+use crate::display::{DisplayInfo, DisplayKey, pack, split};
 
 /// Fixed (format): the life of a slot, its number in the word of the board.
 #[repr(u8)]
@@ -59,26 +61,49 @@ pub(crate) mod flag {
     pub(crate) const VISIBLE: u32 = 1 << 4;
     /// Fixed (format): the method of input is open for it.
     pub(crate) const IME: u32 = 1 << 5;
-    /// Fixed (format): it takes the whole display.
-    pub(crate) const BORDERLESS: u32 = 1 << 6;
+    /// Fixed (format): the system draws its frame.
+    pub(crate) const DECORATED: u32 = 1 << 6;
+    /// Fixed (format): its mode names a display.
+    pub(crate) const NAMES_DISPLAY: u32 = 1 << 7;
 }
 
-/// Fixed (math): the bits of a 32-bit half of a packed pair.
-const HALF_BITS: u32 = 32;
-
-/// Packs two 32-bit numbers into a word.
-fn pack(high: u32, low: u32) -> u64 {
-    (u64::from(high) << HALF_BITS) | u64::from(low)
+/// Fixed (format): the number of a mode of a window on the board.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum ModeNumber {
+    /// A window of the desktop.
+    #[default]
+    Windowed = 0,
+    /// The whole display, its mode kept.
+    Borderless = 1,
+    /// The whole display, in a video mode of its own.
+    Exclusive = 2,
 }
 
-/// The two 32-bit numbers of a word.
-fn unpack(word: u64) -> (u32, u32) {
-    // The cast keeps the low half, as asked.
-    ((word >> HALF_BITS) as u32, word as u32)
+impl ModeNumber {
+    /// The number of `mode`.
+    pub(crate) fn of_mode(mode: WindowMode) -> Self {
+        match mode {
+            WindowMode::Windowed => Self::Windowed,
+            WindowMode::Borderless { .. } => Self::Borderless,
+            WindowMode::Exclusive { .. } => Self::Exclusive,
+        }
+    }
+
+    /// The mode of its number, on `display`.
+    fn mode(number: u8, display: Option<DisplayKey>) -> WindowMode {
+        match number {
+            1 => WindowMode::Borderless { display },
+            2 => WindowMode::Exclusive { display },
+            _ => WindowMode::Windowed,
+        }
+    }
 }
+
+/// Fixed (math): the generation a slot starts at, and the one after the last.
+const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
 /// One slot of the board.
-#[derive(Default)]
 struct BoardSlot {
     /// Its life, changed by exchange.
     state: AtomicU8,
@@ -86,8 +111,9 @@ struct BoardSlot {
     generation: AtomicU32,
     /// Even when its fields are whole; odd while the main thread writes them.
     seq: AtomicU32,
-    /// The raw number of its title; 0 for none.
-    title: AtomicU32,
+    /// The bytes of its title, `window.title_max_bytes` of them, and how many are written.
+    title: Box<[AtomicU8]>,
+    title_len: AtomicU32,
     /// Its size, width high.
     size: AtomicU64,
     /// Its position, x high, each the bits of an `i32`.
@@ -96,22 +122,76 @@ struct BoardSlot {
     scale: AtomicU64,
     /// Its flags (`flag`).
     flags: AtomicU32,
+    /// The number of its mode (`ModeNumber`).
+    mode: AtomicU8,
+    /// The display its mode names, when `flag::NAMES_DISPLAY` says one.
+    display: AtomicU64,
     /// The number of its cursor mode.
     cursor: AtomicU8,
     /// The holders of its native window.
     holders: AtomicU32,
 }
 
+impl BoardSlot {
+    /// A free slot of `title_bytes` bytes of title.
+    fn new(title_bytes: usize) -> Self {
+        Self {
+            state: AtomicU8::new(SlotState::Free as u8),
+            generation: AtomicU32::new(FIRST_GENERATION.get()),
+            seq: AtomicU32::new(0),
+            title: (0..title_bytes).map(|_| AtomicU8::new(0)).collect(),
+            title_len: AtomicU32::new(0),
+            size: AtomicU64::new(0),
+            position: AtomicU64::new(0),
+            scale: AtomicU64::new(0),
+            flags: AtomicU32::new(0),
+            mode: AtomicU8::new(0),
+            display: AtomicU64::new(0),
+            cursor: AtomicU8::new(0),
+            holders: AtomicU32::new(0),
+        }
+    }
+}
+
 /// What the commands read of a window, written by the main thread under the sequence number.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Described {
-    pub(crate) title: Option<NameId>,
     pub(crate) size_px: [u32; PAIR],
     pub(crate) position_px: [i32; PAIR],
     pub(crate) scale: f64,
     pub(crate) flags: u32,
+    pub(crate) mode: ModeNumber,
+    pub(crate) display: Option<DisplayKey>,
     pub(crate) cursor: CursorMode,
     pub(crate) holders: u32,
+}
+
+impl Described {
+    /// Notes `mode`: its number and the display it names.
+    pub(crate) fn set_mode(&mut self, mode: WindowMode) {
+        self.mode = ModeNumber::of_mode(mode);
+        self.display = mode.display();
+    }
+}
+
+/// How a read of a slot of the board ended.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum BoardRead {
+    /// The window, read whole.
+    Read(WindowView),
+    /// No window under this handle: its slot is free, or holds a newer one.
+    Stale,
+    /// The read crossed the writes of the main thread every time it tried.
+    Busy,
+}
+
+/// The longest prefix of `title` of at most `bytes` bytes, cut at the bound of a character.
+pub(crate) fn bounded_title(title: &str, bytes: usize) -> &str {
+    let mut end = title.len().min(bytes);
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    &title[..end]
 }
 
 /// The shared side of the table.
@@ -119,19 +199,11 @@ pub(crate) struct WindowBoard {
     slots: Box<[BoardSlot]>,
 }
 
-/// Fixed (math): the generation a slot starts at, and the one after the last.
-const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
-
 impl WindowBoard {
-    /// A board of `slots` slots, all free.
-    pub(crate) fn new(slots: NonZeroUsize) -> Self {
+    /// A board of `slots` slots, all free, each with `title_bytes` bytes of title.
+    pub(crate) fn new(slots: NonZeroUsize, title_bytes: NonZeroUsize) -> Self {
         let slots: Box<[BoardSlot]> = (0..slots.get())
-            .map(|_| {
-                let slot = BoardSlot::default();
-                slot.generation
-                    .store(FIRST_GENERATION.get(), Ordering::Relaxed);
-                slot
-            })
+            .map(|_| BoardSlot::new(title_bytes.get()))
             .collect();
         Self { slots }
     }
@@ -198,10 +270,12 @@ impl WindowBoard {
         })
     }
 
-    /// Frees the slot of `id`, its generation raised first, so that a client never reserves it
-    /// under the old one; on the main thread.
+    /// Frees the slot of `id`, on the main thread: its description and its title emptied first,
+    /// so that the next window of the slot never shows them while it is asked; then its
+    /// generation raised, so that a client never reserves it under the old one.
     pub(crate) fn free(&self, id: WindowId) {
-        if let Some((_, slot)) = self.slot_of(id) {
+        if let Some((at, slot)) = self.slot_of(id) {
+            self.describe(at, &Described::default(), Some(""));
             let next = NonZeroU32::new(id.raw().generation().get().wrapping_add(1))
                 .unwrap_or(FIRST_GENERATION);
             slot.generation.store(next.get(), Ordering::Release);
@@ -209,16 +283,23 @@ impl WindowBoard {
         }
     }
 
-    /// Writes what the commands read of the window of `slot`, on the main thread, its one writer.
-    pub(crate) fn describe(&self, slot: usize, described: &Described) {
+    /// Writes what the commands read of the window of `slot`, and its title when `title` gives
+    /// one, cut at `window.title_max_bytes`: on the main thread, its one writer.
+    pub(crate) fn describe(&self, slot: usize, described: &Described, title: Option<&str>) {
         let Some(cell) = self.slots.get(slot) else {
             return;
         };
         let seq = cell.seq.load(Ordering::Relaxed);
         cell.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
-        cell.title
-            .store(described.title.map_or(0, NameId::raw), Ordering::Relaxed);
+        if let Some(title) = title {
+            let title = bounded_title(title, cell.title.len());
+            for (byte, kept) in title.bytes().zip(cell.title.iter()) {
+                kept.store(byte, Ordering::Relaxed);
+            }
+            cell.title_len
+                .store(u32::try_from(title.len()).unwrap_or(0), Ordering::Relaxed);
+        }
         cell.size.store(
             pack(described.size_px[0], described.size_px[1]),
             Ordering::Relaxed,
@@ -232,50 +313,80 @@ impl WindowBoard {
         );
         cell.scale
             .store(described.scale.to_bits(), Ordering::Relaxed);
-        cell.flags.store(described.flags, Ordering::Relaxed);
+        let names = if described.display.is_some() {
+            flag::NAMES_DISPLAY
+        } else {
+            0
+        };
+        cell.flags.store(described.flags | names, Ordering::Relaxed);
+        cell.mode.store(described.mode as u8, Ordering::Relaxed);
+        cell.display
+            .store(described.display.map_or(0, |key| key.0), Ordering::Relaxed);
         cell.cursor
             .store(described.cursor.number(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
-        cell.seq.store(seq.wrapping_add(2), Ordering::Release);
+        cell.seq
+            .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
     }
 
     /// What the commands read of the window `id`, in at most `tries` reads.
-    pub(crate) fn view(&self, id: WindowId, tries: u32) -> Option<WindowView> {
-        let (at, _) = self.slot_of(id)?;
-        self.view_slot(at, tries).filter(|view| view.id == id)
+    pub(crate) fn view(&self, id: WindowId, tries: u32) -> BoardRead {
+        let Some((at, _)) = self.slot_of(id) else {
+            return BoardRead::Stale;
+        };
+        match self.view_slot(at, tries) {
+            BoardRead::Read(view) if view.id == id => BoardRead::Read(view),
+            BoardRead::Read(_) => BoardRead::Stale,
+            other => other,
+        }
     }
 
-    /// What the commands read of the window of `slot`: `None` for a free slot, or a read that
-    /// crossed the writes of the main thread `tries` times (`window.display.read_retries`, which
-    /// bounds the reads of the table as those of the displays).
-    pub(crate) fn view_slot(&self, slot: usize, tries: u32) -> Option<WindowView> {
-        let cell = self.slots.get(slot)?;
+    /// What the commands read of the window of `slot`: `Stale` for a free slot, `Busy` for a read
+    /// that crossed the writes of the main thread `tries` times (`window.display.read_retries`,
+    /// which bounds the reads of the table as those of the displays).
+    pub(crate) fn view_slot(&self, slot: usize, tries: u32) -> BoardRead {
+        let Some(cell) = self.slots.get(slot) else {
+            return BoardRead::Stale;
+        };
         let state = SlotState::of(cell.state.load(Ordering::Acquire));
         if state == SlotState::Free {
-            return None;
+            return BoardRead::Stale;
         }
-        let id = self.id_of(slot)?;
+        let Some(id) = self.id_of(slot) else {
+            return BoardRead::Stale;
+        };
+        let mut title = Vec::with_capacity(cell.title.len());
         for _ in 0..tries.max(1) {
             let before = cell.seq.load(Ordering::Acquire);
             if before & 1 != 0 {
                 core::hint::spin_loop();
                 continue;
             }
-            let title = NameId::from_raw(cell.title.load(Ordering::Relaxed));
-            let (width, height) = unpack(cell.size.load(Ordering::Relaxed));
-            let (x, y) = unpack(cell.position.load(Ordering::Relaxed));
+            title.clear();
+            let length = usize::try_from(cell.title_len.load(Ordering::Relaxed)).unwrap_or(0);
+            title.extend(
+                cell.title
+                    .iter()
+                    .take(length)
+                    .map(|byte| byte.load(Ordering::Relaxed)),
+            );
+            let (width, height) = split(cell.size.load(Ordering::Relaxed));
+            let (x, y) = split(cell.position.load(Ordering::Relaxed));
             let scale = f64::from_bits(cell.scale.load(Ordering::Relaxed));
             let flags = cell.flags.load(Ordering::Relaxed);
+            let mode = cell.mode.load(Ordering::Relaxed);
+            let display = cell.display.load(Ordering::Relaxed);
             let cursor = CursorMode::of_number(cell.cursor.load(Ordering::Relaxed));
             let holders = cell.holders.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
             if cell.seq.load(Ordering::Relaxed) != before {
                 continue;
             }
-            return Some(WindowView {
+            let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(display));
+            return BoardRead::Read(WindowView {
                 id,
                 created: state != SlotState::Asked,
-                title,
+                title: String::from_utf8_lossy(&title).into_owned(),
                 size_px: [width, height],
                 position_px: [x.cast_signed(), y.cast_signed()],
                 scale,
@@ -286,12 +397,56 @@ impl WindowBoard {
                 visible: flags & flag::VISIBLE != 0,
                 cursor,
                 ime: flags & flag::IME != 0,
-                borderless: flags & flag::BORDERLESS != 0,
+                mode: ModeNumber::mode(mode, display),
+                decorations: flags & flag::DECORATED != 0,
                 holders,
             });
         }
-        None
+        BoardRead::Busy
     }
+
+    /// Leaves the slot of `id` as if its writer were in the middle of a write: for the test of a
+    /// read that crosses it.
+    #[cfg(test)]
+    pub(crate) fn hold_write_for_tests(&self, id: WindowId) {
+        if let Some((_, slot)) = self.slot_of(id) {
+            slot.seq.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The bounds of a display on the desktop, in pixels: what a window is checked against when it
+/// moves, without a call to the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct DisplayBounds {
+    origin: [i32; PAIR],
+    size: [u32; PAIR],
+}
+
+impl DisplayBounds {
+    /// The bounds of `display`.
+    pub(crate) fn of(display: &DisplayInfo) -> Self {
+        Self {
+            origin: display.position_px,
+            size: display.size_px,
+        }
+    }
+
+    /// Whether the point `at` lies within.
+    pub(crate) fn holds(self, at: [i64; PAIR]) -> bool {
+        (0..PAIR).all(|axis| {
+            let low = i64::from(self.origin[axis]);
+            at[axis] >= low && at[axis] < low + i64::from(self.size[axis])
+        })
+    }
+}
+
+/// The centre of a window of `position` and `size`, in pixels of the desktop.
+pub(crate) fn centre_of(position: [i32; PAIR], size: [u32; PAIR]) -> [i64; PAIR] {
+    [
+        i64::from(position[0]) + i64::from(size[0] >> 1),
+        i64::from(position[1]) + i64::from(size[1] >> 1),
+    ]
 }
 
 /// The main thread's side of one slot.
@@ -303,6 +458,9 @@ struct TableSlot {
     id: Option<WindowId>,
     /// What the commands read of it, as last written.
     described: Described,
+    /// The bounds of the display it was on when the displays were last read; `None` when none
+    /// held its centre.
+    on_display: Option<DisplayBounds>,
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,
     /// Marked due at the passage whose time reached its turn: what the writer of the tests reads.
@@ -374,6 +532,33 @@ impl WindowTable {
         self.slots.get_mut(slot).map(|slot| &mut slot.described)
     }
 
+    /// Whether the window of `slot` left the display it was on when the displays were last read:
+    /// its centre against the bounds kept, no call to the system. A window on no display known
+    /// has left it.
+    pub(crate) fn left_its_display(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|kept| {
+            kept.id.is_some()
+                && kept.on_display.is_none_or(|bounds| {
+                    !bounds.holds(centre_of(
+                        kept.described.position_px,
+                        kept.described.size_px,
+                    ))
+                })
+        })
+    }
+
+    /// Notes for every window the display that holds its centre in `displays`, the list just
+    /// read.
+    pub(crate) fn place_on(&mut self, displays: &[DisplayInfo]) {
+        for slot in &mut self.slots {
+            let centre = centre_of(slot.described.position_px, slot.described.size_px);
+            slot.on_display = displays
+                .iter()
+                .map(DisplayBounds::of)
+                .find(|bounds| bounds.holds(centre));
+        }
+    }
+
     /// Notes the focus of the window of `slot`: whether at least one window has it now.
     pub(crate) fn set_focus(&mut self, slot: usize, focused: bool) -> bool {
         if let Some(kept) = self.slots.get_mut(slot) {
@@ -422,9 +607,9 @@ impl WindowTable {
         native
     }
 
-    /// Every window open, in the order of the slots.
-    pub(crate) fn open_ids(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.slots.iter().filter_map(|slot| slot.id)
+    /// The first window open, in the order of the slots.
+    pub(crate) fn first_open(&self) -> Option<WindowId> {
+        self.slots.iter().find_map(|slot| slot.id)
     }
 
     /// Poses or takes off the time of the turn asked for `window` (16.17 (n) (3)): the nearest
@@ -486,7 +671,7 @@ impl WindowTable {
 }
 
 /// The slot of a handle.
-fn index_of(id: WindowId) -> usize {
+pub(crate) fn index_of(id: WindowId) -> usize {
     usize::try_from(id.raw().index()).unwrap_or(usize::MAX)
 }
 
@@ -508,16 +693,22 @@ mod tests {
 
     use t3dd_base::Nanos;
 
-    use super::{SlotState, WindowBoard, WindowTable, compact};
+    use super::{
+        BoardRead, Described, SlotState, WindowBoard, WindowTable, bounded_title, compact, flag,
+    };
     use crate::backend::NativeWindowId;
 
-    fn four() -> NonZeroUsize {
-        NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN)
+    fn sized(count: usize) -> NonZeroUsize {
+        NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    fn board() -> WindowBoard {
+        WindowBoard::new(sized(4), sized(8))
     }
 
     #[test]
     fn stale_window_handle_refused() {
-        let board = WindowBoard::new(four());
+        let board = board();
         let Some(first) = board.claim() else {
             panic!("a free slot is claimed");
         };
@@ -526,7 +717,7 @@ mod tests {
         board.free(first);
         // The slot is free under a new generation: the old handle is refused.
         assert_eq!(board.state_of(first), None);
-        assert!(board.view(first, 1).is_none());
+        assert_eq!(board.view(first, 1), BoardRead::Stale);
         let Some(second) = board.claim() else {
             panic!("the freed slot is claimed again");
         };
@@ -537,8 +728,58 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_used_again_shows_nothing_of_the_window_before() {
+        let board = board();
+        let Some(first) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        let described = Described {
+            size_px: [640, 480],
+            flags: flag::VISIBLE | flag::FOCUSED,
+            ..Described::default()
+        };
+        board.describe(0, &described, Some("first"));
+        board.free(first);
+        let Some(second) = board.claim() else {
+            panic!("the freed slot is claimed again");
+        };
+        let BoardRead::Read(view) = board.view(second, 1) else {
+            panic!("the window asked is read");
+        };
+        assert_eq!(view.title, "");
+        assert_eq!(view.size_px, [0, 0]);
+        assert!(!view.visible && !view.focused);
+    }
+
+    #[test]
+    fn a_title_is_kept_in_its_slot_cut_at_a_character() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        // Eight bytes: the title takes nine, its fourth character two; the cut drops the last one.
+        board.describe(0, &Described::default(), Some("fenêtres"));
+        let BoardRead::Read(view) = board.view(id, 1) else {
+            panic!("the window is read");
+        };
+        assert_eq!(view.title, "fenêtre");
+        assert_eq!(bounded_title("abc", 8), "abc");
+        assert_eq!(bounded_title("éé", 3), "é");
+    }
+
+    #[test]
+    fn a_read_that_crosses_a_write_says_busy_not_stale() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        board.hold_write_for_tests(id);
+        assert_eq!(board.view(id, 2), BoardRead::Busy);
+    }
+
+    #[test]
     fn a_full_board_claims_nothing_and_a_claim_given_back_frees_its_slot() {
-        let board = WindowBoard::new(four());
+        let board = board();
         let claimed: Vec<_> = (0..4).filter_map(|_| board.claim()).collect();
         assert_eq!(claimed.len(), 4);
         assert!(board.claim().is_none());
@@ -548,11 +789,11 @@ mod tests {
 
     #[test]
     fn the_nearest_turn_follows_the_times_posed_served_and_destroyed() {
-        let board = WindowBoard::new(four());
-        let mut table = WindowTable::new(four());
+        let board = board();
+        let mut table = WindowTable::new(sized(4));
         let ids: Vec<_> = (0..2).filter_map(|_| board.claim()).collect();
         for (n, id) in ids.iter().enumerate() {
-            table.open(*id, NativeWindowId(n as u64), super::Described::default());
+            table.open(*id, NativeWindowId(n as u64), Described::default());
         }
         table.ask_turn_at(ids[0], Some(Nanos(300)));
         table.ask_turn_at(ids[1], Some(Nanos(200)));

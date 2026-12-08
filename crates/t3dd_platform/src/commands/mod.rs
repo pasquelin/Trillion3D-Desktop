@@ -19,11 +19,11 @@ mod set {
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
         SetAsked, WindowCreated, WindowDestroyed, WindowEntry, WindowList, WindowSetResult,
-        WindowState, WindowStatus, id_text, mode_of, refused, spec_of, window_of,
+        WindowState, WindowStatus, id_text, mode_arg, refused, spec_of, window_of,
     };
     use crate::client::{WindowChange, WindowSpec};
-    use crate::codes::{BUSY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY};
-    use crate::display::DisplayKey;
+    use crate::codes::{BUSY, LOOP_FAILED, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY};
+    use crate::settings::TITLE_MAX_BYTES_MOST;
 
     /// The module, its windows, its displays and its queue.
     ///
@@ -71,7 +71,7 @@ mod set {
         effect = observe,
         scope = global,
         idempotent,
-        errors(STALE_HANDLE),
+        errors(STALE_HANDLE, BUSY),
         example(args = "{\"id\":\"0v1\"}"),
     )]
     fn window_get(args: &WindowIdArgs, ctx: &ObserveCtx<'_>) -> Result<WindowEntry, CommandError> {
@@ -90,8 +90,8 @@ mod set {
     #[reflect(name = "window.create_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct CreateArgs {
-        /// Its title.
-        #[reflect(length(0..=256))]
+        /// Its title, at most `window.title_max_bytes` bytes.
+        #[reflect(length(0..=TITLE_MAX_BYTES_MOST))]
         pub title: Option<String>,
         /// The size of its inner area, width then height, in pixels; a share of the display
         /// (`window.initial_size_permille`) when absent.
@@ -101,7 +101,7 @@ mod set {
         pub mode: Option<String>,
         /// The display of a mode that takes a whole display, as `window.display.list` writes it.
         pub display: Option<u64>,
-        /// Whether the system draws its frame; yes when absent.
+        /// Whether the system draws its frame; `window.decorations_default` when absent.
         pub decorations: Option<bool>,
         /// Whether the method of input is open; `window.ime_default` when absent.
         pub ime: Option<bool>,
@@ -110,12 +110,7 @@ mod set {
     impl CreateArgs {
         /// The spec these arguments ask, the defaults read from `state`.
         fn spec(&self, state: &WindowState) -> Result<WindowSpec, CommandError> {
-            let display = self.display.map(DisplayKey);
-            let mode = self
-                .mode
-                .as_deref()
-                .map(|name| mode_of(name, display))
-                .transpose()?;
+            let mode = mode_arg(self.mode.as_deref(), self.display)?;
             spec_of(
                 state,
                 self.title.as_deref(),
@@ -136,7 +131,7 @@ mod set {
         name = "window.create",
         effect = control,
         scope = global,
-        errors(TABLE_FULL, BUSY),
+        errors(TABLE_FULL, BUSY, LOOP_FAILED),
         example(args = "{\"title\":\"main\"}"),
     )]
     fn window_create(
@@ -170,8 +165,8 @@ mod set {
         /// The window, as `window.list` writes it.
         #[reflect(length(1..=super::window::ID_ARG_MAX_BYTES))]
         pub id: String,
-        /// Its title.
-        #[reflect(length(0..=256))]
+        /// Its title, at most `window.title_max_bytes` bytes.
+        #[reflect(length(0..=TITLE_MAX_BYTES_MOST))]
         pub title: Option<String>,
         /// The size of its inner area, width then height, in pixels.
         pub size_px: Option<Vec<u32>>,
@@ -203,18 +198,14 @@ mod set {
     }
 
     impl SetArgs {
-        /// Every change these arguments ask, checked before any is sent.
-        fn changes(&self) -> Result<Vec<WindowChange>, CommandError> {
-            let display = self.display.map(DisplayKey);
+        /// Every change these arguments ask, checked before any is sent, the title against
+        /// `state`.
+        fn changes(&self, state: &WindowState) -> Result<Vec<WindowChange>, CommandError> {
             SetAsked {
                 title: self.title.as_deref(),
                 size_px: self.size_px.as_deref(),
                 position_px: self.position_px.as_deref(),
-                mode: self
-                    .mode
-                    .as_deref()
-                    .map(|name| mode_of(name, display))
-                    .transpose()?,
+                mode: mode_arg(self.mode.as_deref(), self.display)?,
                 cursor: self.cursor.as_deref(),
                 ime: self.ime,
                 decorations: self.decorations,
@@ -224,19 +215,19 @@ mod set {
                 focus: self.focus.unwrap_or(false),
                 attention: self.attention.as_deref(),
             }
-            .changes()
+            .changes(state)
         }
     }
 
     /// Change a window: applied by the main thread at its next turn.
     ///
-    /// Every change is checked before any is sent; the system may adjust or refuse, and
-    /// `window.get` says what it did.
+    /// Every change is checked before any is sent, then all go in one request, applied at the
+    /// same turn; the system may adjust or refuse, and `window.get` says what it did.
     #[command(
         name = "window.set",
         effect = control,
         scope = global,
-        errors(STALE_HANDLE, BUSY),
+        errors(STALE_HANDLE, BUSY, LOOP_FAILED),
         example(args = "{\"id\":\"0v1\",\"visible\":false}"),
     )]
     fn window_set(
@@ -245,14 +236,15 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let id = window_of(&args.id)?;
-        let changes = args.changes()?;
-        ctx.with_module_state::<WindowState, _>(|state| {
-            for change in &changes {
-                state.client.request_change(id, change).map_err(refused)?;
-                result.asked += 1;
-            }
-            Ok::<(), CommandError>(())
+        let asked = ctx.with_module_state::<WindowState, _>(|state| {
+            let changes = args.changes(state)?;
+            state
+                .client
+                .request_changes(id, &changes)
+                .map_err(refused)?;
+            Ok::<usize, CommandError>(changes.len())
         })??;
+        result.asked = u32::try_from(asked).unwrap_or(u32::MAX);
         Ok(Applied::Done)
     }
 
@@ -260,8 +252,10 @@ mod set {
     #[plan]
     fn window_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let id = window_of(&args.id)?;
-        let changes = args.changes()?;
-        ctx.with_module_state::<WindowState, _>(|state| state.client.window(id).map_err(refused))??;
+        let changes = ctx.with_module_state::<WindowState, _>(|state| {
+            state.client.window(id).map_err(refused)?;
+            args.changes(state)
+        })??;
         Ok(Plan {
             summary: format!("{} changes would be asked of the loop", changes.len()),
             ..Plan::default()
@@ -275,7 +269,7 @@ mod set {
         name = "window.destroy",
         effect = control,
         scope = global,
-        errors(STALE_HANDLE, BUSY),
+        errors(STALE_HANDLE, BUSY, LOOP_FAILED),
         example(args = "{\"id\":\"0v1\"}"),
     )]
     fn window_destroy(
@@ -378,7 +372,7 @@ mod set {
         name = "window.display.reread",
         effect = control,
         scope = global,
-        errors(BUSY),
+        errors(BUSY, LOOP_FAILED),
         example(args = "{}"),
     )]
     fn window_display_reread(

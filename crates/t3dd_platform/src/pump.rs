@@ -7,29 +7,32 @@
 //! `Main` and its inbox stays empty.
 //!
 //! **Nothing at rest**: no request, no turn asked, no event, no wake of the loop; no clock read.
+//!
+//! **One loop per engine, the lives of the module after it** (`presentation.md` amendment 22): the
+//! loop keeps the main thread for the life of the engine; a module switched off closes its
+//! windows through it, and a module switched on again hands it the state of its new life (its
+//! table, its ring, its settings) by the link of the loop, which it takes at its next turn.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{MonotonicClock, Nanos};
+use t3dd_base::{MonotonicClock, Nanos, PERMILLE};
 use t3dd_input::{InputKind, ProducerRing};
 use t3dd_module::{EngineEnd, FactOutbox, OfferLease, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_tasks::{AttachedThread, DedicatedClass};
 
 use crate::backend::{
-    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, PumpReport, WindowBackend,
-    WindowError,
+    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, PumpReport, WheelUnit,
+    WindowBackend, WindowError,
 };
-use crate::client::{
-    PumpShared, Request, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec,
-};
+use crate::client::{PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec};
 use crate::display::{DisplayChanges, DisplayKeeper};
 use crate::facts;
 use crate::settings::ClosePolicy;
 use crate::translate::Translator;
-use crate::window::{Described, SlotState, WindowTable, compact, flag};
+use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
 
 /// The values of the settings the loop is made with (§9).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,12 +45,28 @@ pub struct WindowSettings {
     pub request_capacity: NonZeroUsize,
     /// `window.display.max`.
     pub display_max: NonZeroUsize,
+    /// `window.title_max_bytes`.
+    pub title_max_bytes: NonZeroUsize,
     /// `window.display.read_retries`.
     pub read_retries: u32,
     /// `window.close_policy`.
     pub close_policy: ClosePolicy,
     /// `window.initial_size_permille`.
     pub initial_size_permille: u16,
+    /// `window.scroll.pixels_per_line`.
+    pub pixels_per_line: f32,
+}
+
+impl WindowSettings {
+    /// The sizes of the state of a life.
+    pub(crate) fn sizes(&self) -> Sizes {
+        Sizes {
+            windows: self.max,
+            requests: self.request_capacity,
+            displays: self.display_max,
+            title_bytes: self.title_max_bytes,
+        }
+    }
 }
 
 /// The ring of the window the loop writes: the lease of the offer of the module `input`, held for
@@ -104,6 +123,15 @@ pub struct PumpOutlets {
     pub topics: Vec<TopicEmitter>,
 }
 
+/// The state a life of the module hands the loop: its table and queue (`client`), its ring, what
+/// it tells through, and its settings.
+pub(crate) struct LifeState {
+    pub(crate) client: WindowClient,
+    pub(crate) producers: PumpProducers,
+    pub(crate) outlets: PumpOutlets,
+    pub(crate) settings: WindowSettings,
+}
+
 /// The loop given the main thread.
 pub struct WindowPump {
     /// The attachment of the main thread, held for the life of the loop.
@@ -133,10 +161,12 @@ impl WindowPump {
             _attached: attached,
             backend,
             core: PumpCore::new(
-                Arc::clone(&client.shared),
-                producers,
-                outlets,
-                settings,
+                LifeState {
+                    client: client.clone(),
+                    producers,
+                    outlets,
+                    settings: *settings,
+                },
                 clock,
             ),
         })
@@ -151,9 +181,10 @@ impl WindowPump {
 
     /// Runs the loop until the engine asks it to leave, or the system ends it; `end` stops the
     /// engine from the loop (a window closed under `window.close_policy = stop`). Returns when the
-    /// loop leaves; never on iOS and the Web, whose callback of exit closes the windows and waits
+    /// loop leaves, what it did; never on iOS, whose callback of exit closes the windows and waits
     /// for the stop of the engine. A request to leave received before the loop starts makes it
-    /// leave as it starts (`core.md` amendment 46 point 10 (d)).
+    /// leave as it starts (`core.md` amendment 46 point 10 (d)). A loop that leaves on a fault
+    /// says so on its link: every client refuses then (`window.loop_failed`).
     ///
     /// # Errors
     ///
@@ -164,18 +195,25 @@ impl WindowPump {
             backend,
             mut core,
         } = self;
-        // The waker set before the request to leave is read: one of the two sides sees the other.
-        let _set = core.shared.waker.set(backend.waker());
-        if core.shared.leave.load(Ordering::SeqCst) {
+        let link = Arc::clone(&core.shared.link);
+        // The waker set, a fence, then the request to leave read: one of the two sides sees the
+        // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
+        let _set = link.waker.set(backend.waker());
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if link.leave.load(Ordering::SeqCst) {
             return Ok(core.report);
         }
         let mut host = RunningHost {
             core: &mut core,
             end,
         };
-        let report = backend.run(&mut host)?;
+        let ran = backend.run(&mut host);
+        core.finish();
         drop(_attached);
-        Ok(report)
+        if ran.is_err() {
+            link.failed.store(true, Ordering::Release);
+        }
+        ran.map(|()| core.report)
     }
 }
 
@@ -199,7 +237,7 @@ pub(crate) struct PumpCore {
     outlets: PumpOutlets,
     /// Whether an event may have changed the displays since they were last read.
     displays_dirty: bool,
-    /// Whether the devices of the window are attached and the displays read: the first passage.
+    /// Whether the devices of the window are attached on the ring of this life.
     started: bool,
     report: PumpReport,
     #[cfg(any(test, feature = "conformance"))]
@@ -209,21 +247,22 @@ pub(crate) struct PumpCore {
 }
 
 impl PumpCore {
-    pub(crate) fn new(
-        shared: Arc<PumpShared>,
-        producers: PumpProducers,
-        outlets: PumpOutlets,
-        settings: &WindowSettings,
-        clock: MonotonicClock,
-    ) -> Self {
-        shared.displays.set_read_retries(settings.read_retries);
-        shared.apply_base(settings.close_policy, settings.initial_size_permille);
+    /// The loop of the life `life`, on the clock of the engine `clock`.
+    pub(crate) fn new(life: LifeState, clock: MonotonicClock) -> Self {
+        let LifeState {
+            client,
+            producers,
+            outlets,
+            settings,
+        } = life;
+        let shared = client.shared;
+        apply_settings(&shared, &settings);
         Self {
             table: WindowTable::new(settings.max),
             displays: DisplayKeeper::new(settings.display_max),
             clock,
             producers,
-            translator: Translator::attach(None, Nanos(0)),
+            translator: Translator::none(),
             outlets,
             displays_dirty: true,
             started: false,
@@ -236,7 +275,7 @@ impl PumpCore {
         }
     }
 
-    /// The first passage: the devices of the window attached on its ring.
+    /// The first passage of a life: the devices of the window attached on its ring.
     fn start(&mut self) {
         if self.started {
             return;
@@ -244,6 +283,49 @@ impl PumpCore {
         self.started = true;
         let now = self.clock.now();
         self.translator = Translator::attach(self.producers.ring(), now);
+    }
+
+    /// The end of the loop, or of a life: the devices of the window detached from its ring.
+    fn finish(&mut self) {
+        if !self.started {
+            return;
+        }
+        self.started = false;
+        let now = self.clock.now();
+        self.translator.detach(self.producers.ring(), now);
+        self.translator = Translator::none();
+    }
+
+    /// The end of the loop, for the tests that drive it by hand.
+    #[cfg(test)]
+    pub(crate) fn finish_for_tests(&mut self) {
+        self.finish();
+    }
+
+    /// Takes the state of a next life of the module, handed by the link, when one waits: the
+    /// windows of the life before closed (its stop asked it already; a window left is closed
+    /// here), its devices detached and its ring given back, then the new table, queue, ring and
+    /// settings. One pop of an empty queue when none waits.
+    fn take_next_life(&mut self, out: &mut dyn NativeWindows) {
+        let Some(next) = self.shared.link.next.pop() else {
+            return;
+        };
+        let Ok(life) = next.downcast::<LifeState>() else {
+            return;
+        };
+        self.close_all(out);
+        self.finish();
+        let clock = self.clock;
+        #[cfg(any(test, feature = "conformance"))]
+        let writer = self.turn_writer.take();
+        let report = self.report;
+        *self = Self::new(*life, clock);
+        self.report = report;
+        #[cfg(any(test, feature = "conformance"))]
+        {
+            self.turn_writer = writer;
+        }
+        // The waker of the loop is the link's, which the new life shares: nothing to set.
     }
 
     /// Emits the event `topic` of the window `id`.
@@ -263,7 +345,7 @@ impl PumpCore {
         let (slot, id) = self.table.find(native)?;
         let described = self.table.described_mut(slot)?;
         change(described);
-        self.shared.board.describe(slot, described);
+        self.shared.board.describe(slot, described, None);
         Some((slot, id))
     }
 
@@ -312,10 +394,21 @@ impl PumpCore {
                 delta,
                 at,
             ),
-            PlatformEvent::Wheel { window, delta } => {
+            PlatformEvent::Wheel {
+                window,
+                delta,
+                unit,
+            } => {
                 let window = self.compact_of(window);
+                let lines = match unit {
+                    WheelUnit::Lines => delta,
+                    WheelUnit::Pixels => {
+                        let per_line = f64::from(self.shared.pixels_per_line());
+                        delta.map(|pixels| pixels / per_line)
+                    }
+                };
                 self.translator
-                    .motion(self.producers.ring(), window, InputKind::Wheel, delta, at);
+                    .motion(self.producers.ring(), window, InputKind::Wheel, lines, at);
             }
             PlatformEvent::Text { window, text } => {
                 let window = self.compact_of(window);
@@ -342,15 +435,13 @@ impl PumpCore {
             }
             PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
             PlatformEvent::Resized { window, size_px } => {
-                if let Some((_, id)) = self.describe(window, |described| {
+                if let Some((slot, id)) = self.describe(window, |described| {
                     described.size_px = size_px;
-                    if size_px == [0, 0] {
-                        described.flags |= flag::MINIMIZED;
-                    }
+                    set_flag(&mut described.flags, flag::MINIMIZED, size_px == [0, 0]);
                 }) {
                     self.tell(facts::Topic::Resized, id, facts::pair(size_px));
+                    self.note_place(slot);
                 }
-                self.displays_dirty = true;
             }
             PlatformEvent::ScaleChanged { window, scale } => {
                 self.describe(window, |described| described.scale = scale);
@@ -360,7 +451,7 @@ impl PumpCore {
                 window,
                 position_px,
             } => {
-                if let Some((_, id)) =
+                if let Some((slot, id)) =
                     self.describe(window, |described| described.position_px = position_px)
                 {
                     self.tell(
@@ -368,8 +459,8 @@ impl PumpCore {
                         id,
                         facts::pair(position_px.map(i32::cast_unsigned)),
                     );
+                    self.note_place(slot);
                 }
-                self.displays_dirty = true;
             }
             PlatformEvent::Occluded { window, occluded } => {
                 if let Some((_, id)) = self.describe(window, |described| {
@@ -397,6 +488,14 @@ impl PumpCore {
         }
     }
 
+    /// The displays are read again only when the window of `slot` left the display it was on,
+    /// by the list kept: a move or a resize within one display reads nothing of the system.
+    fn note_place(&mut self, slot: usize) {
+        if self.table.left_its_display(slot) {
+            self.displays_dirty = true;
+        }
+    }
+
     /// The compact form of the window `native` in a record; `NO_WINDOW` for an unknown one.
     fn compact_of(&mut self, native: NativeWindowId) -> u32 {
         self.table
@@ -412,34 +511,43 @@ impl PumpCore {
         };
         let any = self.table.set_focus(slot, focused);
         if let Some(described) = self.table.described_mut(slot) {
-            self.shared.board.describe(slot, described);
+            self.shared.board.describe(slot, described, None);
         }
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
         self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
     }
 
-    /// The requests of the other threads, then (a) and (b) of the order of a passage.
+    /// The next life first, then the requests of the other threads, then (a) and (b) of the order
+    /// of a passage.
     fn requests(&mut self, out: &mut dyn NativeWindows) {
+        self.take_next_life(out);
         self.start();
-        // Lowered before the queue is read: a request pushed while it is read wakes the loop
-        // again.
-        self.shared.wake_posted.store(false, Ordering::Release);
+        // Lowered before the queue is read, sequentially consistent with the raise of a client:
+        // a request pushed while the queue is read wakes the loop again.
+        self.shared.wake_posted.store(false, Ordering::SeqCst);
         let mut applied = false;
         while let Some(request) = self.shared.requests.pop() {
             applied = true;
             match request {
                 Request::Create { id, spec } => self.create(id, &spec, out),
-                Request::Change { id, change } => self.change(id, &change, out),
+                Request::Change { id, changes } => self.change(id, &changes, out),
                 Request::Destroy { id } => self.close(id, out),
                 Request::RereadDisplays => self.displays_dirty = true,
                 #[cfg(any(test, feature = "conformance"))]
                 Request::AskTurn { id, at } => self.table.ask_turn_at(id, Some(at)),
             }
         }
-        if self.shared.close_all.swap(false, Ordering::AcqRel) {
+        // A load first: the exchange, which writes the line, only when the flag is up. The life
+        // of the module ends: its windows closed, its devices detached, and its ring given back
+        // to the module `input`, so that a next life takes it again.
+        if self.shared.close_all.load(Ordering::Relaxed)
+            && self.shared.close_all.swap(false, Ordering::AcqRel)
+        {
             applied = true;
             self.close_all(out);
+            self.finish();
+            self.producers = PumpProducers::none();
         }
         if applied {
             self.report.request_turns += 1;
@@ -449,11 +557,7 @@ impl PumpCore {
                 .fetch_add(1, Ordering::Relaxed);
         }
         if self.displays_dirty {
-            self.displays_dirty = false;
-            let changes = self.displays.reread(out.displays(), &self.shared.displays);
-            if changes.any() {
-                self.publish_displays(changes);
-            }
+            self.reread_displays(out);
         }
         // (a): the clock read only when a turn is kept.
         if self.table.nearest().is_some() {
@@ -462,6 +566,21 @@ impl PumpCore {
             // (b): the line of the hook — here, the writer of the tests.
             #[cfg(any(test, feature = "conformance"))]
             self.serve_due(now);
+        }
+    }
+
+    /// Reads the displays again: the bounds of the display of each window noted, and, when the
+    /// list changed, the facts `display.*` and the events of the displays published.
+    fn reread_displays(&mut self, out: &mut dyn NativeWindows) {
+        self.displays_dirty = false;
+        self.shared
+            .counts
+            .display_reads
+            .fetch_add(1, Ordering::Relaxed);
+        let changes = self.displays.reread(out.displays(), &self.shared.displays);
+        self.table.place_on(self.displays.kept());
+        if changes.any() {
+            self.publish_displays(changes);
         }
     }
 
@@ -482,6 +601,10 @@ impl PumpCore {
 
     /// The facts `display.*` and the events of the displays, after a change.
     fn publish_displays(&self, changes: DisplayChanges) {
+        self.shared
+            .counts
+            .display_changes_published
+            .fetch_add(1, Ordering::Relaxed);
         let kept = self.displays.kept();
         if let Some(outbox) = &self.outlets.facts {
             for (name, value) in facts::display_facts(kept) {
@@ -508,49 +631,52 @@ impl PumpCore {
         let display = self.displays.kept().first()?;
         let permille = u64::from(self.shared.size_permille.load(Ordering::Relaxed));
         let share =
-            |side: u32| u32::try_from(u64::from(side) * permille / facts::PERMILLE).unwrap_or(side);
+            |side: u32| u32::try_from(u64::from(side) * permille / PERMILLE).unwrap_or(side);
         Some(display.size_px.map(share))
     }
 
-    /// Creates the window `id`, its slot reserved by its client.
+    /// Creates the window `id`, its slot reserved by its client; what the system gave it is what
+    /// the commands read.
     fn create(&mut self, id: WindowId, spec: &WindowSpec, out: &mut dyn NativeWindows) {
-        if self.displays.kept().is_empty() && self.displays_dirty {
-            self.displays_dirty = false;
-            self.displays.reread(out.displays(), &self.shared.displays);
+        if self.displays_dirty {
+            self.reread_displays(out);
         }
-        let mut spec = *spec;
+        let mut spec = spec.clone();
         if spec.size_px.is_none() {
             spec.size_px = self.initial_size();
         }
         match out.create(&spec) {
-            Ok(native)
+            Ok(created)
                 if self
                     .shared
                     .board
                     .move_state(id, SlotState::Asked, SlotState::Open) =>
             {
                 let mut flags = flag::VISIBLE;
-                if spec.ime {
-                    flags |= flag::IME;
-                }
-                if !matches!(spec.mode, WindowMode::Windowed) {
-                    flags |= flag::BORDERLESS;
-                }
-                let described = Described {
-                    title: Some(spec.title),
-                    size_px: spec.size_px.unwrap_or_default(),
-                    scale: 1.0,
+                set_flag(&mut flags, flag::IME, spec.ime);
+                set_flag(&mut flags, flag::DECORATED, spec.decorations);
+                let mut described = Described {
+                    size_px: created.size_px,
+                    position_px: created.position_px,
+                    scale: created.scale,
                     flags,
                     holders: 1,
                     ..Described::default()
                 };
-                self.table.open(id, native, described);
-                if let Ok(slot) = usize::try_from(id.raw().index()) {
-                    self.shared.board.describe(slot, &described);
-                }
+                set_flag(
+                    &mut described.flags,
+                    flag::MINIMIZED,
+                    created.size_px == [0, 0],
+                );
+                described.set_mode(spec.mode);
+                self.table.open(id, created.id, described);
+                self.shared
+                    .board
+                    .describe(index_of(id), &described, Some(&spec.title));
+                self.table.place_on(self.displays.kept());
                 self.tell(facts::Topic::Created, id, 0);
             }
-            Ok(native) => out.destroy(native),
+            Ok(created) => out.destroy(created.id),
             Err(_refused) => {
                 self.shared.counts.refused.fetch_add(1, Ordering::Relaxed);
                 self.shared.board.free(id);
@@ -558,38 +684,54 @@ impl PumpCore {
         }
     }
 
-    /// Changes the window `id`; what the system did comes back by its events.
-    fn change(&mut self, id: WindowId, change: &WindowChange, out: &mut dyn NativeWindows) {
+    /// Changes the window `id`, every change of one request in order; what the system did comes
+    /// back by its events.
+    fn change(&mut self, id: WindowId, changes: &[WindowChange], out: &mut dyn NativeWindows) {
         let Some(native) = self.table.native_of(id) else {
             return;
         };
-        if out.change(native, change).is_err() {
-            return;
-        }
-        self.describe(native, |described| match *change {
-            WindowChange::Title(title) => described.title = Some(title),
-            WindowChange::Cursor(mode) => described.cursor = mode,
-            WindowChange::Ime(on) => set_flag(&mut described.flags, flag::IME, on),
-            WindowChange::Visible(on) => set_flag(&mut described.flags, flag::VISIBLE, on),
-            WindowChange::Minimized(on) => set_flag(&mut described.flags, flag::MINIMIZED, on),
-            WindowChange::Maximized(on) => set_flag(&mut described.flags, flag::MAXIMIZED, on),
-            WindowChange::Mode(mode) => set_flag(
-                &mut described.flags,
-                flag::BORDERLESS,
-                !matches!(mode, WindowMode::Windowed),
-            ),
-            WindowChange::Size(_)
-            | WindowChange::Position(_)
-            | WindowChange::Decorations(_)
-            | WindowChange::Focus
-            | WindowChange::Attention(_) => {}
-        });
-        match *change {
-            WindowChange::Visible(on) => {
-                self.tell(facts::Topic::VisibilityChanged, id, u64::from(on))
+        for change in changes {
+            if out.change(native, change).is_err() {
+                continue;
             }
-            WindowChange::Mode(_) => self.tell(facts::Topic::ModeChanged, id, 0),
-            _ => {}
+            let Some((slot, _)) = self.table.find(native) else {
+                return;
+            };
+            let Some(described) = self.table.described_mut(slot) else {
+                return;
+            };
+            match change {
+                WindowChange::Cursor(mode) => described.cursor = *mode,
+                WindowChange::Ime(on) => set_flag(&mut described.flags, flag::IME, *on),
+                WindowChange::Decorations(on) => {
+                    set_flag(&mut described.flags, flag::DECORATED, *on);
+                }
+                WindowChange::Visible(on) => set_flag(&mut described.flags, flag::VISIBLE, *on),
+                WindowChange::Minimized(on) => {
+                    set_flag(&mut described.flags, flag::MINIMIZED, *on);
+                }
+                WindowChange::Maximized(on) => {
+                    set_flag(&mut described.flags, flag::MAXIMIZED, *on);
+                }
+                WindowChange::Mode(mode) => described.set_mode(*mode),
+                WindowChange::Title(_)
+                | WindowChange::Size(_)
+                | WindowChange::Position(_)
+                | WindowChange::Focus
+                | WindowChange::Attention(_) => {}
+            }
+            let title = match change {
+                WindowChange::Title(title) => Some(&**title),
+                _ => None,
+            };
+            self.shared.board.describe(slot, described, title);
+            match change {
+                WindowChange::Visible(on) => {
+                    self.tell(facts::Topic::VisibilityChanged, id, u64::from(*on));
+                }
+                WindowChange::Mode(_) => self.tell(facts::Topic::ModeChanged, id, 0),
+                _ => {}
+            }
         }
     }
 
@@ -618,13 +760,27 @@ impl PumpCore {
         self.tell(facts::Topic::Destroyed, id, 0);
     }
 
-    /// Closes every window: the module `window` stops.
+    /// Closes every window: the module `window` stops. Nothing allocated: one window after the
+    /// other, in the order of the slots.
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
-        let open: Vec<WindowId> = self.table.open_ids().collect();
-        for id in open {
+        while let Some(id) = self.table.first_open() {
             self.close(id, out);
+            if self.table.native_of(id).is_some() {
+                // A window whose slot moved under it: forget it, never loop on it.
+                self.table.close(id);
+            }
         }
     }
+}
+
+/// Applies the settings of a life the loop reads on the board it shares with the commands.
+fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
+    shared.displays.set_read_retries(settings.read_retries);
+    shared.apply_base(
+        settings.close_policy,
+        settings.initial_size_permille,
+        settings.pixels_per_line,
+    );
 }
 
 /// Sets or clears `bit` in `flags`.
@@ -660,14 +816,15 @@ impl PumpHost for RunningHost<'_> {
     }
 
     fn leave_asked(&self) -> bool {
-        self.core.shared.leave.load(Ordering::Acquire)
+        self.core.shared.link.leave.load(Ordering::Acquire)
     }
 
     fn exiting(&mut self, out: &mut dyn NativeWindows) {
         self.core.close_all(out);
-        // A loop that never returns (iOS, the Web): the stop of the engine is waited for here,
-        // once the windows are closed on this thread. Elsewhere the loop returns, and the facade
-        // stops the engine after it.
+        self.core.finish();
+        // A loop that never returns (iOS): the stop of the engine is waited for here, once the
+        // windows are closed on this thread. Elsewhere the loop returns, and the facade stops the
+        // engine after it.
         #[cfg(target_os = "ios")]
         self.end.stop_and_wait();
     }

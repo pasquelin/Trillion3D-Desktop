@@ -249,6 +249,8 @@ pub(crate) struct DisplayBoard {
     stale_reads: AtomicU64,
     /// Whether the system notifies a change of the displays, as the realisation said.
     notified: AtomicBool,
+    /// The displays the system gave past `window.display.max` at the last read.
+    past_capacity: AtomicU32,
 }
 
 impl DisplayBoard {
@@ -263,7 +265,13 @@ impl DisplayBoard {
             read_retries: AtomicU32::new(1),
             stale_reads: AtomicU64::new(0),
             notified: AtomicBool::new(false),
+            past_capacity: AtomicU32::new(0),
         }
+    }
+
+    /// The displays the system gave past `window.display.max` at the last read.
+    pub(crate) fn past_capacity(&self) -> u32 {
+        self.past_capacity.load(Ordering::Relaxed)
     }
 
     /// Sets `window.display.read_retries`.
@@ -302,8 +310,11 @@ impl DisplayBoard {
         let written = displays.len().min(copy.cells.len());
         for (cell, display) in copy.cells.iter().zip(displays) {
             cell.key.store(display.key.0, Ordering::Relaxed);
-            cell.name
-                .store(display.name.map_or(0, NameId::raw), Ordering::Relaxed);
+            // One more than the number of the name, so that 0 stays "no name".
+            cell.name.store(
+                display.name.map_or(0, |name| name.raw().wrapping_add(1)),
+                Ordering::Relaxed,
+            );
             cell.position.store(
                 pack(
                     display.position_px[0].cast_unsigned(),
@@ -338,7 +349,8 @@ impl DisplayBoard {
             u32::try_from(written).unwrap_or(u32::MAX),
             Ordering::Relaxed,
         );
-        copy.seq.store(seq.wrapping_add(2), Ordering::Release);
+        copy.seq
+            .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.
         self.current.store(next as u8, Ordering::Release);
     }
@@ -360,7 +372,11 @@ impl DisplayBoard {
             let most = cell.most.load(Ordering::Relaxed);
             out.push(DisplayInfo {
                 key: DisplayKey(cell.key.load(Ordering::Relaxed)),
-                name: NameId::from_raw(cell.name.load(Ordering::Relaxed)),
+                name: cell
+                    .name
+                    .load(Ordering::Relaxed)
+                    .checked_sub(1)
+                    .and_then(NameId::from_raw),
                 position_px: [x.cast_signed(), y.cast_signed()],
                 size_px: [width, height],
                 scale: f64::from_bits(cell.scale.load(Ordering::Relaxed)),
@@ -390,7 +406,7 @@ pub(crate) fn pack(high: u32, low: u32) -> u64 {
 }
 
 /// The two halves of a word.
-fn split(word: u64) -> (u32, u32) {
+pub(crate) fn split(word: u64) -> (u32, u32) {
     // The casts keep each half, as asked.
     ((word >> HALF_BITS) as u32, word as u32)
 }
@@ -454,6 +470,9 @@ impl DisplayKeeper {
         if source.read(&mut self.read) == DisplayReadOutcome::NoDisplay {
             self.read.clear();
         }
+        board
+            .past_capacity
+            .store(self.read.past_capacity, Ordering::Relaxed);
         let changed = changes(self.kept.displays(), self.read.displays());
         if changed.any() {
             board.write(self.read.displays());
@@ -545,6 +564,23 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_any_number_and_no_name_are_read_back() {
+        // Every number of a name is written one more, so that no name, written 0, is never read
+        // as a name, nor a name as none.
+        let board = DisplayBoard::new(two());
+        let named = t3dd_collections::NameId::from_raw(0);
+        let mut first = display(1, None);
+        first.name = named;
+        let mut keeper = DisplayKeeper::new(two());
+        let mut source = Given(vec![first, display(2, None)], 0);
+        keeper.reread(&mut source, &board);
+        let mut out = Vec::new();
+        board.view().read(&mut out);
+        assert_eq!(out[0].name, named);
+        assert_eq!(out[1].name, None);
+    }
+
+    #[test]
     fn display_list_read_is_bounded() {
         // Past its capacity, a display is counted, not written; a read that changes nothing
         // writes nothing.
@@ -555,6 +591,7 @@ mod tests {
         keeper.reread(&mut source, &board);
         assert_eq!(keeper.kept().len(), 2);
         assert_eq!(keeper.read.past_capacity, 1);
+        assert_eq!(board.past_capacity(), 1);
         let again = keeper.reread(&mut source, &board);
         assert!(!again.any());
         let mut out = Vec::new();

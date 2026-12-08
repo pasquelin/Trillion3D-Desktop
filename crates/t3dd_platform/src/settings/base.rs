@@ -43,13 +43,12 @@ pub enum ClosePolicy {
     Notify,
 }
 
-/// Fixed (format): the name of the fact of the kind of the host.
-const HOST_KIND: &str = "host.kind";
-
 /// `window.close_policy`: `notify` in the editor, which asks whether a document is to be kept;
 /// `stop` everywhere else.
 fn close_policy_rule(view: &FactView<'_>) -> SettingValue {
-    let policy = if view.text(HOST_KIND) == Some(t3dd_base::HostKind::Editor.as_str()) {
+    let policy = if view.text(t3dd_settings::fact_names::HOST_KIND)
+        == Some(t3dd_base::HostKind::Editor.as_str())
+    {
         ClosePolicy::Notify
     } else {
         ClosePolicy::Stop
@@ -110,6 +109,42 @@ pub struct WindowBaseSettings {
               origin = "reasoning: a game opens the input of text only in a field",
               sources = "project, platform, user, session", writer = author)]
     pub ime_default: bool,
+
+    /// Whether the system draws the frame of a new window when its command does not say.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a window of the desktop has the frame of its system, its buttons and its title",
+              sources = "project, platform, user, session", writer = author)]
+    pub decorations_default: bool,
+
+    /// The bytes of the title of a window, kept in its slot: a longer title is refused by the
+    /// commands, and cut at a character for a window made otherwise.
+    #[reflect(range(TITLE_MAX_BYTES_LEAST..=TITLE_MAX_BYTES_MOST), unit = "bytes")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: the title of a document and its path, far past what the bar of a window shows",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the titles are reserved with the table when the module starts"))]
+    pub title_max_bytes: u32,
+}
+
+/// Setting bound (window.title_max_bytes): the fewest bytes of a title.
+pub const TITLE_MAX_BYTES_LEAST: u32 = 16;
+
+/// Setting bound (window.title_max_bytes): the most bytes of a title, which bounds the argument of
+/// a command too.
+pub const TITLE_MAX_BYTES_MOST: u32 = 4_096;
+
+/// The settings `window.scroll.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "window.scroll_settings", version = 1, default)]
+#[settings(domain = "window.scroll", group = none)]
+pub struct WindowScrollSettings {
+    /// The pixels of a line of the wheel: a scroll the system gives in pixels (a touchpad, a
+    /// precise wheel) is written in lines, as every wheel is.
+    #[reflect(range(1.0..=1_000.0), unit = "px")]
+    #[setting(default = 16.0, machine = none,
+              origin = "reasoning: a line of the text of a system at the scale of one; winit gives no value of the system",
+              sources = "project, platform, user, session", writer = player)]
+    pub pixels_per_line: f32,
 }
 
 /// The settings `window.display.*`.

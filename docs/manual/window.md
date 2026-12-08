@@ -23,8 +23,9 @@ The module is written; some of what this page describes waits for other parts of
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
   boundaries of the systems, later. A refresh rate the system does not give is left empty, never
-  assumed.
-- **`window.set` cannot be undone yet.** Its answer gives the values it changed.
+  assumed. The fact `platform.a11y.screen_reader` comes with them.
+- **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
+  says what the system did.
 
 ## Choosing the module
 
@@ -38,6 +39,14 @@ in an engine whose conductor kept the main thread, is blocked by its name:
 `module.blocked { capability: "window.main_thread" }`. Switch it on at the start, then start
 again. Under tvOS and visionOS, where the library of windows has no path yet, it is blocked by its
 name too (`window.system`).
+
+A module that had the main thread keeps its loop for the life of the engine. Switched off
+(`module.disable window`), it closes its windows and its loop waits without a window; switched on
+again (`module.enable window`), or started again by a setting that reloads it, it hands its new
+table and settings to that same loop, which takes them at its next turn.
+
+If the loop leaves on a fault, or cannot start, every command that would make or change a window
+answers `window.loop_failed`, and `window.status` says `loop_failed`: start the engine again.
 
 ## From a terminal
 
@@ -53,13 +62,27 @@ t3dd call window.status
 
 - `window.create` answers the identifier of the window at once; the loop creates it at its next
   turn and sends `window.created`. A window the system refuses frees its slot, and its
-  identifier is then refused (`window.stale_handle`).
+  identifier is then refused (`window.stale_handle`). A title is at most
+  `window.title_max_bytes` bytes; a longer one is refused.
 - `window.set` changes the title, the size, the position, the mode (`windowed`, `borderless`,
-  `exclusive`), the cursor (`visible`, `hidden`, `confined`, `locked`), the method of input, the
-  frame, and shows, hides, minimises, maximises, brings to the front, or asks the attention of
-  the player. The system may adjust or refuse a change: `window.get` says what it did.
-- `window.destroy` answers the window as it was, from which `window.create` makes an equal one.
-- A full queue answers `window.busy`: retry after the next turn of the loop.
+  `exclusive`, on the display named by `display`), the cursor (`visible`, `hidden`, `confined`,
+  `locked`), the method of input, the frame, and shows, hides, minimises, maximises, brings to the
+  front, or asks the attention of the player. Every change of one call is checked before any is
+  sent, then all go to the loop together and are applied at the same turn; the answer says how
+  many (`asked`). The system may adjust or refuse a change: `window.get` says what it did.
+- `window.destroy` answers the window as it was — its title, size, mode and display, frame and
+  input of text —, from which `window.create` makes an equal one.
+- An identifier that does not read as one, or a display named for the mode `windowed`, is a bad
+  argument.
+- A full queue answers `window.busy`, and so does a read that crossed the writes of the loop:
+  retry after the next turn of the loop.
+
+## The cursor
+
+The cursor is always the system's. `locked` holds it in place: where the system cannot lock it,
+it is confined, hidden and put back at the centre after each move. `confined` keeps it inside the
+window: where the system cannot confine it (macOS), the engine puts it back on the inner edge after
+each move out. The engine holds the cursor only while the window has the focus.
 
 ## The focus and the keys
 
@@ -67,7 +90,11 @@ The loop keeps which window has the focus. While no window of the process has it
 motion, no wheel, no touch and no text reaches the game; a release always does. When a window
 loses the focus, every key and button it held is released for the game, so nothing stays held
 when the player comes back. The keys some systems write by themselves when the focus moves are
-never written: a key held for another application never reaches the game.
+never written: a key held for another application never reaches the game. The characters of
+control a system puts in a text (a backspace, a return) are not text: the keys say them.
+
+The wheel is written in lines. A scroll the system gives in pixels (a touchpad, a precise wheel)
+is turned into lines by `window.scroll.pixels_per_line`.
 
 ## Closing
 
@@ -80,7 +107,10 @@ happens: the host decides.
 
 At rest the loop sleeps in the system: no timer, no wake, no read of the clock. A request wakes it
 once per batch. An event of the input allocates nothing and takes no lock. The displays are read
-again only at an event of a window that may change them, or at `window.display.reread`.
+again only when a window leaves the display it was on (its centre against the list kept, no call to
+the system), when its scale changes, when it shows again after being hidden, on a notice of the
+system where there is one, and at `window.display.reread`; a move or a resize within one display
+reads nothing.
 
 ## Settings that matter
 
@@ -88,9 +118,11 @@ again only at an event of a window that may change them, or at `window.display.r
 |---------|--------------|
 | `window.max` | the windows the table holds (taken when the module starts again) |
 | `window.request_capacity` | the requests waiting for the next turn of the loop |
+| `window.title_max_bytes` | the bytes of the title of a window (taken when the module starts again) |
 | `window.pump_class` | the class of the main thread, posed when the loop attaches it |
-| `window.initial_mode`, `window.initial_size_permille`, `window.ime_default` | what a new window takes when its command does not say |
+| `window.initial_mode`, `window.initial_size_permille`, `window.ime_default`, `window.decorations_default` | what a new window takes when its command does not say |
 | `window.close_policy` | what closing a window does: `stop` or `notify` |
+| `window.scroll.pixels_per_line` | the pixels of a line of the wheel, for a scroll the system gives in pixels |
 | `window.display.max`, `window.display.read_retries` | the displays listed, and the reads of the lists without a lock |
 
 ## The tests that open a window
@@ -113,4 +145,5 @@ They take about fifteen seconds; the window closes at their end.
 `window.occlusion_changed`, `window.visibility_changed`, `window.mode_changed`,
 `window.close_requested`, `window.display.added`, `window.display.removed`,
 `window.display.changed`. The facts `display.count`, `display.max_refresh_hz`, `display.any_hdr`
-and `display.any_variable_refresh` follow the displays.
+and `display.any_variable_refresh` follow the displays, published at their first read and at
+each change.

@@ -1,7 +1,8 @@
 //! The events of the system written into the ring of the window (`docs/design/presentation.md`
 //! §3.9; amendment 8 points 1, 2, 26 and 44): on the main thread, each dated at its receipt, one
 //! record of 64 bytes each, nothing allocated. The producer `Window` attaches three devices when
-//! its loop starts — its keyboard, its mouse, its touch surface — and writes for them:
+//! its loop starts — its keyboard, its mouse, its touch surface —, each on its own: a device the
+//! table refuses leaves the others written; it detaches them when the loop ends. It writes:
 //!
 //! - the keys the system writes itself when the focus changes (`is_synthetic`, under X11 and
 //!   Windows) are never written (point 2): the loss of the focus follows one rule everywhere;
@@ -9,7 +10,9 @@
 //!   by a boolean of the main thread, which the bit of the focus gives back (point 26); a release
 //!   always is;
 //! - a kind of input served natively by another producer (the raw input, GameController) is not
-//!   written by this one: one kind, one producer (§3.9).
+//!   written by this one: one kind, one producer (§3.9);
+//! - the characters of control a system puts in a text (a backspace, a return, an escape) are not
+//!   text: the keys say them.
 
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
@@ -30,30 +33,32 @@ const KEYBOARD_NAME: &str = "window-keyboard";
 const MOUSE_NAME: &str = "window-mouse";
 const TOUCH_NAME: &str = "window-touch";
 
-/// The devices of the producer `Window`, attached when the loop starts.
-#[derive(Clone, Copy, Debug)]
-struct Devices {
-    keyboard: AttachedDevice,
-    mouse: AttachedDevice,
-    touch: AttachedDevice,
-}
-
 /// What the loop writes the events through: its devices, and whether presses are accepted.
 pub(crate) struct Translator {
-    devices: Option<Devices>,
+    keyboard: Option<AttachedDevice>,
+    mouse: Option<AttachedDevice>,
+    touch: Option<AttachedDevice>,
     /// Whether presses are accepted now, as the bit of the focus last gave it back.
     accepts: bool,
 }
 
 impl Translator {
+    /// No device: nothing is written.
+    pub(crate) const fn none() -> Self {
+        Self {
+            keyboard: None,
+            mouse: None,
+            touch: None,
+            accepts: true,
+        }
+    }
+
     /// Attaches the devices of the window on `ring`, at `now`, off any image: the names interned
-    /// once. Without a ring (the module `input` gave none), nothing is written.
+    /// once; a device the table refuses is not written, the others are. Without a ring (the
+    /// module `input` gave none), nothing is written.
     pub(crate) fn attach(ring: Option<&mut ProducerRing>, now: Nanos) -> Self {
         let Some(ring) = ring else {
-            return Self {
-                devices: None,
-                accepts: true,
-            };
+            return Self::none();
         };
         let time = EventTime::received(now);
         let mut attach = |kind, name: &str| {
@@ -67,21 +72,32 @@ impl Translator {
             )
             .ok()
         };
-        let devices = match (
-            attach(DeviceKind::Keyboard, KEYBOARD_NAME),
-            attach(DeviceKind::Mouse, MOUSE_NAME),
-            attach(DeviceKind::Touch, TOUCH_NAME),
-        ) {
-            (Some(keyboard), Some(mouse), Some(touch)) => Some(Devices {
-                keyboard,
-                mouse,
-                touch,
-            }),
-            _ => None,
-        };
+        let keyboard = attach(DeviceKind::Keyboard, KEYBOARD_NAME);
+        let mouse = attach(DeviceKind::Mouse, MOUSE_NAME);
+        let touch = attach(DeviceKind::Touch, TOUCH_NAME);
         Self {
-            devices,
+            keyboard,
+            mouse,
+            touch,
             accepts: ring.accepts_presses(),
+        }
+    }
+
+    /// Detaches the devices attached, at `now`: the loop ends, or a next life of the module takes
+    /// its place. Their held buttons released, their slots given back by the boundary.
+    pub(crate) fn detach(&mut self, ring: Option<&mut ProducerRing>, now: Nanos) {
+        let Some(ring) = ring else {
+            return;
+        };
+        let time = EventTime::received(now);
+        for (device, kind) in [
+            (self.keyboard.take(), InputKind::Key),
+            (self.mouse.take(), InputKind::Button),
+            (self.touch.take(), InputKind::Button),
+        ] {
+            if let Some(device) = device {
+                ring.detach(device, kind, time);
+            }
         }
     }
 
@@ -126,7 +142,7 @@ impl Translator {
         if synthetic {
             return;
         }
-        let (Some(ring), Some(devices)) = (ring, self.devices) else {
+        let (Some(ring), Some(keyboard)) = (ring, self.keyboard) else {
             return;
         };
         if (down && !self.accepts) || ring.served_natively(InputKind::Key) {
@@ -134,9 +150,9 @@ impl Translator {
         }
         let time = EventTime::received(at);
         if repeat && down {
-            ring.key_repeat(devices.keyboard, window, code, time);
+            ring.key_repeat(keyboard, window, code, time);
         } else {
-            ring.front(devices.keyboard, window, InputKind::Key, code, down, time);
+            ring.front(keyboard, window, InputKind::Key, code, down, time);
         }
     }
 
@@ -149,7 +165,7 @@ impl Translator {
         down: bool,
         at: Nanos,
     ) {
-        let (Some(ring), Some(devices)) = (ring, self.devices) else {
+        let (Some(ring), Some(mouse)) = (ring, self.mouse) else {
             return;
         };
         if (down && !self.accepts) || ring.served_natively(InputKind::Button) {
@@ -157,7 +173,7 @@ impl Translator {
         }
         let code = MOUSE_BUTTON_FIRST_CODE + u16::from(button);
         ring.front(
-            devices.mouse,
+            mouse,
             window,
             InputKind::Button,
             code,
@@ -166,7 +182,7 @@ impl Translator {
         );
     }
 
-    /// A raw motion of the mouse (`Relative`, for no window) or a wheel (for `window`).
+    /// A raw motion of the mouse (`Relative`, for no window) or a wheel in lines (for `window`).
     pub(crate) fn motion(
         &mut self,
         ring: Option<&mut ProducerRing>,
@@ -175,16 +191,17 @@ impl Translator {
         delta: [f64; PAIR],
         at: Nanos,
     ) {
-        let (Some(ring), Some(devices)) = (ring, self.devices) else {
+        let (Some(ring), Some(mouse)) = (ring, self.mouse) else {
             return;
         };
         if !self.accepts || ring.served_natively(kind) {
             return;
         }
-        ring.motion(devices.mouse, window, kind, delta, EventTime::received(at));
+        ring.motion(mouse, window, kind, delta, EventTime::received(at));
     }
 
-    /// A text.
+    /// A text, its characters of control left out: each run of text between them written, at
+    /// the same instant, nothing allocated.
     pub(crate) fn text(
         &mut self,
         ring: Option<&mut ProducerRing>,
@@ -192,13 +209,16 @@ impl Translator {
         text: &str,
         at: Nanos,
     ) {
-        let (Some(ring), Some(devices)) = (ring, self.devices) else {
+        let (Some(ring), Some(keyboard)) = (ring, self.keyboard) else {
             return;
         };
         if !self.accepts || ring.served_natively(InputKind::Text) {
             return;
         }
-        ring.text(devices.keyboard, window, text, EventTime::received(at));
+        let time = EventTime::received(at);
+        for run in text.split(char::is_control).filter(|run| !run.is_empty()) {
+            ring.text(keyboard, window, run, time);
+        }
     }
 
     /// A finger; its start written only while presses are accepted, its end always.
@@ -216,7 +236,7 @@ impl Translator {
         pressure: Option<f32>,
         at: Nanos,
     ) {
-        let (Some(ring), Some(devices)) = (ring, self.devices) else {
+        let (Some(ring), Some(touch)) = (ring, self.touch) else {
             return;
         };
         let ends = matches!(phase, TouchPhase::End | TouchPhase::Cancel);
@@ -224,7 +244,7 @@ impl Translator {
             return;
         }
         ring.touch(
-            devices.touch,
+            touch,
             window,
             finger,
             phase,

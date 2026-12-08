@@ -61,12 +61,15 @@ pub enum PlatformEvent<'a> {
         /// The two displacements.
         delta: [f64; PAIR],
     },
-    /// The wheel: two displacements, in lines.
+    /// The wheel: two displacements, in the unit the system gives; the shared code writes them in
+    /// lines (`window.scroll.pixels_per_line`).
     Wheel {
         /// The window under the pointer.
         window: NativeWindowId,
         /// The two displacements.
         delta: [f64; PAIR],
+        /// Their unit.
+        unit: WheelUnit,
     },
     /// A text the system wrote for the keys pressed, or its method of input committed.
     Text {
@@ -134,6 +137,29 @@ pub enum PlatformEvent<'a> {
     Resumed,
 }
 
+/// The unit of a displacement of the wheel, as the system gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WheelUnit {
+    /// Lines of text: a wheel of notches.
+    Lines,
+    /// Pixels: a touchpad, a precise wheel.
+    Pixels,
+}
+
+/// What the system gave a window it created: its size, its position and its scale, as they are,
+/// never as they were asked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NativeCreated {
+    /// The window of the system.
+    pub id: NativeWindowId,
+    /// The size of its inner area, in pixels.
+    pub size_px: [u32; PAIR],
+    /// The position of its outer frame, in pixels.
+    pub position_px: [i32; PAIR],
+    /// Its scale.
+    pub scale: f64,
+}
+
 /// What wakes the loop from any thread, once per batch of requests: the proxy of winit, the call
 /// of a kit. Never blocks; never allocates once made.
 pub trait LoopWaker: Send + Sync {
@@ -150,13 +176,13 @@ pub trait WindowBackend {
     /// Runs the loop of the system on the main thread, until `host` asks it to leave
     /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the
     /// end of each passage, `take_requests` first, then `next_turn_due` (the order of a passage,
-    /// above). Never returns on iOS and the Web: there the callback of exit of the system calls
-    /// `PumpHost::exiting`.
+    /// above). Never returns on iOS, where winit's loop does not: there the callback of exit of
+    /// the system calls `PumpHost::exiting`. What the loop did is counted by the shared code.
     ///
     /// # Errors
     ///
     /// What made the loop leave on a fault (`window.loop_failed`).
-    fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<PumpReport, WindowError>;
+    fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError>;
 }
 
 /// What the shared code gives the realisation, on the main thread (§4; 16.17 (n) (3)).
@@ -181,7 +207,7 @@ pub trait PumpHost {
     /// Whether the loop is asked to leave: read after each `take_requests`.
     fn leave_asked(&self) -> bool;
 
-    /// The callback of exit of a loop that never returns (iOS, the Web): every window closed, its
+    /// The callback of exit of a loop that never returns (iOS): every window closed, its
     /// surfaces first, on the main thread, then the stop of the engine waited for.
     fn exiting(&mut self, out: &mut dyn NativeWindows);
 }
@@ -189,12 +215,12 @@ pub trait PumpHost {
 /// The windows of the system, as the realisation makes them on the main thread, lent to
 /// `PumpHost::take_requests`.
 pub trait NativeWindows {
-    /// Creates a window.
+    /// Creates a window: what the system gave it.
     ///
     /// # Errors
     ///
     /// `window.no_display`, `window.system_refused`.
-    fn create(&mut self, spec: &WindowSpec) -> Result<NativeWindowId, WindowError>;
+    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError>;
 
     /// Changes a window; the system may adjust or refuse, and what it did comes back by its
     /// events.
