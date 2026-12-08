@@ -635,38 +635,69 @@ impl StructureLog {
     }
 
     /// Out of a step, before `incoming` records come in each ring (`CHANGES`, `REMOVALS`):
-    /// makes room in each ring that needs more — its records, and the more of what comes and of
-    /// what a loader was promised —, the two rings together within `most` records. A ring
-    /// that grows doubles (`RING_GROWTH`), so that a long run of changes at the boundary moves
-    /// the rings a logarithmic count of times. Where the bound leaves no room to double, the
-    /// other ring gives room back only when this ring cannot even take what it must, or when
-    /// the other takes records now and holds more room than this ring wants: the rings come
-    /// to share the bound, and stay so. A ring that takes nothing now keeps its room (a
-    /// creation leaves the ring of the removals as it is; `trim` gives that room back). Then
-    /// the oldest records go, within `bytes` too, until each ring holds its own in its room,
-    /// and the rooms are set: their sum never passes the bound.
+    /// sets the room of the two rings, together within `most` records, and lets the oldest
+    /// records go, within `bytes` too, until each ring holds its own in its room.
+    ///
+    /// No room goes under what comes and what is promised: what comes in a ring and the
+    /// promise a loader made it past that (`promised`, `promised_removals`). Where the two
+    /// together would pass the bound, what comes wins and the rest of the promise is withdrawn,
+    /// as `bound_promises` does; the oldest records go for the rest. A ring that needs more
+    /// doubles (`RING_GROWTH`), up to the bound less what the other must take: a long run of
+    /// changes at the boundary moves the rings a logarithmic count of times. It takes the room
+    /// the other holds past its own needs only when that room makes a whole doubling, never a
+    /// record at a time; and when it cannot even take what comes, the other keeps only what
+    /// comes in it and its promise. Once a long run of one kind of change has cut the records
+    /// of the other kind, the log so keeps about the whole bound in records. Past the bound
+    /// still (a step too large, a bound lowered), the ring that does not grow gives back down
+    /// to its needs, or to what the other leaves.
     fn make_room(&mut self, incoming: [usize; RINGS], bytes: u64, most: usize) {
-        let promised = [self.promised, self.promised_removals];
+        // The promise that outlives this append, withdrawn first in the ring of the removals
+        // where it would pass the bound beside what comes.
+        let mut survives = [
+            self.promised.saturating_sub(incoming[CHANGES]),
+            self.promised_removals.saturating_sub(incoming[REMOVALS]),
+        ];
+        let mut over = (incoming[CHANGES] + incoming[REMOVALS])
+            .saturating_add(survives[CHANGES] + survives[REMOVALS])
+            .saturating_sub(most);
+        for at in [REMOVALS, CHANGES] {
+            let withdrawn = over.min(survives[at]);
+            survives[at] -= withdrawn;
+            over -= withdrawn;
+        }
+        let least: [usize; RINGS] = core::array::from_fn(|at| incoming[at] + survives[at]);
+        self.promised = self.promised.min(least[CHANGES]);
+        self.promised_removals = self.promised_removals.min(least[REMOVALS]);
+        self.bound_promises();
         let lens = [self.records.len(), self.removals.len()];
-        let mut room = [self.records.capacity(), self.removals.capacity()];
-        // What each ring must take now or was promised, and what it must hold with its records.
-        let least: [usize; RINGS] = core::array::from_fn(|at| incoming[at].max(promised[at]));
         let need: [usize; RINGS] = core::array::from_fn(|at| lens[at].saturating_add(least[at]));
-        for (grows, other) in [(CHANGES, REMOVALS), (REMOVALS, CHANGES)] {
-            if need[grows] <= room[grows] {
+        let mut room = [self.records.capacity(), self.removals.capacity()];
+        let mut grows = [false; RINGS];
+        for (ring, other) in [(CHANGES, REMOVALS), (REMOVALS, CHANGES)] {
+            if need[ring] <= room[ring] {
                 continue;
             }
-            let want = room[grows].saturating_mul(RING_GROWTH).max(need[grows]);
+            grows[ring] = true;
+            let want = room[ring]
+                .saturating_mul(RING_GROWTH)
+                .min(most.saturating_sub(least[other]))
+                .max(need[ring]);
             let free = most.saturating_sub(room[other]);
-            let starved = free < least[grows];
-            let holds_more = incoming[other] > 0 && room[other] > want;
-            if want > free && (starved || holds_more) {
-                // The other ring keeps its records and its promise, but those it must lose so
-                // that this one takes what it must.
-                let kept = if starved { least[other] } else { need[other] };
-                room[other] = room[other].min(most.saturating_sub(want).max(kept));
+            if want > free {
+                if most.saturating_sub(need[other]) >= want {
+                    // The room the other holds past its needs makes the whole doubling.
+                    room[other] = most - want;
+                } else if free < least[ring] {
+                    // This ring cannot even take what comes: the other keeps only its own.
+                    room[other] = most.saturating_sub(want).max(least[other]);
+                }
             }
-            room[grows] = room[grows].max(want.min(most.saturating_sub(room[other])));
+            room[ring] = room[ring].max(want.min(most.saturating_sub(room[other])));
+        }
+        for (ring, other) in [(REMOVALS, CHANGES), (CHANGES, REMOVALS)] {
+            if !grows[ring] && room[ring].saturating_add(room[other]) > most {
+                room[ring] = room[ring].min(need[ring].max(most.saturating_sub(room[other])));
+            }
         }
         self.cut_oldest(CutLimits {
             bytes,
@@ -1448,16 +1479,47 @@ mod tests {
             FEWEST_STEPS,
             max_bytes,
         )?;
-        // Each ring doubles to the bound, then may give back once per doubling of the other.
-        let logarithmic = 4 * halving_probes(MOST);
+        // Each ring moves once per doubling up to the bound, log2 of it, and gives its room back
+        // at most once per doubling of the other: twice that for each of the two rings.
+        let logarithmic = 4 * u64::from(MOST.ilog2());
         let destroyed = mixed(1, 0, 1);
         let moves = moves_of(&mut log, RUN, &destroyed, max_bytes);
         assert!(moves <= logarithmic, "{moves} moves for the destructions");
         let born = mixed(1, 1, usize::MAX);
         let moves = moves_of(&mut log, RUN, &born, max_bytes);
         assert!(moves <= logarithmic, "{moves} moves for the creations");
+        // The destructions cut, the creations hold about the whole bound: the ring of every
+        // record took the room of the other by whole doublings.
+        let records = log.kept();
+        assert!(
+            records >= MOST - MOST / 8,
+            "{records} records kept of {MOST}"
+        );
         // The rings still say what they keep.
         check_removals(&log, &[0, 1]);
+        Ok(())
+    }
+
+    /// A loader promises half the bound to a batch of removals, then creations come out of a
+    /// step, three quarters of the bound: what comes wins over the promise, and the room of
+    /// the rings never passes the bound.
+    #[test]
+    fn what_comes_wins_over_a_promise_at_the_bound() -> Outcome {
+        const MOST: usize = 4096;
+        let max_bytes = bytes_of(MOST, RECORD_BYTES);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.promise")?,
+            FEWEST_STEPS,
+            max_bytes,
+        )?;
+        log.reserve_with_removals(MOST / 2, max_bytes)?;
+        let born = mixed(1, 1, usize::MAX);
+        let moves = moves_of(&mut log, MOST * 3 / 4, &born, max_bytes);
+        assert!(moves <= 4 * u64::from(MOST.ilog2()), "{moves} moves");
+        assert!(
+            log.promised + log.kept() <= MOST,
+            "the promise past the bound"
+        );
         Ok(())
     }
 
