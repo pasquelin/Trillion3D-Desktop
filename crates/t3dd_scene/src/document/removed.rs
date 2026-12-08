@@ -20,7 +20,7 @@ use crate::document::store::{
     UNKNOWN, UnknownEntry, append, flag, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::each_handle_at;
+use crate::document::walk::each_held_handle;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 
@@ -474,7 +474,7 @@ impl Document {
             let (references, index, placed) = (&self.references, &self.index, &self.work.placed);
             let type_name = value.type_desc().stable_name;
             let owner_id = record.id;
-            each_handle_at(value, (&mut judgments, &mut path), &mut |handle, field| {
+            each_held_handle(value, (&mut judgments, &mut path), &mut |handle, field| {
                 let Some(target) = references.id_of_handle(handle) else {
                     return;
                 };

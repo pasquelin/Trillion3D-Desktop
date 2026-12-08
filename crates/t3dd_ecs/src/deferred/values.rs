@@ -7,17 +7,16 @@
 
 use core::any::Any;
 
-use t3dd_base::{FieldPath, RawHandle};
-use t3dd_collections::FastMap;
+use t3dd_base::{FIELD_PATH_BYTES, FieldPath, RawHandle};
 use t3dd_reflect::{
-    FieldDesc, FieldFlags, Reflect, Reflected, TypeDesc, TypeKind, ValueKind, value_as_mut,
+    FieldDesc, FieldFlags, Reflect, ReflectError, Reflected, TypeDesc, TypeKind, ValueKind,
+    value_as_mut,
 };
 
 use crate::entity::EntityHandle;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
-use crate::registry::frozen::FrozenTypes;
 use crate::settings::{JUDGED_ROOM_SETTING, REFERENCE_DEPTH};
 
 /// The queue of the values of one type, behind `Any`: what the world calls without knowing
@@ -163,20 +162,6 @@ impl<T: Reflected> ValueQueue for Values<T> {
     }
 }
 
-/// Whether a value of each type of `types` may hold a reference to an entity (a field of the
-/// kind `entity_ref`, at any depth), by key: only such values are walked to replace pending
-/// entities. One walk for every type of a freeze, at its end, so that a description several
-/// types share is walked once (docs/design/ecs.md amendment 25 point 29 (a)); what the freeze
-/// keeps and every world of it reads (`FrozenTypes::may_hold_references`, amendment 35 point
-/// 3). A type may then be answered « no », exactly, where a walk of its own would have said
-/// « may hold one » from the depth alone (a part walked to its end for an earlier type); never
-/// the reverse, never a « no » that is wrong (point 27).
-pub(crate) fn references_by_key(types: &FrozenTypes) -> Box<[bool]> {
-    #[cfg(test)]
-    REFERENCE_WALKS.set(REFERENCE_WALKS.get().saturating_add(1));
-    ReferenceWalk::down_to(REFERENCE_DEPTH).by_key(types)
-}
-
 /// Whether `path`, in a value of the type `desc`, leads to a reference to an entity: checked on
 /// the shape of the type, so that the replay of a store never meets a path that cannot lead to
 /// one. A field that depends on the value (the current variant of an enumeration, an item of a
@@ -233,163 +218,10 @@ fn writable(field: &FieldDesc) -> bool {
     !field.flags.contains(FieldFlags::READ_ONLY)
 }
 
-/// What the walk of `references_by_key` knows of a description.
-#[derive(Clone, Copy)]
-enum Seen {
-    /// Met, not answered yet: its rank among the descriptions still open.
-    Open(usize),
-    /// Answered.
-    Done(bool),
-}
-
-/// The walk of `references_by_key`: the shape of a type, down to `deepest` levels, each
-/// description answered once (docs/design/ecs.md amendment 25 points 27 and 29 (a)). A
-/// description walked to its end gives its answer without being walked again; one still open
-/// on the walk adds nothing, and the descriptions that reach each other are answered together,
-/// when the first of them is done (the open ones in the order of their meeting). A « may hold
-/// one » that comes only from the depth reached is given, never kept: met again higher up, the
-/// description is walked again. The cost grows with the count of distinct descriptions;
-/// `deepest` bounds the stack only. The table lives as long as the walk: one creation of a
-/// world, for all its types, never in a step.
-struct ReferenceWalk {
-    deepest: u32,
-    /// What is known of each description met, by its address.
-    seen: FastMap<usize, Seen>,
-    /// The addresses of the descriptions met and not answered yet, in the order of meeting.
-    open: Vec<usize>,
-    /// The descriptions met, each meeting counted, answered or not: the cost a test reads.
-    #[cfg(test)]
-    met: u64,
-    /// The descriptions walked past the table, the walks a test reads.
-    #[cfg(test)]
-    walked: u64,
-}
-
-/// What the walk of one description gives.
-#[derive(Clone, Copy)]
-struct Answer {
-    /// Whether a value of it may hold a reference to an entity.
-    holds: bool,
-    /// The earliest rank of an open description its walk met (`usize::MAX` for none): the walk
-    /// of a description that met an open one before it is not over until that one is.
-    earliest: usize,
-    /// Whether « may hold one » comes only from the depth reached, not from a reference.
-    from_depth: bool,
-}
-
-impl Answer {
-    /// The answer of a description whose walk is over, `holds` exact.
-    const fn exact(holds: bool) -> Self {
-        Self {
-            holds,
-            earliest: usize::MAX,
-            from_depth: false,
-        }
-    }
-
-    /// No reference found yet, the walk waiting for the open description of rank `earliest`.
-    const fn waiting(earliest: usize) -> Self {
-        Self {
-            holds: false,
-            earliest,
-            from_depth: false,
-        }
-    }
-}
-
-impl ReferenceWalk {
-    /// A walk down to `deepest` levels.
-    fn down_to(deepest: u32) -> Self {
-        Self {
-            deepest,
-            seen: FastMap::default(),
-            open: Vec::new(),
-            #[cfg(test)]
-            met: 0,
-            #[cfg(test)]
-            walked: 0,
-        }
-    }
-
-    /// Whether a value of each type of `types` may hold a reference to an entity, by key, all
-    /// answered by this walk and its one table.
-    fn by_key(&mut self, types: &FrozenTypes) -> Box<[bool]> {
-        types
-            .keys()
-            .map(|key| {
-                types
-                    .decl(key)
-                    .is_ok_and(|decl| self.holds_at(decl.desc, 0))
-            })
-            .collect()
-    }
-
-    /// Whether a value of `desc`, met at `depth`, may hold a reference to an entity.
-    fn holds_at(&mut self, desc: &'static TypeDesc, depth: u32) -> bool {
-        self.visit(desc, depth).holds
-    }
-
-    /// What the walk of `desc`, met at `depth`, gives.
-    fn visit(&mut self, desc: &'static TypeDesc, depth: u32) -> Answer {
-        #[cfg(test)]
-        {
-            self.met = self.met.saturating_add(1);
-        }
-        if matches!(desc.value_kind, ValueKind::EntityHandle) {
-            return Answer::exact(true);
-        }
-        let address = core::ptr::from_ref(desc).addr();
-        match self.seen.get(&address) {
-            Some(&Seen::Done(holds)) => return Answer::exact(holds),
-            Some(&Seen::Open(rank)) => return Answer::waiting(rank),
-            None => {}
-        }
-        if depth >= self.deepest {
-            return Answer {
-                holds: true,
-                earliest: usize::MAX,
-                from_depth: true,
-            };
-        }
-        #[cfg(test)]
-        {
-            self.walked = self.walked.saturating_add(1);
-        }
-        let rank = self.open.len();
-        self.open.push(address);
-        self.seen.insert(address, Seen::Open(rank));
-        let mut answer = Answer::waiting(rank);
-        for field in fields_of(desc) {
-            let found = self.visit((field.kind)(), depth + 1);
-            answer.earliest = answer.earliest.min(found.earliest);
-            if found.holds {
-                answer.holds = true;
-                answer.from_depth = found.from_depth;
-                break;
-            }
-        }
-        // A reference found is the answer of every description still open from this one on:
-        // each reaches this one. Without one, the answer waits for the earliest open
-        // description met, and is given with its own. A « may hold one » from the depth alone
-        // is given to them, never kept: they leave the table, to be walked again higher up.
-        if answer.holds || answer.earliest == rank {
-            for done in self.open.drain(rank..) {
-                if answer.from_depth {
-                    self.seen.remove(&done);
-                } else {
-                    self.seen.insert(done, Seen::Done(answer.holds));
-                }
-            }
-            answer.earliest = usize::MAX;
-        }
-        answer
-    }
-}
-
-/// The fields of `desc`, then those of each of its variants: what the walk for references and
-/// a judgment go down to.
+/// The fields of `desc`, then those of each of its variants: what the table of the references
+/// and a judgment go down to.
 #[inline]
-fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
+pub(super) fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
     desc.fields.iter().chain(
         desc.variants
             .iter()
@@ -397,36 +229,119 @@ fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc
     )
 }
 
-/// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
-/// entities of a value recorded take their handles at the plan, the local references of a
-/// creation batch theirs, the references of a value extracted the rows of the batch; a field of
+/// The most values a walk of the references enters, one inside the other: `FIELD_PATH_BYTES`
+/// × (1 + `ecs.deferred.reference_depth`) (docs/design/ecs.md amendment 34 point 13). Every
+/// step a path takes holds at least one byte, and between two such steps the optional values,
+/// which take none, are a chain of containers, which the build setting already bounds; past
+/// it, the value is refused, never a stack worn out. A function the compiler folds: the
+/// setting is a `u32`, read as a `usize` without a silent cut.
+#[inline]
+pub(super) fn deepest_frames() -> usize {
+    FIELD_PATH_BYTES.saturating_mul(
+        usize::try_from(REFERENCE_DEPTH)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+    )
+}
+
+/// The refusal of a value whose reference lies deeper than a path can name, or whose walk would
+/// go past `deepest_frames`.
+fn too_deep() -> EcsError {
+    EcsError::Reflect(ReflectError::PathTooLong)
+}
+
+/// Where a walk of the references stands in a value: the bytes the path to it would take,
+/// counted as `FieldPath` counts them (a field, a step; an item of a list, a step, its rank; a
+/// variant then its field, two steps; an optional value, none), and the values entered down
+/// to it.
+#[derive(Clone, Copy)]
+pub(super) struct Reach {
+    bytes: usize,
+    frames: usize,
+}
+
+impl Reach {
+    /// The value as a whole.
+    pub(super) const ROOT: Self = Self {
+        bytes: 0,
+        frames: 0,
+    };
+
+    /// A part of the value here, `bytes` of a path below it.
+    #[inline]
+    pub(super) fn at(self, bytes: usize) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(bytes),
+            frames: self.frames,
+        }
+    }
+
+    /// The value here, entered: refused past `deepest_frames`.
+    #[inline]
+    pub(super) fn entered(self) -> Result<Self, EcsError> {
+        let frames = self.frames.saturating_add(1);
+        if frames > deepest_frames() {
+            return Err(too_deep());
+        }
+        Ok(Self {
+            bytes: self.bytes,
+            frames,
+        })
+    }
+
+    /// A reference here: refused when no path could name it (`FIELD_PATH_BYTES`), so that no
+    /// write by a path (`SetRef`, a save, the replication) meets one it cannot say.
+    #[inline]
+    pub(super) fn named(self) -> Result<(), EcsError> {
+        if self.bytes > FIELD_PATH_BYTES {
+            return Err(too_deep());
+        }
+        Ok(())
+    }
+}
+
+/// The bytes a step of rank `rank` takes in a path (`FieldPath::step_bytes`).
+#[inline]
+pub(super) fn step_bytes(rank: usize) -> usize {
+    FieldPath::step_bytes(u32::try_from(rank).unwrap_or(u32::MAX))
+}
+
+/// Replaces each reference to an entity of `value`, at any depth, by `map` of it; a field of
 /// the kind « reference to an entity », an `EntityHandle` or a `RawHandle` (the same word,
-/// written back as its own type). Judged, never walked blindly: the caller reads first whether
-/// a value of its type may hold one (`FrozenTypes::may_hold_references`, judged for each type
-/// at the end of the freeze), and a value whose type holds none need not be given. Given all
-/// the same, the walk judges the parts of the value before it enters any, and enters none that
-/// holds no reference. The answer of the freeze may say « may hold one » from its depth alone
-/// where a judgment says « no » exactly (a list of numbers, in a build of depth 1): the items of
-/// a list or of an optional value are judged once, at its head, before any is walked. Inside
-/// it, a part whose description holds no reference is not walked: a list of numbers, or of
-/// composites of numbers, costs one look at its description, not one call per item; and each
-/// description is judged once for the value. Bounded, without an allocation: the verdicts kept
-/// in a fixed room (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
+/// written back as its own type). For a value out of a step (a document, a composition): the
+/// plan, a creation batch and an extraction read the table of their freeze instead
+/// (`ReferenceTable::map_references`, docs/design/ecs.md amendment 34 point 12). Judged, never
+/// walked blindly: the caller reads first whether a value of its type may hold one
+/// (`FrozenTypes::may_hold_references`), and a value whose type holds none need not be given.
+/// Given all the same, the walk judges the parts of the value before it enters any, and enters
+/// none that holds no reference. The items of a list or of an optional value are judged once,
+/// at its head, before any is walked. Inside it, a part whose description holds no reference
+/// is not walked: a list of numbers, or of composites of numbers, costs one look at its
+/// description, not one call per item; and each description is judged once for the value.
+/// Bounded, without an allocation: the verdicts kept in a fixed room
+/// (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
+///
+/// Refused (`reflect.path_too_long`) for a reference deeper than a path can name
+/// (`FIELD_PATH_BYTES`), or for a value whose walk would enter more than `FIELD_PATH_BYTES` ×
+/// (1 + `ecs.deferred.reference_depth`) values one inside the other (docs/design/ecs.md
+/// amendment 34 point 13): the references met before are written, the value is to be dropped.
+/// `each_entity_reference`, given fresh verdicts, refuses exactly the same values: a caller
+/// that must change all or nothing reads them first.
 pub fn map_entity_references(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
-) {
+) -> Result<(), EcsError> {
     if swap_entity(value, &mut *map).is_some() {
-        return;
+        return Ok(());
     }
-    walk_references(value, map, &mut Judged::new(), false);
+    walk_references(value, map, &mut Judged::new(), (false, Reach::ROOT))
 }
 
 /// Walks the parts of `value`, which is no reference and whose description was judged « may
-/// hold one », or is that of an item of a list judged so. `followed` says whether that
-/// judgment followed the whole chain of containers of the description: then the items of a
-/// list or of an optional value share the description judged with it, and are walked without a
-/// judgment of their own, nor a look at their chain; otherwise (the head of the value, judged
+/// hold one », or is that of an item of a list judged so, at `reach`. `followed` says whether
+/// that judgment followed the whole chain of containers of the description: then the items of
+/// a list or of an optional value share the description judged with it, and are walked without
+/// a judgment of their own, nor a look at their chain; otherwise (the head of the value, judged
 /// by a walk that may stop at its depth alone, or a chain longer than a judgment follows) the
 /// items are judged once first, and that verdict says the same of theirs. Each field of a
 /// composite is judged on its own, once for the whole value (`judged`), on the description its
@@ -436,20 +351,24 @@ fn walk_references(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
     judged: &mut Judged,
-    followed: bool,
-) {
+    (followed, reach): (bool, Reach),
+) -> Result<(), EcsError> {
+    let reach = reach.entered()?;
     let Some(parts) = Parts::of(&*value, followed, judged) else {
-        return;
+        return Ok(());
     };
     let mut index = 0;
     while let Some(field) = value.field_mut(index) {
-        if swap_entity(field, &mut *map).is_none()
-            && let Some(followed) = parts.walk(index, &*field, judged)
-        {
-            walk_references(field, map, judged, followed);
+        let here = reach.at(parts.step_bytes(index));
+        if let Some(held) = held_entity(&*field) {
+            here.named()?;
+            write_mapped(field, held, &mut *map);
+        } else if let Some(followed) = parts.walk(index, &*field, judged) {
+            walk_references(field, map, judged, (followed, here))?;
         }
         index += 1;
     }
+    Ok(())
 }
 
 /// Calls `each` with each reference to an entity `value` holds, at any depth, and the path of
@@ -464,18 +383,23 @@ fn walk_references(
 /// (`FrozenTypes::may_hold_references`). The verdicts are kept in `judgments`, which the
 /// caller keeps for the values it reads in one pass (the rows of a column): each description
 /// is judged once for them all.
+///
+/// Refused as `map_entity_references` refuses (`reflect.path_too_long`), the references met
+/// before given: with fresh verdicts (`ReferenceJudgments::new`), it refuses exactly the values
+/// `map_entity_references` refuses, so that a caller that must write all or nothing reads
+/// every value first.
 pub fn each_entity_reference(
     value: &dyn Reflect,
     judgments: &mut ReferenceJudgments,
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
-) {
+) -> Result<(), EcsError> {
     path.clear();
     if let Some(held) = held_entity(value) {
         each(held, path);
-        return;
+        return Ok(());
     }
-    read_references(value, path, each, &mut judgments.0, false);
+    read_references(value, path, each, &mut judgments.0, (false, Reach::ROOT))
 }
 
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
@@ -499,31 +423,36 @@ impl Default for ReferenceJudgments {
 }
 
 /// The walk of `each_entity_reference`: `walk_references`, to read, under the path `path`,
-/// which it gives back as it found it.
+/// which it gives back as it found it, whatever the outcome.
 fn read_references(
     value: &dyn Reflect,
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
     judged: &mut Judged,
-    followed: bool,
-) {
+    (followed, reach): (bool, Reach),
+) -> Result<(), EcsError> {
+    let reach = reach.entered()?;
     let Some(parts) = Parts::of(value, followed, judged) else {
-        return;
+        return Ok(());
     };
     let base = path.len();
     let mut index = 0;
     while let Some(field) = value.field(index) {
+        let here = reach.at(parts.step_bytes(index));
         if let Some(held) = held_entity(field) {
+            here.named()?;
             parts.push_name(index, base, path);
             each(held, path);
             path.truncate(base);
         } else if let Some(followed) = parts.walk(index, field, judged) {
             parts.push_name(index, base, path);
-            read_references(field, path, each, judged, followed);
+            let read = read_references(field, path, each, judged, (followed, here));
             path.truncate(base);
+            read?;
         }
         index += 1;
     }
+    Ok(())
 }
 
 /// What a walk of the references enters of one value: the items of a container, or the
@@ -535,6 +464,11 @@ struct Parts {
     /// The fields the description names: those of the current variant of an enumeration;
     /// none looked up for the items of a container, which are not judged.
     named: &'static [FieldDesc],
+    /// The bytes a path takes before the rank of a part: those of the current variant of an
+    /// enumeration; none for a structure or a list.
+    head_bytes: usize,
+    /// Whether a part takes a step of its own: not the value inside an optional value.
+    stepped: bool,
 }
 
 impl Parts {
@@ -553,18 +487,36 @@ impl Parts {
             Some(_) => Self {
                 items: Some(items_followed),
                 named: &[],
+                head_bytes: 0,
+                stepped: !matches!(desc.value_kind, ValueKind::Optional),
             },
-            None => Self {
-                items: None,
-                named: match value.variant_rank() {
-                    Some(rank) => desc
+            None => match value.variant_rank() {
+                Some(rank) => Self {
+                    items: None,
+                    named: desc
                         .variants
                         .get(rank)
                         .map_or(&[], |variant| variant.fields),
-                    None => desc.fields,
+                    head_bytes: step_bytes(rank),
+                    stepped: true,
+                },
+                None => Self {
+                    items: None,
+                    named: desc.fields,
+                    head_bytes: 0,
+                    stepped: true,
                 },
             },
         })
+    }
+
+    /// The bytes the path to the part of rank `index` adds to that of its value.
+    fn step_bytes(&self, index: usize) -> usize {
+        if self.stepped {
+            self.head_bytes.saturating_add(step_bytes(index))
+        } else {
+            0
+        }
     }
 
     /// Whether the walk enters the part of rank `index`, `field`, which is no reference, and
@@ -600,7 +552,7 @@ impl Parts {
 /// `EntityHandle`, or a `RawHandle`, the same word), as an `EntityHandle`; `None` for any other
 /// value, which costs the read of its kind alone. The one reading of a reference: the walk
 /// that reads, and `swap_entity`, which writes.
-fn held_entity(value: &dyn Reflect) -> Option<EntityHandle> {
+pub(super) fn held_entity(value: &dyn Reflect) -> Option<EntityHandle> {
     if !matches!(value.type_desc().value_kind, ValueKind::EntityHandle) {
         return None;
     }
@@ -619,19 +571,26 @@ pub(crate) fn swap_entity(
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
 ) -> Option<EntityHandle> {
     let held = held_entity(&*value)?;
+    write_mapped(value, held, map);
+    Some(held)
+}
+
+/// Writes `map` of `held`, the entity the reference `value` holds, in its place.
+pub(super) fn write_mapped(
+    value: &mut dyn Reflect,
+    held: EntityHandle,
+    map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
+) {
     let mapped = map(held);
     if let Some(slot) = value_as_mut::<EntityHandle>(value) {
         *slot = mapped;
     } else if let Some(slot) = value_as_mut::<RawHandle>(value) {
         *slot = mapped.raw();
     }
-    Some(held)
 }
 
 #[cfg(test)]
 std::thread_local! {
-    /// The walks of every type of a freeze (`references_by_key`) made on this thread.
-    static REFERENCE_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The values the walks of the references entered on this thread (`walk_references`,
     /// which writes, and `read_references`, which reads; counted in `Parts::of`): the walk a
     /// test reads.
@@ -907,23 +866,11 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::types_of;
-    use crate::{Component, ComponentDecl, ComponentKey, ComponentSet, World};
-
-    /// Whether a value of `desc` may hold a reference, by a walk of its own.
-    fn holds_references(desc: &'static TypeDesc) -> bool {
-        ReferenceWalk::down_to(REFERENCE_DEPTH).holds_at(desc, 0)
-    }
+    use crate::{Component, ComponentDecl, ComponentSet, World};
 
     /// Whether no value of `desc` holds a reference, by a judgment of its own.
     fn without_references(desc: &'static TypeDesc) -> bool {
         Judged::new().verdict(desc) == Verdict::No
-    }
-
-    /// The deepest depth the build setting `ecs.deferred.reference_depth` admits, whatever the
-    /// build.
-    fn deepest_depth() -> u32 {
-        t3dd_base::noise::saturated_u32_of(crate::settings::REFERENCE_DEPTH_MOST)
     }
 
     /// Where a reference may be held.
@@ -992,40 +939,12 @@ mod tests {
         }
     }
 
-    /// The walk stops at the depth the build setting `ecs.deferred.reference_depth` gives:
-    /// a type without any reference, met at that depth, is said to hold one (a walk of its
-    /// values more, never a wrong answer); one level above, it is walked and holds none.
-    #[test]
-    fn the_walk_for_references_stops_at_the_depth_of_the_build() {
-        let plain = <u32 as Reflected>::TYPE_DESC;
-        assert!(!holds_references(plain));
-        let walk = || ReferenceWalk::down_to(REFERENCE_DEPTH);
-        assert!(walk().holds_at(plain, REFERENCE_DEPTH));
-        assert!(!walk().holds_at(plain, REFERENCE_DEPTH - 1));
-        assert!(holds_references(<Refs as Reflected>::TYPE_DESC));
-    }
-
     /// A type that contains itself twice, without any reference.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.tree")]
     struct Tree {
         left: Vec<Tree>,
         right: Vec<Tree>,
-    }
-
-    /// A type that contains itself twice, walked at the deepest depth the build setting
-    /// admits, whatever the build: each description is walked once, a meeting of one still
-    /// open adds nothing, and the answer is exact: no reference. The compiler gives a
-    /// constant no single address, so the type the test names and the one its list names may
-    /// be two descriptions: three at most, the tree twice and its list, met six times at most
-    /// (each of the two trees meets the list twice, the first tree meets the second once).
-    #[test]
-    fn a_type_that_contains_itself_twice_is_walked_once() {
-        let mut walk = ReferenceWalk::down_to(deepest_depth());
-        assert!(!walk.holds_at(<Tree as Reflected>::TYPE_DESC, 0));
-        assert!(walk.seen.len() <= 3, "{} descriptions", walk.seen.len());
-        assert!(walk.met <= 6, "{} meetings", walk.met);
-        assert!(walk.open.is_empty());
     }
 
     /// A reference behind a loop of two types.
@@ -1043,37 +962,6 @@ mod tests {
         back: Vec<Holder>,
     }
 
-    /// A type met while the one that holds the reference is still open is answered with it:
-    /// never a « no » kept before the reference is found. The walk goes down to the deepest
-    /// depth the build setting admits, whatever the build, so that the reference is reached
-    /// rather than the depth: one level of a shallow build gives « may hold one » without it.
-    #[test]
-    fn a_loop_is_answered_with_its_reference() {
-        let deepest = deepest_depth();
-        let mut walk = ReferenceWalk::down_to(deepest);
-        assert!(walk.holds_at(<Holder as Reflected>::TYPE_DESC, 0));
-        assert!(walk.holds_at(<Inner as Reflected>::TYPE_DESC, 0));
-        // A walk of its own reaches the reference too.
-        assert!(ReferenceWalk::down_to(deepest).holds_at(<Inner as Reflected>::TYPE_DESC, 0));
-        assert!(walk.open.is_empty());
-    }
-
-    /// The walk goes down the fields of the variants of an enumeration, with an answer known by
-    /// construction. `Aim` holds its one reference in the field of a variant, which a walk of
-    /// any depth the build setting admits reaches (a reference is told before the depth): it
-    /// may hold one, in every build. `Choice` holds, in the field of a variant, a part with no
-    /// reference: walked to its end, it holds none, so a walk does not take every enumeration
-    /// for one that may hold a reference.
-    #[test]
-    fn the_walk_goes_down_the_fields_of_the_variants() {
-        let aim = <Aim as Reflected>::TYPE_DESC;
-        assert!(aim.fields.is_empty());
-        assert!(holds_references(aim));
-        let choice = <Choice as Reflected>::TYPE_DESC;
-        assert!(choice.fields.is_empty());
-        assert!(!ReferenceWalk::down_to(deepest_depth()).holds_at(choice, 0));
-    }
-
     /// A number deep in a holder.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.deep_number")]
@@ -1086,23 +974,6 @@ mod tests {
     #[reflect(name = "test.number_holder")]
     struct NumberHolder {
         number: DeepNumber,
-    }
-
-    /// A « may hold one » that comes only from the depth reached is not kept: the same
-    /// description, met again higher up by the same walk, is walked to its end and answers
-    /// « no ».
-    #[test]
-    fn a_yes_from_the_depth_alone_is_not_kept() -> Result<(), &'static str> {
-        let holder = <NumberHolder as Reflected>::TYPE_DESC;
-        // The description the holder names, the one the walk met (a constant has no single
-        // address, so not `<DeepNumber as Reflected>::TYPE_DESC`).
-        let number = (holder.fields.first().ok_or("the field of the holder")?.kind)();
-        // The holder at 0, its number at 1, the `u32` at 2: the depth, so « may hold one ».
-        let mut walk = ReferenceWalk::down_to(2);
-        assert!(walk.holds_at(holder, 0));
-        assert!(!walk.holds_at(number, 0));
-        assert!(walk.open.is_empty());
-        Ok(())
     }
 
     /// A chain of distinct structures, each but the last holding the next twice, the last
@@ -1128,274 +999,6 @@ mod tests {
 
     chain!(C00 "test.chain_00", C01 "test.chain_01", C02 "test.chain_02", C03 "test.chain_03", C04 "test.chain_04", C05 "test.chain_05", C06 "test.chain_06", C07 "test.chain_07", C08 "test.chain_08", C09 "test.chain_09", C10 "test.chain_10", C11 "test.chain_11", C12 "test.chain_12", C13 "test.chain_13", C14 "test.chain_14", C15 "test.chain_15", C16 "test.chain_16", C17 "test.chain_17", C18 "test.chain_18", C19 "test.chain_19", C20 "test.chain_20", C21 "test.chain_21", C22 "test.chain_22", C23 "test.chain_23", C24 "test.chain_24", C25 "test.chain_25", C26 "test.chain_26", C27 "test.chain_27", C28 "test.chain_28", C29 "test.chain_29", C30 "test.chain_30");
 
-    /// The worst case of a walk that keeps nothing (amendment 25 point 27): a chain of 32
-    /// distinct descriptions, 31 structures (the first 30 holding the next twice, the last a
-    /// number) then the number, walked at the deepest depth the build setting admits. Each is
-    /// walked once, its second meeting answered from the table: at most 33 descriptions met
-    /// (room for one met at two addresses), and at most two meetings per description under the
-    /// first, where a walk that kept nothing made about 3 × 2³⁰.
-    #[test]
-    fn a_chain_of_distinct_types_is_walked_once_per_type() {
-        let mut walk = ReferenceWalk::down_to(deepest_depth());
-        assert!(!walk.holds_at(<C00 as Reflected>::TYPE_DESC, 0));
-        let types = walk.seen.len();
-        assert!(types <= 33, "{types} types met");
-        assert!(walk.met <= 2 * 31, "{} meetings", walk.met);
-    }
-
-    /// A part several components share, without a reference.
-    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.common")]
-    struct Common {
-        first: u32,
-        second: u32,
-    }
-
-    /// A component holding the common part.
-    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.first")]
-    struct First {
-        common: Common,
-    }
-
-    /// Another, holding it too.
-    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.second")]
-    struct Second {
-        common: Common,
-    }
-
-    /// A third, holding it and a reference.
-    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.third")]
-    struct Third {
-        common: Common,
-        target: EntityHandle,
-    }
-
-    /// A choice, one of whose variants holds a part two levels deep, without a reference: what
-    /// a walk reaches through the fields of a variant.
-    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.choice")]
-    enum Choice {
-        #[default]
-        Nothing,
-        Deep(NumberHolder),
-    }
-
-    /// A fourth, holding the choice.
-    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "share.fourth")]
-    struct Fourth {
-        choice: Choice,
-    }
-
-    impl Component for First {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<First>();
-    }
-
-    impl Component for Fourth {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Fourth>();
-    }
-
-    impl Component for Second {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Second>();
-    }
-
-    impl Component for Third {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Third>();
-    }
-
-    static SHARE_TYPES: ComponentSet = ComponentSet {
-        module: "share",
-        components: &[First::DECL, Second::DECL, Third::DECL, Fourth::DECL],
-    };
-
-    /// The frozen types of the socle and of the module `share`.
-    fn share_types() -> Result<FrozenTypes, EcsError> {
-        types_of(&[&SHARE_TYPES])
-    }
-
-    /// The distinct descriptions the types of `types` reach, down to any depth, a reference
-    /// ending the way: what one walk for every type walks, each once, when no type is cut by
-    /// the depth.
-    fn distinct_descriptions(types: &FrozenTypes) -> usize {
-        let mut seen = std::collections::HashSet::new();
-        let mut ahead: Vec<&'static TypeDesc> = types
-            .keys()
-            .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
-            .collect();
-        while let Some(desc) = ahead.pop() {
-            if matches!(desc.value_kind, ValueKind::EntityHandle)
-                || !seen.insert(core::ptr::from_ref(desc).addr())
-            {
-                continue;
-            }
-            ahead.extend(fields_of(desc).map(|field| (field.kind)()));
-        }
-        seen.len()
-    }
-
-    /// The levels a walk goes down to answer a value of `desc` without reaching its depth, at
-    /// most (a reference found first may end it sooner): a walk of a depth of at least this
-    /// many levels is not cut by it. A type that reaches itself never ends, `u32::MAX`. Each
-    /// description is counted once, in `known`. The limit of this count: the walk answers a
-    /// type that reaches itself, but its count, `u32::MAX`, is past every depth, so a
-    /// component that reached itself would fail the checks `<= deepest` of the tests below
-    /// wrongly; no component of these tests does.
-    fn levels(desc: &'static TypeDesc, known: &mut FastMap<usize, Option<u32>>) -> u32 {
-        if matches!(desc.value_kind, ValueKind::EntityHandle) {
-            return 0;
-        }
-        let address = core::ptr::from_ref(desc).addr();
-        match known.get(&address) {
-            Some(&Some(counted)) => return counted,
-            Some(&None) => return u32::MAX,
-            None => {}
-        }
-        known.insert(address, None);
-        let below = fields_of(desc)
-            .map(|field| levels((field.kind)(), known))
-            .max()
-            .unwrap_or(0);
-        let counted = below.saturating_add(1);
-        known.insert(address, Some(counted));
-        counted
-    }
-
-    /// The most levels a type of `types` goes down to (see `levels`).
-    fn deepest_levels(types: &FrozenTypes) -> u32 {
-        let mut known = FastMap::default();
-        types
-            .keys()
-            .filter_map(|key| types.decl(key).ok())
-            .map(|decl| levels(decl.desc, &mut known))
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// One walk serves every type of a freeze (amendment 25 point 29 (a)), through the method
-    /// the end of the freeze calls (amendment 35 point 3): each distinct description is walked once, the part the
-    /// three components share among them, where a walk per type walked it three times. What
-    /// is shared shows only where no type is cut by the depth: the walk goes down to the
-    /// deepest depth the build setting admits, whatever the build, which cuts none of these
-    /// types, so each answers as a walk of its own does.
-    #[test]
-    fn one_walk_serves_every_type() -> Result<(), EcsError> {
-        let types = share_types()?;
-        let deepest = deepest_depth();
-        assert!(deepest_levels(&types) <= deepest);
-        let mut shared = ReferenceWalk::down_to(deepest);
-        let by_key = shared.by_key(&types);
-        let distinct = distinct_descriptions(&types);
-        assert_eq!(shared.walked, u64::try_from(distinct).unwrap_or(u64::MAX));
-        let mut alone_walked = 0;
-        for key in types.keys() {
-            let mut alone = ReferenceWalk::down_to(deepest);
-            let holds = types
-                .decl(key)
-                .is_ok_and(|decl| alone.holds_at(decl.desc, 0));
-            assert_eq!(by_key.get(key.index()), Some(&holds));
-            alone_walked += alone.walked;
-        }
-        // The common part and its number walked once for three components, not three times.
-        assert!(
-            alone_walked >= shared.walked + 4,
-            "{alone_walked} alone, {}",
-            shared.walked
-        );
-        // Walked again, the types are answered from the table, without an allocation.
-        let components = [
-            <First as Reflected>::TYPE_DESC,
-            <Second as Reflected>::TYPE_DESC,
-            <Third as Reflected>::TYPE_DESC,
-        ];
-        let mut again = [false; 3];
-        let allocations = allocation_counter::measure(|| {
-            for (answer, desc) in again.iter_mut().zip(components) {
-                *answer = shared.holds_at(desc, 0);
-            }
-        })
-        .count_total;
-        assert_eq!(allocations, 0);
-        assert_eq!(again, [false, false, true]);
-        Ok(())
-    }
-
-    /// The answers by key that the end of a freeze keeps, at the depth of the build, are
-    /// those of a walk per type for each type the depth does not cut. A type it cuts may be
-    /// answered « no », exactly, where a walk of its own says « may hold one » (a part walked
-    /// to its end for an earlier type), never the reverse, never a « no » that is wrong: the
-    /// exact answer is that of a walk down to the deepest depth the build setting admits,
-    /// which cuts none of these types.
-    #[test]
-    fn the_answers_by_key_are_those_of_a_walk_per_type() -> Result<(), EcsError> {
-        let types = share_types()?;
-        let by_key = references_by_key(&types);
-        let deepest = deepest_depth();
-        let mut known = FastMap::default();
-        let mut uncut = 0;
-        for key in types.keys() {
-            let desc = types.decl(key)?.desc;
-            let shared = by_key.get(key.index()).copied();
-            let alone = holds_references(desc);
-            let reached = levels(desc, &mut known);
-            assert!(reached <= deepest, "{reached} levels");
-            let exact = ReferenceWalk::down_to(deepest).holds_at(desc, 0);
-            if reached <= REFERENCE_DEPTH {
-                uncut += 1;
-                assert_eq!(
-                    (shared, alone),
-                    (Some(exact), exact),
-                    "{}",
-                    desc.stable_name
-                );
-            } else {
-                // « Yes » orders after « no »: the shared answer lies between the exact one and
-                // that of a walk of its own.
-                assert!(
-                    shared.is_some_and(|shared| exact <= shared && shared <= alone),
-                    "{}",
-                    desc.stable_name
-                );
-            }
-        }
-        // The default of the build, the depth without a variable, cuts none of these types.
-        if option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH").is_none() {
-            assert_eq!(uncut, types.keys().count());
-        }
-        // The component with a reference answers « yes » at every depth; the one without
-        // answers « no » where the depth does not cut it.
-        let third = types.key_of::<Third>().ok_or(EcsError::UnknownType)?;
-        assert_eq!(by_key.get(third.index()), Some(&true));
-        let first = types.key_of::<First>().ok_or(EcsError::UnknownType)?;
-        if levels(<First as Reflected>::TYPE_DESC, &mut known) <= REFERENCE_DEPTH {
-            assert_eq!(by_key.get(first.index()), Some(&false));
-        }
-        Ok(())
-    }
-
-    /// A reference three levels down: a holder of a holder of a holder of a handle.
-    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.held_deep")]
-    struct DeepHeld {
-        middle: MiddleHeld,
-    }
-
-    /// The second level of `DeepHeld`.
-    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.held_middle")]
-    struct MiddleHeld {
-        last: LastHeld,
-    }
-
-    /// The third level of `DeepHeld`: the handle.
-    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.held_last")]
-    struct LastHeld {
-        target: EntityHandle,
-    }
-
     /// A list of numbers, and nothing else.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.held_numbers")]
@@ -1403,57 +1006,8 @@ mod tests {
         values: Vec<f32>,
     }
 
-    impl Component for DeepHeld {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<DeepHeld>();
-    }
-
     impl Component for Numbers {
         const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Numbers>();
-    }
-
-    impl Component for Holder {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Holder>();
-    }
-
-    static HELD_TYPES: ComponentSet = ComponentSet {
-        module: "test",
-        components: &[DeepHeld::DECL, Numbers::DECL, Holder::DECL],
-    };
-
-    /// Whether a value of a type may hold a reference is read of its freeze (docs/design/ecs.md
-    /// amendment 35 point 3): a handle three levels down, yes; a list of numbers, no where the
-    /// depth of the build does not cut it; a type that reaches itself and a handle, yes; a key
-    /// out of the table, no.
-    #[test]
-    fn may_hold_references_is_read_from_the_freeze() -> Result<(), EcsError> {
-        let types = types_of(&[&HELD_TYPES])?;
-        let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
-        assert!(types.may_hold_references(key(types.key_of::<DeepHeld>())?));
-        if REFERENCE_DEPTH > 1 {
-            assert!(!types.may_hold_references(key(types.key_of::<Numbers>())?));
-        }
-        assert!(types.may_hold_references(key(types.key_of::<Holder>())?));
-        assert!(!types.may_hold_references(ComponentKey(u16::MAX)));
-        Ok(())
-    }
-
-    /// The walk of every type is made once per freeze, never again for a world made of it nor
-    /// for a world given new keys (docs/design/ecs.md amendment 35 point 3).
-    #[test]
-    fn a_world_walks_no_type_at_its_creation_nor_at_a_rekey() -> Result<(), EcsError> {
-        REFERENCE_WALKS.take();
-        let types = types_of(&[&HELD_TYPES])?;
-        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the freeze");
-        let mut world = World::new(
-            &types,
-            &crate::EcsRules::with_rules(crate::test_support::test_facts()),
-        )?;
-        assert_eq!(REFERENCE_WALKS.take(), 0, "none at the creation of a world");
-        let other = types_of(&[&HELD_TYPES, &SHARE_TYPES])?;
-        assert_eq!(REFERENCE_WALKS.take(), 1, "one walk at the other freeze");
-        world.rekey(&other)?;
-        assert_eq!(REFERENCE_WALKS.take(), 0, "none at a rekey");
-        Ok(())
     }
 
     /// A composite of numbers.
@@ -1506,7 +1060,10 @@ mod tests {
         const SHIFT: u32 = 1_000;
         let mut value = mixed(1, LONG);
         let before = VISITED.get();
-        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + SHIFT));
+        assert!(
+            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + SHIFT))
+                .is_ok()
+        );
         let visited = VISITED.get() - before;
         let expected = mixed(1 + SHIFT, LONG);
         assert_eq!(
@@ -1544,7 +1101,10 @@ mod tests {
             numbers: vec![0.5; 1_000],
         };
         let before = VISITED.get();
-        crate::map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
+        assert!(
+            crate::map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1))
+                .is_ok()
+        );
         let visited = VISITED.get() - before;
         assert_eq!(value.target, handle(2));
         assert!(value.numbers.iter().all(|&number| number == 0.5));
@@ -1561,13 +1121,16 @@ mod tests {
         let mut path = String::new();
         let mut found = Vec::new();
         let before = VISITED.get();
-        crate::each_entity_reference(
-            &value,
-            &mut ReferenceJudgments::new(),
-            &mut path,
-            &mut |held, field| {
-                found.push((field.to_owned(), held.raw().index()));
-            },
+        assert!(
+            crate::each_entity_reference(
+                &value,
+                &mut ReferenceJudgments::new(),
+                &mut path,
+                &mut |held, field| {
+                    found.push((field.to_owned(), held.raw().index()));
+                },
+            )
+            .is_ok()
         );
         let visited = VISITED.get() - before;
         found.sort();
@@ -1621,13 +1184,16 @@ mod tests {
         let mut path = String::new();
         let mut found = Vec::new();
         let before = VISITED.get();
-        crate::each_entity_reference(
-            &value,
-            &mut ReferenceJudgments::new(),
-            &mut path,
-            &mut |held, field| {
-                found.push((field.to_owned(), held));
-            },
+        assert!(
+            crate::each_entity_reference(
+                &value,
+                &mut ReferenceJudgments::new(),
+                &mut path,
+                &mut |held, field| {
+                    found.push((field.to_owned(), held));
+                },
+            )
+            .is_ok()
         );
         let visited = VISITED.get() - before;
         assert_eq!(found, vec![("target".to_owned(), handle(7))]);
@@ -1645,9 +1211,12 @@ mod tests {
         let mut read = |value: &Mixed, judgments: &mut ReferenceJudgments| {
             let mut found = Vec::new();
             let before = JUDGED.get();
-            crate::each_entity_reference(value, judgments, &mut path, &mut |held, _| {
-                found.push(held.raw().index());
-            });
+            assert!(
+                crate::each_entity_reference(value, judgments, &mut path, &mut |held, _| {
+                    found.push(held.raw().index());
+                })
+                .is_ok()
+            );
             found.sort_unstable();
             (found, JUDGED.get() - before)
         };
@@ -1891,7 +1460,9 @@ mod tests {
             target: handle(1),
         };
         let before = VISITED.get();
-        map_entity_references(&mut mesh, &mut |held| handle(held.raw().index() + 1));
+        assert!(
+            map_entity_references(&mut mesh, &mut |held| handle(held.raw().index() + 1)).is_ok()
+        );
         let visited = VISITED.get() - before;
         assert_eq!(mesh.target, handle(2));
         if REFERENCE_DEPTH >= 2 {
@@ -1912,7 +1483,10 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Outer> = (0..count).map(outer).collect();
             let before = JUDGED.get();
-            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
+            assert!(
+                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
+                    .is_ok()
+            );
             assert!(
                 items
                     .iter()
@@ -2007,7 +1581,10 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Wide> = (0..count).map(wide).collect();
             let before = JUDGED.get();
-            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
+            assert!(
+                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
+                    .is_ok()
+            );
             assert!(
                 items
                     .iter()
@@ -2067,7 +1644,10 @@ mod tests {
         let judged = |count: u32| {
             let mut items: Vec<Headed> = (0..count).map(headed).collect();
             let before = JUDGED.get();
-            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1));
+            assert!(
+                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
+                    .is_ok()
+            );
             assert!(
                 items
                     .iter()
@@ -2096,7 +1676,10 @@ mod tests {
                 })
                 .collect();
             let before = FOLLOWED.get();
-            map_entity_references(&mut lists, &mut |held| handle(held.raw().index() + 1));
+            assert!(
+                map_entity_references(&mut lists, &mut |held| handle(held.raw().index() + 1))
+                    .is_ok()
+            );
             assert!(
                 lists
                     .iter()
@@ -2140,7 +1723,9 @@ mod tests {
             },
         };
         let mut items: Vec<Outer> = (0..4).map(outer).collect();
-        map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 10));
+        assert!(
+            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 10)).is_ok()
+        );
         let expected: Vec<Outer> = (10..14).map(outer).collect();
         assert_eq!(items, expected);
     }
@@ -2204,7 +1789,9 @@ mod tests {
         const LEVELS: u64 = 8;
         let mut value = N0::holding(handle(1));
         let before = ENTERED.get();
-        map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
+        assert!(
+            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1)).is_ok()
+        );
         let entered = ENTERED.get() - before;
         assert_eq!(value.target(), handle(2));
         let depth = u64::from(REFERENCE_DEPTH);
@@ -2231,9 +1818,22 @@ mod tests {
         };
     }
 
+    /// `inner` under one optional value per token after it.
+    macro_rules! options {
+        ($inner:expr;) => {
+            $inner
+        };
+        ($inner:expr; $head:tt $($tail:tt)*) => {
+            Some(options!($inner; $($tail)*))
+        };
+    }
+
     /// A list behind more containers than the deepest build follows, its last one long: the
     /// walk judges the items of each list it enters past the depth, once, and stops at the
-    /// first that holds no reference; a reference at the end of such a chain is replaced.
+    /// first that holds no reference. A reference at the end of such a chain of optional
+    /// values, which take no step of a path, is replaced; at the end of such a chain of lists,
+    /// 33 steps, more than a path holds, the value is refused (docs/design/ecs.md amendment 34
+    /// point 13).
     #[test]
     fn the_items_of_a_list_cut_by_depth_are_judged_once() {
         const LONG: usize = 1_000;
@@ -2241,7 +1841,9 @@ mod tests {
         // under 32 lists.
         let mut numbers = lists!(vec![0_u32; LONG]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         let before = VISITED.get();
-        map_entity_references(&mut numbers, &mut |held| handle(held.raw().index() + 1));
+        assert!(
+            map_entity_references(&mut numbers, &mut |held| handle(held.raw().index() + 1)).is_ok()
+        );
         let visited = VISITED.get() - before;
         // Entered: each list whose items' chain is cut, from 33 containers down to
         // `REFERENCE_DEPTH` + 2; the items of the next, `REFERENCE_DEPTH` containers, are
@@ -2249,24 +1851,33 @@ mod tests {
         let containers = crate::settings::REFERENCE_DEPTH_MOST + 1;
         let most = containers - u64::from(REFERENCE_DEPTH) - 1;
         assert!(visited <= most, "{visited} values entered");
-        let mut references = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
-        map_entity_references(&mut references, &mut |held| handle(held.raw().index() + 1));
-        let expected = lists!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        let mut references = options!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        assert!(
+            map_entity_references(&mut references, &mut |held| handle(held.raw().index() + 1))
+                .is_ok()
+        );
+        let expected = options!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
+        let mut too_deep = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        assert_eq!(
+            map_entity_references(&mut too_deep, &mut |held| held),
+            Err(EcsError::Reflect(ReflectError::PathTooLong))
+        );
     }
 
-    /// `inner` under one list per token after it, as a type.
-    macro_rules! lists_of {
+    /// `inner` under one optional value per token after it, as a type.
+    macro_rules! options_of {
         ($inner:ty;) => {
             $inner
         };
         ($inner:ty; $head:tt $($tail:tt)*) => {
-            Vec<lists_of!($inner; $($tail)*)>
+            Option<options_of!($inner; $($tail)*)>
         };
     }
 
     /// References in lists of composites, an optional value, an enumeration and a list behind
-    /// more containers than the deepest build follows.
+    /// more containers than the deepest build follows (optional values, which take no step of
+    /// a path).
     #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.tangled")]
     struct Tangled {
@@ -2274,7 +1885,7 @@ mod tests {
         aims: Vec<Option<Aim>>,
         maybe: Option<Wrap>,
         aim: Aim,
-        deep: lists_of!(Vec<EntityHandle>; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
+        deep: options_of!(Vec<EntityHandle>; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
     }
 
     /// A tangled value whose references all are `handle(index)`, its lists of composites
@@ -2292,41 +1903,25 @@ mod tests {
             aims: vec![Some(Aim::At(target)), None, Some(Aim::Nowhere)],
             maybe: Some(Wrap { target }),
             aim: Aim::At(target),
-            deep: lists!(vec![target]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
+            deep: options!(vec![target]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
         }
     }
 
-    /// The walk of the references of a value, run at each step for each value recorded, makes
-    /// no allocation: its verdicts are kept on the stack, whatever the shapes it meets.
+    /// The judged walk of the references of a value, run for each value a document renumbers,
+    /// makes no allocation: its verdicts are kept on the stack, whatever the shapes it meets.
     #[test]
     fn replacing_references_allocates_nothing() {
         const LONG: usize = 100;
         let mut value = tangled(1, LONG);
         let allocations = allocation_counter::measure(|| {
-            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1));
+            assert!(
+                map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1))
+                    .is_ok()
+            );
         })
         .count_total;
         assert_eq!(value, tangled(2, LONG));
         assert_eq!(allocations, 0);
-    }
-
-    /// A list of numbers, said « may hold one » by the walk at the end of a freeze from its
-    /// depth alone in a build of depth 1, is not walked: its items are judged once, at its head,
-    /// whatever their count.
-    #[test]
-    fn a_list_said_to_hold_one_by_the_depth_alone_is_not_walked() {
-        const LONG: usize = 1_000;
-        // The walk at the end of a freeze: the items of the list at depth 1, cut there.
-        assert_eq!(
-            holds_references(<Vec<u32> as Reflected>::TYPE_DESC),
-            REFERENCE_DEPTH < 2
-        );
-        let mut numbers = vec![7_u32; LONG];
-        let before = VISITED.get();
-        map_entity_references(&mut numbers, &mut |held| held);
-        let visited = VISITED.get() - before;
-        assert_eq!(visited, 0, "{visited} values entered");
-        assert_eq!(numbers, vec![7_u32; LONG]);
     }
 
     /// A value that owns memory.

@@ -14,7 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
-use crate::document::walk::renumber;
+use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
@@ -294,7 +294,7 @@ impl References {
     /// a reference this table does not know stays as it is. `holds`: whether a value of its
     /// type can hold one (the fact its column keeps); when it cannot, nothing is walked.
     pub(crate) fn renumber(&self, value: &mut dyn Reflect, holds: bool, to: &mut References) {
-        renumber(value, holds, &mut |handle| {
+        renumber_held(value, holds, &mut |handle| {
             self.id_of_handle(handle)
                 .map_or(handle, |id| to.handle_of_id(id))
         });

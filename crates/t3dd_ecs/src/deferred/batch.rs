@@ -20,7 +20,6 @@ use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
-use crate::deferred::values::map_entity_references;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
@@ -83,6 +82,9 @@ struct Section {
     /// Where the values of each column go in the world it is applied to, in the order of
     /// `keys`: read once, at the first application, for every row.
     placing: Vec<Placing>,
+    /// Whether a column of it may hold a reference to an entity (`placing`): only then is a
+    /// row walked for its references before it is placed. Read with `placing`.
+    references: bool,
     /// The companions its rows receive, each with the declaration of the type that asks for
     /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
     /// 22 (d)): found once, at the first application; empty for a section without one.
@@ -167,6 +169,10 @@ pub struct BatchProgress {
     /// The rows this call refused because the handle given for them in advance
     /// (`CreationBatch::use_reserved`) was not, or no longer, reserved: their values dropped.
     pub handles_refused: u32,
+    /// The rows this call refused because a value of theirs holds a reference deeper than a
+    /// path can name (docs/design/ecs.md amendment 34 point 13): their values dropped, their
+    /// handle given back.
+    pub values_refused: u32,
 }
 
 impl BatchProgress {
@@ -260,6 +266,7 @@ impl CreationBatch {
             row_bytes,
             companion_bytes: 0,
             placing: Vec::new(),
+            references: false,
             // Room for the companions its types may ask for, made while the batch is filled:
             // its application makes none.
             companions: Vec::with_capacity(asking),
@@ -678,6 +685,7 @@ impl World {
                     references: cells.types.may_hold_references(key),
                 });
             }
+            section.references = section.placing.iter().any(|way| way.references);
             // The companion of each type that has one, when the section lacks it: in the
             // archetype of its rows, its starting value given to each (amendment 27 point 22
             // (d)). Chosen once per section; nothing walked for a section without such a type.
@@ -806,6 +814,7 @@ impl World {
             placed,
             refused,
             handles_refused,
+            values_refused,
             outcome,
         } = done;
         // The versions of the types, raised once for the rows placed.
@@ -827,9 +836,11 @@ impl World {
             .rows_applied
             .saturating_add(placed)
             .saturating_add(refused)
-            .saturating_add(handles_refused);
+            .saturating_add(handles_refused)
+            .saturating_add(values_refused);
         progress.identities_refused = progress.identities_refused.saturating_add(refused);
         progress.handles_refused = progress.handles_refused.saturating_add(handles_refused);
+        progress.values_refused = progress.values_refused.saturating_add(values_refused);
         self.batch_counters.identities_refused = self
             .batch_counters
             .identities_refused
@@ -945,6 +956,8 @@ enum RowDone {
     HandleRefused,
     /// Its identity held already: refused, its values dropped.
     Refused,
+    /// A value whose walk of the references refused it: refused, its values dropped.
+    ValueRefused,
     /// Its entity created and placed.
     Placed,
 }
@@ -954,6 +967,7 @@ struct Done {
     placed: u32,
     refused: u32,
     handles_refused: u32,
+    values_refused: u32,
     outcome: Result<(), EcsError>,
 }
 
@@ -971,6 +985,7 @@ fn apply_rows<const COMPANIONS: bool>(
         placed: 0,
         refused: 0,
         handles_refused: 0,
+        values_refused: 0,
         outcome: Ok(()),
     };
     for row in rows {
@@ -979,6 +994,9 @@ fn apply_rows<const COMPANIONS: bool>(
             Ok(RowDone::Refused) => done.refused = done.refused.saturating_add(1),
             Ok(RowDone::HandleRefused) => {
                 done.handles_refused = done.handles_refused.saturating_add(1);
+            }
+            Ok(RowDone::ValueRefused) => {
+                done.values_refused = done.values_refused.saturating_add(1);
             }
             Ok(RowDone::Before) => {}
             Err(error) => {
@@ -1004,6 +1022,7 @@ fn apply_row<const COMPANIONS: bool>(
     let row_index = usize::try_from(row).map_err(|_| EcsError::Full)?;
     let section = sections.get(span.index).ok_or(EcsError::NoSuchRow)?;
     let position = *section.at.get(row_index).ok_or(EcsError::NoSuchRow)?;
+    let references = section.references;
     if position == u32::MAX {
         return Ok(RowDone::Before);
     }
@@ -1075,29 +1094,25 @@ fn apply_row<const COMPANIONS: bool>(
             handle
         }
     };
+    // The local references of the values replaced by the handles of the batch, in every column
+    // before the row is placed: a value the walk refuses (a reference deeper than a path can
+    // name, docs/design/ecs.md amendment 34 point 13) refuses the row, its handle given back,
+    // its values dropped, counted; the batch goes on.
+    if references && !resolve_row(cells, span, sections, position)? {
+        cells.entities_mut()?.release(handle)?;
+        let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+        refuse_row(section, row_index, position)?;
+        return Ok(RowDone::ValueRefused);
+    }
     let new_row = change.allocate_row(span.archetype, span.columns, group, handle)?;
-    // The section borrowed once for all its columns, the others beside it for the references.
-    let (before, rest) = sections.split_at_mut(span.index);
-    let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
+    let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
     let Section {
         columns,
-        handles,
         placing,
         companions,
         ..
     } = section;
     for (column, way) in columns.iter_mut().zip(placing.iter()) {
-        // The local references of the value replaced by the handles of the batch.
-        if way.references
-            && let Some(value) = column.row_mut(position)
-        {
-            let view = SectionsView {
-                before,
-                current: handles,
-                after,
-            };
-            map_entity_references(value, &mut |handle| view.resolve(handle));
-        }
         match way.to {
             PlaceTo::Column => {
                 change.push_detached(way.key, span.archetype, new_row, &mut **column, position)?;
@@ -1132,6 +1147,44 @@ fn apply_row<const COMPANIONS: bool>(
     let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
     settle(section, row_index, position)?;
     Ok(RowDone::Placed)
+}
+
+/// Replaces the local references of the values at `position` of the section of `span` by the
+/// handles of the batch, through the table of the freeze (docs/design/ecs.md amendment 34
+/// point 12): only the columns of the types that may hold one, each value entered by one read
+/// per part that may. Whether every value was taken: `false` for a value the walk refuses.
+fn resolve_row(
+    cells: &WorldCells,
+    span: &Span<'_>,
+    sections: &mut [Section],
+    position: u32,
+) -> Result<bool, EcsError> {
+    let table = cells.types.reference_table();
+    // The section borrowed once for all its columns, the others beside it for the references.
+    let (before, rest) = sections.split_at_mut(span.index);
+    let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
+    let Section {
+        columns,
+        handles,
+        placing,
+        ..
+    } = section;
+    let view = SectionsView {
+        before,
+        current: handles,
+        after,
+    };
+    for (column, way) in columns.iter_mut().zip(placing.iter()) {
+        if way.references
+            && let Some(value) = column.row_mut(position)
+            && table
+                .map_references(way.key, value, &mut |handle| view.resolve(handle))
+                .is_err()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The handles of the sections of a batch, the current one borrowed apart.

@@ -1337,7 +1337,7 @@ impl World {
                 entity,
                 Some(target),
             )?;
-            all.left()?;
+            all.left(cells.types.reference_table())?;
         }
         Ok(())
     }

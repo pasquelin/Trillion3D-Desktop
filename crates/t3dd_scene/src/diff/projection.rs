@@ -317,7 +317,9 @@ impl ProjectionDiff {
                         unidentified.push((desc.stable_name, field.name));
                     }
                 },
-            );
+            )
+            // A reference deeper than a path can name: the component is not compared.
+            .ok()?;
         }
         Some(())
     }

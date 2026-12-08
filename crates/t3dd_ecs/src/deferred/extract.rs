@@ -19,7 +19,7 @@ use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
 use crate::deferred::lanes::local_handle;
-use crate::deferred::values::map_entity_references;
+use crate::deferred::reference_table::ReferenceTable;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
@@ -606,7 +606,12 @@ impl World {
                                 (section, entries, markers),
                                 out,
                             )?;
-                            localize_row(section, entries, out, &local, &mut dangling)
+                            localize_row(
+                                (self.cells.types.reference_table(), section, entries),
+                                out,
+                                &local,
+                                &mut dangling,
+                            )
                         });
                     match step {
                         Ok(made) => localized |= made,
@@ -968,10 +973,15 @@ impl<'a> TakeOutAll for MoveAll<'a> {
     }
 
     // Each type of the section was judged once for it: nothing of the world is read here.
-    fn left(&mut self) -> Result<(), EcsError> {
+    fn left(&mut self, references: &ReferenceTable) -> Result<(), EcsError> {
         let (section, rank) = self.current.ok_or(EcsError::NoSuchRow)?;
         let (_, entries, _) = self.types.of(rank)?;
-        let made = localize_row(section, entries, self.out, self.local, self.dangling)?;
+        let made = localize_row(
+            (references, section, entries),
+            self.out,
+            self.local,
+            self.dangling,
+        )?;
         self.localized |= made;
         Ok(())
     }
@@ -1008,10 +1018,12 @@ impl RowTarget for MoveAll<'_> {
 /// Replaces the references of the last row of `section` of `out`: to an entity of the
 /// selection, by the local reference of its row in the batch; to another entity, by
 /// `EntityHandle::DANGLING`, counted. Only the types of `entries` judged to hold references
-/// are looked at. Whether one was made local.
+/// are looked at, through `references`, the table of the freeze of this world (docs/design/
+/// ecs.md amendment 34 point 12). Whether one was made local. A value the walk refuses (a
+/// reference deeper than a path can name, point 13) is the refusal of a value by the batch:
+/// the extraction stops with it, as `World::extract` says.
 fn localize_row(
-    section: SectionId,
-    entries: &[SectionType],
+    (references, section, entries): (&ReferenceTable, SectionId, &[SectionType]),
     out: &mut CreationBatch,
     local: &dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &mut u32,
@@ -1023,7 +1035,7 @@ fn localize_row(
         let Some(value) = column.row_mut(row) else {
             continue;
         };
-        map_entity_references(value, &mut |handle| {
+        references.map_references(entry.key, value, &mut |handle| {
             if handle == EntityHandle::DANGLING {
                 return handle;
             }
@@ -1039,7 +1051,7 @@ fn localize_row(
                     EntityHandle::DANGLING
                 }
             }
-        });
+        })?;
     }
     Ok(localized)
 }

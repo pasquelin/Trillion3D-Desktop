@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{DECIMAL_64_BYTES, RawHandle, StableId, write_unsigned_decimal};
 use t3dd_collections::{ContentHash, ContentHasher, FastMap};
-use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes, ReferenceJudgments};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, ReflectError, copy_value, resolve, resolve_mut};
 
 use crate::compose::ComposeError;
@@ -220,7 +220,8 @@ struct IdentityMarks {
 pub(crate) enum Compaction {
     /// The values used kept, the others gone.
     Kept,
-    /// A row out of its column: the values are forgotten.
+    /// A row out of its column, or a value whose reference lies deeper than a path can name
+    /// (never one a text gives: its reader writes by paths): the values are forgotten.
     RowAstray,
     /// Columns of another freeze: the values and their columns are forgotten.
     OtherFreeze,
@@ -461,13 +462,16 @@ impl Resolution {
                     numbers: &mut *numbers,
                 };
                 let old = &*value_refs;
-                renumber_references(value, holds, &mut |handle| {
+                let renumbered = renumber_references(value, holds, &mut |handle| {
                     (handle.generation() == VALUE_REFERENCE)
                         .then(|| old.get(handle.index() as usize).copied())
                         .flatten()
                         .and_then(|id| numbered.handle_of(id))
                         .unwrap_or(handle)
                 });
+                if renumbered.is_err() {
+                    return Compaction::RowAstray;
+                }
             }
         }
         decoded.retain_renumbered();
@@ -545,7 +549,7 @@ impl Resolution {
                 .flatten()
                 .and_then(|id| numbered.handle_of(rename(id)))
                 .unwrap_or(handle)
-        });
+        })?;
         hash.tree.clear();
         hash.tree.begin_object(StableId::from_bits(0));
         // A value the format cannot write — an empty optional value in a list — cannot be
@@ -692,17 +696,18 @@ impl Resolution {
 
     /// Calls `each` with each identity the decoded value of the override at `at` names, as
     /// its text writes it; `path` is the buffer of the walk of the value, kept by the caller.
+    /// Refused for a reference deeper than a path can name, which no text gives.
     pub(crate) fn override_names(
         &self,
         at: u32,
         path: &mut String,
         each: &mut dyn FnMut(StableId),
-    ) {
+    ) -> Result<(), EcsError> {
         let Some(found) = self.overrides.get(at as usize) else {
-            return;
+            return Ok(());
         };
         let Some(value) = found.key.and_then(|key| self.decoded(key, found.row)) else {
-            return;
+            return Ok(());
         };
         // A field: only what it sets, never the rest of the value it was decoded in, whose
         // fields stand at their default (amendment 16 point 15). A path that does not
@@ -723,7 +728,7 @@ impl Resolution {
                     each(id);
                 }
             },
-        );
+        )
     }
 
     /// The override at `rank`, in the order of `overrides`.
@@ -1423,7 +1428,7 @@ fn rewrite(
             refused.get_or_insert(error);
             handle
         }
-    });
+    })?;
     refused.map_or(Ok(()), Err)
 }
 
