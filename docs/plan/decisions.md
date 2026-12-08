@@ -272,7 +272,7 @@
 - **DEC-235** : les lots de bancs du code final de P1 passent après les lots du moteur ; seuls `ecs-L9` et `frame-L8` précèdent la porte. Détail : archive.
 - **DEC-236** : toutes les valeurs en dur trouvées par le contrôle de `core-LT5` sont levées avant sa fusion (comportement = réglage déclaré, constante = sorte et raison). Détail : archive.
 - **DEC-237** : la façade est coupée : `core-L7a` (registre et son application) juste après les lots de levée, `core-L7b` garde le reste. Détail : archive.
-- **DEC-238** : jamais plus de huit sous-agents en même temps (implémenteurs, relecteurs, conformité, mesures, agent interne de `code-review` compté avec son relecteur) ; l'agent qui conduit efface les dossiers de compilation finis (DEC-131). Remplace DEC-106. Détail : archive.
+- **DEC-238** : jamais plus de huit sous-agents en même temps (implémenteurs, relecteurs, conformité, mesures, agent interne de `code-review` compté avec son relecteur) ; l'agent qui conduit efface les dossiers de compilation finis (DEC-131). Remplace DEC-106. Détail : archive. Nombre d'agents remplacé par DEC-310.
 - **DEC-239** : remplacée par DEC-258.
 - **DEC-240** : les designs de P2 s'écrivent pendant la fin de P1 sur une neuvième place (agents qui ne compilent rien, un à la fois, jamais pour P1) ; aucun code de P2 avant `Statut : VALIDÉ`. Détail : archive.
 - **DEC-241** : `gpu.md` validé avec ses réponses (`tracel-ash`, rouvrir la carte après perte, Apple7 au moins, macOS 15 / iOS 18, `offload` actif par défaut, seuils de C-5, contrôle des accès déclarés gardé en production). Détail : archive.
@@ -321,8 +321,8 @@
 
 ### Décembre 2026
 - **DEC-284** : le sol de la vue 3D s'efface au loin (deux échelles, lignes fines effacées en douceur, comme la logique d'Unreal) ; écart voulu au web. Détail : archive.
-- **DEC-285** : moteur optimisé dès le départ sans dette technique, vérifié par des mires (mouvement, lumière directe et indirecte, fantômes, reflets, ombres, LOD, HLOD) ; trois agents (éditeur, optimisation du moteur existant, avancée du moteur) ; toute cadence de l'éditeur se mesure en plein écran. Détail : archive.
-- **DEC-286** : touches comme Unreal (après un clic de barre d'outils la vue perd ses lettres d'outil, Retour arrière supprime la sélection) ; trois agents par session. Détail : archive.
+- **DEC-285** : moteur optimisé dès le départ sans dette technique, vérifié par des mires (mouvement, lumière directe et indirecte, fantômes, reflets, ombres, LOD, HLOD) ; trois agents (éditeur, optimisation du moteur existant, avancée du moteur) ; toute cadence de l'éditeur se mesure en plein écran. Détail : archive. Nombre d'agents remplacé par DEC-310.
+- **DEC-286** : touches comme Unreal (après un clic de barre d'outils la vue perd ses lettres d'outil, Retour arrière supprime la sélection) ; trois agents par session. Détail : archive. Nombre d'agents remplacé par DEC-310.
 - **DEC-287** : bulle d'aide à 1 000 ms (réglage) ; le compteur de la barre d'état bascule au clic. Détail : archive.
 - **DEC-288** : `editeur.md` §16 = bloc « Validation » que seul le mainteneur remplit ; réglage `gpu.objects.table_chunk_slots` retiré quand plus rien ne le lit ; essai de la table plate. Détail : archive.
 - **DEC-289** : `editeur.md` validé, lot E1 part ; après la première fenêtre, le moteur finit P1 puis P2 avant tout chantier neuf. Détail : archive.
@@ -346,6 +346,7 @@
 - **DEC-307** : seules les vues d'une ligne ou d'une suite disent la ligne d'un enregistrement différé ; `get` et `get_mut` ne la disent plus (promesse retirée par le mainteneur). Détail : archive.
 - **DEC-308** : le niveau de journal qu'un module déclare devient le défaut de sa clé par profil : développement = niveau déclaré ; jeu livré = le moins bavard du déclaré et du défaut de l'hôte (`warning`). Décidée par le conducteur, mainteneur absent (DEC-090). Détail : archive.
 - **DEC-309** : chaque sujet fini à 100 % reçoit une documentation technique claire dans `docs/` rangée par langue (anglais d'abord), qui sert l'espace d'aide de l'application ; une fois validée, la spec, l'étude et le plan du sujet sont supprimés ; rien n'est supprimé avant la validation d'une première documentation ; le contrôle exigeant un design `VALIDÉ` pour coder accepte « documentation faite » à la place d'un design supprimé. Détail : archive.
+- **DEC-310** : jusqu'à dix agents en même temps, comptés dans chaque session séparément (remplace les huit de DEC-238 et les « trois agents » de DEC-285 et DEC-286) ; les nouveaux lots sont ceux de P1 ; la qualité ne baisse jamais (relecture complète, conformité, contrôle complet). Chaque session mène sa propre mission de bout en bout ; les messages entre sessions servent seulement à informer. Décision du mainteneur le 2026-12-08. Détail : archive.
 
 ## Décisions de préparation
 
