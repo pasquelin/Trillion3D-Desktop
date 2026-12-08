@@ -74,33 +74,59 @@ const CLEAR_COLOUR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const CHECKER_CELL: u32 = 8;
 /// Fixed (structure): the cleared part is the middle of the image, a half of each side.
 const CLEARED_SHARE: u32 = 2;
+/// Fixed (math): the margins around a part centred on a side, one on each end.
+const CENTRED_MARGINS: u32 = 2;
+/// Fixed (structure): the colours the checker of the blue channel alternates.
+const CHECKER_COLOURS: u32 = 2;
+/// Fixed (format): the place of the red in a texel of `rgba8_unorm`, the first.
+const RED_AT: usize = 0;
+/// Fixed (format): the place of the blue in a texel of `rgba8_unorm`, which `bgra8_unorm` swaps
+/// with the red.
+const BLUE_AT: usize = 2;
+/// Fixed (structure): the sides of an image, its width then its height.
+const SIDES: usize = 2;
+/// The width and the height of an image, in texels.
+pub(crate) type Extent = [u32; SIDES];
+/// Fixed (structure): the number of the pass that sends the test pattern into the image, the
+/// first of the passes of the example.
+const UPLOAD_PASS: u32 = 1;
+/// Fixed (structure): the number of the pass that clears a part, after the upload.
+const CLEAR_PASS: u32 = 2;
+/// Fixed (structure): the number of the pass that copies the cleared part into the image, the
+/// last.
+const COPY_PASS: u32 = 3;
 
-/// Fixed (structure): the default width and height of the test pattern, in texels.
-const DEFAULT_SIZE: [u32; 2] = [256, 256];
-/// Fixed (structure): the default path of the file, in the project.
-const DEFAULT_FILE: &str = "captures/test-pattern.png";
-/// Fixed (structure): the default folder of the project, in the temporary folder of the system,
+/// Setting default (p2_image_d_essai.size): the default of `--size`, the width and the height of
+/// the test pattern, in texels.
+pub const DEFAULT_SIZE: Extent = [256, 256];
+/// Setting default (p2_image_d_essai.file): the default of `--file`, the path of the file, in
+/// the project.
+pub const DEFAULT_FILE: &str = "captures/test-pattern.png";
+/// Setting default (p2_image_d_essai.project): the default of `--project`, the folder of the
+/// project, in the temporary folder of the system,
 /// followed by the name of the person: launched from the repository, the example leaves nothing
 /// in it; each launch of a person writes over the same folder, and two people sharing the
 /// temporary folder never write into the same one.
-const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
+pub const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
 /// Fixed (format): the variables of the environment that name the person who launches the
 /// example, read in this order: the one of the systems of the Unix family, then the one of
 /// Windows.
 const PERSON_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
-/// Fixed (structure): the default bound of each wait, in milliseconds, under the default of
-/// `gpu.wait.max_ms`.
-const DEFAULT_WAIT_MS: u64 = 5_000;
-/// The default of `--lease-attempts`: how many times a lease refused because every background
-/// region is busy is asked again, a service point served between two.
-const DEFAULT_LEASE_ATTEMPTS: u32 = 8;
-/// The default of `--look-pause-ms`: the sleep between two looks of a wait of the example, a
-/// tool that nothing wakes on an answer or on the end of a closing: a millisecond, never a spin
-/// of a core.
-const DEFAULT_LOOK_PAUSE_MS: u64 = 1;
-/// The default of `--prepare-warn-ms`: past this, a preparation is said slow in the journal, a
-/// tenth of a second, as the tests of the module say it.
-const DEFAULT_PREPARE_WARN_MS: u64 = 100;
+/// Setting default (p2_image_d_essai.wait_ms): the default of `--wait-ms`, the bound of each
+/// wait, in milliseconds, under the default of `gpu.wait.max_ms`.
+pub const DEFAULT_WAIT_MS: u64 = 5_000;
+/// Setting default (p2_image_d_essai.lease_attempts): the default of `--lease-attempts`, how
+/// many times a lease refused because every background region is busy is asked again, a service
+/// point served between two.
+pub const DEFAULT_LEASE_ATTEMPTS: u32 = 8;
+/// Setting default (p2_image_d_essai.look_pause_ms): the default of `--look-pause-ms`, the
+/// sleep between two looks of a wait of the example, a tool that nothing wakes on an answer or
+/// on the end of a closing: a millisecond, never a spin of a core.
+pub const DEFAULT_LOOK_PAUSE_MS: u64 = 1;
+/// Setting default (p2_image_d_essai.prepare_warn_ms): the default of `--prepare-warn-ms`, past
+/// which a preparation is said slow in the journal, a tenth of a second, as the tests of the
+/// module say it.
+pub const DEFAULT_PREPARE_WARN_MS: u64 = 100;
 
 /// The directory of the example: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -169,7 +195,7 @@ struct Options {
     /// The path of the file, in the project.
     file: String,
     /// The width and the height of the test pattern, in texels.
-    size: [u32; 2],
+    size: Extent,
     /// The bound of each wait, in milliseconds.
     wait_ms: u64,
     /// How many times a lease refused because every background region is busy is asked again.
@@ -198,12 +224,13 @@ struct WindowRun {
     fallback_rate_hz: u32,
 }
 
-/// Fixed (default): how long a window made small stays small, in milliseconds.
-const DEFAULT_MINIMIZED_MS: u64 = 1_000;
+/// Setting default (p2_image_d_essai.minimized_ms): how long a window made small stays small,
+/// in milliseconds.
+pub const DEFAULT_MINIMIZED_MS: u64 = 1_000;
 
-/// Fixed (default): the rate asked of the display link when the screen of the window gives none,
-/// in hertz: the rate of most screens.
-const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
+/// Setting default (p2_image_d_essai.fallback_rate_hz): the rate asked of the display link when
+/// the screen of the window gives none, in hertz: the rate of most screens.
+pub const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
 
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
@@ -373,7 +400,7 @@ impl Options {
 }
 
 /// The size `text` writes, `<width>x<height>`, each at least one texel.
-fn size_of(text: &str) -> Result<[u32; 2], String> {
+fn size_of(text: &str) -> Result<Extent, String> {
     let refused = || format!("--size takes <width>x<height>, not {text}");
     let (width, height) = text.split_once('x').ok_or_else(refused)?;
     let width: u32 = width.parse().map_err(|_| refused())?;
@@ -386,7 +413,7 @@ fn size_of(text: &str) -> Result<[u32; 2], String> {
 
 /// Whether a test pattern of `[width, height]` fits a texture whose sides are at most `side`
 /// and a background region of `region` bytes, checked before it is made.
-fn size_fits([width, height]: [u32; 2], side: u32, region: u64) -> Result<(), String> {
+fn size_fits([width, height]: Extent, side: u32, region: u64) -> Result<(), String> {
     if width > side || height > side {
         return Err(format!(
             "--size {width}x{height} passes the largest side of a texture of the device, {side}"
@@ -406,12 +433,12 @@ fn size_fits([width, height]: [u32; 2], side: u32, region: u64) -> Result<(), St
 
 /// The texels of the test pattern of `size` in `format`: `bgra8_unorm` has the red and the blue
 /// of `rgba8_unorm` in each other's place.
-fn test_pattern_in(size: [u32; 2], format: TextureFormat) -> Vec<u8> {
+fn test_pattern_in(size: Extent, format: TextureFormat) -> Vec<u8> {
     let mut texels = test_pattern(size);
     if format == TextureFormat::Bgra8Unorm {
         let (whole, _) = texels.as_chunks_mut::<{ TEXEL_BYTES as usize }>();
         for texel in whole {
-            texel.swap(0, 2);
+            texel.swap(RED_AT, BLUE_AT);
         }
     }
     texels
@@ -419,7 +446,7 @@ fn test_pattern_in(size: [u32; 2], format: TextureFormat) -> Vec<u8> {
 
 /// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
 /// the right, green downwards, blue draws a checker, alpha is whole.
-fn test_pattern([width, height]: [u32; 2]) -> Vec<u8> {
+fn test_pattern([width, height]: Extent) -> Vec<u8> {
     let ramp = |at: u32, side: u32| {
         let last = u64::from(side.saturating_sub(1).max(1));
         u8::try_from(u64::from(at) * u64::from(u8::MAX) / last).unwrap_or(u8::MAX)
@@ -427,7 +454,7 @@ fn test_pattern([width, height]: [u32; 2]) -> Vec<u8> {
     (0..height)
         .flat_map(|y| (0..width).map(move |x| (x, y)))
         .flat_map(|(x, y)| {
-            let checker = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(2);
+            let checker = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(CHECKER_COLOURS);
             [
                 ramp(x, width),
                 ramp(y, height),
@@ -439,12 +466,15 @@ fn test_pattern([width, height]: [u32; 2]) -> Vec<u8> {
 }
 
 /// The part of an image of `[width, height]` the render pass clears: its corner and its size.
-fn cleared_part([width, height]: [u32; 2]) -> ([u32; 2], [u32; 2]) {
+fn cleared_part([width, height]: Extent) -> (Extent, Extent) {
     let size = [
         (width / CLEARED_SHARE).max(1),
         (height / CLEARED_SHARE).max(1),
     ];
-    let corner = [(width - size[0]) / 2, (height - size[1]) / 2];
+    let corner = [
+        (width - size[0]) / CENTRED_MARGINS,
+        (height - size[1]) / CENTRED_MARGINS,
+    ];
     (corner, size)
 }
 
@@ -709,12 +739,7 @@ impl Session {
     /// a service point served between two refusals, the device let go before each; then the
     /// device let go, and a point served, which gives back what was retired and opens the region
     /// again. The texture drawn.
-    fn draw(
-        &mut self,
-        size: [u32; 2],
-        format: TextureFormat,
-        wait: Duration,
-    ) -> Outcome<TextureId> {
+    fn draw(&mut self, size: Extent, format: TextureFormat, wait: Duration) -> Outcome<TextureId> {
         // Refused before the test pattern is made: a side past what a texture of the device
         // takes, or a pattern past what a background region of the upload ring holds, would
         // allocate the pattern, then be refused.
@@ -841,7 +866,7 @@ impl Session {
 fn draw_step(
     device: &GpuDevice,
     pattern: &[u8],
-    (size, format): ([u32; 2], TextureFormat),
+    (size, format): (Extent, TextureFormat),
     wait: Duration,
 ) -> Outcome<Option<TextureId>> {
     let mut leased = match device.begin_background_region() {
@@ -853,7 +878,7 @@ fn draw_step(
         Err(error) => return Err(error.into()),
     };
     let (corner, part) = cleared_part(size);
-    let described = |[width, height]: [u32; 2], usage| -> Outcome<TextureDesc> {
+    let described = |[width, height]: Extent, usage| -> Outcome<TextureDesc> {
         Ok(TextureDesc {
             width,
             height,
@@ -881,7 +906,7 @@ fn draw_step(
         )?,
         None,
     )?;
-    let at = |texture, [x, y]: [u32; 2]| TextureRegion {
+    let at = |texture, [x, y]: Extent| TextureRegion {
         texture,
         mip: 0,
         layer: 0,
@@ -890,7 +915,7 @@ fn draw_step(
     };
     // The test pattern sent and copied into the image.
     let mut sent = device.begin_copy(&PassHeader {
-        pass: 1,
+        pass: UPLOAD_PASS,
         queue: QueueRole::Main,
         region: leased.pass_region(),
         accesses: &[],
@@ -925,7 +950,7 @@ fn draw_step(
                 suspends: false,
             },
             &PassHeader {
-                pass: 2,
+                pass: CLEAR_PASS,
                 queue: QueueRole::Main,
                 region: PassRegion::without(),
                 accesses: &[],
@@ -933,7 +958,7 @@ fn draw_step(
         )?
         .finish()?;
     let mut copied = device.begin_copy(&PassHeader {
-        pass: 3,
+        pass: COPY_PASS,
         queue: QueueRole::Main,
         region: PassRegion::without(),
         accesses: &[],
