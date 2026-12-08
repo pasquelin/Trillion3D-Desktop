@@ -161,6 +161,45 @@ pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), St
     )))
 }
 
+/// Fixed (structure): the thread of a measured program, attached to its scheduler beside the
+/// parts of an image, busy while they run.
+const PROGRAM_THREADS: u64 = 1;
+
+/// Refuses, for a bench whose image is shared in parts, parts that do not divide the bands, or
+/// more busy threads — the parts and the thread of the measured program — than `units`, the units
+/// the system lets this process run on: the plan shares equal bands in as many blocks as parts
+/// only when they divide them, and a thread that waits for a core measures the system (DEC-148:
+/// the units read, never assumed). Each count is given with the variable that sets it. The
+/// measured program checks the units again on the topology it reads at each launch.
+pub fn parts_fit(
+    (bands_name, bands): (&str, u64),
+    (parts_name, parts): (&str, u64),
+    units: u64,
+) -> Result<(), Stop> {
+    if parts == 0 || !bands.is_multiple_of(parts) {
+        return Err(Stop::Usage(format!(
+            "{parts_name} ({parts}) must divide {bands_name} ({bands}): the plan shares equal \
+             bands in as many blocks as parts only then, which each image of the bench checks"
+        )));
+    }
+    let busy = parts.saturating_add(PROGRAM_THREADS);
+    if busy > units {
+        return Err(Stop::Usage(format!(
+            "{parts_name} ({parts}): {busy} busy threads (the parts and the thread of the \
+             measured program) on a machine that lets this process run on {units} units; lower it"
+        )));
+    }
+    Ok(())
+}
+
+/// The units the system lets this process run on, when it says them; `None` otherwise, the
+/// check at the start then passed over.
+pub fn units() -> Option<u64> {
+    std::thread::available_parallelism()
+        .ok()
+        .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
+}
+
 /// Fixed (structure): the least a count of lots or of launches is read with before
 /// [`enough_for_a_tail`], which checks it with its true bound, refusing a lesser one once.
 pub const CHECKED_BY_THE_TAIL: u64 = 0;
@@ -228,6 +267,17 @@ mod tests {
             variant_parts(true, &all, &[], true),
             vec![CONTROL_PART.to_owned()]
         );
+    }
+
+    /// Parts that do not divide the bands, none, or more busy threads than units are refused.
+    #[test]
+    fn parts_that_do_not_fit_are_refused() {
+        let fit = |bands, parts, units| parts_fit(("B", bands), ("P", parts), units);
+        assert!(fit(64, 8, 12).is_ok());
+        assert!(matches!(fit(64, 7, 12), Err(Stop::Usage(_))));
+        assert!(matches!(fit(64, 0, 12), Err(Stop::Usage(_))));
+        assert!(matches!(fit(64, 8, 8), Err(Stop::Usage(_))));
+        assert!(fit(64, 8, 9).is_ok());
     }
 
     /// A commit in the measured tree between the settings and the lock stops the bench.

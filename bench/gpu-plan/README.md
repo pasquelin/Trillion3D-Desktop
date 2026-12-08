@@ -52,7 +52,7 @@ entier avant la suivante : son tour est pris en entier par la soumission, **le c
 la ligne 7**, celui que son drapeau `round_taken` doit reconnaître.
 
 **Les deux nœuds sont ceux de la crate, enveloppés** : le programme mesuré entoure chacun d'un
-nœud à lui qui ne fait que l'appeler (`TimedEncode` et `TimedSubmit`, écrits une fois pour les programmes mesurés de `t3dd_gpu` dans `bench/timed-gpu`, que le programme prend par son chemin), et
+nœud à lui qui ne fait que l'appeler (`TimedEncode` et `TimedSubmit`, écrits une fois pour les programmes mesurés de `t3dd_gpu` dans `bench/timed-gpu`, avec la mise en place de la forme et chaque image, `ImageGraph` ; le programme le prend par son chemin), et
 lit l'horloge (`Instant`) juste avant et juste après **le plan** (`FrameTask::plan`, qui appelle
 `ImageWork::plan`), **chaque appel des parts** (`FrameTask::run`, qui appelle
 `ImageWork::encode_parts`) et **la soumission** (`ExclusiveTask::run` de `SubmitTask`, qui

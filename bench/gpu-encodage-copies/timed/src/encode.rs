@@ -30,27 +30,24 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use t3dd_base::NanoDuration;
 use t3dd_gpu::{
     BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, CommandTape, DeviceOptions,
-    GpuDevice, GpuError, ImageTape, ImageTapes, Layout, PassHeader, PassRegion, ReadSource,
-    SubresourceRange, SyncCut, TextureCopy, TextureFormat, TextureId, TextureRegion,
+    GpuDevice, ImageTape, ImageTapes, Layout, PassHeader, PassRegion, ReadSource, SubresourceRange,
+    SyncCut, TextureCopy, TextureFormat, TextureId, TextureRegion,
 };
-use t3dd_tasks::{AttachedRole, AttachedThread, CoreOccupancy, GraphSlot, Scheduler};
 use t3dd_topology::CpuTopology;
-use timed_gpu::{
-    Clocks, NO_SERVICE_WORKER, Reading, config, install, not_as_asked, options_for, run_once,
-};
+use timed_gpu::{Bands, GraphNames, ImageGraph, Reading, not_as_asked, options_for, push};
 
 use crate::device::{self, Maker};
 use crate::setup::{Setup, Shape};
 
-/// The module the nodes of the bench belong to.
-const MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("bench.gpu_copies");
-/// The name of the graph of an image.
-const GRAPH: &str = "bench.gpu_copies.image";
-/// The role of the thread of the program, attached to the scheduler.
-const ATTACHED: &str = "bench.gpu_copies";
+/// The names of the graph of an image: the module of its nodes, the graph, the role of the thread
+/// of the program attached to the scheduler.
+const NAMES: GraphNames = GraphNames {
+    module: t3dd_base::ModuleName("bench.gpu_copies"),
+    graph: "bench.gpu_copies.image",
+    attached: "bench.gpu_copies",
+};
 /// Fixed (format): the format of the texture of the rows, four bytes a texel.
 const ROWS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Fixed (format): the word the source holds, its four bytes alike, since Metal fills by a byte
@@ -65,8 +62,6 @@ const WORD_BYTES: u64 = 4;
 const FIRST_PASS: u32 = 1;
 /// Fixed (structure): the one row a buffer destination is read as.
 const ONE: u64 = 1;
-/// Fixed (structure): the thread of the program, attached while the workers of frame run.
-const ATTACHED_THREADS: u64 = 1;
 /// Fixed (structure): the one case of the ring of the check.
 const ONE_CASE: u32 = 1;
 /// Fixed (structure): the first level and layer, the only ones of the texture of the rows.
@@ -170,69 +165,42 @@ fn band_tape(
     pass.finish().map_err(|e| format!("a tape: {e}"))
 }
 
-/// What a shape holds while it plays.
-struct Stage<'s> {
+/// The bands of an encoding shape, recorded for each image and dropped after it.
+struct CopyBands<'s> {
     device: Arc<GpuDevice>,
-    clocks: Arc<Clocks>,
-    me: AttachedThread,
-    slot: GraphSlot,
     objects: Objects,
-    lists: Option<ImageTapes>,
-    region: u32,
-    submitted: u64,
     setup: &'s Setup,
-    wait_limit: NanoDuration,
+}
+
+impl Bands for CopyBands<'_> {
+    fn lend(&mut self, tapes: &mut ImageTapes) -> Result<(), String> {
+        for band in 0..self.setup.bands {
+            let tape = band_tape(&self.device, &self.objects, self.setup, band)?;
+            push(tapes, ImageTape::Recorded(tape))?;
+        }
+        Ok(())
+    }
+
+    fn take_back(&mut self, tape: ImageTape) {
+        drop(tape);
+    }
+}
+
+/// What a shape holds while it plays: the graph of its images and its bands.
+struct Stage<'s> {
+    graph: ImageGraph,
+    bands: CopyBands<'s>,
 }
 
 impl Stage<'_> {
-    /// One image: its cases claimed, its bands recorded and lent, its graph run to its end, its
-    /// tapes taken back, its value waited for, a service point played; then what the wrapped node
-    /// read of it. The image did not run as asked (the inner error, which refuses its lot) when
-    /// its cases were refused for want of a free one (`gpu.pool_exhausted`), when it submitted no
-    /// value of its own, or when its value was not reached; any other failure stops the launch
-    /// (the outer error).
+    /// One image (`ImageGraph::image`), then a service point, as a game's module plays one
+    /// between two images; not timed.
     fn image(&mut self) -> Result<Result<Reading, String>, String> {
-        match self.device.claim_image_cases(self.region) {
-            Ok(()) => {}
-            Err(e @ GpuError::PoolExhausted { .. }) => {
-                return Ok(Err(format!("the cases of the image were refused: {e}")));
-            }
-            Err(e) => return Err(format!("the cases of the image: {e}")),
+        let read = self.graph.image(&mut self.bands)?;
+        if read.is_ok() {
+            device::serve(&self.bands.device)?;
         }
-        self.region = (self.region + 1) % self.device.upload_ring().regions().max(1);
-        let mut tapes = self.lists.take().ok_or("the list of the tapes was lost")?;
-        for band in 0..self.setup.bands {
-            let tape = band_tape(&self.device, &self.objects, self.setup, band)?;
-            tapes
-                .push(ImageTape::Recorded(tape))
-                .map_err(|_| "the list of the tapes is full".to_owned())?;
-        }
-        self.device
-            .lend_image_tapes(tapes)
-            .map_err(|_| "the tapes were not lent".to_owned())?;
-        run_once(&mut self.me, self.slot)?;
-        let mut tapes = self
-            .device
-            .take_back_image_tapes()
-            .ok_or("the tapes were not given back")?;
-        tapes.drain().for_each(drop);
-        self.lists = Some(tapes);
-        let point = device::last_submitted(&self.device);
-        if point.value <= self.submitted {
-            return Ok(Err(format!(
-                "the image submitted no value of its own ({} after {})",
-                point.value, self.submitted
-            )));
-        }
-        self.submitted = point.value;
-        if let Err(e) = self.device.wait_until(point, self.wait_limit) {
-            return Ok(Err(format!(
-                "the value {} of the image was not reached: {e}",
-                point.value
-            )));
-        }
-        device::serve(&self.device)?;
-        Ok(Ok(self.clocks.take()))
+        Ok(read)
     }
 }
 
@@ -441,14 +409,7 @@ fn check(
 
 /// Plays the encoding shape `shape` with `setup` on `topology`: its path, as the command reads it.
 pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value, String> {
-    let units = u64::from(topology.permitted_units().len());
-    let busy = u64::from(setup.parts).saturating_add(ATTACHED_THREADS);
-    if busy > units {
-        return Err(format!(
-            "{}: {busy} busy threads on a machine of {units} units; lower the parts",
-            shape.name()
-        ));
-    }
+    timed_gpu::threads_fit(setup.parts, topology, shape.name())?;
     let options: DeviceOptions = options_for(setup.parts)?;
     if setup.bands > options.tapes.tape.tapes_per_image {
         return Err(format!(
@@ -458,44 +419,26 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
     }
     let device = device::open(&options)?;
     let (objects, read, read_bytes) = make(&device, shape, setup)?;
-    let scheduler_config = config(setup.parts);
-    let scheduler = Scheduler::start(&scheduler_config, topology)
-        .map_err(|e| format!("the scheduler of {}: {e}", shape.name()))?;
-    let counts = scheduler.worker_counts();
-    if counts.frame != setup.parts || counts.service != NO_SERVICE_WORKER {
-        let why = format!(
-            "{}: the scheduler runs {} workers of frame and {} of service, not {} and 0",
-            shape.name(),
-            counts.frame,
-            counts.service,
-            setup.parts
-        );
-        scheduler.stop();
-        return Err(why);
-    }
-    let me = scheduler
-        .attach_current_thread(AttachedRole::Participant(ATTACHED), CoreOccupancy::Sleeping)
-        .map_err(|e| format!("the thread of the program: {e}"))?;
-    let clocks = Arc::new(Clocks::default());
-    let slot = install(&scheduler, &device, &clocks, (MODULE, GRAPH))?;
+    let graph = ImageGraph::start(
+        &device,
+        (setup.parts, topology),
+        &NAMES,
+        device::millis(setup.wait_limit_ms),
+        shape.name(),
+    )?;
+    let scheduler_config = graph.config_text();
     let mut stage = Stage {
-        device: Arc::clone(&device),
-        clocks,
-        me,
-        slot,
-        objects,
-        lists: Some(device.new_image_tapes()),
-        region: 0,
-        // The last value the preparation submitted: an image must submit one past it.
-        submitted: device::last_submitted(&device).value,
-        setup,
-        wait_limit: device::millis(setup.wait_limit_ms),
+        graph,
+        bands: CopyBands {
+            device: Arc::clone(&device),
+            objects,
+            setup,
+        },
     };
     let played = lots(&mut stage, setup);
-    // Dropped in order: the thread attached and the graph, the scheduler; the device after the
-    // check.
+    // Dropped in order: the thread attached and the graph, the scheduler (the graph's own order);
+    // the device after the check.
     drop(stage);
-    scheduler.stop();
     let played = played?;
     if played.refused.is_none() {
         check(&device, &objects, read, setup, read_bytes)?;
@@ -519,7 +462,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         "tapes_per_image": options.tapes.tape.tapes_per_image,
         "adapter": format!("{:?}", device.identity()),
         "copies_checked": played.refused.is_none(),
-        "scheduler_config": format!("{scheduler_config:?}"),
+        "scheduler_config": scheduler_config,
     });
     drop(device);
     let refused = played

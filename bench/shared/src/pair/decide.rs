@@ -32,6 +32,45 @@ pub struct Words {
     pub extra: Vec<(&'static str, Value)>,
 }
 
+/// The words of issue 2 of a bench that cites no point of its design, the head slower on
+/// `slower`.
+fn plain_loss(slower: &[String]) -> String {
+    format!(
+        "issue {SLOWER}: the head is slower beyond the noise on {}: a loss (DEC-080); the change \
+         is not kept as it is: the head is read again, and the bench run again",
+        slower.join(", ")
+    )
+}
+
+/// The words of issue 1 of a bench that cites no point of its design, the head faster on
+/// `faster`.
+fn plain_not_slower(faster: &[String]) -> String {
+    if faster.is_empty() {
+        format!(
+            "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
+             path, at p50 nor at p99: no gain measured on this machine"
+        )
+    } else {
+        format!(
+            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
+             at p99, and faster beyond it on {}: a gain measured on this machine",
+            faster.join(", ")
+        )
+    }
+}
+
+impl Words {
+    /// The words of the issues 1 and 2 of a bench that cites no point of its design, nothing
+    /// besides: written once for `bench/gpu-plan` and `bench/gpu-encodage-copies`.
+    pub fn plain() -> Words {
+        Words {
+            loss: Box::new(plain_loss),
+            not_slower: Box::new(plain_not_slower),
+            extra: Vec::new(),
+        }
+    }
+}
+
 /// The decision of `frame` over the paths read `paths` and the `launches`, `control` what is
 /// known of the control of the session, said in the bench's `words`.
 pub fn decide(

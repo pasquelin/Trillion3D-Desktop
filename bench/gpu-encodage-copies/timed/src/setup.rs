@@ -82,11 +82,6 @@ pub struct Setup {
     pub clock_step_changes: u64,
 }
 
-/// The whole number `key` of `params`, within 32 bits.
-fn narrow(params: &ParamsReader, key: &str) -> Result<u32, String> {
-    u32::try_from(params.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
-}
-
 impl Setup {
     /// The settings `params` gives, checked as the program needs them.
     pub fn read(params: &ParamsReader) -> Result<Setup, String> {
@@ -100,18 +95,18 @@ impl Setup {
                 .into_iter()
                 .filter(|s| named.contains(s))
                 .collect(),
-            bands: narrow(params, "bands")?,
-            copies: narrow(params, "copies")?,
-            parts: narrow(params, "parts")?,
+            bands: params.whole_u32("bands")?,
+            copies: params.whole_u32("copies")?,
+            parts: params.whole_u32("parts")?,
             copy_bytes: params.whole("copy_bytes")?,
-            row_texels: narrow(params, "row_texels")?,
+            row_texels: params.whole_u32("row_texels")?,
             images: params.whole("images")?,
             turns: params.whole("turns")?,
             lots: params.whole("lots")?,
             warmup_lots: params.whole("warmup_lots")?,
             wait_limit_ms: params.whole("wait_limit_ms")?,
-            side: narrow(params, "side")?,
-            rate_hz: narrow(params, "rate_hz")?,
+            side: params.whole_u32("side")?,
+            rate_hz: params.whole_u32("rate_hz")?,
             link_latency: u8::try_from(link_latency)
                 .map_err(|_| format!("--params: 'link_latency' ({link_latency}) is past a byte"))?,
             update_limit_ms: params.whole("update_limit_ms")?,

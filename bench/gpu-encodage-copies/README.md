@@ -83,7 +83,8 @@ soumission, pas P blocs, aucun appel des parts, aucune valeur neuve) refuse, ell
 **Le tour d'une surface.** La réalisation de Metal ne fait aucune surface hors écran (une couche
 vit dans une vue : `gpu.surface.window_kind_unsupported`) : le tour est celui d'une **fenêtre** de
 `T3DD_GPU_COPIES_SIDE` pixels de côté, sa surface faite par la couche seule (`GpuSurface`), pour
-que la même source se bâtisse sur les deux commits (amendement 44 point (5)), comme l'essai du
+que la même source se bâtisse sur les deux commits (amendement 44 point (5) ; la fenêtre au lieu
+d'une surface hors écran est une précision de `gpu.md` amendement 45, pas un écart), comme l'essai du
 moteur sur la carte la fait (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`) : le fil principal
 du programme tient la fenêtre et le lien d'affichage (`display_link`, à `T3DD_GPU_COPIES_RATE_HZ`,
 latence `T3DD_GPU_COPIES_LINK_LATENCY`), un fil de présentation joue les tours. Un tour lit le
@@ -118,6 +119,20 @@ reste jamais bloquée.
 
 Le résultat les écrit dans `designed_not_measured_here`.
 
+## Scène ou charge
+
+De quoi reconstruire la charge à l'identique, aux défauts :
+
+| Élément | Valeur |
+|---------|--------|
+| carte | celle que la couche choisit (`AdapterChoice::Auto`), sur la réalisation de Metal, options de l'appareil aux défauts déclarés sauf `gpu.pools.image_cases` (P au moins) et `gpu.pools.max_per_queue` (relevé au plancher qu'elles demandent) |
+| image | B = 8 bandes, chacune une passe de copies sur la file principale, enregistrée pour l'image ; P = 1 part ; aucun worker de service |
+| `buffer` | N = 64 copies de 256 octets par bande, d'un tampon source de N × 256 octets (rempli de `0xA5A5_A5A5`) vers la place propre de chaque copie d'un tampon destination de B × N × 256 octets (effacé à 0), tous deux en mémoire de la carte |
+| `rows` | N = 64 copies d'une rangée de 64 texels `Rgba8Unorm` (256 octets) par bande, d'un tampon source de N rangées (pas des rangées : le plus petit multiple des pas que la carte demande) vers la rangée propre de chaque copie d'une texture de 64 × (B × N) texels |
+| lots d'encodage | R = 16 images par lot, 20 lots d'échauffement, 200 gardés, la première image de l'appareil à part |
+| `surface` | une fenêtre de 256 × 256 pixels, surface `Bgra8Unorm`, espace sRGB, opaque, chemin `copy` d'une sortie `Bgra8Unorm` de la même taille ; lien d'affichage à 60 Hz, latence 2 ; T = 2 tours par lot, 20 lots d'échauffement, 200 gardés |
+| graine | aucune : rien d'aléatoire |
+
 ## Sans écran, sans carte, sur un autre système
 
 - **Sans carte au plancher de la couche** (aucune carte de Metal qui le tienne) : chaque forme
@@ -151,9 +166,9 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
    échoue (le `Cargo.lock` du programme mesuré est celui du commit du banc) : le banc s'arrête.
 2. Les deux bâtis : même profil, le `game-release` du moteur (celui d'un jeu livré, DEC-204),
    redonné par `--config` (`bench_runner::PINNED_GAME_RELEASE`) ; même niveau de CPU, celui de la
-   machine ; `--locked`. **Précision de l'amendement 34 ligne 1 (f)** (décision du conducteur du
-   2026-12-08) : « au profil `bridge-alloc` » se lit « sans assertions de débogage, au profil
-   release » ; `bridge-alloc` est le profil des essais d'allocation des crates-frontière (`dev`
+   machine ; `--locked`. **Précision de l'amendement 34 ligne 1 (f), portée par `gpu.md`
+   amendement 45** (décision du conducteur du 2026-12-08 ; une précision, pas un écart) : « au
+   profil `bridge-alloc` » se lit « sans assertions de débogage, au profil release » ; `bridge-alloc` est le profil des essais d'allocation des crates-frontière (`dev`
    sans assertions de débogage, sous lesquelles `objc2` vérifie chaque message et alloue), et la
    règle de mesure 3 de `05-criteres-chiffres.md` veut le profil release pour un chiffre. Le banc
    prend `game-release`, sans assertions de débogage lui aussi (chaque bâti le prouve par
@@ -165,13 +180,19 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
 4. Le résultat écrit l'arbre de chaque crate de chaque bâti (`t3dd_gpu_tree`,
    `t3dd_gpu_metal_tree`, `t3dd_metal_bridge_tree`) : **si la tête change ensuite l'une d'elles,
    la mesure se rejoue.**
-5. Le graphe d'une image et ses deux nœuds enveloppés (`install`, `run_once`, `config`,
-   `machine`, `options_for`, `Clocks`, `not_as_asked`) sont ceux que partagent les programmes
-   mesurés de `t3dd_gpu`, écrits une fois dans `bench/timed-gpu` (décision du conducteur : pas de
-   doublon avec `bench/gpu-plan`), pris par chemin : les copies l'emportent avec le commit du banc,
-   et il se bâtit contre les crates remises de chaque copie (vérifié contre `c087f19c4` : voir
-   « Jouer la mesure »). Ce programme ne lit que les parts ; le plan et la soumission y sont
-   chronométrés aussi, sans être lus.
+5. Rien n'est recopié de `bench/gpu-plan` (décision du conducteur : pas de doublon). Le
+   graphe d'une image de chaque forme — les fils occupés contrôlés, l'ordonnanceur de P parts et
+   ses workers, le fil du programme rattaché, le graphe et ses deux nœuds enveloppés installés,
+   puis chaque image (cases réservées, bandes prêtées et reprises, valeur propre attendue) —,
+   la dernière valeur soumise, la topologie de la machine et les options d'un appareil de P parts
+   sont ceux que partagent les programmes mesurés de `t3dd_gpu`, écrits une fois dans
+   `bench/timed-gpu` (`ImageGraph`, `Bands`), que le programme prend par chemin : les copies
+   l'emportent avec le commit du banc, et il se bâtit contre les crates remises de chaque copie
+   (les commits contre lesquels c'est vérifié : `bench/timed-gpu/README.md`). Les mots des issues
+   1 et 2 (`Words::plain`), le contrôle des parts et des fils (`pair::parts_fit`, `pair::units`)
+   sont ceux du cadre commun ; la lecture d'un entier de 32 bits des paramètres
+   (`ParamsReader::whole_u32`), celle de `bench/shared`. Ce programme ne lit que les parts ; le
+   plan et la soumission y sont chronométrés aussi, sans être lus.
 
 ## Protocole
 
@@ -202,8 +223,15 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
   valeur somme (`readings_per_unit`) : les appels des parts d'une image pour un chemin
   d'encodage (1 aux défauts) ; pour un tour, ses appels de `link_update` plus une, le plus grand
   nombre d'un tour du lancement. Aucun seuil relatif (DEC-130).
-- **Affichage** : une fenêtre de 256 × 256 pixels (aux défauts), lien d'affichage à 60 Hz,
-  latence 2, chemin `copy`, sans réglage de mode de présentation (celui de la couche par défaut).
+- **Affichage** (`08-machine-de-reference.md`, « Protocole de mesure sur un portable ») :
+  **l'écran intégré**, seul (aucun écran externe), **luminosité fixe**, la fenêtre du banc seule au
+  premier plan ; une fenêtre de 256 × 256 pixels (aux défauts), chemin `copy`, sans réglage de mode
+  de présentation (celui de la couche par défaut), lien d'affichage à 60 Hz, latence 2. **L'écran
+  est à fréquence variable** : le lien lui demande une cadence fixe (minimum = maximum = préférée =
+  `T3DD_GPU_COPIES_RATE_HZ`), que le résultat écrit (`table.rate_hz_asked`) ; la cadence rythme
+  les tours sans entrer dans le temps lu, et elle est la même pour les deux bâtis d'une séance. Un
+  écran qui n'offre pas cette cadence la ramène à une des siennes : la séance la garde la même
+  pour le contrôle et la mesure.
 
 ## La règle qui décide, écrite avant la mesure
 

@@ -97,6 +97,13 @@ fn designed_not_measured_here() -> Vec<Value> {
             "why": "the lines measured are the realization of Metal and its boundary; the other \
                     backends are designed without being measured on this machine (DEC-142)",
         }),
+        json!({
+            "case": "the latency or the cadence of the display",
+            "status": "not measured",
+            "why": "a turn of the surface reads the time of the processor in the layer (the calls \
+                    of link_update, the acquisition and the present); the cadence of the screen \
+                    paces the turns outside every time read",
+        }),
     ]
 }
 

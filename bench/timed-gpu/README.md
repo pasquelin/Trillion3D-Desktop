@@ -6,12 +6,11 @@ chacun de leur côté (décision du conducteur du 2026-12-08 : pas de doublon) :
 
 | Pièce | Ce qu'elle fait |
 |-------|-----------------|
-| `Clocks`, `Reading` | les compteurs qu'une image écrit (temps du plan, des appels des parts, de la soumission ; plans, blocs, participants, appels, soumissions), lus et remis à zéro par le fil du programme à la fin de l'image |
-| `install` | le graphe d'une image : le nœud qui encode de la crate (`NativeEncodeTask`) et son nœud qui soumet (`SubmitTask`), chacun enveloppé par un nœud qui lit l'horloge juste avant et juste après l'appel de la crate, rien entre les deux ; compilé, lié, installé |
-| `run_once` | une course du graphe dans la bande d'une image, jusqu'à sa fin |
+| `ImageGraph::start` | la mise en place d'une forme : les fils occupés (P parts et le fil du programme) contrôlés contre les unités de la machine (`threads_fit`), l'ordonnanceur de P parts démarré et ses workers contrôlés, le fil du programme rattaché, le graphe d'une image installé : le nœud qui encode de la crate (`NativeEncodeTask`) et son nœud qui soumet (`SubmitTask`), chacun enveloppé par un nœud qui lit l'horloge juste avant et juste après l'appel de la crate, rien entre les deux ; laissé tomber, le fil rattaché part, puis l'ordonnanceur s'arrête |
+| `ImageGraph::image`, `Bands`, `push` | une image : ses cases réservées, les bandes que le programme prête (`Bands::lend`) et reprend (`Bands::take_back`), son graphe couru jusqu'à sa fin, une valeur propre soumise et attendue ; ce que les nœuds enveloppés en ont lu (`Reading`) |
+| `last_submitted` | la dernière valeur soumise sur la file principale |
 | `not_as_asked` | une image qui n'a pas tourné comme demandé : pas un plan, pas une soumission, pas P blocs, aucun appel des parts |
 | `machine` | la topologie de la machine, lue sur elle (DEC-148) |
-| `config` | l'ordonnanceur d'une forme : P workers d'image, aucun de service, la sonde éteinte, le reste aux défauts déclarés de `t3dd_tasks` |
 | `options_for` | les options d'un appareil de P parts : P cases d'image au moins, la réserve d'une file relevée au plancher que la crate exige |
 
 Chaque programme garde ce qui est à lui : son appareil, ses bandes, ses lots, les temps qu'il lit

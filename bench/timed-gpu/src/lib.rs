@@ -3,13 +3,19 @@
 //! node that submits (`SubmitTask`) — each wrapped by a node of this crate that reads the clock
 //! (`Instant`) an instant before and one after the crate's call, nothing between them: the plan
 //! (`FrameTask::plan`), each call of the parts (`FrameTask::run`) and the submission
-//! (`ExclusiveTask::run`). With it: the topology of the machine read on it (DEC-148), the
-//! scheduler of P parts, the options of a device of P parts, the installation of the graph, one
-//! run of it, and the check of an image run as asked.
+//! (`ExclusiveTask::run`). With it: the topology of the machine read on it (DEC-148), the options
+//! of a device of P parts, the graph of a shape set up and run image after image ([`ImageGraph`]:
+//! the threads checked, the scheduler of P parts, the thread attached, the graph installed; each
+//! image's cases, bands lent and taken back, value of its own waited for), the last value
+//! submitted, and the check of an image run as asked.
 //!
-//! Each program keeps what is its own: its device, its bands, its lots, which of these times it
-//! reads. Served by `bench/gpu-plan/timed` (the plan, the parts and the submission, on the
+//! Each program keeps what is its own: its device, its bands ([`Bands`]), its lots, which of these
+//! times it reads. Served by `bench/gpu-plan/timed` (the plan, the parts and the submission, on the
 //! reference backend) and `bench/gpu-encodage-copies/timed` (the parts, on Metal).
+
+mod graph;
+
+pub use graph::{Bands, GraphNames, ImageGraph, last_submitted, push, threads_fit};
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -30,13 +36,13 @@ use t3dd_topology::CpuTopology;
 pub const ONE_PER_IMAGE: u64 = 1;
 /// Fixed (structure): no worker of service: the graph of an image runs on the workers of frame,
 /// and nothing of the module serves between two images on the scheduler.
-pub const NO_SERVICE_WORKER: u32 = 0;
+pub(crate) const NO_SERVICE_WORKER: u32 = 0;
 
 /// What the wrapped nodes read of one image: written by the thread that plans, by the
 /// participants that run the parts and by the thread that submits, read by the thread of the
 /// program once the image ended.
 #[derive(Default)]
-pub struct Clocks {
+pub(crate) struct Clocks {
     plan_ns: AtomicU64,
     plans: AtomicU64,
     blocks: AtomicU64,
@@ -71,7 +77,7 @@ pub struct Reading {
 impl Clocks {
     /// What the image that just ended wrote, every counter set back to zero for the next.
     /// Acquire: the image's writes (release) before its end, which the wait of the run orders too.
-    pub fn take(&self) -> Reading {
+    pub(crate) fn take(&self) -> Reading {
         Reading {
             plan_ns: self.plan_ns.swap(0, Ordering::Acquire),
             plans: self.plans.swap(0, Ordering::Acquire),
@@ -173,7 +179,7 @@ pub fn machine() -> Result<CpuTopology, String> {
 
 /// The scheduler of a shape: `parts` workers of frame, no worker of service, the probe off; the
 /// rest at the declared defaults of `t3dd_tasks`.
-pub fn config(parts: u32) -> SchedulerConfig {
+pub(crate) fn config(parts: u32) -> SchedulerConfig {
     let defaults = SchedulerConfig::default();
     SchedulerConfig {
         frame_workers: Count::Set(parts),
@@ -211,7 +217,7 @@ pub fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
 
 /// Runs the graph of `slot` once, in the band of a frame, to its end: a run that does not end
 /// done stops the shape.
-pub fn run_once(me: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
+pub(crate) fn run_once(me: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
     let ticket = me
         .run_graph(slot, Band::Frame, VersionBase(0))
         .map_err(|e| format!("a run of the image: {e}"))?;
@@ -227,7 +233,7 @@ pub fn run_once(me: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> 
 
 /// Compiles, binds and installs the graph `graph` of an image of `device`, its two nodes of the
 /// module `module`, wrapped by `clocks`.
-pub fn install(
+pub(crate) fn install(
     scheduler: &Scheduler,
     device: &Arc<GpuDevice>,
     clocks: &Arc<Clocks>,

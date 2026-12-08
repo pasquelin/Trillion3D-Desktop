@@ -57,6 +57,10 @@ use crate::setup::{Setup, Shape};
 const NAME: &str = "bench.gpu_copies.surface";
 /// Fixed (format): the format of the surface and of its output, which every API announces.
 const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+/// Fixed (structure): the bound given to an acquisition, none: the image is that of the update
+/// the turn found, held by the link, and under Metal the layer bounds its own wait anyway
+/// (`GpuSurface::acquire`); the turn never waits there.
+const NO_WAIT: NanoDuration = NanoDuration(0);
 /// Fixed (structure): the reading of the clock of a turn around its acquisition and its present,
 /// added to those of its calls of `link_update`.
 const PRESENT_READING: u64 = 1;
@@ -197,7 +201,7 @@ impl Presenter {
         self.frame += 1;
         let start = Instant::now();
         let acquired = surface
-            .acquire(&self.device, NanoDuration(0))
+            .acquire(&self.device, NO_WAIT)
             .map_err(|e| format!("an acquisition: {e}"))?;
         let Some(image) = acquired else {
             return Ok(Err(format!(

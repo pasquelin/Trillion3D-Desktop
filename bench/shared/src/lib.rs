@@ -3003,6 +3003,11 @@ impl<'a> ParamsReader<'a> {
         self.field(key, "a whole number", Value::as_u64)
     }
 
+    /// A whole number within 32 bits.
+    pub fn whole_u32(&self, key: &str) -> Result<u32, String> {
+        u32::try_from(self.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
+    }
+
     /// A list of whole numbers.
     pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
         self.list(key, "whole", Value::as_u64)

@@ -11,7 +11,7 @@
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::reading::SUMMARY;
-use bench_runner::pair::{NOT_SLOWER, SLOWER, TickRule, Words};
+use bench_runner::pair::{TickRule, Words};
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
@@ -30,38 +30,10 @@ pub const LAUNCH_FIELDS: &[&str] = &[
 /// its step is the resolution of the path times them.
 pub const RULE: TickRule = TickRule::TimesReadings;
 
-/// The words of issue 2, the head slower on `slower`.
-fn loss_words(slower: &[String]) -> String {
-    format!(
-        "issue {SLOWER}: the head is slower beyond the noise on {}: a loss (DEC-080); the change \
-         is not kept as it is: the head is read again, and the bench run again",
-        slower.join(", ")
-    )
-}
-
-/// The words of issue 1, the head faster on `faster`.
-fn not_slower_words(faster: &[String]) -> String {
-    if faster.is_empty() {
-        format!(
-            "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
-             path, at p50 nor at p99: no gain measured on this machine"
-        )
-    } else {
-        format!(
-            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
-             at p99, and faster beyond it on {}: a gain measured on this machine",
-            faster.join(", ")
-        )
-    }
-}
-
-/// The words of this bench's issues.
+/// The words of this bench's issues: those of a bench that cites no point of its design
+/// (`Words::plain`).
 pub fn words() -> Words {
-    Words {
-        loss: Box::new(loss_words),
-        not_slower: Box::new(not_slower_words),
-        extra: Vec::new(),
-    }
+    Words::plain()
 }
 
 /// The rule as the result writes it: the common text, then what is this bench's own.
@@ -84,7 +56,7 @@ pub fn noise_rule() -> String {
 mod tests {
     use super::*;
     use crate::copies::FRAME;
-    use bench_runner::pair::{self, Build, Control, Launch, UNDECIDED};
+    use bench_runner::pair::{self, Build, Control, Launch, NOT_SLOWER, SLOWER, UNDECIDED};
     use serde_json::{Value, json};
 
     /// The reading of one path over every launch, by the rule of this bench.

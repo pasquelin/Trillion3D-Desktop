@@ -16,7 +16,7 @@ pub const REFERENCE: &str = "T3DD_GPU_PLAN_REFERENCE";
 /// The branch the reference is read from (bench.gpu_plan.mainline).
 pub const MAINLINE: &str = "T3DD_GPU_PLAN_MAINLINE";
 /// The folder of the copies and their builds (bench.gpu_plan.work).
-pub const WORK: &str = "T3DD_GPU_PLAN_WORK";
+const WORK: &str = "T3DD_GPU_PLAN_WORK";
 /// The result file of the control « A against A » of the session (bench.gpu_plan.control): no
 /// default; read by a measure whose two builds hold different crates
 /// (`bench_runner::pair::Control`).
@@ -38,7 +38,7 @@ pub const EXECUTIONS: &str = "T3DD_GPU_PLAN_EXECUTIONS";
 /// The most the wait for the value of an image lasts (bench.gpu_plan.wait_limit_ms).
 const WAIT_LIMIT_MS: &str = "T3DD_GPU_PLAN_WAIT_LIMIT_MS";
 /// The bench's own folder in the work folder.
-pub const WORK_FOLDER: &str = "t3dd-gpu-plan";
+const WORK_FOLDER: &str = "t3dd-gpu-plan";
 /// The shapes of an image, in the order a launch plays them: the names of the measured program
 /// (`timed/src/image.rs`, `Shape::name`).
 pub const SHAPE_NAMES: &[&str] = &["plain", "kept"];
@@ -48,7 +48,7 @@ pub const STAGES: &[&str] = &["plan", "parts", "submit"];
 
 /// Setting default (bench.gpu_plan.mainline): the branch the lots of the engine start from and
 /// merge into. The reference is the last commit of it the head took (their merge base).
-pub const DEFAULT_MAINLINE: &str = "develop";
+const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.gpu_plan.bands): the bands of an image, 64: the image the design names
 /// for this bench (docs/design/gpu.md, amendment 34, line 7 (c)).
 pub const DEFAULT_BANDS: u64 = 64;
@@ -113,46 +113,17 @@ pub struct Settings {
 }
 
 /// The paths of `shapes`: one per shape and per stage, in the order of the measured program.
-pub fn paths_of(shapes: &[String]) -> Vec<String> {
+fn paths_of(shapes: &[String]) -> Vec<String> {
     shapes
         .iter()
         .flat_map(|shape| STAGES.iter().map(move |stage| format!("{shape}-{stage}")))
         .collect()
 }
 
-/// Fixed (structure): the thread of the measured program, attached to its scheduler beside the
-/// parts, busy while they run.
-const PROGRAM_THREADS: u64 = 1;
-
-/// Refuses parts that do not divide the bands, or more busy threads — the parts and the thread
-/// of the measured program — than the units the system lets this process run on, `units`: the
-/// plan shares equal bands in as many blocks as parts only when they divide them, and a thread
-/// that waits for a core measures the system (DEC-148: the units read, never assumed). The
-/// measured program checks the units again on the topology it reads at each launch.
+/// Refuses parts that do not divide the bands, or more busy threads than units
+/// (`bench_runner::pair::parts_fit`).
 fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
-    if !bands.is_multiple_of(parts) {
-        return Err(Stop::Usage(format!(
-            "{PARTS} ({parts}) must divide {BANDS} ({bands}): the plan shares equal bands in as \
-             many blocks as parts only then, which each image of the bench checks"
-        )));
-    }
-    let busy = parts.saturating_add(PROGRAM_THREADS);
-    if busy > units {
-        return Err(Stop::Usage(format!(
-            "{PARTS} ({parts}): {busy} busy threads (the parts and the thread of the measured \
-             program) on a machine that lets this process run on {units} units; lower it"
-        )));
-    }
-    Ok(())
-}
-
-/// The units the system lets this process run on, when it says them: otherwise the check at the
-/// start is passed over, the measured program checking the units again on the topology it reads
-/// at each launch.
-fn units() -> Option<u64> {
-    std::thread::available_parallelism()
-        .ok()
-        .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
+    pair::parts_fit((BANDS, bands), (PARTS, parts), units)
 }
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
@@ -171,7 +142,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .collect();
     let bands = whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
-    parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
+    parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
     let lots = whole_setting(LOTS, DEFAULT_LOTS, pair::CHECKED_BY_THE_TAIL)?;
@@ -307,15 +278,6 @@ mod tests {
         ));
         assert!(enough_for_a_tail(1, 1, true).is_ok());
         assert!(matches!(enough_for_a_tail(0, 1, true), Err(Stop::Usage(_))));
-    }
-
-    /// Parts that do not divide the bands, or more busy threads than units, are refused.
-    #[test]
-    fn parts_that_do_not_fit_are_refused() {
-        assert!(parts_fit(64, 8, 12).is_ok());
-        assert!(matches!(parts_fit(64, 7, 12), Err(Stop::Usage(_))));
-        assert!(matches!(parts_fit(64, 8, 8), Err(Stop::Usage(_))));
-        assert!(parts_fit(64, 8, 9).is_ok());
     }
 
     /// Each shape gives a path per stage, in the order of the measured program.

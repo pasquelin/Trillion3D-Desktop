@@ -173,19 +173,6 @@ fn submitted_later(
     }
 }
 
-/// The point of the last value submitted on the main queue.
-pub fn last_submitted(device: &GpuDevice) -> TimelinePoint {
-    let value = device
-        .queue_report()
-        .iter()
-        .find(|entry| entry.role == QueueRole::Main)
-        .map_or(0, |entry| entry.submitted);
-    TimelinePoint {
-        role: QueueRole::Main,
-        value,
-    }
-}
-
 /// Plays service points until `ring` may be named by a tape, at most `limit`: a realization makes
 /// a ring resident at the service point after its creation.
 pub fn ready(device: &GpuDevice, ring: &ReadbackRing, limit: NanoDuration) -> Result<(), String> {

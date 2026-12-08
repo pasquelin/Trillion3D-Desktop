@@ -14,17 +14,17 @@ use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
 /// The crates measured, relative to the root of the repository: the layer, its realization on
 /// Metal and the boundary of that realization, whose interfaces the lines measured change
 /// together.
-pub const MEASURED_CRATES: &[&str] = &[
+const MEASURED_CRATES: &[&str] = &[
     "crates/t3dd_gpu",
     "crates/t3dd_gpu_metal",
     "crates/t3dd_metal_bridge",
 ];
 /// The measured program, relative to the root.
-pub const TIMED: &str = "bench/gpu-encodage-copies/timed";
+const TIMED: &str = "bench/gpu-encodage-copies/timed";
 /// The profile the measured program is built with: that of a shipped game, which unwinds
 /// (DEC-204): the code of the encoding and of the presentation a game ships, its cleanup pads
 /// included.
-pub const PROFILE: &str = "game-release";
+const PROFILE: &str = "game-release";
 /// The measured program, as `ps` names it.
 pub const TIMED_PROGRAM: &str = "gpu-encodage-copies-timed";
 

@@ -16,7 +16,7 @@ pub const REFERENCE: &str = "T3DD_GPU_COPIES_REFERENCE";
 /// The branch the reference is read from (bench.gpu_copies.mainline).
 pub const MAINLINE: &str = "T3DD_GPU_COPIES_MAINLINE";
 /// The folder of the copies and their builds (bench.gpu_copies.work).
-pub const WORK: &str = "T3DD_GPU_COPIES_WORK";
+const WORK: &str = "T3DD_GPU_COPIES_WORK";
 /// The result file of the control « A against A » of the session (bench.gpu_copies.control): no
 /// default; read by a measure whose two builds hold different crates
 /// (`bench_runner::pair::Control`).
@@ -57,7 +57,7 @@ const UPDATE_LIMIT_MS: &str = "T3DD_GPU_COPIES_UPDATE_LIMIT_MS";
 /// (bench.gpu_copies.most_link_calls).
 const MOST_LINK_CALLS: &str = "T3DD_GPU_COPIES_MOST_LINK_CALLS";
 /// The bench's own folder in the work folder.
-pub const WORK_FOLDER: &str = "t3dd-gpu-encodage-copies";
+const WORK_FOLDER: &str = "t3dd-gpu-encodage-copies";
 /// The shapes, in the order a launch plays them, each with its path: the names of the measured
 /// program (`timed/src/encode.rs`, `timed/src/surface.rs`).
 pub const SHAPE_PATHS: &[(&str, &str)] = &[
@@ -71,7 +71,7 @@ pub const ENCODING_SHAPES: &[&str] = &["buffer", "rows"];
 
 /// Setting default (bench.gpu_copies.mainline): the branch the lots of the engine start from and
 /// merge into. The reference is the last commit of it the head took (their merge base).
-pub const DEFAULT_MAINLINE: &str = "develop";
+const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.gpu_copies.bands): the bands of an image, 8: each its own pass of
 /// copies, as the bands of the image the design names (« N copies par bande », docs/design/gpu.md
 /// amendment 34, line 1 (f)).
@@ -207,7 +207,7 @@ pub struct Settings {
 }
 
 /// The paths of `shapes`, in the order of the measured program.
-pub fn paths_of(shapes: &[String]) -> Vec<String> {
+fn paths_of(shapes: &[String]) -> Vec<String> {
     SHAPE_PATHS
         .iter()
         .filter(|(shape, _)| shapes.iter().any(|s| s == shape))
@@ -215,30 +215,10 @@ pub fn paths_of(shapes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Fixed (structure): the thread of the measured program, attached to its scheduler beside the
-/// parts, busy while they run.
-const PROGRAM_THREADS: u64 = 1;
-
-/// Refuses parts that do not divide the bands, or more busy threads — the parts and the thread
-/// of the measured program — than the units the system lets this process run on, `units`: the
-/// plan shares equal bands in as many blocks as parts only when they divide them, and a thread
-/// that waits for a core measures the system (DEC-148: the units read, never assumed). The
-/// measured program checks the units again on the topology it reads at each launch.
+/// Refuses parts that do not divide the bands, or more busy threads than units
+/// (`bench_runner::pair::parts_fit`).
 fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
-    if !bands.is_multiple_of(parts) {
-        return Err(Stop::Usage(format!(
-            "{PARTS} ({parts}) must divide {BANDS} ({bands}): the plan shares equal bands in as \
-             many blocks as parts only then, which each image of the bench checks"
-        )));
-    }
-    let busy = parts.saturating_add(PROGRAM_THREADS);
-    if busy > units {
-        return Err(Stop::Usage(format!(
-            "{PARTS} ({parts}): {busy} busy threads (the parts and the thread of the measured \
-             program) on a machine that lets this process run on {units} units; lower it"
-        )));
-    }
-    Ok(())
+    pair::parts_fit((BANDS, bands), (PARTS, parts), units)
 }
 
 /// Refuses a whole setting `name` past `most`.
@@ -298,15 +278,6 @@ fn whole_words(bytes: u64) -> Result<u64, Stop> {
     Ok(bytes)
 }
 
-/// The units the system lets this process run on, when it says them: otherwise the check at the
-/// start is passed over, the measured program checking the units again on the topology it reads
-/// at each launch.
-fn units() -> Option<u64> {
-    std::thread::available_parallelism()
-        .ok()
-        .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
-}
-
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure.
 pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
@@ -326,7 +297,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let copies = bounded_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
     rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
-    parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
+    parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
     let copy_bytes = whole_words(bounded_setting(
         COPY_BYTES,
         DEFAULT_COPY_BYTES,
@@ -501,15 +472,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Parts that do not divide the bands, or more busy threads than units, are refused.
-    #[test]
-    fn parts_that_do_not_fit_are_refused() {
-        assert!(parts_fit(8, 1, 2).is_ok());
-        assert!(matches!(parts_fit(8, 3, 12), Err(Stop::Usage(_))));
-        assert!(matches!(parts_fit(8, 8, 8), Err(Stop::Usage(_))));
-        assert!(parts_fit(8, 8, 9).is_ok());
-    }
 
     /// A copy of buffer holds whole words; a bound past its most is refused.
     #[test]
