@@ -11,6 +11,7 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_controls::settings::{LookValues, TextValues};
+use t3dd_engine::settings::foundation;
 use t3dd_module::ModuleDefinition;
 use t3dd_reflect::{NumericRange, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
@@ -27,9 +28,23 @@ const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
 const CONTROLS_MODULE: ModuleName = ModuleName("controls");
 
+/// The profile the editor opens its registry for, as a host of development: the defaults it
+/// shows, and the levels of the channels of the journal.
+const PROFILE: HostProfile = HostProfile::Development;
+
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
 static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
+
+/// Fixed (structure): the modules of the engine whose declarations the editor inscribes, in the
+/// order the editor inscribes them, each by the name its crate exports (`MODULE_NAME`, the name
+/// its manifest gives, which the test `the_name_of_each_module_is_the_one_its_manifest_gives`
+/// holds to).
+static MODULES: [(ModuleName, &dyn ModuleDefinition); 3] = [
+    (t3dd_gpu::MODULE_NAME, &GPU_MODULE),
+    (t3dd_input::MODULE_NAME, &t3dd_input::MODULE),
+    (t3dd_link::MODULE_NAME, &t3dd_link::MODULE),
+];
 
 /// The sets of settings the crates of the engine declare that the editor does not inscribe, each
 /// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
@@ -50,6 +65,25 @@ pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
+
+/// The settings with keys whose keys the editor names none of, each by its declared name, with
+/// its reason: they have no line in the window. Every other setting of a set inscribed has one
+/// line per key, which the test
+/// `every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys` holds to.
+#[cfg(test)]
+const WITHOUT_KEYS: [(&str, &str); 2] = [
+    (
+        "module.*.initial_state",
+        "one key per module the project takes, its default from the manifest of the module: the \
+         editor reads no manifest of modules yet (its pages of the modules, docs/design/\
+         editeur-reglages.md §3.6, lot L4)",
+    ),
+    (
+        "frame.family.*.budget_permille",
+        "one key per family of systems a module declares: none of the modules the editor \
+         inscribes declares one yet; the first that does gives this setting its line",
+    ),
+];
 
 /// What the editor inscribes in its registry: the sets of keys of the settings per key, declared
 /// first, and every set with the module it is inscribed for.
@@ -77,14 +111,13 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
         sets.iter().map(move |set| (module, *set))
     };
-    let mut keys = vec![
-        (
-            t3dd_engine::settings::foundation::JOURNAL_CHANNELS,
-            t3dd_engine::settings::foundation::journal_channel_keys(),
-        ),
-        // The families of systems of the host: none yet.
-        (t3dd_frame::FAMILY_KEYS, Vec::new()),
-    ];
+    // The keys of `journal.level.*` and of `frame.family.*.budget_permille`, from the
+    // declarations of the modules, as the engine freezes them at its start (`journal_channels`,
+    // `journal_level_keys`, `ModuleDeclarations::family_budget_keys`): the editor freezes no
+    // journal of its own.
+    let mut module_channels = Vec::new();
+    let mut families = Vec::new();
+    let mut keys = Vec::new();
     let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
             // The editor's own first: on the page General, its section comes first, open.
             .chain(
@@ -98,7 +131,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 ENGINE_MODULE,
             ))
             .chain(each(
-                t3dd_engine::settings::foundation::FOUNDATION_SETS,
+                foundation::FOUNDATION_SETS,
                 ENGINE_MODULE,
             ))
             .chain(each(
@@ -113,10 +146,10 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
             .chain([(ECS_MODULE, t3dd_ecs::settings::EcsSpatialSettings::DECL)])
             .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
             .collect();
-    let modules: [&dyn ModuleDefinition; _] =
-        [&GPU_MODULE, &t3dd_input::MODULE, &t3dd_link::MODULE];
-    for module in modules {
+    for (name, module) in MODULES {
         let declared = module.declare().map_err(|error| error.to_string())?;
+        declared.journal_channels_of(name, &mut module_channels);
+        declared.family_budget_keys(&mut families);
         keys.extend(
             declared
                 .keyed_sets()
@@ -130,7 +163,16 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 .map(|set| (module_of(set), *set)),
         );
     }
-    // The host of the modules: one value per module (`modules`), none named here.
+    keys.push((
+        foundation::JOURNAL_CHANNELS,
+        foundation::journal_level_keys(
+            PROFILE,
+            &foundation::journal_channels(PROFILE, &module_channels),
+        ),
+    ));
+    keys.push((t3dd_frame::FAMILY_KEYS, families));
+    // The host of the modules: one value per module the project takes (`modules`), none named
+    // here (`WITHOUT_KEYS`).
     let host = t3dd_module::ModuleStateSettings::DECL;
     keys.extend(
         host.settings
@@ -205,7 +247,7 @@ impl EngineSettings {
     /// The registry with every set of the engine, frozen. At the opening: it allocates.
     pub(crate) fn open() -> Result<Self, String> {
         let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
-        let mut builder = SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development);
+        let mut builder = SettingsBuilder::new(&[], HostKind::Editor, PROFILE);
         let inscribed = inscribed()?;
         let read = inscribed.read;
         for (name, keys) in &inscribed.keys {
@@ -1017,5 +1059,136 @@ mod tests {
         assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
         assert_eq!(head.settle_every, std::time::Duration::from_millis(50));
         assert_eq!(settings.followed().present.now().display_margin_ms, 6);
+    }
+
+    /// Each setting of each set the editor inscribes is in its registry, so the window has a line
+    /// for it: a setting with keys has one per key; one whose keys the editor names none of is
+    /// said, with its reason, in `WITHOUT_KEYS`, never left out in silence. An entry of that list
+    /// that has a key since, or that no set declares, fails too.
+    #[test]
+    fn every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys() {
+        let Ok(settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let inscribed = match inscribed() {
+            Ok(inscribed) => inscribed,
+            Err(message) => panic!("{message}"),
+        };
+        let index = settings.registry.decl_index();
+        let own = t3dd_settings::RegistrySettings::DECL;
+        let mut missing = Vec::new();
+        let mut declared = 0;
+        for set in inscribed.sets.iter().map(|(_, set)| *set).chain([own]) {
+            for (rank, setting) in set.settings.iter().enumerate() {
+                declared += 1;
+                let lines = every_key(&settings.registry)
+                    .filter(|key| {
+                        index.location(*key).is_some_and(|(held, field)| {
+                            std::ptr::eq(held, set) && field.index() == rank
+                        })
+                    })
+                    .count();
+                let said = WITHOUT_KEYS.iter().find(|(name, _)| *name == setting.name);
+                if let Some((_, why)) = said {
+                    assert!(
+                        lines == 0,
+                        "{} has a line: it leaves WITHOUT_KEYS, where it was said because {why}",
+                        setting.name
+                    );
+                } else if lines == 0 {
+                    missing.push(setting.name);
+                }
+            }
+        }
+        // The registry holds the settings of these sets and no other: each setting declared has
+        // its keys there, but those said without any.
+        let mut located: Vec<(usize, usize)> = every_key(&settings.registry)
+            .filter_map(|key| index.location(key))
+            .map(|(set, field)| (set.address(), field.index()))
+            .collect();
+        located.sort_unstable();
+        located.dedup();
+        assert_eq!(
+            located.len() + WITHOUT_KEYS.len(),
+            declared,
+            "the settings of the registry against those the sets inscribed declare"
+        );
+        assert!(
+            missing.is_empty(),
+            "settings the editor inscribes with no line in its window, and not said: {missing:?}"
+        );
+        for (name, why) in WITHOUT_KEYS {
+            let still = inscribed
+                .sets
+                .iter()
+                .any(|(_, set)| set.settings.iter().any(|setting| setting.name == name));
+            assert!(
+                still,
+                "{name} is said without keys for nothing (said because {why})"
+            );
+        }
+    }
+
+    /// The keys of `journal.level.*` are the channels of the foundation, in their order, then
+    /// those the modules the editor inscribes declare, in theirs: one line per channel, nine
+    /// today (the eight of the foundation and the GPU's).
+    #[test]
+    fn the_levels_of_the_journal_are_the_channels_of_the_foundation_and_of_the_modules() {
+        let Ok(settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let mut expected: Vec<String> = foundation::FOUNDATION_CHANNELS
+            .iter()
+            .map(|(channel, _)| format!("journal.level.{channel}"))
+            .collect();
+        for (name, module) in MODULES {
+            let Ok(declared) = module.declare() else {
+                panic!("the module {} declares itself", name.0);
+            };
+            expected.extend(
+                declared
+                    .channels()
+                    .iter()
+                    .map(|channel| format!("journal.level.{}", channel.name)),
+            );
+        }
+        let found: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with("journal.level."))
+            .collect();
+        assert_eq!(found, expected);
+    }
+
+    /// The name the editor gives each module it inscribes (its crate's `MODULE_NAME`) is the one
+    /// its manifest gives (`name` of `[package.metadata.t3dd.module]`), which a project takes it
+    /// under. The manifests are read as text: the editor links no reader of the catalog.
+    #[test]
+    fn the_name_of_each_module_is_the_one_its_manifest_gives() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let manifests = [
+            ("t3dd_gpu_module", t3dd_gpu::MODULE_NAME),
+            ("t3dd_input", t3dd_input::MODULE_NAME),
+            ("t3dd_link", t3dd_link::MODULE_NAME),
+        ];
+        assert_eq!(
+            manifests.map(|(_, name)| name),
+            MODULES.map(|(name, _)| name),
+            "one manifest per module inscribed"
+        );
+        for (folder, name) in manifests {
+            let path = crates.join(folder).join("Cargo.toml");
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => panic!("{}: {error}", path.display()),
+            };
+            let given = text
+                .lines()
+                .skip_while(|line| line.trim() != "[package.metadata.t3dd.module]")
+                .skip(1)
+                .take_while(|line| !line.trim_start().starts_with('['))
+                .find_map(|line| line.trim().strip_prefix("name = \""))
+                .and_then(|rest| rest.strip_suffix('"'));
+            assert_eq!(given, Some(name.0), "{}", path.display());
+        }
     }
 }

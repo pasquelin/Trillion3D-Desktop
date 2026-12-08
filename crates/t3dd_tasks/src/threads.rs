@@ -209,6 +209,21 @@ pub struct DedicatedSpec {
     pub occupancy: CoreOccupancy,
 }
 
+impl DedicatedSpec {
+    /// A thread of service named `name`, which sleeps at rest: its class and its stack those
+    /// its settings give. The name says the occupation at each call; a thread that occupies a
+    /// core during the frame writes its spec in full.
+    pub const fn sleeping_service(name: &'static str) -> Self {
+        Self {
+            name,
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        }
+    }
+}
+
 /// What a thread of the scheduler is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadKind {
@@ -902,7 +917,8 @@ mod thread_bodies;
 
 #[cfg(test)]
 mod stop_tests {
-    use super::thread_bodies::{ended, spec, until_asked, until_released};
+    use super::DedicatedSpec;
+    use super::thread_bodies::{ended, until_asked, until_released};
     use crate::participant::given_machine;
     use crate::{Count, Scheduler, SchedulerConfig, TaskError};
 
@@ -921,7 +937,7 @@ mod stop_tests {
         let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
-        let first = opener.spawn_dedicated(spec("test-first"), body)?;
+        let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
         assert!(
             !first.watch().stop_requested(),
             "the first thread of a place was born asked to stop"
@@ -932,7 +948,8 @@ mod stop_tests {
         assert!(ended(&first));
 
         let (release, body) = until_released();
-        let second = opener.spawn_dedicated(spec("test-second"), body)?;
+        let second =
+            opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-second"), body)?;
         assert_eq!(second.place.at, first.place.at, "another place was taken");
         assert!(
             !second.watch().stop_requested(),
@@ -941,7 +958,10 @@ mod stop_tests {
         drop(release);
         assert!(ended(&second));
 
-        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
+        let successor = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-successor"),
+            until_asked(),
+        )?;
         assert_eq!(
             successor.place.at, first.place.at,
             "another place was taken"
@@ -975,7 +995,8 @@ pub(crate) mod priming_tests {
 
     use t3dd_base::{ErrorCode, ModuleName};
 
-    use super::thread_bodies::{ended, spec};
+    use super::DedicatedSpec;
+    use super::thread_bodies::ended;
     use super::until;
     use crate::participant::given_machine;
     use crate::priming::primings_of;
@@ -1034,8 +1055,13 @@ pub(crate) mod priming_tests {
             let _ = send.send(context.enlist_priming(kind, TaskPayload([0; 4])));
         });
         let thread = match owner {
-            Some(owner) => opener.spawn_dedicated_for(owner, spec("test-priming-thread"), body)?,
-            None => opener.spawn_dedicated(spec("test-priming-thread"), body)?,
+            Some(owner) => opener.spawn_dedicated_for(
+                owner,
+                DedicatedSpec::sleeping_service("test-priming-thread"),
+                body,
+            )?,
+            None => opener
+                .spawn_dedicated(DedicatedSpec::sleeping_service("test-priming-thread"), body)?,
         };
         assert!(ended(&thread), "the thread did not end");
         receive
@@ -1094,7 +1120,22 @@ pub(crate) mod priming_tests {
 
 #[cfg(test)]
 mod role_tests {
-    use super::DedicatedRole;
+    use super::{CoreOccupancy, DedicatedRole, DedicatedSpec};
+
+    /// A sleeping service is the spec the sites wrote by hand: of service, its class and its
+    /// stack from its settings, asleep at rest. A wrong occupation would take a worker of frame
+    /// away (§3.19).
+    #[test]
+    fn a_sleeping_service_is_a_service_that_sleeps() {
+        let written = DedicatedSpec {
+            name: "test-sleeper",
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        };
+        assert_eq!(DedicatedSpec::sleeping_service("test-sleeper"), written);
+    }
 
     /// The `match` of `index` in accord with `ALL`: each role at its place (amendment 26
     /// point 19 (g)).

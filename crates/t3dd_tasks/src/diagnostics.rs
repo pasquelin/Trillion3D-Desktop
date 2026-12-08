@@ -2141,13 +2141,7 @@ mod tests {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };
-        let spec = crate::threads::DedicatedSpec {
-            name: "test-window",
-            role: DedicatedRole::Service,
-            class: None,
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
-        };
+        let spec = crate::threads::DedicatedSpec::sleeping_service("test-window");
         let owner = crate::threads::TaskOwner {
             module: ModuleName("window"),
             instance: 4,

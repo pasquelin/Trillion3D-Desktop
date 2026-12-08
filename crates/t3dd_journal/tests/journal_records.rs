@@ -143,6 +143,7 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
         name: "test.records.levels",
         module: ModuleName("test"),
         level: JournalLevel::Warning,
+        origin: Some("TEST_LEVEL"),
     }])?;
     assert_eq!(
         freeze_channels(&[]).map_err(|error| error.code().as_str()),
@@ -165,6 +166,16 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
     set_channel_level("test.records.levels", JournalLevel::Info)?;
     journal!(info, "test.records.levels", "info kept");
     assert_eq!(channels()[0].level(), JournalLevel::Info);
+    // The level it was declared at, and its constant, are kept for a second host.
+    assert_eq!(
+        channels()[0].declaration(),
+        ChannelDeclaration {
+            name: "test.records.levels",
+            module: ModuleName("test"),
+            level: JournalLevel::Warning,
+            origin: Some("TEST_LEVEL"),
+        }
+    );
     assert_eq!(
         set_channel_level("test.records.absent", JournalLevel::Info),
         Err(JournalError::ChannelUnknown)

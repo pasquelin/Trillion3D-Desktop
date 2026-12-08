@@ -8,7 +8,7 @@
 
 use t3dd_base::StableId;
 use t3dd_collections::FastMap;
-use t3dd_ecs::ComponentKey;
+use t3dd_ecs::{ComponentKey, ReferenceJudgments};
 
 use crate::document::store::{Column, Document, NONE, References, Work};
 use crate::document::walk::each_handle_at;
@@ -233,7 +233,12 @@ impl Document {
             work,
             ..
         } = self;
-        refer_in((columns, references, referrers), work, (owner, key, row));
+        let judgments = &mut ReferenceJudgments::new();
+        refer_in(
+            (columns, references, referrers),
+            (work, judgments),
+            (owner, key, row),
+        );
     }
 
     /// Forgets the references of the value of type `key` of the object `owner`: its chain in
@@ -247,17 +252,17 @@ impl Document {
     pub(crate) fn refer_all(&mut self) {
         self.referrers.clear();
         for index in 0..self.columns.len() {
-            let Some((desc, rows)) = self
+            let Some(rows) = self
                 .columns
                 .get(index)
                 .and_then(Option::as_ref)
-                .map(|column| (column.values.desc(), column.owners.len()))
+                .filter(|column| column.holds_references)
+                .map(|column| column.owners.len())
             else {
                 continue;
             };
-            if !self.work.holds_entities(index, desc) {
-                continue;
-            }
+            // The verdicts of the walk kept for the whole column.
+            let mut judgments = ReferenceJudgments::new();
             for row in 0..rows {
                 let owner = self
                     .columns
@@ -275,7 +280,11 @@ impl Document {
                     })
                     .map(|link| link.key);
                 if let Some(key) = key {
-                    self.refer(owner, key, to_u32(row));
+                    refer_in(
+                        (&self.columns, &self.references, &mut self.referrers),
+                        (&mut self.work, &mut judgments),
+                        (owner, key, to_u32(row)),
+                    );
                 }
             }
         }
@@ -283,25 +292,24 @@ impl Document {
 }
 
 /// Counts in the references of the value `(owner, key, row)` of `columns`, its identities read
-/// in `references`, into `referrers`, with the buffers of `work`: what `Document::refer`
+/// in `references`, into `referrers`, with the buffers of `work` and the verdicts `judgments`
+/// (kept by the caller for the rows of a column): what `Document::refer`
 /// does, for a caller that holds its `Work` apart (a copy).
 pub(crate) fn refer_in(
     (columns, references, referrers): (&[Option<Column>], &References, &mut Referrers),
-    work: &mut Work,
+    (work, judgments): (&mut Work, &mut ReferenceJudgments),
     (owner, key, row): (u32, ComponentKey, u32),
 ) {
-    let index = usize::from(key.raw());
-    let Some(column) = columns.get(index).and_then(Option::as_ref) else {
+    let Some(column) = columns.get(usize::from(key.raw())).and_then(Option::as_ref) else {
         return;
     };
-    if !work.holds_entities(index, column.values.desc()) {
+    if !column.holds_references {
         return;
     }
     let Some(value) = column.values.row(row) else {
         return;
     };
-    let buffers = (&mut work.walk_path, &mut work.walk_depths);
-    each_handle_at(value, buffers, &mut |handle, _| {
+    each_handle_at(value, (judgments, &mut work.walk_path), &mut |handle, _| {
         if let Some(target) = references.id_of_handle(handle) {
             referrers.add(target, owner, key);
         }

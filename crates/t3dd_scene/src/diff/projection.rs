@@ -23,7 +23,7 @@ use core::cell::Cell;
 
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
-use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
+use t3dd_ecs::{ComponentKey, EntityHandle, Name, ReferenceJudgments, Role, StableIdentity, World};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch};
@@ -120,9 +120,8 @@ pub struct ProjectionDiff {
     /// The fields of the object whose value, in the world, names an entity without identity:
     /// by stable type name and field.
     unidentified: Vec<(&'static str, &'static str)>,
-    /// The buffers of the walk of the references of a value.
+    /// The buffer of the walk of the references of a value.
     path: String,
-    depths: Vec<usize>,
 }
 
 impl ProjectionDiff {
@@ -272,8 +271,8 @@ impl ProjectionDiff {
         let has = object
             .resolution
             .write_component(
-                object.index,
-                key,
+                (object.index, key),
+                world.types(),
                 object.sources,
                 &mut self.scratch,
                 &mut **value,
@@ -300,11 +299,14 @@ impl ProjectionDiff {
         // Only then, and only when a stand-in served, the fields that hold one: said
         // `Unwritable` by the walk, never compared.
         if stand_in.used.get() {
+            // A component the writer gave is a structure (`ComponentWriter::write_component`
+            // refuses any other kind, the whole component then said `Unwritable` above): the
+            // first piece of a path is one of its own fields.
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
             each_handle_at(
                 &*held,
-                (&mut self.path, &mut self.depths),
+                (&mut ReferenceJudgments::new(), &mut self.path),
                 &mut |handle, path| {
                     let top = path.split('.').next().unwrap_or(path);
                     let field = desc.fields.iter().find(|field| field.name == top);

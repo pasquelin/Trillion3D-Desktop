@@ -7,9 +7,9 @@ use t3dd_command::{InvocationId, Registry, command_args, command_result, command
 
 use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_settings};
 use crate::build_time::{
-    ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_MODIFIED_CRATE,
-    DEFAULT_PROFILE, MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT,
-    ProgressEvent, SEED_ARGUMENT, Seed, silences_cargo,
+    ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_PROFILE, MODE_ARGUMENT,
+    MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, ProgressEvent, SEED_ARGUMENT,
+    Seed, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -83,8 +83,9 @@ pub struct MeasureArgs {
     pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
     pub profile: String,
-    /// The crate changed before each incremental trial (incremental only); `t3dd_engine` when
-    /// absent.
+    /// The crate changed before each incremental trial (incremental only); when absent, the
+    /// leaf on top of the graph of the workspace, read at each measure (a default member no
+    /// member depends on, the one that depends on the most members).
     pub modified_crate: Option<String>,
     /// Accept a modified crate that other crates depend on (incremental only).
     pub allow_dependents: bool,
@@ -170,6 +171,8 @@ impl MeasureArgs {
 
     /// The options of the measure these arguments ask for, with the settings `settings`
     /// resolved for the call; refused (2) what they ask and cannot be, before anything runs.
+    /// An incremental measure that names no crate modifies the leaf on top of the graph of the
+    /// workspace it measures, which it reads itself ([`crate::build_time::default_modified_crate`]).
     pub fn options(&self, settings: &BuildTimeSettings) -> Result<Options> {
         let mode = self.mode.ok_or_else(|| {
             Error::Usage(format!(
@@ -201,13 +204,20 @@ impl MeasureArgs {
         let trials = settings.timed_builds()?;
         let log_read_chunk_bytes = settings.log_chunk()?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
-        let modified_crate = match &self.modified_crate {
-            Some(name) => {
-                refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?;
-                name.clone()
+        match &self.modified_crate {
+            Some(name) => refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?,
+            // Arguments for the build choose what it builds, which the leaf of a plain build may
+            // not be: refused from the arguments alone, by the call and its dry run alike.
+            None if measure == Measure::Incremental && !self.cargo_args.is_empty() => {
+                return Err(Error::Usage(format!(
+                    "the measured build is given arguments ({}): name the crate to modify with \
+                     the argument {MODIFIED_CRATE_ARGUMENT}, as the leaf on top of the crate \
+                     graph is read for a plain `cargo build` only",
+                    self.cargo_args.join(" ")
+                )));
             }
-            None => DEFAULT_MODIFIED_CRATE.to_owned(),
-        };
+            None => {}
+        }
         for argument in &self.cargo_args {
             refuse_home_label(CARGO_ARGS_ARGUMENT, argument)?;
         }
@@ -243,17 +253,18 @@ impl MeasureArgs {
                  out"
             )));
         }
+        let build_directory = self
+            .build_dir
+            .as_deref()
+            .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
+            .transpose()?;
         Ok(Options {
             measure,
             trials,
             profile: self.profile.clone(),
-            modified_crate,
+            modified_crate: self.modified_crate.clone(),
             allow_dependents: self.allow_dependents,
-            build_directory: self
-                .build_dir
-                .as_deref()
-                .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
-                .transpose()?,
+            build_directory,
             keep_build_directory: self.keep_build_dir,
             cargo_color: settings.cargo_color.color(),
             trial_timeout: NonZeroU64::new(u64::from(settings.trial_timeout_seconds)),
@@ -512,7 +523,10 @@ pub fn measure_summary(options: &Options) -> String {
     if options.measure == Measure::Incremental {
         text.push_str(&format!(
             ", modified crate {} {} its dependents",
-            options.modified_crate,
+            options
+                .modified_crate
+                .as_deref()
+                .unwrap_or("the leaf on top of the crate graph, read by the measure"),
             if options.allow_dependents {
                 "with"
             } else {

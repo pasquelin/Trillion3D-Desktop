@@ -4,23 +4,10 @@
 
 use std::sync::mpsc;
 
-use super::{
-    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, until,
-};
+use super::{DedicatedContext, DedicatedThread, until};
 
 /// The body of a dedicated thread of the tests.
 pub type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
-
-/// The spec of a dedicated thread of the tests named `name`: a thread of service, which sleeps.
-pub fn spec(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
-}
 
 /// A body that returns once asked to stop, or past the bound of a wait of the tests.
 pub fn until_asked() -> Body {

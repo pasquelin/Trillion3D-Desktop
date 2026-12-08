@@ -1365,6 +1365,8 @@ mod meaning {
     //! walk of the reflection.
 
     use t3dd_base::{AssetId, RawHandle, StableId};
+    use t3dd_ecs::test_support::types_of;
+    use t3dd_ecs::{Component, ComponentSet};
     use t3dd_math::WorldPosition;
     use t3dd_scene::format::syntax::{DocumentFormat, SourceTree, Table, TableKind, cut_blocks};
     use t3dd_scene::format::{
@@ -1979,6 +1981,67 @@ mod meaning {
             out.contains("target = \"0000000000000001-0000000000000002\""),
             "{out}"
         );
+        Ok(())
+    }
+
+    /// The crate, alone in its module.
+    static CRATES: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Crate::DECL],
+    };
+
+    /// The effect, alone in its module.
+    static EFFECTS: ComponentSet = ComponentSet {
+        module: "effects",
+        components: &[EffectInstance::DECL],
+    };
+
+    /// A reader kept from one freeze of the types to another, where the crate and the effect
+    /// exchange their ranks, reads the same records under each: the values it keeps by rank
+    /// of type are those of the freeze it reads with (amendment 23 point 1).
+    #[test]
+    fn a_kept_reader_reads_the_same_records_under_two_freezes() -> Outcome {
+        let crates_first = types_of(&[&CRATES, &EFFECTS])?;
+        let effects_first = types_of(&[&EFFECTS, &CRATES])?;
+        assert_eq!(
+            crates_first.key_of::<Crate>(),
+            effects_first.key_of::<EffectInstance>(),
+            "the ranks exchanged"
+        );
+        let text = one_object(
+            "\n[object.\"test.crate@2\"]\nlabel = \"Crate\"\nmass = 2.5\n\n[object.\"effects.instance@1\"]\neffect = \"5d0c11aa22bb33cc5d0c11aa22bb33cc\"\nseed = 7\nspawn_step = 3\n",
+        );
+        let crate_read = Crate {
+            label: "Crate".to_owned(),
+            mass: 2.5,
+            ..Crate::default()
+        };
+        let effect_read = EffectInstance {
+            effect: AssetId::from_bits(0x5d0c_11aa_22bb_33cc_5d0c_11aa_22bb_33cc),
+            seed: 7,
+            spawn_step: 3,
+            particles: 0,
+        };
+        let migrations = MigrationRegistry::new();
+        let mut reader = RecordReader::new();
+        for types in [&crates_first, &effects_first, &crates_first] {
+            let mut entities = NoEntities;
+            let mut context = ReadContext {
+                types,
+                migrations: &migrations,
+                entities: &mut entities,
+            };
+            let mut records = Records::default();
+            let mut report = ReadReport::new();
+            reader.read(&text, &mut context, &mut records, &mut report)?;
+            assert!(
+                records.kept.is_empty(),
+                "no block refused: {:?}",
+                records.kept
+            );
+            assert_eq!(records.all::<Crate>(), vec![crate_read.clone()]);
+            assert_eq!(records.all::<EffectInstance>(), vec![effect_read.clone()]);
+        }
         Ok(())
     }
 }

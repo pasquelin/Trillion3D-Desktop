@@ -52,6 +52,10 @@ pub(crate) mod values;
 pub(crate) mod walk;
 mod write;
 
+/// The types of the tests of the documents, a number and a pointer, for the tests of the
+/// crate that read documents of them.
+#[cfg(test)]
+pub(crate) use change::tests::things;
 pub use change::{DroppedBlock, DroppedField, OrderKeys, Replaced};
 pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, OverrideTable};
 pub use error::{DocumentError, codes};

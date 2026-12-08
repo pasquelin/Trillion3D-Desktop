@@ -5,7 +5,7 @@
 //! a path where the identity of an asset is due, a literal text in a screen.
 
 use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
+use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
 use crate::document::error::codes;
@@ -15,7 +15,7 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
 use crate::document::values::{Level, ValueReader};
-use crate::document::walk::{each_handle_at, holds_entities};
+use crate::document::walk::each_handle_at;
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, to_u32};
@@ -520,18 +520,18 @@ impl Finish<'_> {
         if !any {
             return;
         }
-        let mut seen = Vec::new();
-        let (mut path, mut depths, mut subject) = (String::new(), Vec::new(), String::new());
+        let (mut path, mut subject) = (String::new(), String::new());
         for column in document.columns.iter().flatten() {
-            let desc = column.values.desc();
-            if !holds_entities(desc, &mut seen) {
+            if !column.holds_references {
                 continue;
             }
+            let desc = column.values.desc();
+            let mut judgments = ReferenceJudgments::new();
             for (row, &owner) in column.owners.iter().enumerate() {
                 let Some(value) = column.values.row(u32::try_from(row).unwrap_or(NONE)) else {
                     continue;
                 };
-                each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
+                each_handle_at(value, (&mut judgments, &mut path), &mut |handle, field| {
                     if let Some(id) = document.references.id_of_handle(handle)
                         && !document.index.contains_key(&id)
                     {
