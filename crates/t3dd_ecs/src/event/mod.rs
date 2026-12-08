@@ -746,10 +746,14 @@ impl EventCells {
 
     /// The bytes the rings hold.
     pub(crate) fn held(&self) -> u64 {
+        self.sum_over_rings(|ring| ring.held())
+    }
+
+    /// The sum of `of` over the rings free to read; one borrowed elsewhere counts for nothing.
+    fn sum_over_rings(&self, of: impl Fn(&dyn EventRing) -> u64) -> u64 {
         self.rings
             .iter()
-            .filter_map(|ring| ring.try_borrow().ok())
-            .map(|ring| ring.held())
+            .filter_map(|ring| ring.try_borrow().ok().map(|ring| of(&**ring)))
             .fold(0, u64::saturating_add)
     }
 
@@ -851,10 +855,7 @@ impl EventCells {
 
     /// The events lost by every reader of every type.
     pub(crate) fn lost(&self) -> u64 {
-        self.rings
-            .iter()
-            .filter_map(|ring| ring.try_borrow().ok().map(|ring| ring.lost()))
-            .fold(0, u64::saturating_add)
+        self.sum_over_rings(|ring| ring.lost())
     }
 
     /// The rings of the types of events of `new` the world does not have, each of `steps`
