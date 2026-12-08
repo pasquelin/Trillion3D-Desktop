@@ -80,19 +80,11 @@ impl DeclaredModules {
     /// The channels of the journal the modules declared, each with its module and its default
     /// level.
     pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {
-        self.host
-            .declarations()
-            .flat_map(|(module, declared)| {
-                declared
-                    .channels()
-                    .iter()
-                    .map(move |channel| t3dd_journal::ChannelDeclaration {
-                        name: channel.name,
-                        module,
-                        level: channel.default_level,
-                    })
-            })
-            .collect()
+        let mut channels = Vec::new();
+        for (module, declared) in self.host.declarations() {
+            declared.journal_channels_of(module, &mut channels);
+        }
+        channels
     }
 }
 

@@ -17,8 +17,32 @@ use crate::codes;
 pub struct DeclaredChannel {
     /// The name of the channel, as `journal!` writes it.
     pub name: &'static str,
-    /// Its level until `journal.level.<channel>` says otherwise.
-    pub default_level: JournalLevel,
+    /// Its level until `journal.level.<channel>` says otherwise, with the constant that names
+    /// it: the origin of the default of its key.
+    pub default_level: ChannelLevel,
+}
+
+/// The level a module gives one of its channels by default, from one constant: its value and
+/// its path, taken from the same tokens (`channel_level!(YOUR_CHANNEL_LEVEL)`), so that the
+/// default of the key `journal.level.<channel>` names the constant that gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChannelLevel {
+    /// The level.
+    pub level: JournalLevel,
+    /// The path of the constant that gives it, as written.
+    pub origin: &'static str,
+}
+
+/// The level a module gives a channel by default, from one constant
+/// (`ModuleDeclarations::journal_channel(NAME, channel_level!(YOUR_CHANNEL_LEVEL))`).
+#[macro_export]
+macro_rules! channel_level {
+    ($constant:path) => {
+        $crate::ChannelLevel {
+            level: $constant,
+            origin: stringify!($constant),
+        }
+    };
 }
 
 /// A memory account a module declares: its name and the tag the allocator gave it.
@@ -112,8 +136,9 @@ impl ModuleDeclarations {
         Ok(account)
     }
 
-    /// A journal channel of the module, with its level by default.
-    pub fn journal_channel(&mut self, name: &'static str, default_level: JournalLevel) {
+    /// A journal channel of the module, with its level by default and the constant that names
+    /// it (`channel_level!`).
+    pub fn journal_channel(&mut self, name: &'static str, default_level: ChannelLevel) {
         self.channels.push(DeclaredChannel {
             name,
             default_level,
@@ -217,6 +242,38 @@ impl ModuleDeclarations {
     /// The journal channels, in the order declared.
     pub fn channels(&self) -> &[DeclaredChannel] {
         &self.channels
+    }
+
+    /// Adds to `into` its journal channels as the journal takes them, each of `module` at the
+    /// level it declares by default: what a host freezes, and the default it gives the key of
+    /// the channel in `journal.level.*`. The one writing of that turn, for the facade and for
+    /// the editor.
+    pub fn journal_channels_of(
+        &self,
+        module: ModuleName,
+        into: &mut Vec<t3dd_journal::ChannelDeclaration>,
+    ) {
+        into.extend(
+            self.channels
+                .iter()
+                .map(|channel| t3dd_journal::ChannelDeclaration {
+                    name: channel.name,
+                    module,
+                    level: channel.default_level.level,
+                    origin: Some(channel.default_level.origin),
+                }),
+        );
+    }
+
+    /// Adds to `into` the keys of `frame.family.*.budget_permille` its families give, each with
+    /// the budget it declares by default: the one writing of those keys, for the host of the
+    /// modules and for the editor.
+    pub fn family_budget_keys(&self, into: &mut Vec<DeclaredKey>) {
+        into.extend(
+            self.families.iter().map(|family| {
+                DeclaredKey::with_default(family.name, family.default_budget.clone())
+            }),
+        );
     }
 
     /// The systems, in the order declared.

@@ -100,6 +100,10 @@ impl core::fmt::Debug for InputModule {
     }
 }
 
+/// Fixed (format): the name a project takes the module under, as its manifest writes it
+/// (`[package.metadata.t3dd.module]` of `t3dd_input`).
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
+
 /// The module `input`, which the generated list of a game names: no kit of a console.
 pub static MODULE: InputModule = InputModule::new(&[]);
 

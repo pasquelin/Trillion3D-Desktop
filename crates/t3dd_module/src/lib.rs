@@ -52,7 +52,9 @@ pub use contract::{
     BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
     ServiceContext,
 };
-pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations};
+pub use declarations::{
+    ChannelLevel, DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations,
+};
 pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
