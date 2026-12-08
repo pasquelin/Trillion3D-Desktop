@@ -352,8 +352,8 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let steal = Steal {
-        workers: common::narrow(params, "workers")?,
-        tasks: common::narrow(params, "tasks")?,
+        workers: params.whole_u32("workers")?,
+        tasks: params.whole_u32("tasks")?,
         sweep: Duration::from_nanos(params.whole("sweep_ns")?),
         lots: Lots::read(params)?,
     };
