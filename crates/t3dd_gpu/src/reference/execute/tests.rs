@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::backend::DeviceOptions;
-use crate::backend::objects::{NativePlacement, ObjectBackend, RegionOutcome};
+use crate::backend::objects::{NativePlacement, ObjectBackend};
 use crate::binding::{ViewDesc, ViewResource};
 use crate::conformance::{every_word_is, whole};
 use crate::device::GpuDevice;
@@ -2017,49 +2017,6 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
             recorder.finish()
         })
         .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"))
-}
-
-#[test]
-fn a_switch_to_the_ring_in_use_is_refused() {
-    let device = device(&DeviceOptions::default());
-    let realization = reference(&device);
-    let desc = BufferDesc {
-        kind: MemoryKind::Upload,
-        usage: BufferUsage::COPY_SOURCE,
-        ..buffer_desc(1 << 16)
-    };
-    let ring = realization
-        .create(&CreateRequest::Buffer {
-            desc: &desc,
-            at: None,
-            upload_ring: true,
-        })
-        .unwrap_or_else(|error| panic!("a ring made: {error}"));
-    assert_eq!(
-        realization.switch_upload_ring(ring),
-        Ok(RegionOutcome::Opened)
-    );
-    assert_eq!(
-        realization.open_upload_region(0, None),
-        Ok(RegionOutcome::Opened)
-    );
-    let first = realization.upload_write(0, 16, &mut |_| {});
-    assert_eq!(first, Ok(0));
-    // The ring in use is never switched to: refused, nothing changed.
-    assert!(matches!(
-        realization.switch_upload_ring(ring),
-        Err(GpuError::UsageMismatch {
-            what: "a switch to the upload ring in use"
-        })
-    ));
-    let next = realization
-        .upload_write(0, 16, &mut |_| {})
-        .unwrap_or_else(|error| panic!("a slice after the refusal: {error}"));
-    assert!(next > 0, "the position kept, the region still open");
-    assert_eq!(
-        realization.upload_taken(0).map(|taken| taken > 16),
-        Ok(true)
-    );
 }
 
 /// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset

@@ -217,18 +217,7 @@ pub(crate) fn name() -> NameId {
 
 /// The description of a texture of [`EXTENT`] in `format` for `usage`.
 fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
-    TextureDesc {
-        width: EXTENT[0],
-        height: EXTENT[1],
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format,
-        usage,
-        kind: MemoryKind::Device,
-        account: account(),
-        name: name(),
-    }
+    t3dd_gpu::conformance::one_level_texture(EXTENT, format, usage, account(), name())
 }
 
 /// Fixed (structure): the cores of the machine the images of the tests run on.
@@ -1064,42 +1053,6 @@ fn a_switch_back_to_a_retired_ring_is_refused() {
     );
     assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
     assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
-}
-
-/// `a_switch_to_the_ring_in_use_is_refused` (`docs/design/gpu.md` amendment 25 line 3): the ring
-/// in use is never switched to, refused by `gpu.usage_mismatch` with nothing changed: a next slice
-/// is still taken from it. Fault seen failing: the refusal taken out, the ring retired and
-/// published retired, the next slice refused.
-#[test]
-fn a_switch_to_the_ring_in_use_is_refused() {
-    let Some(device) = open(&DeviceOptions::default()) else {
-        return;
-    };
-    let metal = metal(&device);
-    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
-    let desc = buffer_desc(
-        regions * READ_SLOT_BYTES,
-        MemoryKind::Upload,
-        BufferUsage::COPY_SOURCE,
-    );
-    let ring = metal
-        .create(&CreateRequest::Buffer {
-            desc: &desc,
-            at: None,
-            upload_ring: true,
-        })
-        .unwrap_or_else(|error| panic!("an upload ring: {error:?}"));
-    assert_eq!(metal.switch_upload_ring(ring), Ok(RegionOutcome::Opened));
-    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
-    assert_eq!(metal.upload_write(0, 16, &mut |_| {}), Ok(0));
-    assert_eq!(
-        metal.switch_upload_ring(ring),
-        Err(GpuError::UsageMismatch {
-            what: "a switch to the upload ring in use"
-        })
-    );
-    let next = metal.upload_write(0, 16, &mut |_| {});
-    assert!(next.is_ok_and(|offset| offset > 0), "{next:?}");
 }
 
 /// `a_heap_footprint_is_what_metal_makes` (`docs/design/gpu.md` amendment 21 line 8 (d), amendment

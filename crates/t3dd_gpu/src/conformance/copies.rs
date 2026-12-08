@@ -910,6 +910,71 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })
 }
 
+/// The ring in use switched to while a slice of it is taken: refused by its name
+/// (`gpu.usage_mismatch`, `docs/design/gpu.md` amendment 25 line 3), the region left open at its
+/// position, so that the slice after the refusal lies past the one before it and both arrive.
+/// Fault seen failing: the refusal taken out, the ring retired and published retired, the next
+/// slice refused.
+pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let device = stage.device;
+    let bytes = device.upload_align();
+    let target = stage.copy_buffer(2 * bytes)?;
+    let source = ReadSource::Buffer(whole(target, 2 * bytes));
+    let marks: [u8; 2] = [1, 2];
+    let slice = |mark: u8| vec![mark; usize::try_from(bytes).unwrap_or(0)];
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        let before = upload(pass, &slice(marks[0]))?;
+        let refused = device
+            .backend_ref()
+            .switch_upload_ring(device.upload_ring().native());
+        holds(
+            refused
+                == Err(GpuError::UsageMismatch {
+                    what: "a switch to the upload ring in use",
+                }),
+            "a switch to the ring in use is refused by its name",
+        )?;
+        let after = upload(pass, &slice(marks[1]))?;
+        holds(
+            after.offset > before.offset,
+            "the region keeps its position after the refusal",
+        )?;
+        let taken = device
+            .backend_ref()
+            .upload_taken(super::UPLOAD_REGION)
+            .map_err(|error| CaseFailure::refused("the bytes taken are read", error))?;
+        holds(
+            taken >= before.bytes + after.bytes,
+            "the region counts both slices",
+        )?;
+        for (from, at) in [(before, 0), (after, bytes)] {
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to: target,
+                to_offset: at,
+            });
+        }
+        pass.cuts(&[AFTER_COPY]);
+        Ok(())
+    })?;
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, 2 * bytes)?;
+    let (first, second) = read.split_at(usize::try_from(bytes).unwrap_or(0).min(read.len()));
+    holds(
+        !first.is_empty()
+            && first.iter().all(|byte| *byte == marks[0])
+            && second.len() == first.len()
+            && second.iter().all(|byte| *byte == marks[1]),
+        "each slice arrives in its place",
+    )?;
+    // What the case saw, the same whatever the alignment: the two marks.
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&marks),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::conformance::ConformanceCase;
@@ -938,6 +1003,11 @@ mod tests {
     #[test]
     fn upload_slices_never_overlap_on_every_backend() {
         played_on_the_reference(ConformanceCase::UploadSlices);
+    }
+
+    #[test]
+    fn a_switch_to_the_ring_in_use_is_refused() {
+        played_on_the_reference(ConformanceCase::SwitchToTheRingInUse);
     }
 
     #[test]
