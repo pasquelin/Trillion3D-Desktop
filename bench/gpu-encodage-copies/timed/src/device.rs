@@ -18,7 +18,7 @@ use t3dd_gpu::{
 /// The account of the objects the shapes make.
 const ACCOUNT: &str = "bench.gpu_copies";
 /// Fixed (math): the nanoseconds of a millisecond.
-pub const NS_PER_MS: u64 = 1_000_000;
+const NS_PER_MS: u64 = 1_000_000;
 /// Fixed (structure): the number of the pass of a preparation or a reading, outside an image.
 const OUTSIDE_PASS: u32 = 0;
 

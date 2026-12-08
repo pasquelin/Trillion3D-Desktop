@@ -175,19 +175,20 @@ impl Presenter {
             .map_err(|e| format!("a present: {e}"))?;
         let took = start.elapsed();
         self.last = Some(ticket.point);
-        Ok(Ok(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX)))
+        Ok(Ok(timed_gpu::nanos(took)))
     }
 
     /// The first turn, the warm-up, then the lots kept.
     fn lots(&mut self, surface: &mut GpuSurface) -> Result<(Vec<f64>, Option<Value>), String> {
-        let setup = self.setup.clone();
+        let (warmup_lots, turns) = (self.setup.warmup_lots, self.setup.turns);
+        let all = warmup_lots.saturating_add(self.setup.lots);
         let mut values = Vec::new();
         if let Err(why) = self.turn(surface)? {
             return Ok((values, Some(json!({ "lot": null, "turn": 0, "why": why }))));
         }
-        for lot in 0..setup.warmup_lots.saturating_add(setup.lots) {
+        for lot in 0..all {
             let mut sum = 0_u64;
-            for turn in 0..setup.turns {
+            for turn in 0..turns {
                 match self.turn(surface)? {
                     Ok(ns) => sum = sum.saturating_add(ns),
                     Err(why) => {
@@ -198,8 +199,8 @@ impl Presenter {
                     }
                 }
             }
-            if lot >= setup.warmup_lots {
-                values.push(sum as f64 / setup.turns as f64);
+            if lot >= warmup_lots {
+                values.push(sum as f64 / turns as f64);
             }
         }
         Ok((values, None))

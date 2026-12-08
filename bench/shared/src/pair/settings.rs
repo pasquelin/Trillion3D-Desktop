@@ -58,13 +58,14 @@ fn revision(frame: &Frame, root: &Path, name: &str, named: &str) -> Result<Revis
         &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
     )
     .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
-    let mut tree = Vec::with_capacity(frame.crates.len());
-    for dir in frame.crates {
-        tree.push(
+    let tree = frame
+        .crates
+        .iter()
+        .map(|dir| {
             git(root, &["rev-parse", "--verify", &format!("{commit}:{dir}")])
-                .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {dir}: {e}")))?,
-        );
-    }
+                .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {dir}: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Revision {
         named: named.to_owned(),
         commit,

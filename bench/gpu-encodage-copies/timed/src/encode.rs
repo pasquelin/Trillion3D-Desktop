@@ -130,6 +130,8 @@ fn band_tape(
         .begin_copy(&header)
         .map_err(|e| format!("a pass: {e}"))?;
     let first = u64::from(band) * u64::from(setup.copies);
+    // The step of the rows, read by a copy into a texture alone.
+    let row_bytes = u32::try_from(objects.step).ok();
     for copy in 0..setup.copies {
         let from = BufferRange {
             buffer: BufferRef::Buffer(objects.source),
@@ -146,8 +148,7 @@ fn band_tape(
             Destination::Rows(texture) => pass.copy_texture(&TextureCopy::BufferToTexture {
                 from: BufferTexels {
                     range: from,
-                    row_bytes: u32::try_from(objects.step)
-                        .map_err(|_| "a row past 32 bits".to_owned())?,
+                    row_bytes: row_bytes.ok_or("a row past 32 bits")?,
                 },
                 to: TextureRegion {
                     texture,
@@ -266,7 +267,10 @@ fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
     for lot in 0..all {
         let (mut parts_ns, mut calls) = (0_u64, 0_u64);
         for image in 0..setup.images {
-            let reading = match stage.image()? {
+            let as_asked = stage
+                .image()?
+                .and_then(|reading| not_as_asked(&reading, expected).map_or(Ok(reading), Err));
+            let reading = match as_asked {
                 Ok(reading) => reading,
                 Err(why) => {
                     out.refused = Some(Refused {
@@ -277,14 +281,6 @@ fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
                     return Ok(out);
                 }
             };
-            if let Some(why) = not_as_asked(&reading, expected) {
-                out.refused = Some(Refused {
-                    lot: Some(lot),
-                    image,
-                    why,
-                });
-                return Ok(out);
-            }
             parts_ns = parts_ns.saturating_add(reading.parts_ns);
             calls = calls.max(reading.part_calls);
         }
