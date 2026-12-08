@@ -2075,18 +2075,35 @@ pub(crate) fn identity_at(
     cells: &WorldCells,
     location: Location,
 ) -> Result<Option<StableId>, EcsError> {
-    let Some(key) = cells.stable_key else {
+    identity_read(
+        cells.stable_key,
+        |key| Ok(cells.archetypes()?.get(location.archetype)?.has(key)),
+        |key, found| {
+            cells
+                .stores
+                .read(key, location.archetype, location.row, found)
+        },
+    )
+}
+
+/// The stable identity of an entity, read in the column of `stable` (the key of
+/// `StableIdentity`; none, nothing read): `None` when its archetype, by `has`, holds no such
+/// column; else the value `read` gives of the column of that key.
+pub(crate) fn identity_read(
+    stable: Option<ComponentKey>,
+    has: impl FnOnce(ComponentKey) -> Result<bool, EcsError>,
+    read: impl FnOnce(ComponentKey, &mut dyn FnMut(&dyn Reflect)) -> Result<(), EcsError>,
+) -> Result<Option<StableId>, EcsError> {
+    let Some(key) = stable else {
         return Ok(None);
     };
-    if !cells.archetypes()?.get(location.archetype)?.has(key) {
+    if !has(key)? {
         return Ok(None);
     }
     let mut found = None;
-    cells
-        .stores
-        .read(key, location.archetype, location.row, &mut |value| {
-            found = value_as::<StableIdentity>(value).map(|identity| identity.0);
-        })?;
+    read(key, &mut |value| {
+        found = value_as::<StableIdentity>(value).map(|identity| identity.0);
+    })?;
     Ok(found)
 }
 
@@ -2096,17 +2113,11 @@ fn identity_in(
     change: &mut Change<'_>,
     location: Location,
 ) -> Result<Option<StableId>, EcsError> {
-    let Some(key) = cells.stable_key else {
-        return Ok(None);
-    };
-    if !cells.archetypes()?.get(location.archetype)?.has(key) {
-        return Ok(None);
-    }
-    let mut found = None;
-    change.read(key, location.archetype, location.row, &mut |value| {
-        found = value_as::<StableIdentity>(value).map(|identity| identity.0);
-    })?;
-    Ok(found)
+    identity_read(
+        cells.stable_key,
+        |key| Ok(cells.archetypes()?.get(location.archetype)?.has(key)),
+        |key, found| change.read(key, location.archetype, location.row, found),
+    )
 }
 
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
