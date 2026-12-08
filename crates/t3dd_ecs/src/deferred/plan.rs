@@ -3400,39 +3400,44 @@ mod tests {
     /// A point of application whose plan stops in the first lane of `writer`, its log read
     /// elsewhere.
     fn plan_stopped_in(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
-        let cells = Arc::clone(&world.cells);
-        let table = cells
-            .deferred
-            .writers
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        let _read = table
-            .live(writer)?
-            .lanes
-            .first()
-            .ok_or(EcsError::NoSuchRow)?
-            .log
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        Ok(())
+        plan_stopped_while(world, writer, |live, plan| {
+            let _read = live
+                .lanes
+                .first()
+                .ok_or(EcsError::NoSuchRow)?
+                .log
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            plan();
+            Ok(())
+        })
     }
 
     /// A point of application whose plan stops before `writer`, its cases written elsewhere.
     fn plan_stopped_before(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        plan_stopped_while(world, writer, |live, plan| {
+            let _written = live.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            plan();
+            Ok(())
+        })
+    }
+
+    /// A point of application refused busy while `hold` holds a part of `writer`: `hold` takes
+    /// it, then calls the plan it is given, which must be refused.
+    fn plan_stopped_while(
+        world: &mut World,
+        writer: WriterId,
+        hold: impl FnOnce(&crate::deferred::lanes::Writer, &mut dyn FnMut()) -> Result<(), EcsError>,
+    ) -> Result<(), EcsError> {
         let cells = Arc::clone(&world.cells);
         let table = cells
             .deferred
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let _written = table
-            .live(writer)?
-            .cases
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?;
-        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        Ok(())
+        hold(table.live(writer)?, &mut || {
+            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        })
     }
 
     /// A step of base `start`, entered at its node 6, and four writers: left open, written,
