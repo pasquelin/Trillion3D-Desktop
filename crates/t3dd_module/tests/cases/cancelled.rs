@@ -28,6 +28,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(host.board().place_of("held_back").ok_or("the module")?)?;
     ask(&host, "held_back", true, 41)?;

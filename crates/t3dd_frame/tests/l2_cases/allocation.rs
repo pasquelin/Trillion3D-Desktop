@@ -419,7 +419,7 @@ fn ring_passages_allocate_nothing() {
                 slot.close_tick(t3dd_frame::clock::SimClock::default())
                     .is_ok()
             );
-            ring.publish(slot);
+            ring.publish(slot, &[]);
         }
         // The master takes them, now and then gives them back unread once, then reads them.
         for _ in 0..2 {
@@ -434,7 +434,7 @@ fn ring_passages_allocate_nothing() {
             }
         }
         for slot in taken.drain(..) {
-            ring.read_by(slot, 0);
+            ring.read_by(slot, 0, &[]);
         }
         // The second stage reads only now and then: it takes its newest slot, and frees the
         // older ones (amendment 9, point 31).
@@ -445,7 +445,7 @@ fn ring_passages_allocate_nothing() {
             });
             freed.set(freed.get() + older);
             for slot in taken.drain(..) {
-                ring.read_by(slot, 1);
+                ring.read_by(slot, 1, &[]);
             }
         }
     };

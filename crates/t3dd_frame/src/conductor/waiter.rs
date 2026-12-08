@@ -211,6 +211,11 @@ impl WakeHandle {
         &self.target.woken
     }
 
+    /// Whether `other` wakes the same wait: made from the same handle.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.target, &other.target)
+    }
+
     /// The word a wake moves, which a futex wait sleeps on.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn futex_word(&self) -> &Arc<super::futex::FutexWord> {

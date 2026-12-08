@@ -24,6 +24,9 @@ use t3dd_settings::{FieldIndex, SettingSetDecl, SettingSetValue};
 pub struct SlotSettings {
     copies: Vec<Option<Box<dyn SettingSetValue>>>,
     versions: Vec<Option<WorldVersion>>,
+    /// Whether the extraction copied a set since the step before closed: the step changed what
+    /// the render reads.
+    copied_in_step: bool,
 }
 
 impl core::fmt::Debug for SlotSettings {
@@ -31,6 +34,7 @@ impl core::fmt::Debug for SlotSettings {
         f.debug_struct("SlotSettings")
             .field("sets", &self.copies.len())
             .field("versions", &self.versions)
+            .field("copied_in_step", &self.copied_in_step)
             .finish()
     }
 }
@@ -102,6 +106,14 @@ impl SlotSettings {
     #[inline]
     pub fn restart(&mut self) {
         self.versions.iter_mut().for_each(|version| *version = None);
+        self.copied_in_step = false;
+    }
+
+    /// Whether the extraction copied a set since the last call: read once per step, when the
+    /// step closes.
+    #[inline]
+    pub(crate) fn take_copied_in_step(&mut self) -> bool {
+        core::mem::take(&mut self.copied_in_step)
     }
 }
 
@@ -186,6 +198,7 @@ impl SettingsExtraction {
         if whole {
             self.seen = Some(changed_at);
         }
+        slot.copied_in_step |= copied > 0;
         copied
     }
 }

@@ -48,6 +48,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     lots_until_rest(&mut host, &mut ctx)?;
     ask(&host, "ordinary", true, 4)?;
@@ -92,6 +93,7 @@ fn a_recipe_given_back_while_one_is_due_wakes_the_node() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     // The spare goes out with a switch-on, the recipe of the launch still at the facade.
     ask(&host, "due_recipe", true, 10)?;
