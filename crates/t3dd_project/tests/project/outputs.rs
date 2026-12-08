@@ -433,6 +433,17 @@ fn generated_list_carries_needs_and_initial_state() -> Outcome {
         ),
         "{link}"
     );
+    // Beside the directory, the modules whose switch needs the scope admin: `link`, whose
+    // manifest says so, and not `sky`.
+    let (_, admin) = text
+        .split_once("pub static ADMIN_SWITCHED: &[t3dd_base::ModuleName] = &[\n")
+        .ok_or("the modules whose switch needs admin are listed")?;
+    let admin = admin.split_once("];").map_or(admin, |(listed, _)| listed);
+    assert!(
+        admin.contains("t3dd_base::ModuleName(\"link\"),"),
+        "{admin}"
+    );
+    assert!(!admin.contains("\"sky\""), "{admin}");
     Ok(())
 }
 

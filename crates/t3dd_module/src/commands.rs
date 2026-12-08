@@ -36,9 +36,10 @@ fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
         })
 }
 
-/// The number of `invocation`, as the history keeps it: its source and its rank, packed.
+/// The number of `invocation`, as the history keeps it: its source and its rank, packed, the
+/// number the help of an answer `pending` names (`InvocationId::number`).
 fn invocation_number(invocation: InvocationId) -> u64 {
-    (u64::from(invocation.source.number) << u32::BITS) | u64::from(invocation.seq)
+    invocation.number()
 }
 
 /// The number of the command that caused a change, as the history keeps it; 0 for none.
@@ -812,9 +813,9 @@ mod set {
         modules.iter().map(|name| name.0.to_owned()).collect()
     }
 
-    /// Deposits the switch `sense` of the module `name` for the invocation of `ctx`, the scope
-    /// `admin` not granted; nobody waits for its answer yet: the receipt drops at once, and
-    /// `module.get_switch_outcome` reads the answer by the invocation `result` carries.
+    /// Deposits the switch `sense` of the module `name` for the invocation of `ctx`, with the
+    /// scope `admin` of its caller; nobody waits for its answer yet: the receipt drops at once,
+    /// and `module.get_switch_outcome` reads the answer by the invocation `result` carries.
     fn deposit(
         name: &str,
         sense: SwitchSense,
@@ -825,7 +826,7 @@ mod set {
         let board = board_of(ctx.registry())?;
         let switch = Switch {
             sense,
-            admin: false,
+            admin: ctx.caller_grants().admin(),
             invocation,
         };
         drop(board.request(name, switch)?);
@@ -842,7 +843,7 @@ mod set {
         let board = board_of(ctx.registry())?;
         let switch = Switch {
             sense,
-            admin: false,
+            admin: ctx.caller_grants().admin(),
             invocation: 0,
         };
         Ok(board.plan(name, switch)?)
@@ -854,12 +855,13 @@ mod set {
     /// view of every module: each module is prepared in the background, then installed, in the
     /// order of the start; `module.started` says each. Answers done with the number of the
     /// invocation; `module.get_switch_outcome` gives what the host decided — the modules
-    /// switched on, in order, or the refusal. A module whose switch needs the scope `admin` is
-    /// refused for now, dry run included.
+    /// switched on, in order, or the refusal. A module whose switch needs the scope `admin`, or
+    /// that requires one, is refused to a caller without it, dry run included.
     #[command(
         name = "module.enable",
         effect = control,
         scope = global,
+        switches_module = "name",
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
     )]
@@ -902,12 +904,13 @@ mod set {
     /// leaves, the host removes and says (`module.stop_left_over`); `module.stopped` says each.
     /// Answers done with the number of the invocation; `module.get_switch_outcome` gives what
     /// the host decided — the modules switched off, in order, or the refusal, which names the
-    /// modules that require it. A module whose switch needs the scope `admin` is refused for
-    /// now, dry run included.
+    /// modules that require it. A module whose switch needs the scope `admin`, or one of the
+    /// modules it switches off with it, is refused to a caller without it, dry run included.
     #[command(
         name = "module.disable",
         effect = control,
         scope = global,
+        switches_module = "name",
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]

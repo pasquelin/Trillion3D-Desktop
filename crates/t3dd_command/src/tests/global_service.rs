@@ -4040,3 +4040,66 @@ fn retry_that_changes_the_order_counts_each_wait_once() -> Outcome {
     assert_eq!(deferred(&host.registry), 8);
     Ok(())
 }
+
+/// Says whether its caller holds the scope `admin`, as the context of the command reads it:
+/// 1 when it does.
+fn gi_grants(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = i64::from(ctx.caller_grants().admin());
+    Ok(Applied::Done)
+}
+
+/// A global command applied at node S2, which reads the scopes of its caller there.
+static GI_GRANTS: CommandDecl = CommandDecl::new(
+    "gi.read",
+    "Say whether the caller holds the scope admin.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_grants),
+)
+.examples(ONE)
+.plan(plan)
+.global();
+
+static GI_GRANTS_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_GRANTS],
+    topics: &[],
+};
+
+#[test]
+fn caller_grants_survive_until_the_boundary() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_GRANTS_SET)
+    })?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut lent = TestWorld::lent(&main.limits);
+    let mut waiting = VecDeque::new();
+    let source = |number, grants: crate::endpoint::Grants| {
+        CallSource::new(
+            number,
+            crate::ids::CallOrigin::Link,
+            grants,
+            (crate::ids::AuthorKind::Agent, 1),
+            false,
+        )
+    };
+    let every = crate::endpoint::Grants::NONE.grant_all();
+    let mut admin = source(2, every.grant_admin());
+    let mut plain = source(3, every);
+    let by_admin = queued(registry.call(&mut admin, CallRequest::json("gi.read", "{}")))?;
+    let by_plain = queued(registry.call(&mut plain, CallRequest::json("gi.read", "{}")))?;
+    // Applied two lots later, without their sources: each reads the scopes of its caller.
+    service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
+    service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
+    let out = drain(&registry);
+    let admin_of = |invocation| -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        Ok(answer_of(&out, invocation)?
+            .result_as::<ValueResult>()
+            .map(|result| result.value))
+    };
+    assert_eq!(admin_of(by_admin)?, Some(1));
+    assert_eq!(admin_of(by_plain)?, Some(0));
+    Ok(())
+}

@@ -2135,3 +2135,89 @@ fn condition_is_read_whatever_its_predicate_and_its_item() -> Result<(), String>
 fn path_of_the_support_is_said_once() {
     assert_eq!(compact(&reflect_crate().to_string()), MACRO_SUPPORT);
 }
+
+#[test]
+fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                switches_module = "name",
+                ending(
+                    done = "demo.sim.stepped",
+                    failed = "demo.sim.stuck",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    for part in [
+        "switches_module : :: core :: option :: Option :: Some (\"name\")",
+        "ending : :: core :: option :: Option :: Some (& ENDING)",
+        "static ENDING : :: t3dd_command :: EndingDecl = :: t3dd_command :: EndingDecl { done : \"demo.sim.stepped\" , failed : :: core :: option :: Option :: Some (\"demo.sim.stuck\") , answer : & STEP_ANSWER , after_pending : \"demo.sim.get_outcome\" , }",
+        ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"name\")",
+        "the command `demo.sim.step` switches the module its argument `name` names",
+    ] {
+        holds(&code, part)?;
+    }
+    // An end that cannot fail says no topic of failure.
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&code, "failed : :: core :: option :: Option :: None")?;
+    lacks(&code, "switches_module")?;
+    // Played at a boundary, the gate would not see its answer: refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "the end of `demo.sim.step` is an event")?;
+    // An end that does not say how it is answered: refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                ending(done = "demo.sim.stepped"),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "an end by an event says its topic")?;
+    Ok(())
+}

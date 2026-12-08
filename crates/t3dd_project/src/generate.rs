@@ -6,7 +6,8 @@
 //! - `PRESENT`, the modules linked into the game, in start order, each entry under the
 //!   `cfg` of the features that take it, with its load fingerprint;
 //! - `DIRECTORY`, every module of the engine, so that a command of a missing module answers
-//!   "module absent";
+//!   "module absent"; beside it, `ADMIN_SWITCHED`, the modules whose switch needs the scope
+//!   `admin` (`switch-scope = "admin"`), which the gate of the commands checks;
 //! - `MARK`, the build mark, once per set of the game's features that changes its graph,
 //!   each under its `cfg`: the text compiled in is the one of the real build.
 //!
@@ -457,7 +458,7 @@ impl Project<'_> {
         let mut file = String::from(GENERATED_HEADER);
         let _ = write!(
             file,
-            "//\n// For the target `{}`: the global allocator; the modules of this game, in start\n// order; the directory of every module of the engine; and the build mark of each set of\n// the game's features that changes its graph.\n\n",
+            "//\n// For the target `{}`: the global allocator; the modules of this game, in start\n// order; the directory of every module of the engine, and those whose switch needs the\n// scope admin; and the build mark of each set of the game's features that changes its\n// graph.\n\n",
             facts.name
         );
         let _ = writeln!(file, "{}\n", allocator_line(allocator));
@@ -474,6 +475,16 @@ impl Project<'_> {
                 text_list(&module.extra_domains),
                 host_set(&module.hosts)
             );
+        }
+        file.push_str("];\n");
+        file.push_str("\n/// The modules of the engine whose switch needs the scope admin.\n#[rustfmt::skip]\npub static ADMIN_SWITCHED: &[t3dd_base::ModuleName] = &[\n");
+        for module in self
+            .catalog
+            .modules()
+            .iter()
+            .filter(|module| module.switch_needs_admin)
+        {
+            let _ = writeln!(file, "    t3dd_base::ModuleName(\"{}\"),", module.name);
         }
         file.push_str("];\n");
         for variant in &variants {

@@ -28,8 +28,8 @@ use syn::{
 
 use crate::Refusals;
 use crate::attrs::{
-    CommandAttrs, Description, EffectWord, ExampleAttr, ModuleOffWord, PhaseWord, PlayWord,
-    PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
+    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, PhaseWord,
+    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
     check_plan_attribute, word_named, word_of,
 };
 
@@ -757,6 +757,18 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
             format!(
                 "the edit `{name}` is `immediate`: an edit is applied at the boundary of its \
                  track, which holds the documents"
+            ),
+        );
+    }
+    if let Some(ending) = &attrs.ending
+        && (command.effect != EffectWord::Control || command.phase != PhaseWord::Immediate)
+    {
+        refusals.at(
+            ending.span,
+            format!(
+                "the end of `{name}` is an event: a control command played at once \
+                 (`effect = control, phase = immediate`), whose answer `pending` the gate sees \
+                 and waits on"
             ),
         );
     }
@@ -1515,9 +1527,32 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             #c::Deprecation { replaced_by: #replaced_by, until: #until }
         ),));
     }
+    if let Some(field) = &attrs.switches_module {
+        fields.extend(quote!(switches_module: ::core::option::Option::Some(#field),));
+    }
+    let ending = attrs.ending.as_ref().map(|ending| {
+        let EndingAttr {
+            done,
+            failed,
+            answer,
+            after_pending,
+            ..
+        } = ending;
+        let failed = optional(failed.as_ref().map(|failed| quote!(#failed)));
+        fields.extend(quote!(ending: ::core::option::Option::Some(&ENDING),));
+        quote! {
+            static ENDING: #c::EndingDecl = #c::EndingDecl {
+                done: #done,
+                failed: #failed,
+                answer: &#answer,
+                after_pending: #after_pending,
+            };
+        }
+    });
     fields.extend(shim_fields);
     quote! {
         {
+            #ending
             static DECL: #c::CommandDecl = #c::CommandDecl {
                 #fields
                 ..#c::CommandDecl::new(
@@ -1663,6 +1698,17 @@ fn command_checks(command: &Command) -> TokenStream {
                 "the gesture command `{name}` takes the argument \
                  `t3dd_command::grammar::GESTURE_PHASE_FIELD`, `phase`: a choice of `begin`, \
                  `update` and `end`, which opens, feeds and closes its step"
+            ),
+        ));
+    }
+    if let Some(field) = &attrs.switches_module {
+        checks.extend(check_at(
+            field.span(),
+            &quote!(#r::has_field(#args_desc, #field)),
+            &format!(
+                "the command `{name}` switches the module its argument `{}` names: its arguments \
+                 have no such field",
+                field.value()
             ),
         ));
     }

@@ -160,6 +160,10 @@ pub struct Envelope {
     /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
     /// JSON only when true, so that a caller that does not know it reads the answer as before.
     pub answer_follows: bool,
+    /// For a `pending` of a command whose end is an event, nobody waiting for it any more: the
+    /// command that reads its outcome again by the number of its invocation
+    /// (docs/design/commandes.md, amendment 44 point 3), said by the help of the answer.
+    pub after_pending: Option<&'static str>,
     /// Whether it was a dry run.
     pub dry_run: bool,
     /// The warnings.
@@ -313,6 +317,7 @@ impl Envelope {
             undo: None,
             job: None,
             answer_follows: false,
+            after_pending: None,
             dry_run: false,
             warnings: Warnings::default(),
             events_after: 0,
@@ -386,6 +391,7 @@ impl Envelope {
             undo: None,
             job: None,
             answer_follows: false,
+            after_pending: None,
             dry_run: self.dry_run,
             warnings: Warnings::default(),
             events_after: 0,
@@ -457,6 +463,7 @@ impl Envelope {
             // Only the gate marks a `pending` it answers: a copy kept for a key of request
             // announces nothing, no wait answering it again.
             answer_follows: false,
+            after_pending: self.after_pending,
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
@@ -647,6 +654,33 @@ impl Serialize for EnvelopeJson<'_> {
         if envelope.answer_follows {
             map.serialize_entry("answer_follows", &true)?;
         }
+        // The help of a `pending` whose end is an event: the command that reads the outcome
+        // again, with the number of this call; written only then, so that a caller that does
+        // not know it reads the answer as before.
+        if let Some(command) = envelope.after_pending {
+            let number = envelope.invocation.number();
+            map.serialize_entry(
+                "hint",
+                &format_args!("the outcome is read by {command} {{\"invocation\":\"{number}\"}}"),
+            )?;
+            map.serialize_entry("hint_command", command)?;
+            map.serialize_entry("hint_args", &AfterPendingArgs(number))?;
+        }
+        map.end()
+    }
+}
+
+/// The arguments of the command that reads an outcome again after `pending`: the number of the
+/// invocation, a number of 64 bits written as text.
+struct AfterPendingArgs(u64);
+
+impl Serialize for AfterPendingArgs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry(
+            crate::registry::AFTER_PENDING_ARGUMENT,
+            &DisplayJson(self.0),
+        )?;
         map.end()
     }
 }
