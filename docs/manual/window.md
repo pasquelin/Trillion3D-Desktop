@@ -23,8 +23,7 @@ The module is written; some of what this page describes waits for other parts of
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
   boundaries of the systems, later. A refresh rate the system does not give is left empty, never
-  assumed. The fact `platform.a11y.screen_reader` comes later too, with the boundaries of the
-  systems.
+  assumed.
 - **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
   says what the system did.
 
