@@ -1314,6 +1314,7 @@ impl<'t> Iterator for TapeReader<'t> {
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::encode::tests::copy_tape;
     use crate::memory::kinds::DeviceObject;
     use crate::retire::tests::{buffer_desc, device};
     use crate::settings::tape::{CHUNK_BYTES_LOWEST, CHUNKS_LOWEST, PUSH_DATA_BYTES, WORD_BYTES};
@@ -1441,26 +1442,22 @@ mod tests {
             offset: 16,
             bytes: 64,
         };
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
         // More commands than one chunk holds: the tape crosses chunks.
         let per_chunk = fills_per_chunk();
         let fills = per_chunk * 3;
-        for value in 0..fills {
-            recorder.fill_buffer(range, value);
-        }
         let cut = SyncCut::Stages {
             before: StageMask::COPY,
             after: StageMask::COPY,
             before_access: AccessMask::COPY_WRITE,
             after_access: AccessMask::COPY_READ,
         };
-        recorder.cuts(&[cut]);
-        recorder.copy_buffer(&copy_of(range, buffer));
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("the tape: {error}"));
+        let tape = copy_tape(&device, &HEADER, |recorder| {
+            for value in 0..fills {
+                recorder.fill_buffer(range, value);
+            }
+            recorder.cuts(&[cut]);
+            recorder.copy_buffer(&copy_of(range, buffer));
+        });
         assert_eq!(tape.commands(), fills + 2);
         let mut read = tape.read();
         for value in 0..fills {
@@ -1495,15 +1492,11 @@ mod tests {
         };
         // One tape holds every chunk but one; the next pass outgrows that one.
         let per_chunk = fills_per_chunk();
-        let mut holder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        for value in 0..per_chunk * (CHUNKS_LOWEST - 1) {
-            holder.fill_buffer(range, value);
-        }
-        let held = holder
-            .finish()
-            .unwrap_or_else(|error| panic!("the first pass fits: {error}"));
+        let held = copy_tape(&device, &HEADER, |holder| {
+            for value in 0..per_chunk * (CHUNKS_LOWEST - 1) {
+                holder.fill_buffer(range, value);
+            }
+        });
         let mut refused = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

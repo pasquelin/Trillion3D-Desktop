@@ -94,9 +94,7 @@ fn settings_round_trip_on_memory_storage() {
     let storage = MemoryStorage::new();
     let index = index();
     // The file of the project, created by the engine.
-    let Some(project) = StoragePath::new(StorageRoot::Project, "settings/project.toml") else {
-        panic!("a path");
-    };
+    let project = t3dd_settings::test_support::project_path("settings/project.toml");
     let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),
@@ -205,10 +203,7 @@ fn settings_round_trip_on_memory_storage() {
         Err(t3dd_command::codes::CONFLICT)
     );
     // A file that did not exist, and still does not, is no conflict.
-    let Some(absent) = StoragePath::new(StorageRoot::Project, "settings/platforms/none.toml")
-    else {
-        panic!("a path");
-    };
+    let absent = t3dd_settings::test_support::project_path("settings/platforms/none.toml");
     assert_eq!(
         check_unchanged(&mut StorageCalls::immediate(&storage), &absent, None),
         Ok(())
