@@ -74,6 +74,9 @@ pub struct LaneReading {
     /// The elements dropped at the closes of the lanes this case of the table held, since
     /// start: never reset when the case opens again (amendment 24 point 7).
     pub dropped: u64,
+    /// The elements lost to a panic since start: the element whose call panicked, or a head a
+    /// drain could not keep. Never reset when the case opens again (amendment 48 point 5).
+    pub lost: u64,
 }
 
 /// An element of a lane.
@@ -168,6 +171,15 @@ struct LaneCase {
     ticket_slot: AtomicU32,
     ticket_generation: AtomicU64,
     dropped: AtomicU64,
+    /// The elements lost to a panic, since start (amendment 48 point 2 (c)).
+    lost: AtomicU64,
+    /// Tests only: the next pull of an element panics, the flag held (amendment 48 point 11,
+    /// V6).
+    #[cfg(test)]
+    panics_in_pop: AtomicBool,
+    /// Tests only: the next head held finds its place taken (amendment 48 point 11, V8).
+    #[cfg(test)]
+    refuses_head: AtomicBool,
 }
 
 impl LaneCase {
@@ -185,6 +197,11 @@ impl LaneCase {
             ticket_slot: AtomicU32::new(0),
             ticket_generation: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            lost: AtomicU64::new(0),
+            #[cfg(test)]
+            panics_in_pop: AtomicBool::new(false),
+            #[cfg(test)]
+            refuses_head: AtomicBool::new(false),
         }
     }
 
@@ -320,6 +337,9 @@ pub(crate) trait LaneOps {
     fn note_stopped(&self, stopped: bool);
     /// Drops the head stopped of a lane that closes, counted among the dropped.
     fn drop_head(&self);
+    /// A drain unwound by a panic gave its place back, `left` places left: the case of a lane
+    /// closed whose last drain this was is freed, as at the return of a drain.
+    fn left_unwound(&self, left: u32);
 }
 
 impl<A: Atomics> LaneWords<'_, A> {
@@ -409,36 +429,88 @@ pub(crate) enum DrainEnd {
     Yielded,
 }
 
+/// What a drain holds — its place, and the flag of the pull while `holding` — given back once,
+/// whatever way the drain leaves (amendment 48 point 2): on a way out of its own by the code of
+/// that way, which marks the guard `given` first, so that its fall writes nothing; unwound by a
+/// panic, by the guard as it falls, out of line.
+struct DrainHold<'g, 'w, A: Atomics, O: LaneOps> {
+    words: &'g LaneWords<'w, A>,
+    ops: &'g O,
+    /// Whether this drain holds the flag of the pull.
+    holding: bool,
+    /// Whether a way out of the drain gave back what it held.
+    given: bool,
+}
+
+impl<A: Atomics, O: LaneOps> DrainHold<'_, '_, A, O> {
+    /// The drain leaves: the flag let go when it holds it, then its place given back and the
+    /// lane looked at again; the places left.
+    #[inline]
+    fn leave(mut self) -> DrainEnd {
+        self.given = true;
+        if self.holding {
+            self.words.pulling.store(false, Ordering::SeqCst);
+        }
+        DrainEnd::Left(leave_place(self.words, self.ops))
+    }
+}
+
+impl<A: Atomics, O: LaneOps> Drop for DrainHold<'_, '_, A, O> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.given {
+            drain_unwound(self.words, self.ops, self.holding);
+        }
+    }
+}
+
+/// A drain was unwound by a panic — of the element, or of the code of the drain: in this order,
+/// the flag let go if it holds it (never one another drain holds), its place given back and the
+/// lane looked at again (`leave_place`: the lane goes on at the next drain), then the case of a
+/// lane closed freed by its last drain. Given values, not the guard, so that the guard is never
+/// stored for it. Atomic operations, a barrier and at most the post of a token: nothing in it can
+/// panic.
+#[cold]
+#[inline(never)]
+fn drain_unwound<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O, holding: bool) {
+    if holding {
+        words.pulling.store(false, Ordering::SeqCst);
+    }
+    let left = leave_place(words, ops);
+    ops.left_unwound(left);
+}
+
 /// The drain of a lane (amendment 21 point 10), its place taken: it pulls the head under the
 /// flag, runs the elements in the order of deposit, stops at a head whose prerequisite has not
-/// ended, gives the hand back when `should_yield` says so.
+/// ended, gives the hand back when `should_yield` says so. A panic gives back what it held
+/// (`DrainHold`).
 pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -> DrainEnd {
-    let mut holding = false;
+    let mut hold = DrainHold {
+        words,
+        ops,
+        holding: false,
+        given: false,
+    };
     loop {
         if ops.closing() {
-            if holding {
-                words.pulling.store(false, Ordering::SeqCst);
-            }
-            return DrainEnd::Left(leave_place(words, ops));
+            return hold.leave();
         }
         // The flag taken by an exchange that writes nothing when another holds it.
-        if !holding
+        if !hold.holding
             && words
                 .pulling
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
         {
             // Another pulls: it gives the hand back, and whoever lets the flag go looks again.
-            return DrainEnd::Left(leave_place(words, ops));
+            return hold.leave();
         }
-        holding = true;
+        hold.holding = true;
         if words.is_stopped() {
-            words.pulling.store(false, Ordering::SeqCst);
-            return DrainEnd::Left(leave_place(words, ops));
+            return hold.leave();
         }
         let Some(item) = ops.pop_item() else {
-            words.pulling.store(false, Ordering::SeqCst);
-            return DrainEnd::Left(leave_place(words, ops));
+            return hold.leave();
         };
         if !ops.prerequisite_closed(&item) {
             // The head stops: noted, counted among the lanes that wait, a barrier, then the
@@ -457,17 +529,15 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
             if ops.closing() {
                 resume_stopped(words, ops);
                 ops.drop_head();
-                words.pulling.store(false, Ordering::SeqCst);
-                return DrainEnd::Left(leave_place(words, ops));
+                return hold.leave();
             }
             if ops.head_closed() && resume_stopped(words, ops) {
                 continue;
             }
-            words.pulling.store(false, Ordering::SeqCst);
-            return DrainEnd::Left(leave_place(words, ops));
+            return hold.leave();
         }
         words.pulling.store(false, Ordering::SeqCst);
-        holding = false;
+        hold.holding = false;
         // The flag let go: another drain for the next element, when a place is free. A
         // sequencer has one place, held by this drain: no barrier paid per element for nothing.
         if words.max > 1 && ops.has_items() {
@@ -475,6 +545,9 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
         }
         ops.run(item);
         if ops.should_yield() {
+            // The place passes to the token posted again: given before it is posted, so that
+            // a panic of the post never gives it back a second time.
+            hold.given = true;
             ops.post_drain();
             return DrainEnd::Yielded;
         }
@@ -585,6 +658,9 @@ impl LaneOps for EngineLane<'_> {
     type Item = LaneItem;
 
     fn pop_item(&self) -> Option<LaneItem> {
+        // A fault of the drain a test posed: the code of the drain panics here, the flag held.
+        #[cfg(test)]
+        panic_tests::fault_in_pop(self.case);
         self.case
             .head
             .pop()
@@ -598,8 +674,18 @@ impl LaneOps for EngineLane<'_> {
                 .ticket_generation
                 .store(ticket.generation, Ordering::Release);
         }
+        // A head refused by a fault a test posed, as if its place were taken.
+        #[cfg(test)]
+        let refused = panic_tests::head_refused(self.case);
+        #[cfg(not(test))]
+        let refused = false;
         // The head was taken out by this drain, under the flag: its place is free.
-        let kept = self.case.head.push(item).is_ok();
+        let kept = !refused && self.case.head.push(item).is_ok();
+        if !kept {
+            // Counted before the check, which a build of publication does not hold: the head
+            // is lost either way (amendment 48 point 3 (d)).
+            self.case.lost.fetch_add(1, Ordering::Relaxed);
+        }
         debug_assert!(kept, "the head is held by one drain at a time");
     }
 
@@ -618,10 +704,13 @@ impl LaneOps for EngineLane<'_> {
 
     fn run(&self, item: LaneItem) {
         if let Some(ctx) = self.ctx {
-            // The drain is a site no guard covers (amendment 34 point 22 (2)): a panic of the
-            // element, or of a task it ran on the spot whose own guard marked the thread, is
-            // one of the engine at the frontier of the worker.
-            let call = ElementCall { returned: false };
+            // A panic of the element is one of the application (amendment 48 point 3): the
+            // element is counted lost and the thread marked, then the guard of the drain gives
+            // the lane back.
+            let call = ElementCall {
+                lost: &self.case.lost,
+                returned: false,
+            };
             (item.kind.run)(ctx, item.payload);
             call.returned();
         }
@@ -656,17 +745,25 @@ impl LaneOps for EngineLane<'_> {
         }
         self.case.dropped.fetch_add(dropped, Ordering::Relaxed);
     }
+
+    fn left_unwound(&self, left: u32) {
+        if left == 0 && self.case.phase() == CLOSING {
+            free_case(self.case, self.generation);
+        }
+    }
 }
 
-/// The call of an element of a lane: unwound by a panic, it takes off the mark of a panic of the
-/// application a guard inside it left (`clear_application_mark`); `returned` once the element
-/// returned, when it falls without a write.
-struct ElementCall {
+/// The call of an element of a lane: unwound by a panic, it counts the element lost and marks
+/// the thread with the number of that panic, a panic of the application (§3.24 « 1 bis »);
+/// `returned` once the element returned, when it falls without a write.
+struct ElementCall<'a> {
+    /// The elements lost of the case of the lane.
+    lost: &'a AtomicU64,
     /// Whether the element returned.
     returned: bool,
 }
 
-impl ElementCall {
+impl ElementCall<'_> {
     /// The element returned: the guard falls without a write.
     #[inline]
     fn returned(mut self) {
@@ -674,13 +771,24 @@ impl ElementCall {
     }
 }
 
-impl Drop for ElementCall {
+impl Drop for ElementCall<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            crate::diagnostics::clear_application_mark();
+            element_unwound(self.lost);
         }
     }
+}
+
+/// An element of a lane was unwound by a panic: it is counted lost — never run again, its call
+/// may have written half — then the thread is marked with the number of that panic. Given the
+/// count, not the guard, so that the guard is never stored for it. An atomic addition and an
+/// access local to the thread: nothing in it can panic.
+#[cold]
+#[inline(never)]
+fn element_unwound(lost: &AtomicU64) {
+    lost.fetch_add(1, Ordering::Relaxed);
+    crate::diagnostics::mark_application_panic();
 }
 
 /// The run the head of `case` waits for.
@@ -939,6 +1047,7 @@ pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
                     .unwrap_or(0),
             stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
             dropped: case.dropped.load(Ordering::Relaxed),
+            lost: case.lost.load(Ordering::Relaxed),
         })
         .collect()
 }
@@ -1217,6 +1326,8 @@ mod tests {
                 self.dropped.fetch_add(1, Ordering::SeqCst);
             }
         }
+
+        fn left_unwound(&self, _left: u32) {}
     }
 
     /// What a run that closes does for the lanes (`runs_closed`), in the orders of the engine:
@@ -1543,5 +1654,229 @@ mod capacity_tests {
                 u32::MAX
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use core::num::NonZeroU32;
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::time::Duration;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use t3dd_base::{ModuleName, NanoDuration};
+    use t3dd_topology::CpuTopology;
+
+    use super::{Lane, LaneCase, LaneSpec};
+    use crate::test_support::{exclusive_node, installed, start_without_workers};
+    use crate::{
+        AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, GraphSpec, NoThreads, RunTicket,
+        Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
+    };
+
+    /// The bound of time of a test of the lanes: past it, a wait fails instead of hanging.
+    const LIMIT: Duration = Duration::from_secs(60);
+    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
+    const POLL: Duration = Duration::from_millis(1);
+    /// The cores of the machine the tests give.
+    const CORES: u16 = 4;
+    /// The elements the queue of a lane of the tests holds.
+    const CAPACITY: u32 = 8;
+
+    /// Until `done`, at most `LIMIT`: whether it came.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        t3dd_base::test_support::until_within(LIMIT, POLL, &mut done)
+    }
+
+    /// Tests only: the code of the drain panics here, the flag held, once, when a test posed the
+    /// fault on `case`.
+    pub(super) fn fault_in_pop(case: &LaneCase) {
+        if case.panics_in_pop.load(Ordering::Relaxed)
+            && case.panics_in_pop.swap(false, Ordering::AcqRel)
+        {
+            panic!("a fault of the drain of a lane posed by a test");
+        }
+    }
+
+    /// Tests only: whether the head held finds its place taken, once, when a test posed the
+    /// fault on `case`.
+    pub(super) fn head_refused(case: &LaneCase) -> bool {
+        case.refuses_head.load(Ordering::Relaxed) && case.refuses_head.swap(false, Ordering::AcqRel)
+    }
+
+    /// A sequencer of the band `Service`.
+    fn sequencer(name: &'static str) -> LaneSpec {
+        LaneSpec {
+            name,
+            max_concurrent: NonZeroU32::MIN,
+            capacity: NonZeroU32::new(CAPACITY).unwrap_or(NonZeroU32::MIN),
+            band: Band::Service,
+        }
+    }
+
+    /// The case of `lane` on `scheduler`.
+    fn case_of<'a>(scheduler: &'a Scheduler, lane: &Lane) -> &'a LaneCase {
+        scheduler
+            .shared
+            .lanes
+            .case(lane.case)
+            .unwrap_or_else(|| panic!("the lane has no case"))
+    }
+
+    /// The elements lost of the one lane open on `scheduler`.
+    fn lost(scheduler: &Scheduler) -> Option<u64> {
+        scheduler.lane_list().first().map(|lane| lane.lost)
+    }
+
+    static AFTER_FAULT_RAN: AtomicU64 = AtomicU64::new(0);
+
+    fn after_fault(_: &TaskContext<'_>, _: TaskPayload) {
+        AFTER_FAULT_RAN.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static AFTER_FAULT: TaskKind = TaskKind {
+        name: "test.after_fault",
+        run: after_fault,
+    };
+
+    /// V6 (amendment 48 point 11): the code of the drain panics, the flag held, on one of two
+    /// workers of service. The worker is not taken up — a panic of the engine — and the flag is
+    /// given back with the place: the element, never taken out of the queue, runs on the other
+    /// worker, and nothing is lost.
+    #[test]
+    fn a_panic_of_the_drain_is_not_taken_up_and_lets_the_flag_go() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(CORES)?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(0, 2), &topology)?;
+        assert!(until(|| scheduler.status().live_workers == 2));
+        let lane = scheduler.open_lane(sequencer("test.drain_fault"))?;
+        case_of(&scheduler, &lane)
+            .panics_in_pop
+            .store(true, Ordering::Release);
+        lane.push(&AFTER_FAULT, TaskPayload::default(), None)?;
+        assert!(
+            until(|| AFTER_FAULT_RAN.load(Ordering::Acquire) == 1),
+            "the element never ran: the flag or the place stayed held"
+        );
+        assert!(
+            until(|| scheduler.status().live_workers == 1),
+            "the panic of the drain was taken up"
+        );
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (0, 1)
+        );
+        assert_eq!(lost(&scheduler), Some(0));
+        drop(lane);
+        Ok(())
+    }
+
+    /// Lets a run held open go as it falls.
+    struct Releases<'a>(&'a AtomicBool);
+
+    impl Drop for Releases<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    static NEVER_KEPT_RAN: AtomicU64 = AtomicU64::new(0);
+
+    fn never_kept(_: &TaskContext<'_>, _: TaskPayload) {
+        NEVER_KEPT_RAN.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static NEVER_KEPT: TaskKind = TaskKind {
+        name: "test.never_kept",
+        run: never_kept,
+    };
+
+    /// V8 (amendment 48 point 11): a scheduler without a worker; another attached thread holds
+    /// a run open, and the head deposited waits for it; the drain finds the place of the head
+    /// taken. With the debug assertions, the check of `hold_head` panics out of `pump`; without
+    /// them, `pump` returns; either way the head is counted lost, the count written before the
+    /// check (amendment 48 point 3 (d)).
+    #[test]
+    fn a_head_a_drain_cannot_keep_is_counted_lost() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NoThreads))?;
+        let inside = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let slot = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("a slot: {error}"));
+        let node = {
+            let inside = Arc::clone(&inside);
+            let release = Arc::clone(&release);
+            exclusive_node("test.held_open", ModuleName("test"), move |_, _| {
+                inside.store(true, Ordering::Release);
+                let _released = until(|| release.load(Ordering::Acquire));
+                Ok(ExclusiveOutcome::Continue)
+            })
+        };
+        installed(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.held_open", vec![node]),
+        );
+        let ticket: Mutex<Option<RunTicket>> = Mutex::new(None);
+        let pumped = std::thread::scope(|scope| {
+            // The run held open on a thread of its own, attached, which pumps it.
+            let holder = scope.spawn(|| -> Result<(), TaskError> {
+                let mut holder = scheduler.attach_current_thread(
+                    AttachedRole::Participant("test.holder"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                let started = holder
+                    .run_graph(slot, Band::Frame, VersionBase(0))
+                    .unwrap_or_else(|error| panic!("the run starts: {error}"));
+                *ticket.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+                holder.pump(NanoDuration(u64::MAX))?;
+                Ok(())
+            });
+            // The run let go whatever way the test leaves, so that the scope never waits on it.
+            let _releases = Releases(&release);
+            assert!(
+                until(|| inside.load(Ordering::Acquire)),
+                "the run never began"
+            );
+            let after = *ticket.lock().unwrap_or_else(PoisonError::into_inner);
+            let pumped = (|| -> Result<bool, TaskError> {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("test"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                let lane = scheduler.open_lane(sequencer("test.head_lost"))?;
+                case_of(&scheduler, &lane)
+                    .refuses_head
+                    .store(true, Ordering::Release);
+                lane.push(&NEVER_KEPT, TaskPayload::default(), after)?;
+                let pumped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                    me.pump(NanoDuration(u64::MAX))
+                }));
+                if let Ok(Err(refused)) = pumped {
+                    panic!("the pump was refused: {refused}");
+                }
+                assert_eq!(lost(&scheduler), Some(1), "the head lost was not counted");
+                drop(lane);
+                Ok(pumped.is_err())
+            })();
+            release.store(true, Ordering::Release);
+            assert!(
+                matches!(holder.join(), Ok(Ok(()))),
+                "the thread that held the run failed"
+            );
+            pumped
+        })?;
+        assert_eq!(
+            pumped,
+            cfg!(debug_assertions),
+            "the check of the head panicked out of the pump without the debug assertions, or did not with them"
+        );
+        assert_eq!(NEVER_KEPT_RAN.load(Ordering::Acquire), 0, "a head lost ran");
+        Ok(())
     }
 }
