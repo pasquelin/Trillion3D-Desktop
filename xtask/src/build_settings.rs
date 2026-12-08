@@ -22,20 +22,21 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufRead, Write};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
-use crate::bench_projects::relative_to;
+use crate::bench_projects::plain_relative;
 use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
-use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, last_name, path_attribute};
-use crate::hardcoded::{BUILD_SCRIPT, ListedBuildSetting, TestModule, module_places, shown};
+use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, path_attribute};
+use crate::hardcoded::{
+    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, in_parallel, joined, module_file,
+};
+use crate::math_api::SOURCE_FOLDER;
 use crate::process::{self, say};
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
@@ -51,17 +52,15 @@ const TEST_LINE_OPENING: &str = "test ";
 /// What ends the line the test harness writes for a test that failed.
 const FAILED_TEST_END: &str = " ... FAILED";
 
-/// Fixed (format): the macro that compiles a file in place, `include!("…")`.
-const INCLUDE_MACRO: &str = "include";
+/// Fixed (format): the paths of the macro that compiles a file in place, `include!("…")`, as
+/// the standard library gives it.
+const INCLUDE_MACROS: &[&[&str]] = &[&["include"], &["std", "include"], &["core", "include"]];
 
 /// Fixed (format): what opens an outer attribute, before its name.
 const ATTRIBUTE_OPENING: &str = "#[";
 
 /// Fixed (format): the call of the macro that compiles a file in place, as its text starts.
 const INCLUDE_CALL: &str = "include!";
-
-/// Fixed (format): the folders of a package where Cargo looks for its code.
-const CODE_FOLDERS: &[&str] = &["src", "tests", "benches", "examples"];
 
 /// A crate that reads numeric build settings, and the variables of the build that give them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,8 +161,8 @@ pub fn readers(
 /// compiles as one of its own, by that member: each file of Rust where Cargo looks for the code
 /// of a member (its folders `src`, `tests`, `benches` and `examples`, and its `build.rs`; a member
 /// inside another read as itself) whose code names one by a `#[path]` on a module, written
-/// plainly or under `cfg_attr`, or by an `include!` of a literal path. The files are read on one
-/// thread per core. Only a file whose text holds such an attribute or such a call is parsed; one
+/// plainly or under `cfg_attr`, or by an `include!` of a literal path. The files are read on
+/// `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`). Only a file whose text holds such an attribute or such a call is parsed; one
 /// that is not UTF-8 or not Rust compiles nothing and is passed over, as the files of a corpus of
 /// tests are. An `include!` of anything but a literal path is refused, its file named: the
 /// check could not say what it compiles.
@@ -171,6 +170,7 @@ pub fn borrowed_files(
     root: &Path,
     members: &[Package],
     listed: &[ListedBuildSetting],
+    threads: usize,
 ) -> Result<Vec<BorrowedFile>> {
     let declaring: HashSet<&str> = listed
         .iter()
@@ -188,7 +188,8 @@ pub fn borrowed_files(
         let Some(folder) = member.manifest.parent() else {
             continue;
         };
-        for code in CODE_FOLDERS {
+        // The folders of a package where Cargo looks for its code.
+        for code in std::iter::once(&SOURCE_FOLDER).chain(CRATE_ROOT_FOLDERS) {
             let place = folder.join(code);
             if place.is_dir() {
                 let found = crate::math_api::rust_files_except(&place, &|_, path| {
@@ -202,17 +203,14 @@ pub fn borrowed_files(
             files.push((member, script));
         }
     }
-    let named = in_parallel(&files, &|(_, file)| named_files(file))?;
+    let named = in_parallel(&files, threads, &|(_, file)| named_files(file))?;
     let mut borrowed = Vec::new();
     for ((member, _), targets) in files.iter().zip(named) {
         borrowed.extend(
             targets
                 .iter()
-                .filter_map(|target| {
-                    // Relative to the root, its `.` and `..` read as written; none outside it.
-                    let relative = relative_to(root, target).ok()?;
-                    Some(shown(root, &root.join(relative)))
-                })
+                .filter_map(|target| plain_relative(root, target))
+                .map(|relative| joined(&relative))
                 .filter(|shown| declaring.contains(shown.as_str()))
                 .map(|file| BorrowedFile {
                     package: member.name.clone(),
@@ -221,57 +219,6 @@ pub fn borrowed_files(
         );
     }
     Ok(borrowed)
-}
-
-/// `read` of each of `items`, in their order, on one thread per core at most; the first error
-/// met stops the others.
-fn in_parallel<T: Sync, U: Send>(
-    items: &[T],
-    read: &(dyn Fn(&T) -> Result<U> + Sync),
-) -> Result<Vec<U>> {
-    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let workers = cores.min(items.len());
-    let next = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
-    let finished: Vec<Result<Vec<(usize, U)>>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    while !stop.load(Ordering::Relaxed) {
-                        let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(at) else {
-                            break;
-                        };
-                        match read(item) {
-                            Ok(one) => done.push((at, one)),
-                            Err(error) => {
-                                stop.store(true, Ordering::Relaxed);
-                                return Err(error);
-                            }
-                        }
-                    }
-                    Ok(done)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle.join().unwrap_or_else(|_| {
-                    Err(Error::Failed {
-                        message: "a thread of the check stopped on a defect of the tool".to_owned(),
-                    })
-                })
-            })
-            .collect()
-    });
-    let mut placed: Vec<(usize, U)> = Vec::with_capacity(items.len());
-    for outcome in finished {
-        placed.extend(outcome?);
-    }
-    placed.sort_unstable_by_key(|(at, _)| *at);
-    Ok(placed.into_iter().map(|(_, one)| one).collect())
 }
 
 /// The files the code of `file` names as code; none when it is not UTF-8, not Rust, or names
@@ -284,17 +231,20 @@ fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
     if !may_name_a_file(text) {
         return Ok(Vec::new());
     }
-    let Ok(parsed) = syn::parse_file(text) else {
-        return Ok(Vec::new());
-    };
     let mut named = NamedFiles {
         file,
         within: Vec::new(),
         files: Vec::new(),
-        refused: Vec::new(),
+        refused: None,
     };
-    named.visit_file(&parsed);
-    match named.refused.first() {
+    let parsed = syn::parse_file(text).map(|parsed| named.visit_file(&parsed));
+    // The tree is let go; so is what `proc-macro2` keeps on this thread for its positions, as
+    // `math_api::with_rust_file` does.
+    proc_macro2::extra::invalidate_current_thread_spans();
+    if parsed.is_err() {
+        return Ok(Vec::new());
+    }
+    match named.refused {
         Some(refused) => Err(Error::Failed {
             message: format!(
                 "`{}` calls `include!` with `{refused}`, not a literal path: the check of the \
@@ -325,22 +275,18 @@ struct NamedFiles<'a> {
     within: Vec<String>,
     /// The files named.
     files: Vec<PathBuf>,
-    /// What each `include!` that is not a literal path gives, as written.
-    refused: Vec<String>,
+    /// What the first `include!` that is not a literal path gives, as written.
+    refused: Option<String>,
 }
 
 impl<'ast> Visit<'ast> for NamedFiles<'_> {
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let path = path_attribute(&module.attrs);
         if module.content.is_none() {
-            if path.is_some() {
-                let declared = TestModule {
-                    within: self.within.clone(),
-                    name: module.ident.unraw().to_string(),
-                    path,
-                };
+            if let Some(path) = path {
+                let name = module.ident.unraw().to_string();
                 self.files
-                    .extend(module_places(self.file, &declared).into_iter().next());
+                    .extend(module_file(self.file, &self.within, &name, Some(&path)));
             }
             return;
         }
@@ -351,14 +297,29 @@ impl<'ast> Visit<'ast> for NamedFiles<'_> {
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        if last_name(&called.path).as_deref() == Some(INCLUDE_MACRO) {
-            match called.parse_body::<syn::LitStr>() {
+        let segments: Vec<String> = called
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.unraw().to_string())
+            .collect();
+        if INCLUDE_MACROS.iter().any(|named| *named == segments) {
+            // A literal path, and the comma the macro admits after it.
+            let literal = |input: syn::parse::ParseStream<'_>| {
+                let path: syn::LitStr = input.parse()?;
+                let _: Option<syn::Token![,]> = input.parse()?;
+                Ok(path)
+            };
+            match called.parse_body_with(literal) {
                 Ok(path) => {
                     if let Some(folder) = self.file.parent() {
                         self.files.push(folder.join(path.value()));
                     }
                 }
-                Err(_) => self.refused.push(called.tokens.to_string()),
+                Err(_) => {
+                    self.refused
+                        .get_or_insert_with(|| called.tokens.to_string());
+                }
             }
         }
         visit::visit_macro(self, called);
@@ -670,7 +631,7 @@ mod tests {
             Package::member_of_test(root, "crates/borrower/inner", "inner"),
         ];
         for name in [
-            "tables", "deep", "kept", "plain", "chosen", "script", "tool",
+            "tables", "deep", "kept", "plain", "chosen", "script", "tool", "comma",
         ] {
             directory.write(
                 &format!("crates/owner/src/{name}.rs"),
@@ -703,6 +664,12 @@ mod tests {
             "crates/borrower/build.rs",
             "include!(\"../owner/src/script.rs\");\n",
         )?;
+        // `core::include!` with the comma it admits; a macro of another path is not it.
+        directory.write(
+            "crates/borrower/tests/comma.rs",
+            "core::include!(\"../../owner/src/comma.rs\",);\n\
+             elsewhere::include!(anything);\n",
+        )?;
         // Read as `inner`, never as `borrower`.
         directory.write(
             "crates/borrower/inner/src/lib.rs",
@@ -723,18 +690,19 @@ mod tests {
             b"include!(\"../../owner/src/deep.rs\"); // \xe9\n",
         )
         .map_err(Error::io("write", &not_utf8))?;
-        let listed: Vec<ListedBuildSetting> =
-            ["tables", "deep", "kept", "chosen", "script", "tool"]
-                .into_iter()
-                .map(|name| {
-                    declared(
-                        &format!("crates/owner/src/{name}.rs"),
-                        "owner.a.a",
-                        "T3DD_OWNER_A_A",
-                    )
-                })
-                .collect();
-        let mut found = borrowed_files(root, &members, &listed)?;
+        let listed: Vec<ListedBuildSetting> = [
+            "tables", "deep", "kept", "chosen", "script", "tool", "comma",
+        ]
+        .into_iter()
+        .map(|name| {
+            declared(
+                &format!("crates/owner/src/{name}.rs"),
+                "owner.a.a",
+                "T3DD_OWNER_A_A",
+            )
+        })
+        .collect();
+        let mut found = borrowed_files(root, &members, &listed, 0)?;
         found.sort_by(|one, other| (&one.package, &one.file).cmp(&(&other.package, &other.file)));
         let found: Vec<(&str, &str)> = found
             .iter()
@@ -744,6 +712,7 @@ mod tests {
             found,
             [
                 ("borrower", "crates/owner/src/chosen.rs"),
+                ("borrower", "crates/owner/src/comma.rs"),
                 ("borrower", "crates/owner/src/deep.rs"),
                 ("borrower", "crates/owner/src/kept.rs"),
                 ("borrower", "crates/owner/src/script.rs"),
@@ -752,7 +721,42 @@ mod tests {
                 ("inner", "crates/owner/src/tables.rs"),
             ]
         );
-        assert!(borrowed_files(root, &members, &[])?.is_empty());
+        assert!(borrowed_files(root, &members, &[], 0)?.is_empty());
+        Ok(())
+    }
+
+    /// The files are read on the threads asked (`dev.hardcoded.threads`): one, a few, more than
+    /// the files, or one per core when 0, the same files are found, in the same order.
+    #[test]
+    fn the_borrowed_files_are_the_same_on_any_count_of_threads() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-threads")?;
+        let root = directory.path();
+        let members = [
+            Package::member_of_test(root, "crates/owner", "owner"),
+            Package::member_of_test(root, "crates/borrower", "borrower"),
+        ];
+        let names: Vec<String> = (0..12).map(|at| format!("part{at}")).collect();
+        let mut listed = Vec::new();
+        for name in &names {
+            directory.write(
+                &format!("crates/owner/src/{name}.rs"),
+                "pub const A: u32 = 1;\n",
+            )?;
+            directory.write(
+                &format!("crates/borrower/src/{name}.rs"),
+                &format!("include!(\"../../owner/src/{name}.rs\");\n"),
+            )?;
+            listed.push(declared(
+                &format!("crates/owner/src/{name}.rs"),
+                "owner.a.a",
+                "T3DD_OWNER_A_A",
+            ));
+        }
+        let alone = borrowed_files(root, &members, &listed, 1)?;
+        assert_eq!(alone.len(), names.len());
+        for threads in [0, 3, 64] {
+            assert_eq!(borrowed_files(root, &members, &listed, threads)?, alone);
+        }
         Ok(())
     }
 
@@ -772,7 +776,7 @@ mod tests {
             "owner.a.a",
             "T3DD_OWNER_A_A",
         )];
-        let refused = borrowed_files(root, &members, &listed).map_err(|error| error.to_string());
+        let refused = borrowed_files(root, &members, &listed, 0).map_err(|error| error.to_string());
         assert!(
             refused
                 .as_ref()
@@ -808,7 +812,7 @@ mod tests {
         )?
         .build_settings;
         assert!(!declared.is_empty(), "no build setting in `{tables}`");
-        let found = borrowed_files(root, &members, &declared)?;
+        let found = borrowed_files(root, &members, &declared, 0)?;
         assert!(
             found.iter().any(
                 |borrowed| borrowed.package == "t3dd_reflect_macros" && borrowed.file == tables

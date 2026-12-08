@@ -562,8 +562,8 @@ pub(crate) fn path_attribute(attrs: &[Attribute]) -> Option<String> {
 /// The path the attribute `meta` gives, plainly or under `cfg_attr`.
 fn path_in(meta: &Meta) -> Option<String> {
     match meta {
-        Meta::NameValue(pair) if pair.path.is_ident(PATH_ATTRIBUTE) => text_of(&pair.value),
-        Meta::List(list) if list.path.is_ident(CONDITIONAL_ATTRIBUTE) => list
+        Meta::NameValue(pair) if named(&pair.path, PATH_ATTRIBUTE) => text_of(&pair.value),
+        Meta::List(list) if named(&list.path, CONDITIONAL_ATTRIBUTE) => list
             .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
             .ok()?
             .iter()
@@ -571,6 +571,11 @@ fn path_in(meta: &Meta) -> Option<String> {
             .find_map(path_in),
         _ => None,
     }
+}
+
+/// Whether `path` is the single name `name`, written raw (`r#…`) or not.
+fn named(path: &syn::Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| ident.unraw() == name)
 }
 
 /// The text `expr` writes, when it is a literal text.

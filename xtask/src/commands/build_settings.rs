@@ -99,14 +99,20 @@ pub mod commands {
 
     /// The members of the workspace at `root`, and the crates among them that read numeric
     /// build settings, as their declarations say, with the members that compile the file of a
-    /// declaration as one of their own: the paths of `dev.hardcoded.paths` read, with the
-    /// values of the project.
+    /// declaration as one of their own: the paths of `dev.hardcoded.paths` read, on the threads
+    /// of `dev.hardcoded.threads`, with the values of the project.
     fn declared(root: &Path) -> Result<(Vec<Package>, Vec<Reader>), CommandError> {
         let resolved = settings::resolve(root, &Session::new())?;
         let read = || -> crate::error::Result<(Vec<Package>, Vec<Reader>)> {
-            let found = crate::hardcoded::check(root, &hardcoded::options(&resolved))?;
+            let options = hardcoded::options(&resolved);
+            let found = crate::hardcoded::check(root, &options)?;
             let (_, members) = manifest::read_workspace(root)?;
-            let borrowed = build_settings::borrowed_files(root, &members, &found.build_settings)?;
+            let borrowed = build_settings::borrowed_files(
+                root,
+                &members,
+                &found.build_settings,
+                options.threads,
+            )?;
             let readers =
                 build_settings::readers(root, &members, &found.build_settings, &borrowed)?;
             Ok((members, readers))

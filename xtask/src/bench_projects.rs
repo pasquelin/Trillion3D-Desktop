@@ -433,7 +433,14 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// `path` relative to `root`, its `.` and `..` resolved as written.
-pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
+fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
+    plain_relative(root, path)
+        .ok_or_else(|| Error::Usage(format!("`{}` is not under the repository", path.display())))
+}
+
+/// `path` relative to `root`, its `.` and `..` resolved as written, without the file system;
+/// none when it lies outside.
+pub(crate) fn plain_relative(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut plain = PathBuf::new();
     for component in path.components() {
         match component {
@@ -444,10 +451,7 @@ pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
             other => plain.push(other),
         }
     }
-    plain
-        .strip_prefix(root)
-        .map(Path::to_path_buf)
-        .map_err(|_| Error::Usage(format!("`{}` is not under the repository", path.display())))
+    plain.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 fn read(file: &Path) -> Result<String> {
