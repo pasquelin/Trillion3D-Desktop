@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -13,12 +12,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
-use t3dd_command::test_support::{HeldJobs, ResourceList, listen};
+use t3dd_command::test_support::{HeldJobs, TestServiceLot, listen};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, OpenDocuments, OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    TrackCommands, command_args, command_result, command_set,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
+    Grants, HostFacts, MAIN_TRACK, OpenDocuments, OutboundWaker, Registry, RegistryBuilder,
+    command_args, command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -153,18 +151,10 @@ fn registry_with(
     Ok((registry, boundary))
 }
 
-/// The world of the main track: what its boundary reads.
-type World = ResourceList;
-
 /// The boundary of the main track, applied when a test says so: what the frame does, and
-/// nothing more.
+/// nothing more. Its world holds the documents open besides what every boundary reads.
 struct Boundary {
-    main: TrackCommands,
-    world: World,
-    history: HistoryStore,
-    limits: PlayLimits,
-    budget: BoundaryBudget,
-    tick: u64,
+    lot: TestServiceLot,
     /// The jobs the registry started, for the test to step.
     jobs: Arc<HeldJobs>,
 }
@@ -172,34 +162,8 @@ struct Boundary {
 impl Boundary {
     /// The main track of `registry`, opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(
-            NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("steps in a second")?,
-        );
-        let main = registry
-            .open_track(MAIN_TRACK, &limits)
-            .map_err(|error| format!("the main track opens: {error:?}"))?;
-        let mut players = PlayerTable::new(&limits)
-            .map_err(|error| format!("the table of the players: {error:?}"))?;
-        players.add(true).ok_or("a local player")?;
         Ok(Self {
-            world: World {
-                resources: vec![
-                    Box::new(BoundaryReads::new(&main)),
-                    Box::new(players),
-                    Box::new(OpenDocuments::default()),
-                ],
-            },
-            main,
-            // The least history its settings admit: the calls of the tests make none.
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
-                max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-            }),
-            limits,
-            budget: BoundaryBudget::with_defaults(
-                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
-            ),
-            tick: 0,
+            lot: TestServiceLot::open_with(registry, vec![Box::new(OpenDocuments::default())])?,
             jobs: Arc::default(),
         })
     }
@@ -213,22 +177,7 @@ impl Boundary {
 
     /// One boundary: the calls applied.
     fn step(&mut self, registry: &Registry) -> u32 {
-        let report = t3dd_command::apply_surface_writes(
-            registry,
-            BoundaryInput {
-                world: &mut self.world,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: self.budget,
-                play_limits: self.limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        self.tick += 1;
-        report.applied
+        self.lot.run_boundary(registry)
     }
 
     /// Boundaries until `count` calls were applied: each waits for the calls deposited

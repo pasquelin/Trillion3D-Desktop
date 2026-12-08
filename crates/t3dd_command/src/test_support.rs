@@ -250,6 +250,15 @@ impl TestServiceLot {
     /// The service lot of `registry`, its main track playing the steps a second of its host: the
     /// main track and node S2 opened.
     pub fn open(registry: &Registry) -> Result<Self, String> {
+        Self::open_with(registry, Vec::new())
+    }
+
+    /// [`TestServiceLot::open`], the world of its boundary holding `more` after its table of
+    /// reads and its table of players.
+    pub fn open_with(
+        registry: &Registry,
+        more: Vec<Box<dyn Any + Send + Sync>>,
+    ) -> Result<Self, String> {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
@@ -258,11 +267,11 @@ impl TestServiceLot {
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
         players.add(true).ok_or("a local player")?;
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
+            vec![Box::new(BoundaryReads::new(&main)), Box::new(players)];
+        resources.extend(more);
         Ok(Self {
-            boundary: ResourceList::new(vec![
-                Box::new(BoundaryReads::new(&main)),
-                Box::new(players),
-            ]),
+            boundary: ResourceList::new(resources),
             main,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: bounds::HISTORY_MAX_STEPS_LEAST,
@@ -287,7 +296,26 @@ impl TestServiceLot {
 
     /// One lot: the boundary of the main track, then node S2 on `lent`; the calls each applied.
     pub fn run(&mut self, registry: &Registry, lent: &mut dyn WorldAccess) -> (u32, u32) {
-        let boundary = apply_surface_writes(
+        let boundary = self.apply_boundary(registry);
+        let global = apply_global_writes(
+            registry,
+            self.global
+                .input(lent, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        (boundary, global.applied)
+    }
+
+    /// One lot of the boundary of the main track alone, without node S2: the calls applied.
+    pub fn run_boundary(&mut self, registry: &Registry) -> u32 {
+        let applied = self.apply_boundary(registry);
+        self.tick += 1;
+        applied
+    }
+
+    /// The boundary of the main track at the step of the lot: the calls applied.
+    fn apply_boundary(&mut self, registry: &Registry) -> u32 {
+        apply_surface_writes(
             registry,
             BoundaryInput {
                 world: &mut self.boundary,
@@ -300,14 +328,8 @@ impl TestServiceLot {
                 commands: &mut self.main,
                 hook: None,
             },
-        );
-        let global = apply_global_writes(
-            registry,
-            self.global
-                .input(lent, &mut self.history, TickIndex(self.tick), None, None),
-        );
-        self.tick += 1;
-        (boundary.applied, global.applied)
+        )
+        .applied
     }
 }
 
