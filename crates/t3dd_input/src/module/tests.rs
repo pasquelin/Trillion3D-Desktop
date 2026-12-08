@@ -1401,9 +1401,10 @@ fn inject(
 
 /// The codes of the records a boundary at `now` hands over.
 fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
-    let mut seen = Vec::new();
-    rings.drain(t3dd_base::Nanos(now), &mut |record| seen.push(record.code));
-    seen
+    crate::test_support::drained(rings, now)
+        .iter()
+        .map(|record| record.code)
+        .collect()
 }
 
 /// The status of the injection queue, as `input.status` says it.

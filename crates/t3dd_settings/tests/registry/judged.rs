@@ -17,8 +17,8 @@ use t3dd_settings::{
 
 use crate::sets::{base, settings_set};
 use crate::{
-    builder, entry, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position,
-    prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
+    builder, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
+    refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
 use t3dd_settings::test_support::{interned, memory_facts, name_key, user_profile};
 
@@ -265,18 +265,7 @@ fn a_combination_a_removed_line_leaves_false_is_refused() {
 
 /// A profile of `selector` with `values`, each on its own line.
 fn level_profile(probe: &DeclIndex, profile: &str, values: &[(&str, SettingValue)]) -> ProfileDef {
-    ProfileDef {
-        selector: key(probe, "render.level"),
-        name: name_key(profile),
-        extends: None,
-        after: Vec::new(),
-        values: values
-            .iter()
-            .enumerate()
-            .map(|(line, (setting, value))| entry(probe, setting, value.clone(), line))
-            .collect(),
-        at: position(0),
-    }
+    crate::resolution::profile(probe, "render.level", profile, None, values)
 }
 
 #[test]
