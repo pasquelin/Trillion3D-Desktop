@@ -143,8 +143,11 @@ itself keeps the key, so a call again with it never runs the command twice:
   cancelled, it is refused `command.busy`, worth retrying: call again once the first is answered;
 - called again while the first call runs with nobody waiting for it (you cancelled it while its
   job runs, or it waits for a person to confirm it), it waits for that call's answer as long as
-  its own `wait_ms` allows, then answers `command.timeout`, worth retrying by the same key; it
-  is asked of no person again, and cancelling it cancels nothing else;
+  its own `wait_ms` allows (without `wait_ms`, it answers at once), then answers
+  `command.timeout`, worth retrying by the same key, with the delay `command.busy` advises
+  (`retry in … ms`): wait that long before you call again. One call again waits at a time;
+  another meanwhile is refused `command.busy`, worth retrying. It is asked of no person again,
+  and cancelling it cancels nothing else;
 - called again after the answer, it gets that answer again, of the same invocation, whatever its
   arguments; a call that launched a job gets the answer `pending`, then, once the job ended, its
   answer of end;

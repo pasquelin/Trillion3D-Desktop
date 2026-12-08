@@ -874,3 +874,40 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
     assert!(again.answer_follows, "{again:?}");
     Ok(())
 }
+
+/// What `ticket` answers now; fails for a call queued.
+fn answered_now(ticket: CallTicket) -> Result<Box<Envelope>, String> {
+    match ticket {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(invocation) => Err(format!("an answer now, not {invocation:?} queued")),
+    }
+}
+
+#[test]
+fn awaits_key_says_whether_the_table_keeps_an_answer() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, u64::MAX);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("read");
+    // A dry run: its key is never noted, its plan never kept.
+    let planned = answered_now(registry.call(&mut source, call().dry_run()))?;
+    assert!(!source.awaits_key(&planned));
+    assert!(source.key_taking(&planned).is_none());
+    // A refusal of the gate (arguments wrong): nothing noted.
+    let wrong = CallRequest::json("demo.read", r#"{"seed":1}"#).key("wrong");
+    let refused = answered_now(registry.call(&mut source, wrong))?;
+    assert!(refused.error.is_some());
+    assert!(!source.awaits_key(&refused));
+    // The call: its key in flight, its answer kept; read once, applied without a second search.
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let taken = source.key_taking(&first).ok_or("the key in flight")?;
+    assert!(taken.keeps());
+    assert!(source.awaits_key(&first));
+    source.remember_taken(taken, &first, 0);
+    // Kept: nothing more to keep of it, nor of the copy given again.
+    assert!(!source.awaits_key(&first));
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!source.awaits_key(&again));
+    Ok(())
+}

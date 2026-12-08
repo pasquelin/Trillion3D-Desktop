@@ -78,14 +78,18 @@ pub mod relay {
     #[command(name = "relay.gate.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
     fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
-        let held = super::HELD_IN_THE_GATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((inside, word)) = held {
-            let _told = inside.send(());
-            let _heard = word.recv();
-        }
+        super::hold_in_the_gate(&super::HELD_IN_THE_GATE);
+        Ok(Relayed { value: args.value })
+    }
+
+    /// Hold the source in the gate until the test lets the call go.
+    ///
+    /// The value is given back at once, after the word of the test when it holds the call
+    /// (`HELD_FOR_A_KEY`).
+    #[command(name = "relay.source.wait", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn held_for_a_key(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+        super::hold_in_the_gate(&super::HELD_FOR_A_KEY);
         Ok(Relayed { value: args.value })
     }
 
@@ -117,6 +121,20 @@ pub mod relay {
 /// What holds the next call of `relay.gate.wait` in the gate: it says it is inside, then waits
 /// for the word of the test. One test only sets it.
 static HELD_IN_THE_GATE: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+/// What holds the next call of `relay.source.wait` in the gate, as [`HELD_IN_THE_GATE`] does:
+/// one other test only sets it.
+static HELD_FOR_A_KEY: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+/// Holds the call in the gate when `held` holds the words of a test: it says it is inside, then
+/// waits for the word of the test.
+fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
+    let held = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((inside, word)) = held {
+        let _told = inside.send(());
+        let _heard = word.recv();
+    }
+}
 
 /// The directory of the modules of the tests.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
@@ -2362,25 +2380,64 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     let left = joined(first, "the first call cancelled")?;
     assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
     // Called again: joined to the job in flight, it waits its own wait, then hears that the
-    // first call runs still; no second job.
+    // first call runs still, with the delay `busy` advises; no second job.
     let again = called_by_name(
         &gate,
         &keyed_waiting_args("relay.value.run", 7, key, RUNS_OUT_MS),
     )?;
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
     assert_eq!(again["error"]["retryable"], true, "{again}");
-    assert_eq!(boundary.jobs.held(), 1);
-    // Called again with a long wait, and cancelled: it leaves alone, the job and its key stay.
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let waiting = cancellable_call(
-        &gate,
-        t3dd_command::CALL_BY_NAME,
-        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
-        &cancelled,
+    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&advised)),
+        "{again}"
     );
+    assert_eq!(boundary.jobs.held(), 1);
+    // Called again with a long wait: it waits, which a call again without a wait now finds,
+    // refused `busy`. Made again when it met such a probe in its short place, and was refused.
+    let probe = keyed_args("relay.value.run", 7, key);
+    let (waiting, cancelled) = loop {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let waiting = cancellable_call(
+            &gate,
+            t3dd_command::CALL_BY_NAME,
+            keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+            &cancelled,
+        );
+        until("the call again waiting in its place, or refused", || {
+            waiting.is_finished()
+                || called_by_name(&gate, &probe)
+                    .is_ok_and(|answer| answer["error"]["code"] == "command.busy")
+        })?;
+        if !waiting.is_finished() {
+            break (waiting, cancelled);
+        }
+    };
+    // Cancelled while another call holds the source: it leaves at once, its place given back,
+    // never the wait nor the key of the first call.
+    let (inside, inside_told) = mpsc::channel();
+    let (word, word_heard) = mpsc::channel();
+    *HELD_FOR_A_KEY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((inside, word_heard));
+    let holding = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.call(&HostCall::new("relay.source.wait", &value_args(1))))
+    };
+    inside_told
+        .recv_timeout(FACT_WAIT)
+        .map_err(|_| "the source held in the gate")?;
     cancel_held(&gate, &cancelled);
-    let left = joined(waiting, "the call again cancelled")?;
+    let left = joined(waiting, "the call again cancelled, the source held")?;
     assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    word.send(())?;
+    joined(holding, "the call that held the source")?;
+    // The key of the first call still in flight: a call again joins it, and runs nothing.
+    let still = called_by_name(&gate, &probe)?;
+    assert_eq!(still["error"]["code"], "command.timeout", "{still}");
+    assert_eq!(boundary.jobs.held(), 1);
     // The job ends: its answer, which no call waits for, is kept under the key.
     boundary.run_jobs(&registry);
     until("the end of the job handed", || {

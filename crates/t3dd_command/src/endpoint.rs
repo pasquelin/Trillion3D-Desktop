@@ -239,14 +239,26 @@ fn key_hash(key: &str) -> u64 {
     t3dd_collections::FastHash::default().hash_one(key)
 }
 
-/// What the table of the keys does with an answer (`CallSource::taking`).
-struct Taking {
+/// What the table of the keys of a source does with an answer, read once
+/// ([`CallSource::key_taking`]) and applied without a second search
+/// ([`CallSource::remember_taken`]) while the source stays under the lock that read it.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyTaking {
     /// The place of its key.
     at: usize,
+    /// The hash of its key: what checks the place is still the one read.
+    hash: u64,
     /// The bytes of the answer kept it replaces.
     replaced: u64,
     /// Nothing ran: the key goes, nothing is kept.
     nothing_ran: bool,
+}
+
+impl KeyTaking {
+    /// Whether the table keeps the answer: something ran.
+    pub fn keeps(self) -> bool {
+        !self.nothing_ran
+    }
 }
 
 /// A source of calls and what is its own.
@@ -528,10 +540,28 @@ impl CallSource {
     /// the key go, nothing having run; an answer kept `pending` gives way to the end of its
     /// call. Past the places or the bytes of the table, the oldest answers kept go.
     pub fn remember(&mut self, envelope: &Envelope, bytes: u64) {
-        let Some(taken) = self.taking(envelope) else {
-            return;
-        };
+        if let Some(taken) = self.key_taking(envelope) {
+            self.remember_taken(taken, envelope, bytes);
+        }
+    }
+
+    /// [`CallSource::remember`] of `envelope` as `taken`, which [`CallSource::key_taking`] read
+    /// of it on this source, still under the lock that read it: no second search of the table.
+    /// A place no longer the one read (a source changed in between, against that rule) is
+    /// looked for again.
+    pub fn remember_taken(&mut self, taken: KeyTaking, envelope: &Envelope, bytes: u64) {
         let at = taken.at;
+        if self
+            .request_keys
+            .get(at)
+            .is_none_or(|entry| entry.hash != taken.hash)
+        {
+            let Some(found) = self.key_taking(envelope) else {
+                return;
+            };
+            self.remember_taken(found, envelope, bytes);
+            return;
+        }
         if taken.nothing_ran {
             self.request_keys.remove(at);
         } else {
@@ -551,13 +581,15 @@ impl CallSource {
     /// answer given again, a dry run, a refusal of the gate, a refusal worth retrying, a call
     /// waiting for a person). One hash and one pass over the table, for an answer with a key.
     pub fn awaits_key(&self, envelope: &Envelope) -> bool {
-        self.taking(envelope)
-            .is_some_and(|taken| !taken.nothing_ran)
+        self.key_taking(envelope).is_some_and(KeyTaking::keeps)
     }
 
     /// What the table does with `envelope` (`remember`): `None` when it takes nothing of it,
-    /// the rule written once for `remember` and `awaits_key`.
-    fn taking(&self, envelope: &Envelope) -> Option<Taking> {
+    /// the rule written once for `remember` and `awaits_key`. One hash and one pass over the
+    /// table, for an answer with a key. For one envelope, it only goes from `Some` to `None`
+    /// over time: the key of its invocation is noted in flight before the answer exists, and
+    /// only that answer, or the end of the source, changes it.
+    pub fn key_taking(&self, envelope: &Envelope) -> Option<KeyTaking> {
         if envelope.invocation.source != self.id {
             return None;
         }
@@ -589,8 +621,9 @@ impl CallSource {
             .as_ref()
             .is_some_and(|error| error.0.retryable)
             || code == Some(codes::CONFIRMATION_EXPIRED);
-        Some(Taking {
+        Some(KeyTaking {
             at,
+            hash,
             replaced,
             nothing_ran,
         })
@@ -708,9 +741,26 @@ impl crate::Registry {
     /// when the host lets no caller wait. The gate queues such a call on the first call's
     /// invocation and registers no wait for it: its host bounds it.
     pub fn joined_wait(&self, wait_ms: u32) -> Option<core::time::Duration> {
-        self.wait_deadline(wait_ms).map(|deadline| {
-            core::time::Duration::from_nanos(deadline.saturating_sub(self.clock().now().0))
-        })
+        if !self.host.caller_may_wait || wait_ms == 0 {
+            return None;
+        }
+        let most = crate::settings::LiveSettings::get(&self.live.job_wait_max_ms);
+        let bounded = wait_ms.min(most);
+        (bounded > 0).then(|| core::time::Duration::from_millis(u64::from(bounded)))
+    }
+
+    /// The delay a refusal worth retrying advises on `track`, as `busy` advises it: the
+    /// `command.busy_retry_permille` its last boundary published, or that of a new track. One
+    /// atomic read.
+    pub fn retry_after_ms(&self, track: TrackId) -> u64 {
+        self.tracks.get(usize::from(track.to_raw())).map_or_else(
+            || self.new_track_retry_after_ms(),
+            |inbound| {
+                inbound
+                    .retry_after_ms
+                    .load(core::sync::atomic::Ordering::Relaxed)
+            },
+        )
     }
 }
 
