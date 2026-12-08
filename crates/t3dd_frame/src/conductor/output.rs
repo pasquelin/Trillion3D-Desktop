@@ -111,15 +111,17 @@ pub trait OutputStage: Send {
     /// (`ImageRequestHandle::request_at`): the image of a video. The stage serves it at its first
     /// due image whose time of display aimed at is not earlier than `display_at` by more than half
     /// its period, and once; at rest too, which it does not leave for it. Called by the conductor
-    /// at most once per cycle, with the nearest time asked. By default, the image at once
-    /// (`system_image_requested`), for a stage that knows nothing of the time.
+    /// at most once per cycle, with the nearest time asked. Whether the stage keeps the time to
+    /// serve it; `false` by default, for a stage that knows nothing of the time: the conductor then
+    /// takes the request as one for an image at once (`system_image_requested`, out of the rest),
+    /// and holds no time for it.
     ///
     /// A stage that follows `next_due` and holds a dated time while at rest gives in `next_due`
     /// the deadline of the first due image that serves it: the conductor counts it again until
-    /// that image leaves.
-    fn system_image_requested_at(&mut self, display_at: Nanos) {
+    /// that image leaves, or until a due image that serves it is refused for want of news.
+    fn system_image_requested_at(&mut self, display_at: Nanos) -> bool {
         let _ = display_at;
-        self.system_image_requested();
+        false
     }
 
     /// How the stage draws (`frame.output.redraw`): read when it is added and again after each of

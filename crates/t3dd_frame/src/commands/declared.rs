@@ -25,7 +25,7 @@ mod set {
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
     use crate::conductor::{
-        ImageReason, LotKind, OutputBoard, OutputId, WaitMethod, WaitPrecision,
+        ImageReason, LotKind, OutputBoard, OutputId, StageActivityView, WaitMethod, WaitPrecision,
     };
     use crate::track::codes::UNKNOWN_TRACK;
 
@@ -487,13 +487,14 @@ mod set {
         pub last_image_ns: Option<u64>,
         /// Since when it rests, on the clock of the engine, in nanoseconds: none while it draws.
         pub resting_since_ns: Option<u64>,
-        /// Who holds its activity (`frame.output.activity.list` says each place).
+        /// Who holds its activity now: the places with a hold out (`frame.output.activity.list`
+        /// says each place taken).
         #[reflect(untrusted)]
         pub activity_holders: Vec<String>,
     }
 
     impl OutputEntry {
-        fn of(record: &OutputRecord, board: Option<&OutputBoard>) -> Self {
+        fn of(record: &OutputRecord, activities: &[StageActivityView]) -> Self {
             Self {
                 output: u32::from(record.output),
                 phase_master: record.master,
@@ -507,16 +508,13 @@ mod set {
                 last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
                 last_image_ns: record.last_image_ns,
                 resting_since_ns: record.rested_at_ns,
-                activity_holders: board
-                    .map(|board| {
-                        board
-                            .list(Some(OutputId(record.output)))
-                            .into_iter()
-                            .flat_map(|stage| stage.places)
-                            .map(|place| place.holder.to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                activity_holders: activities
+                    .iter()
+                    .filter(|stage| stage.output == record.output)
+                    .flat_map(|stage| &stage.places)
+                    .filter(|place| place.holds > 0)
+                    .map(|place| place.holder.to_owned())
+                    .collect(),
             }
         }
     }
@@ -700,6 +698,9 @@ mod set {
         /// The output stage, by its number.
         #[reflect(range(0..=65535))]
         pub output: u32,
+        /// The module of the place, as `frame.output.activity.list` names it.
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
+        pub module: String,
         /// The holder whose holds are cleared, as `frame.output.activity.list` names it.
         #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub holder: String,
@@ -739,7 +740,7 @@ mod set {
         let board = output_board_of(ctx.registry())?;
         let output = output_of(args.output)?;
         let holds = board
-            .reset(output, &args.holder)
+            .reset(output, &args.module, &args.holder)
             .map_err(CommandError::from)?;
         Ok(ActivityClearResult {
             output: args.output,
@@ -757,7 +758,7 @@ mod set {
         let board = output_board_of(ctx.registry())?;
         let output = output_of(args.output)?;
         let holds = board
-            .holds_of(output, &args.holder)
+            .holds_of(output, &args.module, &args.holder)
             .map_err(CommandError::from)?;
         Ok(Plan {
             summary: format!(
@@ -851,8 +852,11 @@ mod set {
         };
         // The board keeps no count of the stages either.
         let mut outputs = Vec::new();
-        let board = published::<OutputBoard>(ctx.registry());
-        reader.outputs(|record| outputs.push(OutputEntry::of(&record, board)));
+        // The places of every stage, read once for the call.
+        let activities = published::<OutputBoard>(ctx.registry())
+            .map(|board| board.list(None))
+            .unwrap_or_default();
+        reader.outputs(|record| outputs.push(OutputEntry::of(&record, &activities)));
         Ok(FrameStatus {
             conductor: ConductorEntry::of(&conductor, &reader.cycle(), reader.wait_precision()),
             tracks,

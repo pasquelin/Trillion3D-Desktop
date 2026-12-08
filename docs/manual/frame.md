@@ -173,7 +173,7 @@ stage draws one last image, then rests.
 - `frame.output.activity.list` shows, per stage, whether it rests, why its last image left, and
   each place: its holder, its module, its holds, for how long, its generation; with the places
   refused at the bound and the clears.
-- `frame.output.activity.clear {output, holder}` clears the holds of a place that stayed held
+- `frame.output.activity.clear {output, module, holder}` clears the holds of the place of that holder of that module, a place that stayed held
   (a task blocked) while its module runs: the place and its key stay, the holds that follow
   count. The holds cleared do not come back. Each place given back or cleared emits the event
   `frame.output_activity_released {output, holder, module, holds, cause}`, its cause
@@ -181,7 +181,7 @@ stage draws one last image, then rests.
 
 ```sh
 t3dd call frame.output.activity.list --args '{}'
-t3dd call frame.output.activity.clear --args '{"output":0,"holder":"camera"}'
+t3dd call frame.output.activity.clear --args '{"output":0,"module":"camera_module","holder":"camera"}'
 ```
 
 Until the presentation gives each window its setting, a stage draws by the rule before: an
@@ -231,6 +231,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |
 | `frame.activity_holders_full` | every place of activity of the stage is taken: the module draws by its requests; `frame.output.activity.list` shows who holds them |
+| `frame.activity_modules_full` | the board of the outputs counts no more module: the activity of a module it never saw is refused |
 | `frame.unknown_activity_holder` | no place of the stage has this holder: `frame.output.activity.list` names them |
 | `frame.unknown_output` | no output stage has this number |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |

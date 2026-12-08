@@ -195,12 +195,13 @@ impl OutputStage for RestStage {
         self.set_due(true);
     }
 
-    fn system_image_requested_at(&mut self, display_at: Nanos) {
+    fn system_image_requested_at(&mut self, display_at: Nanos) -> bool {
         self.dated = Some(
             self.dated
                 .map_or(display_at.0, |held| held.min(display_at.0)),
         );
         locked(&self.told.dated).push(display_at.0);
+        true
     }
 
     fn redraw(&self) -> OutputRedraw {
@@ -649,7 +650,7 @@ fn activity_reset_by_command_keeps_the_place() {
         let cleared: ActivityClearResult = result(
             &registry,
             "frame.output.activity.clear",
-            "{\"output\":0,\"holder\":\"frame_test.stuck\"}",
+            "{\"output\":0,\"module\":\"frame_test.rest\",\"holder\":\"frame_test.stuck\"}",
         );
         assert_eq!(cleared.holds, 2);
         let list: OutputActivityList = result(&registry, "frame.output.activity.list", "{}");
@@ -672,7 +673,7 @@ fn activity_reset_by_command_keeps_the_place() {
             &mut local_person(false),
             CallRequest::json(
                 "frame.output.activity.clear",
-                "{\"output\":0,\"holder\":\"nobody\"}",
+                "{\"output\":0,\"module\":\"frame_test.rest\",\"holder\":\"nobody\"}",
             ),
         );
         assert_eq!(
@@ -728,7 +729,7 @@ fn activity_total_never_negative() {
             let _: ActivityClearResult = result(
                 &registry,
                 "frame.output.activity.clear",
-                "{\"output\":0,\"holder\":\"racer\"}",
+                "{\"output\":0,\"module\":\"frame_test.rest\",\"holder\":\"racer\"}",
             );
         };
         let key = activity
@@ -960,6 +961,108 @@ fn dated_request_served_once_at_its_time() {
                 .and_then(|drawing| drawing.reason),
             Some(ImageReason::DatedRequest)
         );
+    });
+}
+
+/// A stage on demand that knows nothing of a time of display: the default of the trait. Due at
+/// each period of its schedule, drawn at once when the system asks.
+struct Untimed {
+    graph: GraphSlot,
+    period: u64,
+    next: u64,
+    asked: bool,
+}
+
+impl OutputStage for Untimed {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        let request = |redraw| ImageRequest {
+            at: now,
+            display_at: Some(now),
+            redraw,
+        };
+        if core::mem::take(&mut self.asked) {
+            return Some(request(true));
+        }
+        if now.0 < self.next {
+            return None;
+        }
+        while self.next <= now.0 {
+            self.next += self.period;
+        }
+        Some(request(false))
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        Some(Nanos(if self.asked { 0 } else { self.next }))
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        u32::try_from(1_000_000_000 / self.period)
+            .ok()
+            .map(Rate::whole)
+    }
+
+    fn graph(&self) -> GraphSlot {
+        self.graph
+    }
+
+    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+
+    fn system_image_requested(&mut self) {
+        self.asked = true;
+    }
+
+    fn redraw(&self) -> OutputRedraw {
+        OutputRedraw::OnDemand
+    }
+}
+
+#[test]
+fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
+    within(|| {
+        let mut rig = bare_rig();
+        let mover = Mover::new(false);
+        let _track = moving_track(&mut rig, "rest.untimed", 120, true, &mover);
+        let start = rig.conductor.time();
+        let told = Arc::new(Told::new());
+        let graph = rig.install(drawing_graph(&rig.scheduler, &told));
+        let stage = rig
+            .conductor
+            .add_output_stage(
+                &rig.scheduler,
+                key("main"),
+                Box::new(Untimed {
+                    graph,
+                    period: 1_000_000_000 / 120,
+                    next: start.0,
+                    asked: false,
+                }),
+            )
+            .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+        rig.settle(start);
+        assert_eq!(told.count(), 0);
+        assert_eq!(rig.cycle(at(start, 120, 1)).deadline, None, "at rest");
+        // A time of display far ahead: a stage that keeps no time draws it at once, as a request.
+        let far = at(start, 120, 600);
+        rig.conductor.image_requests().request_at(stage, far);
+        play(&mut rig, start, 120, 2..4);
+        assert_eq!(told.count(), 1, "one image, at once");
+        assert_eq!(
+            rig.conductor
+                .output_drawing(stage)
+                .and_then(|drawing| drawing.reason),
+            Some(ImageReason::Request)
+        );
+        // Then the rest again, and no wake for the time it never kept.
+        play(&mut rig, start, 120, 4..8);
+        assert!(
+            rig.conductor
+                .output_drawing(stage)
+                .is_some_and(|drawing| drawing.rested_at.is_some() && drawing.dated.is_none()),
+            "at rest, no time held"
+        );
+        assert_eq!(rig.cycle(at(start, 120, 8)).deadline, None, "no wake");
+        assert_eq!(told.count(), 1);
     });
 }
 

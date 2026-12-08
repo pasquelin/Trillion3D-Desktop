@@ -60,12 +60,22 @@ const GENERATION_BITS: u32 = 16;
 const GENERATION_MASK: u64 = (1 << GENERATION_BITS) - 1;
 /// Fixed (format): where the epoch of a place starts in its word: which taking of the place it is.
 const EPOCH_SHIFT: u32 = GENERATION_SHIFT + GENERATION_BITS;
-/// Fixed (format): the bits of the epoch of a place, all but the last of the word.
-const EPOCH_BITS: u32 = u64::BITS - 1 - EPOCH_SHIFT;
+/// Fixed (format): the bits of the epoch of a place, all but the last two of the word.
+const EPOCH_BITS: u32 = u64::BITS - 2 - EPOCH_SHIFT;
 /// Fixed (format): the mask of the epoch, once shifted down.
 const EPOCH_MASK: u64 = (1 << EPOCH_BITS) - 1;
+/// Fixed (format): the bit of a place whose taking writes its names and its count, before its
+/// key is given: no release nor reset reads it meanwhile. The one before the last of its word.
+const WRITING: u64 = 1 << (u64::BITS - 2);
 /// Fixed (format): the bit of a place taken, the last of its word.
 const TAKEN: u64 = 1 << (u64::BITS - 1);
+
+// The limits of the format. The count of the holds of a place is bounded by `COUNT_MASK`: a hold
+// past it is dead. The generation turns every 2^16 clears of a place: a hold kept across that
+// many clears would be taken for one of the generation in force. The epoch turns every 2^14
+// takings of a place: a key or a hold kept across that many takings would be taken for one of the
+// taking in force. Both are far past what a module does with its place (a clear is a command of
+// diagnosis, a taking happens at the start of a module).
 
 /// Fixed (structure): the segments of the tables of the stages, enough for every identifier of a
 /// stage, as the table of the requests (`request.rs`).
@@ -167,7 +177,8 @@ struct StageActivity {
     places: Box<[Place]>,
     /// The places refused at the bound.
     refused: AtomicU64,
-    /// The holds cleared by `frame.output.activity.clear`.
+    /// The clears of a place (`frame.output.activity.clear`), each counted once whatever the
+    /// holds it cleared.
     resets: AtomicU64,
 }
 
@@ -333,7 +344,7 @@ impl Board {
         );
         let mut word = place.word.load(Ordering::Acquire);
         loop {
-            if word & TAKEN == 0 || epoch_of(word) != epoch {
+            if word & TAKEN == 0 || word & WRITING != 0 || epoch_of(word) != epoch {
                 return None;
             }
             match place.word.compare_exchange_weak(
@@ -446,7 +457,7 @@ impl OutputBoard {
         }
         let name = interned(module.0)?.raw().saturating_add(1);
         if self.board.module_rank(name, true).is_none() {
-            return Err(holders_full(stage, 0));
+            return Err(modules_full(stage));
         }
         Ok(OutputActivity {
             board: Arc::clone(&self.board),
@@ -519,7 +530,7 @@ impl OutputBoard {
                 .iter()
                 .filter_map(|held| {
                     let word = held.word.load(Ordering::Acquire);
-                    (word & TAKEN != 0).then(|| PlaceView {
+                    (word & TAKEN != 0 && word & WRITING == 0).then(|| PlaceView {
                         holder: text_of(held.holder.load(Ordering::Acquire)),
                         module: text_of(held.module.load(Ordering::Acquire)),
                         holds: count_of(word),
@@ -542,15 +553,20 @@ impl OutputBoard {
         views
     }
 
-    /// The holds of the place of `holder` on `output`, read without clearing them: what a reset
-    /// would clear.
+    /// The holds of the place of `holder` of `module` on `output`, read without clearing them:
+    /// what a reset would clear.
     ///
     /// # Errors
     ///
     /// `frame.unknown_output`; `frame.unknown_activity_holder` when no taken place of the stage
-    /// has this holder.
-    pub(crate) fn holds_of(&self, output: OutputId, holder: &str) -> Result<u64, FrameError> {
-        let (_, place) = self.place_of(output, holder)?;
+    /// has this holder of this module.
+    pub(crate) fn holds_of(
+        &self,
+        output: OutputId,
+        module: &str,
+        holder: &str,
+    ) -> Result<u64, FrameError> {
+        let (_, place, _) = self.place_of(output, module, holder)?;
         Ok(count_of(place.word.load(Ordering::Acquire)))
     }
 
@@ -561,12 +577,22 @@ impl OutputBoard {
     /// # Errors
     ///
     /// As `holds_of`.
-    pub(crate) fn reset(&self, output: OutputId, holder: &str) -> Result<u64, FrameError> {
+    pub(crate) fn reset(
+        &self,
+        output: OutputId,
+        module: &str,
+        holder: &str,
+    ) -> Result<u64, FrameError> {
         let stage = output.to_raw();
-        let (activity, place) = self.place_of(output, holder)?;
+        let (activity, place, epoch) = self.place_of(output, module, holder)?;
+        let names = (
+            place.holder.load(Ordering::Acquire),
+            place.module.load(Ordering::Acquire),
+        );
         let mut word = place.word.load(Ordering::Acquire);
         loop {
-            if word & TAKEN == 0 {
+            // Given back, or taken again by another, since it was found: not the place named.
+            if word & TAKEN == 0 || word & WRITING != 0 || epoch_of(word) != epoch {
                 return Err(unknown_holder(output));
             }
             let cleared = word_of(true, epoch_of(word), generation_of(word) + 1, 0);
@@ -583,36 +609,40 @@ impl OutputBoard {
         let holds = count_of(word);
         self.board.lower_total(stage, activity, holds);
         activity.resets.fetch_add(1, Ordering::Relaxed);
-        let names = (
-            place.holder.load(Ordering::Acquire),
-            place.module.load(Ordering::Acquire),
-        );
         self.board
             .released(stage, names, holds, ReleaseCause::Command);
         Ok(holds)
     }
 
-    /// The stage `output` and its taken place whose holder is `holder`.
+    /// The stage `output`, its taken place whose holder is `holder` of `module`, and the epoch of
+    /// that taking: a reset acts only on that taking.
     fn place_of(
         &self,
         output: OutputId,
+        module: &str,
         holder: &str,
-    ) -> Result<(&StageActivity, &Place), FrameError> {
+    ) -> Result<(&StageActivity, &Place, u64), FrameError> {
         let activity = self
             .board
             .stage(usize::from(output.to_raw()))
             .ok_or_else(|| super::errors::unknown_output(output.to_raw()))?;
-        let name = t3dd_collections::find_name(holder)
-            .map(|name| name.raw().saturating_add(1))
-            .ok_or_else(|| unknown_holder(output))?;
+        let name_of = |text: &str| {
+            t3dd_collections::find_name(text)
+                .map(|name| name.raw().saturating_add(1))
+                .ok_or_else(|| unknown_holder(output))
+        };
+        let (holder, module) = (name_of(holder)?, name_of(module)?);
         activity
             .places
             .iter()
-            .find(|place| {
-                place.word.load(Ordering::Acquire) & TAKEN != 0
-                    && place.holder.load(Ordering::Acquire) == name
+            .find_map(|place| {
+                let word = place.word.load(Ordering::Acquire);
+                let named = word & TAKEN != 0
+                    && word & WRITING == 0
+                    && place.holder.load(Ordering::Acquire) == holder
+                    && place.module.load(Ordering::Acquire) == module;
+                named.then_some((activity, place, epoch_of(word)))
             })
-            .map(|place| (activity, place))
             .ok_or_else(|| unknown_holder(output))
     }
 }
@@ -645,6 +675,16 @@ fn holders_full(stage: OutputId, bound: usize) -> FrameError {
         message!("every place of activity of the output stage {output} is taken ({bound}): the module asks an image at each image it prepares instead",
                  output = stage.to_raw(), bound = bound;
                  hint = "read the holders, or raise frame.output.activity_holders_max"; hint_command = "frame.output.activity.list"),
+    )
+}
+
+/// The table of the modules is full: no count is left for one more module.
+fn modules_full(stage: OutputId) -> FrameError {
+    EngineError::new(
+        codes::ACTIVITY_MODULES_FULL,
+        message!("the board of the outputs counts no more module: the activity of the output stage {output} is refused",
+                 output = stage.to_raw();
+                 hint = "read the holders"; hint_command = "frame.output.activity.list"),
     )
 }
 
@@ -688,7 +728,9 @@ impl OutputActivity {
         for (at, place) in activity.places.iter().enumerate() {
             let mut word = place.word.load(Ordering::Acquire);
             while word & TAKEN == 0 {
-                let taken = word | TAKEN;
+                // Taken and in writing: its names and its count are written before any release,
+                // reset or list reads them, then the writing ends with a release.
+                let taken = word | TAKEN | WRITING;
                 match place.word.compare_exchange_weak(
                     word,
                     taken,
@@ -708,6 +750,7 @@ impl OutputActivity {
                         {
                             count.places.fetch_add(1, Ordering::AcqRel);
                         }
+                        place.word.fetch_and(!WRITING, Ordering::Release);
                         return Ok(ActivityKey {
                             board: Arc::clone(&self.board),
                             stage: self.stage,
@@ -906,8 +949,13 @@ impl ActivityReleaser {
                 break;
             };
             for (at, place) in activity.places.iter().enumerate() {
+                // The word first: a place in writing is skipped, its names not yet its own; the
+                // names read after belong to the taking of that word, which `give_back` checks.
                 let word = place.word.load(Ordering::Acquire);
-                if word & TAKEN == 0 || place.module.load(Ordering::Acquire) != name {
+                if word & TAKEN == 0
+                    || word & WRITING != 0
+                    || place.module.load(Ordering::Acquire) != name
+                {
                     continue;
                 }
                 if self
@@ -1014,6 +1062,41 @@ mod tests {
         );
         drop(key);
         assert!(board.board.held_by_module().is_empty());
+        Ok(())
+    }
+
+    /// The race of a release with a place taken again: module A gives its place back while the
+    /// host releases A, and module B takes the one place again meanwhile. The release never
+    /// frees B's taking, even while B writes its names over A's.
+    #[test]
+    fn a_release_never_frees_a_place_taken_again() -> Result<(), FrameError> {
+        let board = board(1);
+        let first = board.output_activity(OutputId(0), ModuleName("frame_test.first"))?;
+        let second = board.output_activity(OutputId(0), ModuleName("frame_test.second"))?;
+        let releaser = board.activity_releaser();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| -> Result<(), FrameError> {
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    let _ = releaser.release(ModuleName("frame_test.first"));
+                }
+            });
+            for _ in 0..20_000 {
+                // Given back by its key, or by the release, whichever comes first.
+                if let Ok(key) = first.register("first") {
+                    drop(key);
+                }
+                let key = second.register("second")?;
+                let hold = key.hold();
+                assert!(hold.holds(), "the place of the second module stays its own");
+                drop(hold);
+                drop(key);
+            }
+            done.store(true, Ordering::Release);
+            Ok(())
+        })?;
+        assert!(board.board.held_by_module().is_empty());
+        assert_eq!(board.activity_total(0), 0);
         Ok(())
     }
 }

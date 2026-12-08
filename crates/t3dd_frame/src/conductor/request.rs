@@ -193,11 +193,11 @@ impl ImageRequests {
         let Some(case) = self.case_of(stage) else {
             return;
         };
-        // Relaxed, both: the release of the summary below publishes them to the conductor; a
-        // time written after the conductor took the bit is taken with the next bit, or by a cycle
-        // that finds a bit whose time is gone and does nothing.
+        // The time, then its bit with a release: a cycle that takes the bit with an acquire sees
+        // the time written before it. A time written after the conductor took the bit is taken
+        // with the next bit, or by a cycle that finds a bit whose time is gone and does nothing.
         case.dated.fetch_min(display_at.0, Ordering::Relaxed);
-        case.bits.fetch_or(CASE_DATED, Ordering::Relaxed);
+        case.bits.fetch_or(CASE_DATED, Ordering::Release);
         self.raise(SOME_STAGE);
     }
 
@@ -288,7 +288,8 @@ impl ImageRequests {
             .map(|case| {
                 let bits = match case.bits.load(Ordering::Relaxed) {
                     0 => 0,
-                    _ => case.bits.swap(0, Ordering::Relaxed),
+                    // Acquire: the time written before a dated bit is seen with it.
+                    _ => case.bits.swap(0, Ordering::Acquire),
                 };
                 let dated = if bits & CASE_DATED == 0 {
                     None

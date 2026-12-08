@@ -2536,16 +2536,19 @@ impl FrameConductor {
             .zip(requests.take_in_order())
             .enumerate()
         {
-            if taken.asked || every {
+            // A time of display the stage does not keep is a request for an image at once.
+            let dated_kept = taken
+                .dated
+                .is_some_and(|at| stage.stage.system_image_requested_at(at));
+            if dated_kept && let Some(at) = taken.dated {
+                stage.dated = Some(stage.dated.map_or(at, |held| held.min(at)));
+            }
+            if taken.asked || every || (taken.dated.is_some() && !dated_kept) {
                 if stage.wake_from_rest(&mut self.resting) {
                     self.touched.stage(rank);
                 }
                 stage.stage.system_image_requested();
                 stage.system_asked = true;
-            }
-            if let Some(at) = taken.dated {
-                stage.dated = Some(stage.dated.map_or(at, |held| held.min(at)));
-                stage.stage.system_image_requested_at(at);
             }
         }
     }
@@ -4502,9 +4505,15 @@ impl FrameConductor {
                     {
                         Some(ImageReason::ChangedStep)
                     } else if self.entries.iter().flatten().any(|entry| {
-                        entry
-                            .changed_until
-                            .is_some_and(|until| now < until.saturating_add(stage.shown_delay))
+                        // Never an image left on a state that is not the last: the stage draws
+                        // until an image that left shows the end of the last step that changed
+                        // something, one image more than the instant alone would ask (`frame.md`
+                        // amendment 36 point 7).
+                        entry.changed_until.is_some_and(|until| {
+                            stage
+                                .last_image
+                                .is_none_or(|last| last < until.saturating_add(stage.shown_delay))
+                        })
                     }) {
                         Some(ImageReason::Interpolating)
                     } else if self.board.activity_total(rank) > 0 {
@@ -4518,6 +4527,15 @@ impl FrameConductor {
                 if from_beat {
                     // Nothing to show at this beat: it is spent, the next one replaces it.
                     self.beat_image = None;
+                }
+                if stage
+                    .dated
+                    .is_some_and(|dated| serves(&request, stage.stage.rate(), dated))
+                {
+                    // A due image that served the time held passed without leaving: the stage
+                    // did not draw it, and no later image will; the time is let go, so that its
+                    // next due image leaves the sleep again (`frame.md` amendment 36 point 7).
+                    stage.dated = None;
                 }
                 if stage.redraw == OutputRedraw::OnDemand && stage.rested_at.is_none() {
                     // A due image refused for want of news: the stage rests, told once.

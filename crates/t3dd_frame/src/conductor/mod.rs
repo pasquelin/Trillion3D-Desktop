@@ -30,6 +30,7 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+pub(crate) use activity::StageActivityView;
 pub use activity::{ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard};
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
@@ -72,7 +73,10 @@ pub mod codes {
         /// Every place of activity of an output stage is taken
         /// (`frame.output.activity_holders_max`): the module draws by its requests.
         pub ACTIVITY_HOLDERS_FULL = "frame.activity_holders_full";
-        /// No taken place of activity of the output stage has this holder.
+        /// The board of the outputs counts no more module: the activity of a module it never
+        /// saw is refused.
+        pub ACTIVITY_MODULES_FULL = "frame.activity_modules_full";
+        /// No taken place of activity of the output stage has this holder of this module.
         pub UNKNOWN_ACTIVITY_HOLDER = "frame.unknown_activity_holder";
         /// The board of the outputs given to a conductor wakes another thread than its wait: it is
         /// made with the wake of the wait of that conductor (`ConductorWaiter::wake_handle`).
