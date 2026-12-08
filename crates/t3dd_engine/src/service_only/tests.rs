@@ -1,8 +1,6 @@
 //! The loop of a host without a track, on a host of a test: what a refusal of the scheduler
 //! keeps, and when a topology read again reaches it.
 
-use t3dd_journal::JournalFilter;
-use t3dd_journal::test_support::Messages;
 use t3dd_settings::{EntryValue, FactSet, RegistrySettings, SettingValue, Source};
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
@@ -157,13 +155,7 @@ fn drain_journal() {
 /// The refusals of the scheduler the journal said after the number `after`, once drained.
 fn refusals_said_after(after: u64) -> usize {
     drain_journal();
-    let mut messages = Messages::default();
-    let filter = JournalFilter {
-        channel: Some("engine"),
-        ..JournalFilter::ALL
-    };
-    t3dd_journal::read_after(after, &filter, &mut messages);
-    messages
+    t3dd_journal::test_support::messages_after(after, Some("engine"))
         .0
         .iter()
         .filter(|message| message.starts_with("the scheduler kept its"))

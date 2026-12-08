@@ -79,6 +79,19 @@ pub fn settle_within(limit: Duration) -> bool {
     true
 }
 
+/// The messages of the channel `channel` (of every channel when `None`) numbered past `after`, in
+/// the order of the history, and what the read did (its `missed` says the records the history
+/// overwrote before they were read). Read as it stands, as [`count_after`].
+pub fn messages_after(after: u64, channel: Option<&str>) -> (Vec<String>, ReadReport) {
+    let filter = JournalFilter {
+        channel,
+        ..JournalFilter::ALL
+    };
+    let mut messages = Messages::default();
+    let read = read_after(after, &filter, &mut messages);
+    (messages.0, read)
+}
+
 /// The records of the channel `channel` (of every channel when `None`) numbered past `after`
 /// that hold `text`, and what the
 /// read did (its `missed` says the records the history overwrote before they were read). Read

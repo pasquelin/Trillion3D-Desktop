@@ -5,7 +5,6 @@
 use t3dd_base::Nanos;
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
-use t3dd_journal::test_support::Messages;
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
@@ -503,16 +502,11 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
 /// is emptied and read again until the count holds, a bounded number of times (an empty
 /// holds only what came before its instant).
 fn said_after(before: u64, text: &str) -> usize {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("setting"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
     let mut count = 0;
     for _ in 0..JOURNAL_TRIES {
         t3dd_journal::drain();
-        let mut said = Messages::default();
-        t3dd_journal::read_after(before, &filter, &mut said);
-        count = said.0.iter().filter(|message| *message == text).count();
+        let (said, _) = t3dd_journal::test_support::messages_after(before, Some("setting"));
+        count = said.iter().filter(|message| *message == text).count();
         if count > 0 {
             return count;
         }

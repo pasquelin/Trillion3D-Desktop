@@ -11,8 +11,7 @@ mod l5_graphs;
 use core::ops::Range;
 
 use t3dd_base::ModuleName;
-use t3dd_journal::test_support::{Messages, settle};
-use t3dd_journal::{JournalFilter, read_after};
+use t3dd_journal::test_support::settle;
 use t3dd_tasks::{
     Count, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
     TaskEvents, TaskFault, WorkPlan,
@@ -59,13 +58,7 @@ fn panic_nobody_reports() {
 /// Every message of the channel `task` written so far, once the journal drained them.
 fn journal() -> Vec<String> {
     settle();
-    let mut messages = Messages::default();
-    let filter = JournalFilter {
-        channel: Some("task"),
-        ..JournalFilter::ALL
-    };
-    read_after(0, &filter, &mut messages);
-    messages.0
+    t3dd_journal::test_support::messages_after(0, Some("task")).0
 }
 
 /// The lines of the stacks of `NODE` in the journal.

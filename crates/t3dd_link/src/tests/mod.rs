@@ -700,16 +700,11 @@ fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
         || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
         "the journal never took every record",
     )?;
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(crate::CHANNEL),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut messages = t3dd_journal::test_support::Messages::default();
-    let read = t3dd_journal::read_after(after, &filter, &mut messages);
+    let (messages, read) = t3dd_journal::test_support::messages_after(after, Some(crate::CHANNEL));
     if read.missed > 0 {
         return Err(format!("{} records were lost before the read", read.missed).into());
     }
-    Ok(messages.0)
+    Ok(messages)
 }
 
 /// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which
