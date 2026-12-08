@@ -20,6 +20,7 @@ use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
+use crate::deferred::reference_table::ReferenceTable;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
@@ -146,6 +147,8 @@ pub(crate) struct BatchCounters {
     pub(crate) oversized_groups: u64,
     /// The rows refused for an identity already held.
     pub(crate) identities_refused: u64,
+    /// The rows refused for a value whose reference lies deeper than a path can name.
+    pub(crate) values_refused: u64,
 }
 
 /// Where a batch application stopped.
@@ -299,16 +302,35 @@ impl CreationBatch {
         section: SectionId,
         key: ComponentKey,
     ) -> Result<&mut dyn DetachedColumn, EcsError> {
-        let section = self.section_mut(section)?;
+        self.column_and_references(section, key)
+            .map(|(column, _)| column)
+    }
+
+    /// The detached column of the type `key` of `section`, with the verdicts of the references
+    /// of the types of the batch, those of the world it is made for: what an extraction makes
+    /// the references of a row local by.
+    pub(crate) fn column_and_references(
+        &mut self,
+        section: SectionId,
+        key: ComponentKey,
+    ) -> Result<(&mut dyn DetachedColumn, &ReferenceTable), EcsError> {
+        self.filling()?;
+        let Self {
+            types, sections, ..
+        } = self;
+        let section = sections
+            .get_mut(section.index())
+            .ok_or(EcsError::NoSuchRow)?;
         let at = section
             .keys
             .binary_search(&key)
             .map_err(|_| EcsError::NoComponent)?;
-        section
+        let column = section
             .columns
             .get_mut(at)
             .map(|column| &mut **column)
-            .ok_or(EcsError::NoComponent)
+            .ok_or(EcsError::NoComponent)?;
+        Ok((column, types.reference_table()))
     }
 
     /// The count of rows of `section`, for a section without a column (entities without a
@@ -845,6 +867,10 @@ impl World {
             .batch_counters
             .identities_refused
             .saturating_add(u64::from(refused));
+        self.batch_counters.values_refused = self
+            .batch_counters
+            .values_refused
+            .saturating_add(u64::from(values_refused));
         outcome
     }
 
@@ -1097,8 +1123,15 @@ fn apply_row<const COMPANIONS: bool>(
     // The local references of the values replaced by the handles of the batch, in every column
     // before the row is placed: a value the walk refuses (a reference deeper than a path can
     // name, docs/design/ecs.md amendment 34 point 13) refuses the row, its handle given back,
-    // its values dropped, counted; the batch goes on.
+    // its values dropped, counted and said in the journal; the batch goes on. A row placed
+    // before that names this one keeps the handle given back: a stale handle, as that of an
+    // entity destroyed.
     if references && !resolve_row(cells, span, sections, position)? {
+        t3dd_journal::journal!(
+            warn,
+            "ecs",
+            "world.value_refused: a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
+        );
         cells.entities_mut()?.release(handle)?;
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
         refuse_row(section, row_index, position)?;

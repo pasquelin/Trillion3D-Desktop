@@ -164,6 +164,9 @@ pub(crate) struct ApplyCounters {
     pub(crate) refused: u64,
     pub(crate) authority_refused: u64,
     pub(crate) identities_refused: u64,
+    /// The records refused for a value whose reference lies deeper than a path can name
+    /// (`values_refused`, docs/design/ecs.md amendment 34 point 13).
+    pub(crate) values_refused: u64,
     /// The records made while no row was said in a cut node, refused (`rows_unsaid`).
     pub(crate) rows_unsaid: u64,
     /// The stable name of the first system whose records were refused so
@@ -240,11 +243,6 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
-    /// The values of the block being planned that the walk of their references refused (a
-    /// reference deeper than a path can name, docs/design/ecs.md amendment 34 point 13), by
-    /// type and rank in the lane: a record that names one is refused, counted, and leaves no
-    /// pending handle in the world. Empty but for such a value; its room kept.
-    refused_values: Vec<(ComponentKey, u32)>,
     /// The queues of companions the plan filled in the lane of the block being planned, and
     /// those it made there: named in the lane at the end of the block, for the application to
     /// empty them.
@@ -575,6 +573,10 @@ struct Planner<'a> {
     /// empty one. Never kept from one application to the next, which immediate changes, a
     /// change of keys or a trim may come between.
     stores_found: bool,
+    /// Whether the walk of the references refused a value of the record being planned (a
+    /// reference deeper than a path can name): the record is refused when it is kept
+    /// (`keeps`), after the check of the records.
+    refusing: bool,
 }
 
 impl World {
@@ -678,6 +680,7 @@ impl World {
             first_not_reached: None,
             clearing: None,
             stores_found: false,
+            refusing: false,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -1117,10 +1120,6 @@ impl Planner<'_> {
             paths: paths.as_slice(),
             pending: pending.as_slice(),
         };
-        self.st.refused_values.clear();
-        if self.cells.deferred.any_references {
-            self.resolve_values(&cx, records)?;
-        }
         let mut outcome = Ok(());
         let mut rest = records;
         while let Some(first) = rest.first() {
@@ -1138,7 +1137,12 @@ impl Planner<'_> {
                     group
                 }
                 op => {
-                    outcome = self.plan_record(&cx, op);
+                    outcome = self.resolve_record(&cx, op).and_then(|refusing| {
+                        self.refusing = refusing;
+                        let planned = self.plan_record(&cx, op);
+                        self.refusing = false;
+                        planned
+                    });
                     if outcome.is_ok() {
                         *planned += 1;
                     }
@@ -1180,100 +1184,74 @@ impl Planner<'_> {
         }
     }
 
-    /// Replaces, once for the block, the pending entities held by the values its records name,
-    /// before anything reads them: no reader replaces anything, and a value copied many times
-    /// or read by a replay is walked once. A value the walk refuses is kept in
-    /// `refused_values`, for its records to be refused.
-    fn resolve_values(&mut self, cx: &LaneCx<'_>, records: &[Record]) -> Result<(), EcsError> {
-        for record in records {
-            match record.op {
-                Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
-                    // A range out of the lane is refused by the plan of the record.
-                    let named = item_range(cx.items, items, count).unwrap_or(&[]);
-                    for item in named {
-                        self.resolve_value(cx, item.key, item.index)?;
-                    }
-                }
-                Op::Insert { key, index, .. }
-                | Op::Relate { key, index, .. }
-                | Op::InsertMatching { key, index, .. }
-                | Op::Regroup { key, index, .. } => self.resolve_value(cx, key, index)?,
-                _ => {}
-            }
+    /// Replaces the pending entities held by the values `op` names, just before it is planned:
+    /// each value is walked once, before anything reads it (a value copied many times, or read
+    /// by a replay, is read after its record is planned). Whether the walk refused one of them
+    /// (a reference deeper than a path can name): the record is then refused when it is kept
+    /// (`keeps`). Nothing for a world without a type that may hold a reference. A reference to
+    /// the pending entity of a creation refused afterwards (by the walk, the check of the
+    /// records or the bound of the entities) keeps the handle reserved for it, given back with
+    /// the refusal: a stale handle, as any handle of an entity destroyed.
+    fn resolve_record(&self, cx: &LaneCx<'_>, op: Op) -> Result<bool, EcsError> {
+        if !self.cells.deferred.any_references {
+            return Ok(false);
         }
-        Ok(())
+        match op {
+            Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
+                // A range out of the lane is refused by the plan of the record.
+                let named = item_range(cx.items, items, count).unwrap_or(&[]);
+                let mut refused = false;
+                for item in named {
+                    refused |= self.resolve_value(cx, item.key, item.index)?;
+                }
+                Ok(refused)
+            }
+            Op::Insert { key, index, .. }
+            | Op::Relate { key, index, .. }
+            | Op::InsertMatching { key, index, .. }
+            | Op::Regroup { key, index, .. } => self.resolve_value(cx, key, index),
+            _ => Ok(false),
+        }
     }
 
     /// Replaces the pending entities held by the value `index` of the type `key` of the lane
     /// of `cx`, when the type may hold references: through the table of the freeze, one read
     /// per value entered, the parts that hold none never looked at (docs/design/ecs.md
-    /// amendment 34 point 12). A value refused by the walk is kept in `refused_values`.
+    /// amendment 34 point 12). Whether the walk refused the value.
     fn resolve_value(
-        &mut self,
+        &self,
         cx: &LaneCx<'_>,
         key: ComponentKey,
         index: u32,
-    ) -> Result<(), EcsError> {
+    ) -> Result<bool, EcsError> {
         let table = self.cells.types.reference_table();
         if !table.may_hold(key) {
-            return Ok(());
+            return Ok(false);
         }
         let Some(cell) = cx.lane.values.get(key.index()) else {
-            return Ok(());
+            return Ok(false);
         };
         let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        if let Some(value) = queue
+        Ok(queue
             .as_deref_mut()
             .and_then(|queue| queue.value_mut(index))
-            && table
-                .map_references(key, value, &mut |handle| resolved(cx.pending, handle))
-                .is_err()
-        {
-            self.st.refused_values.push((key, index));
-        }
-        Ok(())
+            .is_some_and(|value| {
+                table
+                    .map_references(key, value, &mut |handle| resolved(cx.pending, handle))
+                    .is_err()
+            }))
     }
 
-    /// Whether `op` names a value its block refused (`refused_values`).
-    fn names_refused(&self, cx: &LaneCx<'_>, op: Op) -> bool {
-        let refused = &self.st.refused_values;
-        if refused.is_empty() {
-            return false;
-        }
-        match op {
-            Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
-                item_range(cx.items, items, count)
-                    .unwrap_or(&[])
-                    .iter()
-                    .any(|item| refused.contains(&(item.key, item.index)))
-            }
-            Op::Insert { key, index, .. }
-            | Op::Relate { key, index, .. }
-            | Op::InsertMatching { key, index, .. }
-            | Op::Regroup { key, index, .. } => refused.contains(&(key, index)),
-            _ => false,
-        }
-    }
-
-    /// Refuses `op`, which names a value its block refused: each creation it makes refused and
-    /// counted, its reserved handle given back; any other change refused once.
-    fn refuse_named(&mut self, cx: &LaneCx<'_>, op: Op) -> Result<(), EcsError> {
-        let (first, n) = match op {
-            Op::Create { pending, .. } => (pending, 1),
-            Op::CreateMany { pending, n, .. } => (pending, n),
-            _ => {
-                self.refused();
-                return Ok(());
-            }
-        };
-        for at in 0..n {
-            let handle = resolved(cx.pending, pending_handle_of(first.saturating_add(at)));
-            if handle != EntityHandle::DANGLING {
-                self.entities.release(handle)?;
-            }
-            self.refused();
-        }
-        Ok(())
+    /// Counts one change refused for a value whose reference lies deeper than a path can name
+    /// (`values_refused`), said in the journal as a refused identity is.
+    fn value_refused(&mut self) {
+        self.refused();
+        self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
+        t3dd_journal::journal!(
+            warn,
+            "ecs",
+            "world.value_refused: a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
+        );
     }
 
     /// Counts `n` changes refused.
@@ -1292,19 +1270,25 @@ impl Planner<'_> {
     }
 
     /// Whether the check of the records keeps `record` of `system`.
+    /// Then, a record kept whose value the walk of the references refused (`refusing`) is
+    /// refused and counted (`value_refused`): the check of the records first, the refusal for
+    /// the depth after.
     fn keeps(&mut self, system: SystemId, record: DeferredRecord) -> bool {
-        if !self.check {
-            return true;
-        }
-        let kept = self
-            .hooks
-            .record_check
-            .as_mut()
-            .is_none_or(|check| check.check(system, &record) == RecordVerdict::Keep);
+        let kept = !self.check
+            || self
+                .hooks
+                .record_check
+                .as_mut()
+                .is_none_or(|check| check.check(system, &record) == RecordVerdict::Keep);
         if !kept {
             self.refused();
+            return false;
         }
-        kept
+        if self.refusing {
+            self.value_refused();
+            return false;
+        }
+        true
     }
 
     /// Where the live entity `entity` is; `None` for an entity that is not live.
@@ -1502,9 +1486,6 @@ impl Planner<'_> {
 
     /// Plans one record.
     fn plan_record(&mut self, cx: &LaneCx<'_>, op: Op) -> Result<(), EcsError> {
-        if self.names_refused(cx, op) {
-            return self.refuse_named(cx, op);
-        }
         match op {
             Op::Create {
                 pending,

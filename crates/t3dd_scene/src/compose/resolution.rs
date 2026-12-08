@@ -1422,14 +1422,18 @@ fn rewrite(
     map: &mut dyn FnMut(RawHandle) -> Result<RawHandle, ComposeError>,
 ) -> Result<(), ComposeError> {
     let mut refused = None;
-    renumber_references(value, true, &mut |handle| match map(handle) {
+    let walked = renumber_references(value, true, &mut |handle| match map(handle) {
         Ok(mapped) => mapped,
         Err(error) => {
             refused.get_or_insert(error);
             handle
         }
-    })?;
-    refused.map_or(Ok(()), Err)
+    });
+    // The first refusal of `map`, met before the walk was refused, is the answer.
+    if let Some(error) = refused {
+        return Err(error);
+    }
+    walked.map_err(ComposeError::from)
 }
 
 /// Whether a value of the type of `key` can hold a reference, read from the freeze `types`:

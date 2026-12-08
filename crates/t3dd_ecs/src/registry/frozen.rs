@@ -264,7 +264,7 @@ impl TypeRegistry {
             stamp: NEXT_FREEZE.fetch_add(1, Ordering::Relaxed),
         };
         // Once per freeze, for every type: never again for a world made of it, nor at a rekey.
-        frozen.references = ReferenceTable::of(&frozen);
+        frozen.references = ReferenceTable::of(&frozen)?;
         Ok(frozen)
     }
 }

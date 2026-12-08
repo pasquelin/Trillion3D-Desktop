@@ -13,15 +13,16 @@
 //! type of the value down and never looks an address up (the compiler gives a constant no
 //! single address: the description a value gives may not be the one its type declares).
 
+use t3dd_base::FIELD_PATH_BYTES;
 use t3dd_collections::FastMap;
-use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, ValueKind};
+use t3dd_reflect::{FieldDesc, Reflect, ReflectError, TypeDesc, ValueKind};
 
 use crate::entity::EntityHandle;
 use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
-use super::values::{Reach, fields_of, held_entity, step_bytes, write_mapped};
+use super::values::{Reach, fields_of, held_entity, is_reference, step_bytes, write_mapped};
 
 /// Fixed (structure): the mark of a type, in `roots`, that holds no reference.
 const HOLDS_NONE: u32 = u32::MAX;
@@ -82,11 +83,6 @@ fn address(desc: &'static TypeDesc) -> usize {
     core::ptr::from_ref(desc).addr()
 }
 
-/// Whether `desc` is that of a reference to an entity (an `EntityHandle` or a `RawHandle`).
-fn is_reference(desc: &'static TypeDesc) -> bool {
-    matches!(desc.value_kind, ValueKind::EntityHandle)
-}
-
 /// A count of a table as a `u32`: a freeze holds far fewer descriptions.
 fn rank_of(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(HOLDS_NONE)
@@ -97,23 +93,27 @@ fn at(rank: u32) -> usize {
     usize::try_from(rank).unwrap_or(usize::MAX)
 }
 
-impl ReferenceTable {
-    /// The table of every type of `types`: one walk of the descriptions they reach, each met
-    /// once whatever the number of types that share it, without recursion (a stack of its own,
-    /// so that no depth of a type wears the stack of the thread out); then whether each may
-    /// hold a reference, exact (a loop of descriptions answered when nothing more changes);
-    /// then the parts of those that may. Never during a step.
-    pub(crate) fn of(types: &FrozenTypes) -> Self {
-        #[cfg(test)]
-        TABLES_MADE.set(TABLES_MADE.get().saturating_add(1));
-        let tops: Vec<Option<&'static TypeDesc>> = types
-            .keys()
-            .map(|key| types.decl(key).ok().map(|decl| decl.desc))
-            .collect();
-        // The descriptions reached, each with its rank; the references are not kept.
+/// The descriptions some types reach, each once, and whether each may hold a reference: the
+/// one walk the table of a freeze and the exact verdict of a judged walk past its bound
+/// (`reaches_a_reference`) share.
+struct Reached {
+    /// The rank of each description met, by its address.
+    ranks: FastMap<usize, u32>,
+    /// The descriptions met, by rank; never a reference.
+    met: Vec<&'static TypeDesc>,
+    /// Whether each may hold a reference, by rank, exact.
+    holds: Vec<bool>,
+}
+
+impl Reached {
+    /// The descriptions `tops` reach: one walk, each met once whatever the number of types
+    /// that share it, without recursion (a stack of its own, so that no depth of a type wears
+    /// the stack of the thread out); then whether each may hold a reference, exact (a loop of
+    /// descriptions answered when nothing more changes).
+    fn of(tops: impl Iterator<Item = &'static TypeDesc>) -> Self {
         let mut ranks: FastMap<usize, u32> = FastMap::default();
         let mut met: Vec<&'static TypeDesc> = Vec::new();
-        let mut ahead: Vec<&'static TypeDesc> = tops.iter().flatten().copied().collect();
+        let mut ahead: Vec<&'static TypeDesc> = tops.collect();
         while let Some(desc) = ahead.pop() {
             if is_reference(desc) || ranks.contains_key(&address(desc)) {
                 continue;
@@ -124,32 +124,169 @@ impl ReferenceTable {
         }
         // Whether each may hold one: a reference among its parts, or a part that may. The
         // last met first, their parts mostly answered before them.
-        let mut holds = vec![false; met.len()];
-        let reaches = |desc: &'static TypeDesc, holds: &[bool]| {
-            is_reference(desc)
-                || ranks
-                    .get(&address(desc))
-                    .is_some_and(|&rank| holds.get(at(rank)).copied().unwrap_or(false))
+        let mut reached = Self {
+            ranks,
+            holds: vec![false; met.len()],
+            met,
         };
         let mut changed = true;
         while changed {
             changed = false;
-            for (rank, desc) in met.iter().enumerate().rev() {
-                if holds.get(rank).copied().unwrap_or(true) {
+            for rank in (0..reached.met.len()).rev() {
+                let Some(&desc) = reached.met.get(rank) else {
+                    continue;
+                };
+                if reached.holds.get(rank).copied().unwrap_or(true)
+                    || !fields_of(desc).any(|field| reached.holds(field.type_desc()))
+                {
                     continue;
                 }
-                if fields_of(desc).any(|field| reaches(field.type_desc(), &holds)) {
-                    if let Some(answer) = holds.get_mut(rank) {
-                        *answer = true;
-                    }
-                    changed = true;
+                if let Some(answer) = reached.holds.get_mut(rank) {
+                    *answer = true;
+                }
+                changed = true;
+            }
+        }
+        reached
+    }
+
+    /// The rank of `desc`, if met.
+    fn rank(&self, desc: &'static TypeDesc) -> Option<u32> {
+        self.ranks.get(&address(desc)).copied()
+    }
+
+    /// Whether a value of `desc`, a description met or a reference, may hold a reference.
+    fn holds(&self, desc: &'static TypeDesc) -> bool {
+        is_reference(desc)
+            || self
+                .rank(desc)
+                .is_some_and(|rank| self.holds.get(at(rank)).copied().unwrap_or(false))
+    }
+
+    /// The fewest bytes of a path from a value of `top` to each reference it may hold, by the
+    /// shape of its types alone (a field, its rank; an item, the rank 0; a variant then its
+    /// field, both; an optional value, nothing): the most of them, over every reference its
+    /// description names anywhere; 0 for a type without one. More than `FIELD_PATH_BYTES`:
+    /// some reference of it can never be named by a path (docs/design/ecs.md amendment 42
+    /// point (g)). The shortest ways from `top`, by the order of their bytes (a heap), each
+    /// description settled once.
+    fn farthest_reference(&self, top: &'static TypeDesc) -> usize {
+        let Some(root) = self.rank(top) else {
+            return 0;
+        };
+        let mut best = vec![usize::MAX; self.met.len()];
+        let mut ahead = std::collections::BinaryHeap::new();
+        if let Some(slot) = best.get_mut(at(root)) {
+            *slot = 0;
+        }
+        ahead.push(core::cmp::Reverse((0_usize, root)));
+        let mut farthest = 0_usize;
+        while let Some(core::cmp::Reverse((bytes, rank))) = ahead.pop() {
+            let Some(&desc) = self.met.get(at(rank)) else {
+                continue;
+            };
+            if best.get(at(rank)).is_some_and(|&known| known < bytes) {
+                continue;
+            }
+            for (step, field) in steps_of(desc) {
+                let far = bytes.saturating_add(step);
+                let next = field.type_desc();
+                if is_reference(next) {
+                    farthest = farthest.max(far);
+                } else if self.holds(next)
+                    && let Some(next) = self.rank(next)
+                    && let Some(known) = best.get_mut(at(next))
+                    && far < *known
+                {
+                    *known = far;
+                    ahead.push(core::cmp::Reverse((far, next)));
                 }
             }
         }
+        farthest
+    }
+}
+
+/// The parts of `desc`, each with the fewest bytes a path to it takes from a value of `desc`:
+/// the item of a list at the rank 0, that of an optional value without a step, a field at
+/// its rank, a field of a variant after the rank of its variant.
+fn steps_of(desc: &'static TypeDesc) -> impl Iterator<Item = (usize, &'static FieldDesc)> {
+    let item = desc.item().map(|item| {
+        let step = if matches!(desc.value_kind, ValueKind::Optional) {
+            0
+        } else {
+            step_bytes(0)
+        };
+        (step, item)
+    });
+    let named = item
+        .is_none()
+        .then(|| {
+            desc.fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| (step_bytes(index), field))
+                .chain(desc.variants.iter().enumerate().flat_map(|(variant, of)| {
+                    of.fields.iter().enumerate().map(move |(index, field)| {
+                        (step_bytes(variant).saturating_add(step_bytes(index)), field)
+                    })
+                }))
+        })
+        .into_iter()
+        .flatten();
+    item.into_iter().chain(named)
+}
+
+/// Whether a reference to an entity is reachable through `desc`, exactly: what a judged walk
+/// asks past its bound (`Reach::entered_judged`), so that it refuses what the table refuses.
+/// One walk of what `desc` reaches, with an allocation: only past the bound.
+pub(super) fn reaches_a_reference(desc: &'static TypeDesc) -> bool {
+    Reached::of(core::iter::once(desc)).holds(desc)
+}
+
+/// What a walk of the table enters of a value of a node.
+enum Opened<'t> {
+    /// Each item, the part `item`, a step of its rank when `stepped`.
+    Items { item: u32, stepped: bool },
+    /// The parts named, a step of `head` bytes before the rank of each.
+    Fields { parts: &'t [Part], head: usize },
+    /// Nothing: a variant the table does not know.
+    Nothing,
+}
+
+impl ReferenceTable {
+    /// The table of every type of `types`: the descriptions they reach and whether each may
+    /// hold a reference (`Reached`), then the parts of those that may. Refused
+    /// (`reflect.path_too_long`) when a type holds a reference that no path can name by the
+    /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/design/ecs.md
+    /// amendment 42 point (g)), said in the journal with its name. Never during a step.
+    pub(crate) fn of(types: &FrozenTypes) -> Result<Self, EcsError> {
+        #[cfg(test)]
+        TABLES_MADE.set(TABLES_MADE.get().saturating_add(1));
+        let tops: Vec<Option<&'static TypeDesc>> = types
+            .keys()
+            .map(|key| types.decl(key).ok().map(|decl| decl.desc))
+            .collect();
+        let reached = Reached::of(tops.iter().flatten().copied());
+        for &top in tops.iter().flatten() {
+            if reached.holds(top) && reached.farthest_reference(top) > FIELD_PATH_BYTES {
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "reflect.path_too_long: the type {} holds a reference to an entity farther than a path to a field can name",
+                    top.stable_name
+                );
+                return Err(EcsError::Reflect(ReflectError::PathTooLong));
+            }
+        }
         // The nodes: those that may hold one, in a rank of their own.
-        let mut dense = vec![HOLDS_NONE; met.len()];
+        let mut dense = vec![HOLDS_NONE; reached.met.len()];
         let mut kept = 0_usize;
-        for (slot, _) in dense.iter_mut().zip(&holds).filter(|(_, holds)| **holds) {
+        for (slot, _) in dense
+            .iter_mut()
+            .zip(&reached.holds)
+            .filter(|(_, holds)| **holds)
+        {
             *slot = rank_of(kept);
             kept += 1;
         }
@@ -157,9 +294,9 @@ impl ReferenceTable {
             if is_reference(desc) {
                 return IS_REFERENCE;
             }
-            ranks
-                .get(&address(desc))
-                .and_then(|&rank| dense.get(at(rank)).copied())
+            reached
+                .rank(desc)
+                .and_then(|rank| dense.get(at(rank)).copied())
                 .unwrap_or(HOLDS_NONE)
         };
         let mut nodes = Vec::with_capacity(kept);
@@ -180,7 +317,8 @@ impl ReferenceTable {
             }
             groups.push((first, rank_of(parts.len())));
         };
-        for (desc, _) in met
+        for (desc, _) in reached
+            .met
             .iter()
             .zip(&dense)
             .filter(|(_, node)| **node != HOLDS_NONE)
@@ -213,12 +351,12 @@ impl ReferenceTable {
             });
         }
         let roots = tops.iter().map(|top| top.map_or(HOLDS_NONE, to)).collect();
-        Self {
+        Ok(Self {
             roots,
             nodes: nodes.into_boxed_slice(),
             groups: groups.into_boxed_slice(),
             parts: parts.into_boxed_slice(),
-        }
+        })
     }
 
     /// Whether a value of the type of `key` may hold a reference to an entity, exact: a « no »
@@ -249,6 +387,20 @@ impl ReferenceTable {
         }
     }
 
+    /// Whether `map_references` would refuse `value`, a value of the type of `key`, read
+    /// without a write: the same walk, the same bound, the same refusal. What an extraction in
+    /// `Move` asks of each value before the first entity leaves.
+    pub(crate) fn check_references(
+        &self,
+        key: ComponentKey,
+        value: &dyn Reflect,
+    ) -> Result<(), EcsError> {
+        match self.roots.get(key.index()).copied() {
+            None | Some(HOLDS_NONE) => Ok(()),
+            Some(to) => self.read(to, value, Reach::ROOT),
+        }
+    }
+
     /// Enters `value`, of the part `to`, at `reach`.
     fn enter(
         &self,
@@ -267,12 +419,75 @@ impl ReferenceTable {
         self.walk(to, value, map, reach)
     }
 
+    /// Reads `value`, of the part `to`, at `reach`: `enter` without a write.
+    fn read(&self, to: u32, value: &dyn Reflect, reach: Reach) -> Result<(), EcsError> {
+        if to == IS_REFERENCE {
+            if held_entity(value).is_some() {
+                reach.named()?;
+            }
+            return Ok(());
+        }
+        let reach = reach.entered()?;
+        match self.open(to, || value.variant_rank()) {
+            Opened::Items { item, stepped } => {
+                let mut index = 0;
+                while let Some(part) = value.field(index) {
+                    let bytes = if stepped { step_bytes(index) } else { 0 };
+                    self.read(item, part, reach.at(bytes))?;
+                    index += 1;
+                }
+            }
+            Opened::Fields { parts, head } => {
+                for part in parts {
+                    let index = at(part.index);
+                    if let Some(field) = value.field(index) {
+                        let bytes = head.saturating_add(step_bytes(index));
+                        self.read(part.to, field, reach.at(bytes))?;
+                    }
+                }
+            }
+            Opened::Nothing => {}
+        }
+        Ok(())
+    }
+
     /// The parts of group `rank`.
     fn group(&self, rank: u32) -> &[Part] {
         self.groups
             .get(at(rank))
             .and_then(|&(first, end)| self.parts.get(at(first)..at(end)))
             .unwrap_or_default()
+    }
+
+    /// What a walk enters of a value of the node `node`, one read of it; `variant`, the rank
+    /// of the current variant of the value, asked of an enumeration only.
+    fn open(&self, node: u32, variant: impl FnOnce() -> Option<usize>) -> Opened<'_> {
+        let Some(node) = self.nodes.get(at(node)).copied() else {
+            return Opened::Nothing;
+        };
+        match node.shape {
+            Shape::List | Shape::Optional => match self.group(node.groups).first() {
+                Some(item) => Opened::Items {
+                    item: item.to,
+                    stepped: node.shape == Shape::List,
+                },
+                None => Opened::Nothing,
+            },
+            Shape::Fields => Opened::Fields {
+                parts: self.group(node.groups),
+                head: 0,
+            },
+            Shape::Variants => match variant()
+                .and_then(|variant| u32::try_from(variant).ok())
+                .filter(|&variant| variant < node.count)
+            {
+                Some(variant) => Opened::Fields {
+                    parts: self.group(node.groups.saturating_add(variant)),
+                    head: step_bytes(at(variant)),
+                },
+                None => Opened::Nothing,
+            },
+        }
     }
 
     /// Walks the parts of `value`, a value of the node `node`, at `reach`.
@@ -286,41 +501,25 @@ impl ReferenceTable {
         let reach = reach.entered()?;
         #[cfg(test)]
         walked_here();
-        let Some(node) = self.nodes.get(at(node)).copied() else {
-            return Ok(());
-        };
-        let (group, head) = match node.shape {
-            Shape::List | Shape::Optional => {
-                let Some(&item) = self.group(node.groups).first() else {
-                    return Ok(());
-                };
-                let stepped = node.shape == Shape::List;
+        match self.open(node, || value.variant_rank()) {
+            Opened::Items { item, stepped } => {
                 let mut index = 0;
                 while let Some(part) = value.field_mut(index) {
                     let bytes = if stepped { step_bytes(index) } else { 0 };
-                    self.enter(item.to, part, map, reach.at(bytes))?;
+                    self.enter(item, part, map, reach.at(bytes))?;
                     index += 1;
                 }
-                return Ok(());
             }
-            Shape::Fields => (node.groups, 0),
-            Shape::Variants => {
-                let Some(variant) = value
-                    .variant_rank()
-                    .and_then(|variant| u32::try_from(variant).ok())
-                    .filter(|&variant| variant < node.count)
-                else {
-                    return Ok(());
-                };
-                (node.groups.saturating_add(variant), step_bytes(at(variant)))
+            Opened::Fields { parts, head } => {
+                for part in parts {
+                    let index = at(part.index);
+                    if let Some(field) = value.field_mut(index) {
+                        let bytes = head.saturating_add(step_bytes(index));
+                        self.enter(part.to, field, map, reach.at(bytes))?;
+                    }
+                }
             }
-        };
-        for part in self.group(group) {
-            let index = at(part.index);
-            if let Some(field) = value.field_mut(index) {
-                let bytes = head.saturating_add(step_bytes(index));
-                self.enter(part.to, field, map, reach.at(bytes))?;
-            }
+            Opened::Nothing => {}
         }
         Ok(())
     }
@@ -332,8 +531,8 @@ std::thread_local! {
     pub(super) static TABLES_MADE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The values the walks of the table entered on this thread.
     pub(super) static TABLE_WALKED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// The lowest address of the stack a walk of the table reached on this thread: what a test
-    /// reads to tell the stack a walk takes.
+    /// The lowest address of the stack a walk of the references reached on this thread: what a
+    /// test reads to tell the stack a walk takes.
     pub(super) static STACK_LOWEST: core::cell::Cell<usize> =
         const { core::cell::Cell::new(usize::MAX) };
 }
@@ -341,8 +540,14 @@ std::thread_local! {
 /// Counts a value entered by a walk of the table, and the stack it reached.
 #[cfg(test)]
 fn walked_here() {
-    let mark = 0_u8;
-    let here = core::ptr::from_ref(&mark).addr();
     TABLE_WALKED.set(TABLE_WALKED.get().saturating_add(1));
-    STACK_LOWEST.set(STACK_LOWEST.get().min(here));
+    mark_stack();
+}
+
+/// Keeps the lowest address of the stack a walk of the references reached on this thread
+/// (`STACK_LOWEST`): the walk of the table and the judged walks call it.
+#[cfg(test)]
+pub(super) fn mark_stack() {
+    let mark = 0_u8;
+    STACK_LOWEST.set(STACK_LOWEST.get().min(core::ptr::from_ref(&mark).addr()));
 }

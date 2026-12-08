@@ -207,6 +207,9 @@ pub(crate) struct Work {
     pub(crate) walk_subject: String,
     /// The values that name an object being removed: their object and their type.
     pub(crate) referring: Vec<(u32, ComponentKey)>,
+    /// The identities a value given whole names, read once by `Document::set_component`
+    /// before anything changes, then counted in the index of who refers to whom.
+    pub(crate) named: Vec<StableId>,
     /// The order keys a renewal replaced: the record, its generation, the old key in
     /// `renewed_text`.
     pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,

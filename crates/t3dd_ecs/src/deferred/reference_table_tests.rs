@@ -103,8 +103,8 @@ struct Back {
     rings: Vec<Ring>,
 }
 
-/// A chain of distinct structures, each holding the next, the last a reference: deeper than
-/// any depth of a walk the build setting admits.
+/// A chain of distinct structures, each holding the next, the last a reference, one byte of a
+/// path a structure.
 macro_rules! chain {
     ($last:ident $last_name:tt) => {
         #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
@@ -123,7 +123,59 @@ macro_rules! chain {
     };
 }
 
-chain!(L00 "table.l00", L01 "table.l01", L02 "table.l02", L03 "table.l03", L04 "table.l04", L05 "table.l05", L06 "table.l06", L07 "table.l07", L08 "table.l08", L09 "table.l09", L10 "table.l10", L11 "table.l11", L12 "table.l12", L13 "table.l13", L14 "table.l14", L15 "table.l15", L16 "table.l16", L17 "table.l17", L18 "table.l18", L19 "table.l19", L20 "table.l20", L21 "table.l21", L22 "table.l22", L23 "table.l23", L24 "table.l24", L25 "table.l25", L26 "table.l26", L27 "table.l27", L28 "table.l28", L29 "table.l29", L30 "table.l30", L31 "table.l31", L32 "table.l32", L33 "table.l33");
+// 30 structures, deeper than the walk of a judgment of any build: the reference 30 bytes down.
+chain!(L00 "table.l00", L01 "table.l01", L02 "table.l02", L03 "table.l03", L04 "table.l04", L05 "table.l05", L06 "table.l06", L07 "table.l07", L08 "table.l08", L09 "table.l09", L10 "table.l10", L11 "table.l11", L12 "table.l12", L13 "table.l13", L14 "table.l14", L15 "table.l15", L16 "table.l16", L17 "table.l17", L18 "table.l18", L19 "table.l19", L20 "table.l20", L21 "table.l21", L22 "table.l22", L23 "table.l23", L24 "table.l24", L25 "table.l25", L26 "table.l26", L27 "table.l27", L28 "table.l28", L29 "table.l29");
+
+// 32 structures: the reference 32 bytes down, farther than a path can name.
+chain!(F00 "far.f00", F01 "far.f01", F02 "far.f02", F03 "far.f03", F04 "far.f04", F05 "far.f05", F06 "far.f06", F07 "far.f07", F08 "far.f08", F09 "far.f09", F10 "far.f10", F11 "far.f11", F12 "far.f12", F13 "far.f13", F14 "far.f14", F15 "far.f15", F16 "far.f16", F17 "far.f17", F18 "far.f18", F19 "far.f19", F20 "far.f20", F21 "far.f21", F22 "far.f22", F23 "far.f23", F24 "far.f24", F25 "far.f25", F26 "far.f26", F27 "far.f27", F28 "far.f28", F29 "far.f29", F30 "far.f30", F31 "far.f31");
+
+/// A chain of distinct structures, each holding the next, the last a number: more composites
+/// than a judgment of any build enters, so that it judges the chain « may hold one ».
+macro_rules! numbers_chain {
+    ($last:ident $last_name:tt) => {
+        #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+        #[reflect(name = $last_name)]
+        struct $last {
+            value: u32,
+        }
+    };
+    ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
+        #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+        #[reflect(name = $first_name)]
+        struct $first {
+            next: $next,
+        }
+        numbers_chain!($next $next_name $(, $rest $rest_name)*);
+    };
+}
+
+numbers_chain!(N00 "table.n00", N01 "table.n01", N02 "table.n02", N03 "table.n03", N04 "table.n04", N05 "table.n05", N06 "table.n06", N07 "table.n07", N08 "table.n08", N09 "table.n09", N10 "table.n10", N11 "table.n11", N12 "table.n12", N13 "table.n13", N14 "table.n14", N15 "table.n15", N16 "table.n16", N17 "table.n17", N18 "table.n18", N19 "table.n19", N20 "table.n20", N21 "table.n21", N22 "table.n22", N23 "table.n23", N24 "table.n24", N25 "table.n25", N26 "table.n26", N27 "table.n27", N28 "table.n28", N29 "table.n29", N30 "table.n30", N31 "table.n31", N32 "table.n32", N33 "table.n33");
+
+/// A deep chain of lists beside the chain of numbers, without a reference: a judgment says it
+/// « may hold one », the table knows it holds none.
+#[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.hollow")]
+struct Hollow {
+    next: Vec<Hollow>,
+    numbers: N00,
+}
+
+/// A reference beside a hollow chain.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.rooted")]
+struct Rooted {
+    target: EntityHandle,
+    hollow: Hollow,
+}
+
+/// The same chain, a reference at each link.
+#[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.barbed")]
+struct Barbed {
+    next: Vec<Barbed>,
+    numbers: N00,
+    target: Option<EntityHandle>,
+}
 
 /// A list of numbers, and nothing else.
 #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -173,8 +225,14 @@ macro_rules! components {
 }
 
 components!(
-    Plain, Pointed, Mixed, Listed, Wide, Ring, Back, L00, Numbers, Knot, Twig, Planted
+    Plain, Pointed, Mixed, Listed, Wide, Ring, Back, L00, Numbers, Knot, Twig, Planted, Rooted,
+    Barbed, F00
 );
+
+static FAR_TYPES: ComponentSet = ComponentSet {
+    module: "far",
+    components: &[F00::DECL],
+};
 
 static TABLE_TYPES: ComponentSet = ComponentSet {
     module: "table",
@@ -191,6 +249,8 @@ static TABLE_TYPES: ComponentSet = ComponentSet {
         Knot::DECL,
         Twig::DECL,
         Planted::DECL,
+        Rooted::DECL,
+        Barbed::DECL,
     ],
 };
 
@@ -218,7 +278,7 @@ fn key<T: Component>(types: &FrozenTypes) -> Result<ComponentKey, EcsError> {
     types.key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
-/// The table answers each type exactly, at any depth of the build: a reference behind 34
+/// The table answers each type exactly, at any depth of the build: a reference behind 30
 /// distinct structures, a loop, the variants of an enumeration; a « no » for the types that
 /// hold none, a list of numbers among them.
 #[test]
@@ -242,6 +302,57 @@ fn the_table_answers_each_type_exactly() -> Result<(), EcsError> {
         assert_eq!(types.reference_table().may_hold(key), holds, "{key:?}");
     }
     assert!(!types.may_hold_references(ComponentKey(u16::MAX)));
+    Ok(())
+}
+
+/// A type that holds a reference farther than a path can name by the shape of its types alone
+/// (32 bytes down a chain of structures) is refused at the freeze (docs/design/ecs.md
+/// amendment 42 point (g)); one 30 bytes down is taken (`the_table_answers_each_type_exactly`).
+#[test]
+fn a_type_whose_reference_no_path_can_name_is_refused_at_the_freeze() {
+    assert_eq!(
+        types_of(&[&FAR_TYPES]).err(),
+        Some(EcsError::Reflect(ReflectError::PathTooLong))
+    );
+}
+
+/// The judged walk refuses exactly what the walk of the table refuses: past the bound of the
+/// values entered, a part its judgment only says « may hold one » (a hollow chain deeper than
+/// the bound, beside a reference) is not entered and refuses nothing, as the table, which
+/// knows it holds none, never enters it; a chain with a reference at each link, as deep, is
+/// refused by both.
+#[test]
+fn the_judged_walk_refuses_what_the_table_refuses() -> Result<(), EcsError> {
+    let types = table_types()?;
+    let links = u32::try_from(deepest_frames()).unwrap_or(u32::MAX);
+    let mut hollow = Hollow::default();
+    let mut barbed = Barbed::default();
+    for _ in 0..links {
+        hollow = Hollow {
+            next: vec![hollow],
+            numbers: N00::default(),
+        };
+        barbed = Barbed {
+            next: vec![barbed],
+            numbers: N00::default(),
+            target: None,
+        };
+    }
+    let mut rooted = Rooted {
+        target: handle(1),
+        hollow,
+    };
+    let mut judged = rooted.clone();
+    through_table(&types, &mut rooted, 1)?;
+    map_entity_references(&mut judged, &mut |held| handle(held.raw().index() + 1))?;
+    assert_eq!((rooted.target, judged.target), (handle(2), handle(2)));
+    let too_deep = Err(EcsError::Reflect(ReflectError::PathTooLong));
+    let mut judged = barbed.clone();
+    assert_eq!(through_table(&types, &mut barbed, 1).map(|_| ()), too_deep);
+    assert_eq!(
+        map_entity_references(&mut judged, &mut |held| held),
+        too_deep
+    );
     Ok(())
 }
 
@@ -465,6 +576,7 @@ fn a_value_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!((report.created, report.refused), (3, 1));
+    assert_eq!(world.status()?.values_refused, 1);
     // No pending handle left in the world: the handle of the refused creation was given back.
     assert_eq!(world.cells.entities()?.reserved(), 0);
     let made = all_of::<Numbers>(&mut world)?;
@@ -482,6 +594,67 @@ fn a_value_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
     assert_eq!(knots, [knot(14, knot_targets(128, numbers))]);
     let twigs = all_of::<Twig>(&mut world)?;
     assert_eq!(twigs, [twig(9, Some(numbers))]);
+    Ok(())
+}
+
+/// A creation that names the pending entity of a creation written after it, refused for its
+/// depth, keeps the handle reserved for that one, given back with the refusal: a stale handle,
+/// as that of an entity destroyed (docs/design/ecs.md amendment 42 point (d)).
+#[test]
+fn a_reference_to_a_creation_refused_after_it_is_stale() -> Result<(), EcsError> {
+    let (mut world, writer) = table_world()?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        // The rank the next creation takes: the one written after this one.
+        let next = crate::deferred::lanes::pending_handle_of(1);
+        deferred.create(&mut ReflectedValues(&[(Twig::DECL, &twig(0, Some(next)))]));
+        deferred.create(&mut ReflectedValues(&[(
+            Knot::DECL,
+            &knot(15, knot_targets(0, EntityHandle::DANGLING)),
+        )]));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (1, 1));
+    // The handle of the refused creation given back: nothing reserved is left.
+    assert_eq!(world.cells.entities()?.reserved(), 0);
+    let twigs = all_of::<Twig>(&mut world)?;
+    let named = twigs
+        .first()
+        .and_then(|twig| twig.target)
+        .ok_or(EcsError::NoSuchRow)?;
+    assert_ne!(named, EntityHandle::DANGLING);
+    assert!(world.cells.entities()?.locate(named).is_err(), "stale");
+    Ok(())
+}
+
+/// The check of the records that refuses every record.
+struct RefuseAll;
+
+impl crate::deferred::RecordCheck for RefuseAll {
+    fn check(
+        &mut self,
+        _system: SystemId,
+        _record: &crate::deferred::DeferredRecord,
+    ) -> crate::deferred::RecordVerdict {
+        crate::deferred::RecordVerdict::Refuse
+    }
+}
+
+/// The check of the records comes before the refusal for the depth: a record it refuses is
+/// counted refused once, never as a value refused (docs/design/ecs.md amendment 42 point (d)).
+#[test]
+fn the_check_of_the_records_comes_before_the_refusal_for_the_depth() -> Result<(), EcsError> {
+    let (mut world, writer) = table_world()?;
+    world.set_record_check(Some(Box::new(RefuseAll)));
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[(
+            Knot::DECL,
+            &knot(15, knot_targets(0, EntityHandle::DANGLING)),
+        )]));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (0, 1));
+    assert_eq!(world.status()?.values_refused, 0);
+    assert_eq!(world.cells.entities()?.reserved(), 0);
     Ok(())
 }
 
@@ -505,6 +678,7 @@ fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
     batch.group(&[(section, 0, 2)])?;
     let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
     assert_eq!((progress.rows_applied, progress.values_refused), (2, 1));
+    assert_eq!(world.status()?.values_refused, 1);
     assert_eq!(world.cells.entities()?.reserved(), 0);
     let knots = all_of::<Knot>(&mut world)?;
     // The first row refused: the second names its handle, dangling.
@@ -512,27 +686,66 @@ fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// A row that names a row after it, refused for its depth, keeps the handle reserved for that
+/// one, given back with the refusal: a stale handle (docs/design/ecs.md amendment 42 point (d)).
+#[test]
+fn a_reference_to_a_row_refused_after_it_is_stale() -> Result<(), EcsError> {
+    let (mut world, _) = table_world()?;
+    let types = world.types().clone();
+    let knot_key = key::<Knot>(&types)?;
+    let mut batch = CreationBatch::new(&types);
+    let section = batch.section(&[knot_key])?;
+    let to_second = batch.local_reference(section, 1)?;
+    batch
+        .column(section, knot_key)?
+        .push_reflected(&knot(0, knot_targets(0, to_second)))?;
+    batch
+        .column(section, knot_key)?
+        .push_reflected(&knot(15, knot_targets(0, EntityHandle::DANGLING)))?;
+    batch.group(&[(section, 0, 2)])?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(progress.values_refused, 1);
+    assert_eq!(world.cells.entities()?.reserved(), 0);
+    let knots = all_of::<Knot>(&mut world)?;
+    let named = knots
+        .first()
+        .and_then(|knot| knot.targets.first().copied())
+        .ok_or(EcsError::NoSuchRow)?;
+    assert_ne!(named, EntityHandle::DANGLING);
+    assert!(world.cells.entities()?.locate(named).is_err(), "stale");
+    Ok(())
+}
+
 /// An extraction meets a value placed at once, never walked, whose reference lies deeper than
-/// a path can name: the batch refuses it, and the extraction stops with the refusal; in `Copy`
-/// the world is left as it was.
+/// a path can name: it is refused whole, the world intact, in `Copy` as in `Move`, where every
+/// value that may hold a reference is read before the first entity leaves; the entity placed
+/// before it in the selection stays too (docs/design/ecs.md amendment 42 point (e)).
 #[test]
 fn an_extraction_refuses_a_value_deeper_than_a_path() -> Result<(), EcsError> {
-    let (mut world, _) = table_world()?;
-    let entity = world.create_now(&mut ReflectedValues(&[(
-        Knot::DECL,
-        &knot(15, knot_targets(0, handle(1))),
-    )]))?;
-    let mut out = CreationBatch::new(&world.types().clone());
-    let refused = world.extract(
-        &ExtractSelection::entities(&[entity], &[]),
-        ExtractMode::Copy,
-        &mut out,
-    );
-    assert_eq!(
-        refused.err(),
-        Some(EcsError::Reflect(ReflectError::PathTooLong))
-    );
-    assert_eq!(all_of::<Knot>(&mut world)?.len(), 1);
+    for mode in [ExtractMode::Copy, ExtractMode::Move] {
+        let (mut world, _) = table_world()?;
+        let fits = world.create_now(&mut ReflectedValues(&[(
+            Knot::DECL,
+            &knot(1, knot_targets(0, handle(1))),
+        )]))?;
+        let deep = world.create_now(&mut ReflectedValues(&[(
+            Knot::DECL,
+            &knot(15, knot_targets(0, handle(1))),
+        )]))?;
+        let mut out = CreationBatch::new(&world.types().clone());
+        let refused = world.extract(
+            &ExtractSelection::entities(&[fits, deep], &[]),
+            mode,
+            &mut out,
+        );
+        assert_eq!(
+            refused.err(),
+            Some(EcsError::Reflect(ReflectError::PathTooLong)),
+            "{mode:?}"
+        );
+        assert_eq!(all_of::<Knot>(&mut world)?.len(), 2, "{mode:?}");
+        assert_eq!(world.status()?.values_refused, 1, "{mode:?}");
+    }
     Ok(())
 }
 
@@ -563,38 +776,62 @@ fn twigs_that_fit() -> u32 {
     u32::try_from((deepest_frames() + 1) / 3).unwrap_or(u32::MAX)
 }
 
-/// The deepest walk the bound admits holds in the stack of a worker of service (the smaller of
-/// the two stacks of the workers, `task.stack_bytes.service` at its default), with half of it
-/// to spare: a chain of twigs that takes every value the bound admits, without a reference past a
-/// path, is walked; one twig more is refused, never a stack worn out.
+/// The stack a walk took to enter `frames` values one inside the other, from `top`, read from
+/// `STACK_LOWEST`, as the stack of the deepest walk the highest bound of the build setting
+/// `ecs.deferred.reference_depth` admits would take, at as many bytes a value.
+fn stack_at_the_highest_bound(top: usize, frames: usize) -> usize {
+    let used = top.saturating_sub(STACK_LOWEST.get());
+    let deepest = t3dd_base::FIELD_PATH_BYTES.saturating_mul(
+        usize::try_from(crate::settings::REFERENCE_DEPTH_MOST)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+    );
+    (used / frames.max(1)).saturating_mul(deepest)
+}
+
+/// The deepest walk the bound admits, of the table and judged, holds in the stack of a worker
+/// of service (the smaller of the two stacks of the workers, `task.stack_bytes.service` at its
+/// default), even at the highest bound of the build setting `ecs.deferred.reference_depth`
+/// (the stack a value entered, measured, times the values that bound admits), with room to
+/// spare: a chain of twigs that takes every value the bound admits, without a reference past a
+/// path, is walked by both; one twig more is refused by both, never a stack worn out.
 #[test]
 fn the_deepest_walk_holds_in_the_stack_of_a_worker() -> Result<(), EcsError> {
     let stack =
         usize::try_from(t3dd_tasks::TaskStackSettings::default().service).unwrap_or(usize::MAX);
     let fits = twigs_that_fit();
-    let used = std::thread::Builder::new()
+    let frames = deepest_frames();
+    let (table, judged) = std::thread::Builder::new()
         .stack_size(stack)
-        .spawn(move || -> Result<usize, EcsError> {
+        .spawn(move || -> Result<(usize, usize), EcsError> {
             let types = table_types()?;
-            let mut deepest = twig(fits - 1, None);
             let mark = 0_u8;
             let top = core::ptr::from_ref(&mark).addr();
+            let mut deepest = twig(fits - 1, None);
             STACK_LOWEST.set(usize::MAX);
             through_table(&types, &mut deepest, 1)?;
-            let used = top.saturating_sub(STACK_LOWEST.get());
+            let table = stack_at_the_highest_bound(top, frames);
+            STACK_LOWEST.set(usize::MAX);
+            map_entity_references(&mut deepest, &mut |held| held)?;
+            let judged = stack_at_the_highest_bound(top, frames);
+            let too_deep = Err(EcsError::Reflect(ReflectError::PathTooLong));
             let mut past = twig(fits, None);
+            let mut judged_past = past.clone();
+            assert_eq!(through_table(&types, &mut past, 1).map(|_| ()), too_deep);
             assert_eq!(
-                through_table(&types, &mut past, 1),
-                Err(EcsError::Reflect(ReflectError::PathTooLong))
+                map_entity_references(&mut judged_past, &mut |held| held),
+                too_deep
             );
-            Ok(used)
+            Ok((table, judged))
         })
         .map_err(|_| EcsError::Busy)?
         .join()
         .map_err(|_| EcsError::Busy)??;
-    // The stack the walk took: 0.15 MiB at the default of the build setting, in the build of
-    // the tests (about 290 bytes a value entered).
-    assert!(used > 0);
-    assert!(used.saturating_mul(2) < stack, "{used} bytes of {stack}");
+    // In the build of the tests, at the highest bound of the build setting (1 023 values): about
+    // 0.31 MiB for the table and 0.38 MiB for the judged walk, of a stack of 1 MiB.
+    assert!(table > 0 && judged > 0);
+    for used in [table, judged] {
+        assert!(used.saturating_mul(2) < stack, "{used} bytes of {stack}");
+    }
     Ok(())
 }

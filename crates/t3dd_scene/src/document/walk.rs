@@ -58,16 +58,19 @@ pub(crate) fn renumber(
 /// `each_handle_at` over a value a document holds. Every such value came in through a walk of
 /// its references that took it: read from a text by paths, which cannot write a reference
 /// deeper than a path, or given whole to `Document::set_component`, which reads its
-/// references first and refuses it; and a document never makes a value deeper, it only copies
-/// and renumbers. So this walk is never refused, and it gives every reference: what the index
-/// of who refers to whom and the dangling references read.
+/// references first and refuses it; its type, frozen, holds no reference that the shape of
+/// its types alone puts out of reach of a path (`ecs.md` amendment 42 point (g)); and a
+/// document never makes a value deeper, it only copies and renumbers. So this walk is never
+/// refused, and it gives every reference: what the index of who refers to whom and the
+/// dangling references read. A refusal would be a fault of the document, caught by the
+/// builds with assertions.
 pub(crate) fn each_held_handle(
     value: &dyn Reflect,
     buffers: (&mut ReferenceJudgments, &mut String),
     each: &mut dyn FnMut(RawHandle, &str),
 ) {
-    // Never refused (above): nothing is left unread.
-    let _ = each_handle_at(value, buffers, each);
+    let walked = each_handle_at(value, buffers, each);
+    debug_assert!(walked.is_ok(), "a value of a document refused: {walked:?}");
 }
 
 /// `renumber` over a value a document holds, or a copy of one: never refused, for the reason
@@ -77,8 +80,8 @@ pub(crate) fn renumber_held(
     holds: bool,
     map: &mut dyn FnMut(RawHandle) -> RawHandle,
 ) {
-    // Never refused (`each_held_handle`): nothing is left unwritten.
-    let _ = renumber(value, holds, map);
+    let walked = renumber(value, holds, map);
+    debug_assert!(walked.is_ok(), "a value of a document refused: {walked:?}");
 }
 
 #[cfg(test)]

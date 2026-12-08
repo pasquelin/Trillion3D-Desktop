@@ -700,8 +700,10 @@ impl Document {
             let Some(row) = self.reference_row(owner, key) else {
                 continue;
             };
-            // Read above: never refused here.
-            self.map_reference(key, row, (from, target))?;
+            // Read above with fresh verdicts, which refuse exactly what this walk refuses:
+            // never refused here, so nothing is left half written.
+            let mapped = self.map_reference(key, row, (from, target));
+            debug_assert!(mapped.is_ok(), "a value read is refused: {mapped:?}");
             self.forget(owner, key);
             self.refer(owner, key, row);
             self.touch(owner);

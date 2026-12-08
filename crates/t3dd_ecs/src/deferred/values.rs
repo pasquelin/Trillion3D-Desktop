@@ -19,6 +19,8 @@ use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 use crate::settings::{JUDGED_ROOM_SETTING, REFERENCE_DEPTH};
 
+use super::reference_table::reaches_a_reference;
+
 /// The queue of the values of one type, behind `Any`: what the world calls without knowing
 /// the type.
 pub(crate) trait ValueQueue: Any + Send + Sync {
@@ -209,7 +211,7 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
         current = next.type_desc();
     }
     // By the kind, as the judgment and the walk: an `EntityHandle` or a `RawHandle`.
-    matches!(current.value_kind, ValueKind::EntityHandle)
+    is_reference(current)
 }
 
 /// Whether a field may be written on the way of a path: a field `read_only` is refused, as
@@ -276,7 +278,8 @@ impl Reach {
         }
     }
 
-    /// The value here, entered: refused past `deepest_frames`.
+    /// The value here, entered: refused past `deepest_frames`. What the walk of the table
+    /// calls, which enters only a value that may hold a reference.
     #[inline]
     pub(super) fn entered(self) -> Result<Self, EcsError> {
         let frames = self.frames.saturating_add(1);
@@ -287,6 +290,23 @@ impl Reach {
             bytes: self.bytes,
             frames,
         })
+    }
+
+    /// The value of the description `desc` here, entered by a judged walk, which may enter a
+    /// part that holds no reference (a judgment cut at its bounds): past `deepest_frames`,
+    /// refused when a reference is reachable through `desc`, exactly
+    /// (`reference_table::reaches_a_reference`), where the walk of the table, which enters the
+    /// same values down to it, refuses too; `None` otherwise, the part not entered, as the
+    /// table does not enter it. So the two walks refuse exactly the same values. Only past the
+    /// bound is the description read again, with an allocation: never on the way of a value
+    /// the bound admits.
+    #[inline]
+    pub(super) fn entered_judged(self, desc: &'static TypeDesc) -> Result<Option<Self>, EcsError> {
+        match self.entered() {
+            Ok(reach) => Ok(Some(reach)),
+            Err(error) if reaches_a_reference(desc) => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 
     /// A reference here: refused when no path could name it (`FIELD_PATH_BYTES`), so that no
@@ -353,7 +373,11 @@ fn walk_references(
     judged: &mut Judged,
     (followed, reach): (bool, Reach),
 ) -> Result<(), EcsError> {
-    let reach = reach.entered()?;
+    let Some(reach) = reach.entered_judged(value.type_desc())? else {
+        return Ok(());
+    };
+    #[cfg(test)]
+    super::reference_table::mark_stack();
     let Some(parts) = Parts::of(&*value, followed, judged) else {
         return Ok(());
     };
@@ -431,7 +455,11 @@ fn read_references(
     judged: &mut Judged,
     (followed, reach): (bool, Reach),
 ) -> Result<(), EcsError> {
-    let reach = reach.entered()?;
+    let Some(reach) = reach.entered_judged(value.type_desc())? else {
+        return Ok(());
+    };
+    #[cfg(test)]
+    super::reference_table::mark_stack();
     let Some(parts) = Parts::of(value, followed, judged) else {
         return Ok(());
     };
@@ -553,10 +581,18 @@ impl Parts {
 /// value, which costs the read of its kind alone. The one reading of a reference: the walk
 /// that reads, and `swap_entity`, which writes.
 pub(super) fn held_entity(value: &dyn Reflect) -> Option<EntityHandle> {
-    if !matches!(value.type_desc().value_kind, ValueKind::EntityHandle) {
+    if !is_reference(value.type_desc()) {
         return None;
     }
     <EntityHandle as Reflected>::from_reflected(value)
+}
+
+/// Whether `desc` is that of a reference to an entity, by its kind: an `EntityHandle` or a
+/// `RawHandle`. The one test of a description for it: the walks, the judgment, the table, the
+/// check of a path.
+#[inline]
+pub(super) fn is_reference(desc: &TypeDesc) -> bool {
+    matches!(desc.value_kind, ValueKind::EntityHandle)
 }
 
 /// Writes `map` of the entity `value` holds in its place, when `value` is a reference to an
@@ -825,7 +861,7 @@ fn judge(
     let Some(end) = past_containers(desc) else {
         return Verdict::Long;
     };
-    if matches!(end.value_kind, ValueKind::EntityHandle) {
+    if is_reference(end) {
         return Verdict::Yes;
     }
     if fields_of(end).next().is_none() {

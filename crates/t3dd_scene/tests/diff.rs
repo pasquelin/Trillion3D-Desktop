@@ -1409,6 +1409,72 @@ supplier = "north"
         Ok(())
     }
 
+    /// A chain of values, each holding the next in a list, the last naming an entity.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.chain")]
+    struct Chain {
+        next: Vec<Chain>,
+        target: Option<RawHandle>,
+    }
+
+    impl Component for Chain {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Chain>().with_role(t3dd_ecs::Role::Authored);
+    }
+
+    static CHAINS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Chain::DECL],
+    };
+
+    /// A document of one object holding an empty chain.
+    const CHAINED: &str = r#"format = "t3dd.scene.v1"
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Chained"
+order = "a0"
+
+[object."test.chain@1"]
+next = []
+"#;
+
+    /// A component of the world whose reference lies deeper than a path can name (16 values
+    /// down a chain, 33 bytes) is said `Unwritable` alone, read before either tree is written:
+    /// none of its fields is compared (`ecs.md` amendment 34 point 13).
+    #[test]
+    fn a_world_value_deeper_than_a_path_is_said_unwritable_alone() -> Outcome {
+        let types = t3dd_ecs::test_support::types_of(&[&CHAINS])?;
+        let migrations = migrations()?;
+        let (sources, resolution) = resolved(CHAINED, &types, &migrations)?;
+        let mut world = World::new(&types, &rules())?;
+        let named = world.create_now(&mut ReflectedValues(&[]))?;
+        world.insert_now(named, StableIdentity(id(0x2b)))?;
+        let mut deep = Chain {
+            next: Vec::new(),
+            target: Some(named.raw()),
+        };
+        for _ in 0..16 {
+            deep = Chain {
+                next: vec![deep],
+                target: None,
+            };
+        }
+        let entity = world.create_now(&mut ReflectedValues(&[(Chain::DECL, &deep)]))?;
+        world.insert_now(entity, StableIdentity(id(0x2a)))?;
+        let found = differences(&resolution, &sources, &world)?;
+        assert_eq!(
+            found,
+            [(
+                ProjectionDifferenceKind::Unwritable,
+                some("test.chain"),
+                None
+            )]
+        );
+        Ok(())
+    }
+
     /// The document of `text` and its resolution.
     fn resolved(
         text: &str,

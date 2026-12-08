@@ -304,11 +304,12 @@ impl Document {
 
     /// Gives `slot` the component `value`, of a type of `types`: added, or in place of the one
     /// it has. Its bounds are checked, and, for a type that can hold a reference, its
-    /// references read before anything changes: a reference deeper than a path can name
+    /// references read once, before anything changes: a reference deeper than a path can name
     /// refuses the value (`reflect.path_too_long`), the document as it was, so that every walk
-    /// of a value a document holds takes it (`walk::each_held_handle`). The blocks of the same
-    /// type kept as they were, and the unknown fields that lay inside the old value, are taken
-    /// away into `replaced` (emptied first, its capacity kept).
+    /// of a value a document holds takes it (`walk::each_held_handle`); the identities the
+    /// reading met are those the index of who refers to whom counts, without a second walk.
+    /// The blocks of the same type kept as they were, and the unknown fields that lay inside
+    /// the old value, are taken away into `replaced` (emptied first, its capacity kept).
     pub fn set_component(
         &mut self,
         slot: ObjectSlot,
@@ -319,14 +320,56 @@ impl Document {
         replaced.clear();
         let at = self.writable(slot)?;
         let key = types.type_by_name(value.type_desc().stable_name)?;
-        if types.may_hold_references(key) {
-            // Fresh verdicts: the walk that reads refuses exactly what the others refuse.
-            each_handle_at(
-                value,
-                (&mut ReferenceJudgments::new(), &mut self.work.walk_path),
-                &mut |_, _| {},
-            )?;
+        let mut named = core::mem::take(&mut self.work.named);
+        named.clear();
+        let set = self
+            .read_named(types.may_hold_references(key), value, &mut named)
+            .and_then(|()| self.put_component((at, key), types, value, &named));
+        self.work.named = named;
+        set?;
+        self.drop_kept(at, value.type_desc().stable_name, replaced);
+        self.drop_unknown(at, key, Within::Value, replaced);
+        self.touch(at);
+        self.compact_if_wasteful();
+        Ok(())
+    }
+
+    /// Reads the references of `value`, given whole, when its type can hold one (`holds`):
+    /// the identities they name pushed in `named`, once each time they are met. Fresh verdicts:
+    /// this walk refuses exactly what the walks of a document would refuse.
+    fn read_named(
+        &mut self,
+        holds: bool,
+        value: &dyn Reflect,
+        named: &mut Vec<StableId>,
+    ) -> Result<(), DocumentError> {
+        if !holds {
+            return Ok(());
         }
+        let Self {
+            references, work, ..
+        } = self;
+        each_handle_at(
+            value,
+            (&mut ReferenceJudgments::new(), &mut work.walk_path),
+            &mut |handle, _| {
+                if let Some(target) = references.id_of_handle(handle) {
+                    named.push(target);
+                }
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Puts `value` as the component `key` of the record `at`, in place of the one it has; the
+    /// identities it names, `named`, counted in the index of who refers to whom.
+    fn put_component(
+        &mut self,
+        (at, key): (u32, ComponentKey),
+        types: &FrozenTypes,
+        value: &dyn Reflect,
+        named: &[StableId],
+    ) -> Result<(), DocumentError> {
         let existing = self
             .records
             .get(at as usize)
@@ -338,18 +381,15 @@ impl Document {
                 // The new value takes the row of the old one: no row of another object moves.
                 self.forget(at, key);
                 self.column_mut(types, key)?.values.swap_remove(old)?;
-                self.refer(at, key, old);
             }
             None => {
                 self.column_mut(types, key)?.owners.push(at);
                 self.push_link(at, Link { key, row });
-                self.refer(at, key, row);
             }
         }
-        self.drop_kept(at, value.type_desc().stable_name, replaced);
-        self.drop_unknown(at, key, Within::Value, replaced);
-        self.touch(at);
-        self.compact_if_wasteful();
+        for &target in named {
+            self.referrers.add(target, at, key);
+        }
         Ok(())
     }
 

@@ -119,8 +119,14 @@ frozen: for each type, the parts of it that can hold a reference. A part that ca
 of numbers, a structure of numbers) is never looked at, whatever its length. A value whose
 reference lies deeper than a path to a field can name (31 bytes of ranks: a field, an item
 of a list or a variant and its field take one byte each, two past rank 127; an optional value
-takes none) is refused whole and counted in `refused`, its pending handle given back: no
-change by a path (`set_ref`, a save, the replication) could ever name that reference.
+takes none) is refused whole and counted in `refused` and in
+`world.status().values_refused`, its pending handle given back, with a `world.value_refused`
+warning in the journal: no change by a path (`set_ref`, a save, the replication) could ever
+name that reference. A change the check of the records refuses is refused by it first, and
+counted once. A reference to an entity created in the same block whose creation is refused
+afterwards keeps the handle given back: a stale handle, as that of an entity destroyed. A
+type whose reference lies that deep by the shape of its types alone (a chain of 32 nested
+structures, say) is refused when the types are frozen.
 
 `map_entity_references(&mut value, &mut map)` rewrites every reference to an entity a value
 holds, at any depth, by what `map` gives for it, for a value outside the world (a document, a
@@ -297,8 +303,10 @@ while !destination.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() 
   ship leaves with every entity that is `PartOf` it.
 - References and links inside the selection are kept; those to entities left behind become
   dangling, and are counted in `dangling_refs`. A value whose reference lies deeper than a
-  path can name (one placed at once, never walked) stops the passage with
-  `reflect.path_too_long`: in `Copy` the source is left as it was.
+  path can name (one placed at once, never walked) refuses the passage with
+  `reflect.path_too_long`, counted in `world.status().values_refused`, and the source is left
+  as it was, in `Move` as in `Copy`: in `Move`, every value that may hold a reference is read
+  before the first entity leaves.
 - A component the destination does not know is left out and named in
   `batch.types_absent()`, never dropped in silence.
 - `Move` moves the values out of the source world, without a copy, and takes with them the
