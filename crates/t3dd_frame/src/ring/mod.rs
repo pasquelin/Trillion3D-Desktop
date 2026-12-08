@@ -408,8 +408,7 @@ impl FrameRing {
         let mut older: Option<u16> = None;
         while let Some(waiting) = self.waiting.get_mut(at) {
             if !waiting.slot.changed() {
-                let first = waiting.slot.first();
-                let held = lowest(older, out_before(&self.out, first));
+                let held = lowest(older, out_before(&self.out, waiting.slot.first()));
                 let rank = passed(waiting.stage, news_only, held);
                 if rank >= self.order.stages {
                     if let Some(Waiting { mut slot, .. }) = self.waiting.remove(at) {
@@ -425,7 +424,7 @@ impl FrameRing {
                     self.order.counts(rank),
                 );
             }
-            older = Some(older.map_or(waiting.stage, |older| older.min(waiting.stage)));
+            older = lowest(older, Some(waiting.stage));
             at += 1;
         }
     }
@@ -780,10 +779,10 @@ impl FrameRing {
 
     /// A slot an image of the stage of rank `stage` read: on to the next stage (past the stages
     /// that draw only on news, `news_only`, when it changed nothing), or free after the last.
-    #[inline]
     ///
     /// The slots that changed nothing and were held behind it pass on now, when a stage draws
     /// only on news.
+    #[inline]
     pub fn read_by(&mut self, slot: FrameSlot, stage: u16, news_only: &[bool]) {
         self.back_from_image(slot.first());
         self.wait_from(slot, stage.saturating_add(1), news_only);
@@ -807,10 +806,7 @@ impl FrameRing {
 /// The lowest of two stages, either absent.
 #[inline]
 fn lowest(a: Option<u16>, b: Option<u16>) -> Option<u16> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
+    a.into_iter().chain(b).min()
 }
 
 /// The lowest stage among the slots out in an image (`out`) older than a slot of first step
