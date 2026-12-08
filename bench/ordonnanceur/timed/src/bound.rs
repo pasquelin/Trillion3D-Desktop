@@ -509,10 +509,10 @@ fn inbox_posts(
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let bound = Bound {
-        workers: common::narrow(params, "workers")?,
-        nodes: common::narrow(params, "nodes")?,
+        workers: params.whole_u32("workers")?,
+        nodes: params.whole_u32("nodes")?,
         rounds: params.whole("rounds")?,
-        posts: common::narrow(params, "posts")?,
+        posts: params.whole_u32("posts")?,
         lots: Lots::read(params)?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };

@@ -1,8 +1,9 @@
-//! The control « A against A » of a session: a run whose two builds hold the same crate, read by
-//! the same rule, which must read no gap beyond the noise on any path; and the conditions under
-//! which its result serves a measure (`bench/shared/README.md`, « Les treize conditions d'un
-//! contrôle »; docs/design/ordonnanceur.md, amendment 34, point 36). Each condition only
-//! refuses more: at worst a session played again, never a wrong verdict.
+//! The control « A against A » of a session: a run whose two builds hold the same crates (every
+//! crate of the frame, each of the same tree on both sides), read by the same rule, which must
+//! read no gap beyond the noise on any path; and the conditions under which its result serves a
+//! measure (`bench/shared/README.md`, « Les treize conditions d'un contrôle »;
+//! docs/design/ordonnanceur.md, amendment 34, point 36). Each condition only refuses more: at
+//! worst a session played again, never a wrong verdict.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -16,7 +17,7 @@ const DAY_CHARS: usize = 10;
 /// What the rule knows of the control « A against A » of the session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
-    /// This run is the control: its two builds hold the same crate.
+    /// This run is the control: its two builds hold the same crates (every crate of the frame).
     ThisRun,
     /// A measure whose control is read and passed: the file it was read from, as given, which
     /// is not kept once the result is versed; and what the measure keeps of it, so that its
@@ -318,9 +319,9 @@ fn read_json(file: &Path) -> Result<Value, String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// The control of a run of `frame`: this run when its two builds hold the same crate
-/// (`same_crate`), else the file `named` read and judged (`read`). A measure without a passed
-/// control is warned of at once: it will decide nothing.
+/// The control of a run of `frame`: this run when its two builds hold the same crates, every
+/// crate of the frame (`same_crate`), else the file `named` read and judged (`read`). A measure
+/// without a passed control is warned of at once: it will decide nothing.
 pub fn of_the_run(
     frame: &Frame,
     same_crate: bool,

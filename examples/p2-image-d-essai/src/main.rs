@@ -686,6 +686,7 @@ impl Session {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.host.serve(
             &mut ctx,
@@ -816,6 +817,7 @@ impl Session {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut world,
+            output: None,
         };
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         let wait = WatchOptions::default()

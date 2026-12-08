@@ -318,7 +318,7 @@ fn a_skipped_slot_still_gives_its_settings() {
             slot.close_tick(l4_common::step_clock(first, STEP_NS))
                 .is_ok()
         );
-        ring.publish(slot);
+        ring.publish(slot, &[]);
     }
     // The master reads both; the stage that skips takes the newest only.
     let mut read = Vec::new();
@@ -327,7 +327,7 @@ fn a_skipped_slot_still_gives_its_settings() {
         Ok(())
     });
     for slot in read.drain(..) {
-        ring.read_by(slot, 0);
+        ring.read_by(slot, 0, &[]);
     }
     let skipped = ring.take_for_image(1, |slot| {
         read.push(slot);
