@@ -7,7 +7,7 @@
 
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, TryLockError, Weak};
 
 use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
 use t3dd_alloc::settings::{ArenaPolicy, arena_policy_in_force};
@@ -1306,7 +1306,14 @@ impl Scheduler {
             waited_live: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             #[cfg(test)]
-            waited_test: super::WaitedTestHooks::default(),
+            waited_test: super::WaitedTestHooks {
+                class_floor: AtomicU8::new(
+                    super::CLASS_FLOOR_FOR_TESTS
+                        .with(core::cell::Cell::get)
+                        .map_or(0, |floor| super::class_index(floor) + 1),
+                ),
+                ..super::WaitedTestHooks::default()
+            },
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
@@ -1971,7 +1978,7 @@ impl Scheduler {
             // ends — it then poses its mark and wakes this thread — not until it leaves.
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
-            park_until(|| look_at_workers(shared, &mut left) && !shared.sleep.timekeeper_alive());
+            wait_for_workers(shared, &mut left);
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
             shared.graphs.free_retired_at_stop(shared);
@@ -2022,6 +2029,35 @@ fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
         all_left &= *left || !holds_worker(slot);
     }
     all_left
+}
+
+/// The wait of a stop for its workers and the thread of the timekeeper, until `look_at_workers`
+/// says every worker it waits for left and the timekeeper made its last act. While a worker it
+/// waits for holds its hold of life (`ParticipantSlot::life`), it waits on that hold: where the
+/// system lends the class of a thread that waits on a lock to its holder (macOS), the worker
+/// runs at the class of the stop until it leaves, never kept off the cores by its own class (a
+/// worker of the service at `idle`) under a load of other programs. Otherwise — a hold not
+/// taken yet or let go, or the timekeeper alone left — it parks until a worker or the
+/// timekeeper wakes it, as every wait of the stop does. Off the frame.
+fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
+    loop {
+        let workers_left = look_at_workers(shared, left);
+        if workers_left && !shared.sleep.timekeeper_alive() {
+            return;
+        }
+        let awaited = shared
+            .slots
+            .iter()
+            .zip(left.iter())
+            .find(|(slot, left)| !**left && holds_worker(slot))
+            .map(|(slot, _)| &slot.life);
+        // Held by the worker: waited on until it lets it go, as it leaves.
+        let held = awaited.filter(|life| matches!(life.try_lock(), Err(TryLockError::WouldBlock)));
+        match held {
+            Some(life) => drop(lock(life)),
+            None => std::thread::park(),
+        }
+    }
 }
 
 /// The workers whose place is not given back yet.

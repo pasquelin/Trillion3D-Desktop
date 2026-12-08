@@ -431,6 +431,14 @@ pub(crate) struct ParticipantSlot {
     pub(crate) thread: AtomicRefCell<Option<Thread>>,
     /// Its counters.
     pub(crate) counters: Counters,
+    /// Held by the worker of the place for its whole life, from the first act of its thread to
+    /// the last, its place given back before: never taken by anyone else on the way of a task
+    /// or of an image. A stop that waits for the worker to leave waits on it, so that the
+    /// system that lends the class of a thread waiting on a lock to its holder (macOS) runs the
+    /// worker at the class of the stop until it leaves — a worker of the service at `idle` is
+    /// never kept off the cores by its class, under a load of other programs, while the stop
+    /// waits for it.
+    pub(crate) life: Mutex<()>,
 }
 
 impl ParticipantSlot {
@@ -461,6 +469,7 @@ impl ParticipantSlot {
             }),
             thread: AtomicRefCell::new(None),
             counters: Counters::new(),
+            life: Mutex::new(()),
         }
     }
 
@@ -1022,6 +1031,34 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_apply: AtomicBool,
     /// An application is held there now.
     pub(crate) held_in_apply: AtomicBool,
+    /// The lowest class posed on the system, by its place in `ThreadClass::ALL` plus one; 0:
+    /// none. A class asked lower is recorded and noted as asked, and the system is given this
+    /// one: a test whose logic needs a class as low as `idle` runs its threads where a loaded
+    /// machine still gives them the cores. Taken from `CLASS_FLOOR_FOR_TESTS` at the start.
+    pub(crate) class_floor: AtomicU8,
+}
+
+#[cfg(test)]
+impl WaitedTestHooks {
+    /// The class given to the system for `class`: `class`, or the floor when it is higher.
+    fn on_system(&self, class: ThreadClass) -> ThreadClass {
+        match self.class_floor.load(Ordering::Acquire) {
+            0 => class,
+            floor => ThreadClass::ALL
+                .get(usize::from(floor - 1))
+                .copied()
+                .filter(|floor| floor.rank() > class.rank())
+                .unwrap_or(class),
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests only: the lowest class the threads of a scheduler started on this thread pose on
+    /// the system (`WaitedTestHooks::class_floor`); `None`: every class as asked.
+    pub(crate) static CLASS_FLOOR_FOR_TESTS: core::cell::Cell<Option<ThreadClass>> =
+        const { core::cell::Cell::new(None) };
 }
 
 std::thread_local! {
@@ -1063,8 +1100,14 @@ pub(crate) fn take_class_said(
     class: ThreadClass,
 ) -> (ReadBack, bool) {
     note_posed_class(class);
-    let (read_back, refused, refusal) =
-        class_outcome(apply_class_to_current_thread(class), current_thread_class);
+    #[cfg(test)]
+    let on_system = shared.waited_test.on_system(class);
+    #[cfg(not(test))]
+    let on_system = class;
+    let (read_back, refused, refusal) = class_outcome(
+        apply_class_to_current_thread(on_system),
+        current_thread_class,
+    );
     // A real-time class of sound refused takes its fallback (amendment 25 point 4): the
     // highest class that stays among the classes of the system, unless the author chose
     // otherwise; posed and read back, and both kept in the record of the thread.

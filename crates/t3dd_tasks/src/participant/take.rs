@@ -111,30 +111,49 @@ impl Seeker {
                     .or_else(|| self.blocking(shared, Band::Deferred))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
-            Occupant::AttachedParticipant => self
-                .band(shared, Band::Urgent, false)
-                .or_else(|| self.band(shared, Band::Frame, false))
-                .or_else(|| {
-                    if no_service() {
-                        // Without workers of service, it serves their bands and the shelf of
-                        // steps.
-                        self.band(shared, Band::Service, false)
-                            .or_else(|| self.band(shared, Band::Deferred, false))
-                            .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
-                            // What was posted for the workers of service before they went
-                            // (amendment 24 point 11): never left waiting for them.
-                            .or_else(|| self.blocking(shared, Band::Service))
-                            .or_else(|| waited_for_service(shared, Releaser::of(self.occupant)))
-                            .or_else(|| self.blocking(shared, Band::Deferred))
-                    } else {
-                        self.inbox(shared, Band::Service)
-                            .or_else(|| self.inbox(shared, Band::Deferred))
-                    }
-                }),
+            Occupant::AttachedParticipant => self.as_participant(shared, no_service()),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
             // A waited worker never searches here: it takes the shelf of the waited steps alone,
             // by `take_as_waited` (amendment 42 point 5 (b)).
             Occupant::WaitedWorker | Occupant::Free => None,
+        }
+    }
+
+    /// What an attached participant takes: the bands of a frame, then, when it serves the bands
+    /// of the service (`serves_service`: no worker of service exists, or a thread that waits on
+    /// the service plays it meanwhile), those bands and the shelf of steps; otherwise the bands
+    /// of the service its inbox holds alone.
+    #[inline]
+    fn as_participant(&mut self, shared: &Shared, serves_service: bool) -> Option<Found> {
+        self.band(shared, Band::Urgent, false)
+            .or_else(|| self.band(shared, Band::Frame, false))
+            .or_else(|| {
+                if serves_service {
+                    self.band(shared, Band::Service, false)
+                        .or_else(|| self.band(shared, Band::Deferred, false))
+                        .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
+                        // What was posted for the workers of service before they went
+                        // (amendment 24 point 11), or what they leave waiting: never left
+                        // waiting for them.
+                        .or_else(|| self.blocking(shared, Band::Service))
+                        .or_else(|| waited_for_service(shared, Releaser::of(self.occupant)))
+                        .or_else(|| self.blocking(shared, Band::Deferred))
+                } else {
+                    self.inbox(shared, Band::Service)
+                        .or_else(|| self.inbox(shared, Band::Deferred))
+                }
+            })
+    }
+
+    /// What an attached participant takes while its thread waits on work of the service it
+    /// posted (a start that waits for its preparations): every band of the service, as when no
+    /// worker of service exists, so that the wait never hangs on a worker of the service kept
+    /// off the cores by its class.
+    #[inline]
+    pub(crate) fn find_serving_service(&mut self, shared: &Shared) -> Option<Found> {
+        match self.occupant {
+            Occupant::AttachedParticipant => self.as_participant(shared, true),
+            _ => self.find(shared),
         }
     }
 

@@ -594,6 +594,9 @@ fn waited_class_refused(shared: &Shared, place: usize) {
 
 /// The body of a worker.
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
+    // Its hold of life, first and dropped last, after its place is given back: a stop that
+    // waits for it to leave lends it its class by waiting on it (`ParticipantSlot::life`).
+    let _life = super::lock(&shared.slots[start.place].life);
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
@@ -3059,6 +3062,24 @@ mod waited_tests {
     use crate::test_support::spawn_command_steps;
     use crate::threads::ThreadKind;
 
+    /// Fixed (test): the lowest class the threads of these tests pose on the system. Their
+    /// workers of service are asked at `idle`, as under macOS, and the rule of the waited
+    /// worker reads that class; but the system keeps a thread at `idle` off the cores for as
+    /// long as other programs fill them, so on a loaded machine a test would wait past any
+    /// bound, whatever the code does. Given `standard` instead, the threads run; who takes which
+    /// step, the wakes, the cap and the counts these tests check do not depend on it.
+    const SYSTEM_FLOOR: ThreadClass = ThreadClass::Standard;
+
+    /// The scheduler `start` starts, its threads posing on the system no class below
+    /// `SYSTEM_FLOOR`.
+    fn floored<T>(start: impl FnOnce() -> T) -> T {
+        let floor = &crate::participant::CLASS_FLOOR_FOR_TESTS;
+        floor.with(|floor| floor.set(Some(SYSTEM_FLOOR)));
+        let started = start();
+        floor.with(|floor| floor.set(None));
+        started
+    }
+
     /// What ran: the name of the job of each step, and the role of its thread, in order.
     type Log = Arc<Mutex<Vec<(&'static str, &'static str)>>>;
 
@@ -3159,8 +3180,9 @@ mod waited_tests {
     }
 
     /// A scheduler of `service` workers of service at `idle`, no worker of frame, one waited
-    /// worker at `prompt`, the counters on, `change` applied; started, its waited workers
-    /// counted free when it asks them.
+    /// worker at `prompt`, the counters on, `change` applied; started, its threads posing no
+    /// class below `SYSTEM_FLOOR` on the system, its waited workers counted free when it asks
+    /// them.
     fn waited_scheduler(
         service: u32,
         change: impl FnOnce(&mut SchedulerConfig),
@@ -3171,7 +3193,7 @@ mod waited_tests {
         config.waited_workers = 1;
         config.counters = true;
         change(&mut config);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = floored(|| Scheduler::start(&config, &topology))?;
         let wanted = scheduler.worker_counts().waited;
         assert!(waited_free_reaches(&scheduler, wanted));
         Ok((scheduler, config, topology))
@@ -3772,7 +3794,7 @@ mod waited_tests {
         config.waited_workers = 1;
         config.max_blocking = Count::Set(2);
         config.service_helps_frame = crate::participant::Choice::On;
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = floored(|| Scheduler::start(&config, &topology))?;
         assert!(waited_free_reaches(&scheduler, 1));
         let shared = &scheduler.shared;
         let log = Log::default();
@@ -3932,6 +3954,82 @@ mod waited_tests {
         scheduler.apply(&config, &topology)?;
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(absent(&scheduler), "no_thread");
+        Ok(())
+    }
+
+    /// Fixed (test): the budget of one pump of the attached thread of the test, far above what
+    /// one step that does nothing takes on a loaded machine.
+    const PUMP_BUDGET: t3dd_base::NanoDuration = t3dd_base::NanoDuration(1_000_000_000);
+
+    /// A thread that waits on work of the service it posted plays it itself (`pump_service`),
+    /// whatever worker of the service exists: the only worker of service held by a blocking job
+    /// — as the system holds one at `idle` off the cores under a load of other programs —, a
+    /// second blocking job of the engine posted is left to the service by `pump`, and played on
+    /// the attached thread by `pump_service`. Fault posed: `pump_service` searching as `pump`
+    /// does, the job never ends while the worker is held.
+    #[test]
+    fn a_thread_that_waits_plays_the_service_its_workers_leave() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(2))?;
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let held = hold_the_cap(&scheduler, &log, &latch)?;
+        let helped = scheduler.job_spawner().spawn_job(
+            Box::new(Probe::new("test.helped", 1, &log)),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        let mut me = scheduler.attach_current_thread(
+            crate::participant::AttachedRole::Participant("test"),
+            crate::threads::CoreOccupancy::Sleeping,
+        )?;
+        let pumped = me.pump(PUMP_BUDGET)?;
+        let left = !ended(&scheduler, helped) && roles(&log, "test.helped").is_empty();
+        let served = me.pump_service(PUMP_BUDGET)?;
+        let played = ended(&scheduler, helped);
+        latch.store(true, Ordering::Release);
+        assert!(until(|| ended(&scheduler, held)));
+        assert!(left, "`pump` took the work of the service: {pumped:?}");
+        assert!(
+            played,
+            "`pump_service` left the job to the worker held: {served:?}"
+        );
+        assert_eq!(roles(&log, "test.helped"), ["other"]);
+        Ok(())
+    }
+
+    /// A worker holds its hold of life from its first act until its place is given back: what
+    /// a stop that waits for it to leave waits on, so that the system lends it the class of the
+    /// stop (`ParticipantSlot::life`). Fault posed: the hold let go before the place is given
+    /// back, or never taken, read here.
+    #[test]
+    fn a_worker_holds_its_life_until_its_place_is_given_back() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let place = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+            .unwrap_or_else(|| panic!("a worker of service runs"));
+        let held = |place: usize| {
+            matches!(
+                shared.slots[place].life.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        };
+        assert!(
+            until(|| held(place)),
+            "the hold of life of a worker is taken"
+        );
+        config.service_workers = Count::Set(0);
+        scheduler.apply(&config, &topology)?;
+        // Read in this order: the hold let go, then the place given back read; a hold let go
+        // while the place is still held would be read so.
+        assert!(until(|| !held(place)));
+        assert_ne!(
+            shared.slots[place].occupant(),
+            Occupant::ServiceWorker,
+            "the hold of life let go before the place was given back"
+        );
         Ok(())
     }
 }
