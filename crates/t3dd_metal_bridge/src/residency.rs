@@ -32,7 +32,7 @@ use crate::device::{BridgeDevice, DeviceId, ObjectKind};
 use crate::epoch::{Epochs, ServiceBusy, ServiceReport};
 use crate::memory::{self, HeapCreator, NativeObject, NewHeap, ReturnedHeap};
 use crate::surface::SurfaceEnd;
-use crate::table::{NativeSlot, NotYet, ReleaseRefusal, ReleaseStep};
+use crate::table::{NativeSlot, NativeTable, NotYet, ReleaseRefusal, ReleaseStep};
 use crate::{BridgeError, keep_forever};
 
 /// The residency set of a device (P175).
@@ -110,6 +110,10 @@ const SERVICE_POINTS: usize = 1;
 /// yet, and puts back: one, the oldest, which the next ones wait behind.
 const ENDS_WAITING: usize = 1;
 
+/// Fixed (structure): the places for the inscription of a texture of a layer the service point
+/// could not give back yet, and puts back: one, the oldest, which the next ones wait behind.
+const INSCRIPTIONS_WAITING: usize = 1;
+
 /// What a device shares with its service point and with its surfaces (P183, P194): the way back
 /// of what a service point let go holds, a bounded queue without a lock of one place; the ends of
 /// the surfaces whose images a batch may still name; the epochs of the device; and the verdict of
@@ -126,6 +130,14 @@ pub(crate) struct ServiceHome {
     ends: SegQueue<SurfaceEnd>,
     /// The oldest end the service point found not reached, put back for its next call.
     waiting: ArrayQueue<SurfaceEnd>,
+    /// The inscriptions of the textures of layers their surfaces retired while the device lives
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): each is given back by the service point
+    /// once the epoch of its retirement is reached. Pushed by a surface on the path `compose`,
+    /// off the steady state (a push may allocate a segment); popped by the service point, without
+    /// an allocation.
+    inscriptions: SegQueue<NativeSlot>,
+    /// The oldest inscription the service point found not reached, put back for its next call.
+    inscription_waiting: ArrayQueue<NativeSlot>,
     /// The epochs of the device: the epoch of the end of a surface, and the epoch reached.
     epochs: Arc<Epochs>,
     /// [`HOME_OPEN`], then the verdict of the destruction of the device. `SeqCst`, with the push
@@ -145,6 +157,8 @@ impl ServiceHome {
             core: ArrayQueue::new(SERVICE_POINTS),
             ends: SegQueue::new(),
             waiting: ArrayQueue::new(ENDS_WAITING),
+            inscriptions: SegQueue::new(),
+            inscription_waiting: ArrayQueue::new(INSCRIPTIONS_WAITING),
             epochs,
             closed: AtomicU8::new(HOME_OPEN),
             heaps_announced: AtomicUsize::new(0),
@@ -190,6 +204,43 @@ impl ServiceHome {
         }
     }
 
+    /// An inscription of a texture of a layer its surface retired (`docs/design/gpu.md` amendment
+    /// 16 line 16 (b)), on the thread of the surface, never waiting: the device open, the service
+    /// point gives it back once the epoch of its retirement is reached; the device destroyed,
+    /// nothing is left to give back (the table went with the device, or keeps its objects).
+    pub(crate) fn retire_inscription(&self, slot: NativeSlot) {
+        if self.is_open() {
+            self.inscriptions.push(slot);
+        }
+    }
+
+    /// The inscriptions retired whose epoch is reached are given back, at a service point, the
+    /// oldest first; the first not given back yet is put back, and the ones after it wait behind
+    /// it. One its caller gave back already (a stale slot) is passed.
+    ///
+    /// Cost when no inscription was retired: two pops of empty queues; no allocation.
+    fn serve_inscriptions(&self, table: &NativeTable<NativeObject>) {
+        while let Some(slot) = self
+            .inscription_waiting
+            .pop()
+            .or_else(|| self.inscriptions.pop())
+        {
+            // One step: the object holds no case and no allocation of the residency set, and its
+            // last count falls here, at the service point.
+            match table.release(slot, &|_| true, &mut |_, object| drop(object)) {
+                Ok(_) | Err(ReleaseRefusal::Refused(_)) => {}
+                Err(ReleaseRefusal::NotYet(_)) => {
+                    // The one place was just emptied, or was empty: the service point alone
+                    // pushes it.
+                    if let Err(slot) = self.inscription_waiting.push(slot) {
+                        self.inscriptions.push(slot);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     /// The ends of surfaces not settled yet, for the tests.
     #[cfg(test)]
     pub(crate) fn ends_waiting(&self) -> usize {
@@ -215,6 +266,11 @@ impl ServiceHome {
         } else {
             end.keep()
         }
+    }
+
+    /// Whether the device is open: its destruction has not begun. One atomic read.
+    pub(crate) fn is_open(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) == HOME_OPEN
     }
 
     /// Whether the device was destroyed once the GPU reached every value (F3): what comes back
@@ -364,6 +420,8 @@ impl ServicePoint {
             .service(device)?;
         // The ends of the surfaces whose epoch is reached now (P180, P194).
         self.home.serve_ends();
+        // The textures of layers their surfaces retired, whose epoch is reached now.
+        self.home.serve_inscriptions(device.table());
         // The pools on the way back, and the growth of the reservoirs (§3.10).
         device.pool_home().serve(device);
         Ok(report)
@@ -583,8 +641,8 @@ impl ServiceCore {
         };
         let counts = device.object_counts();
         let step = table.release(slot, &reached, &mut |_, object| {
-            if let Some(object) = object.as_deref() {
-                counts.give(object.kind());
+            if let Some(kind) = object.as_deref().and_then(NativeObject::counted_kind) {
+                counts.give(kind);
             }
             memory::give_back(object, bind);
         })?;

@@ -470,7 +470,7 @@ fn open_on_system(
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
-    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
+    let table = Arc::new(NativeTable::new(Arc::clone(&epochs), capacity)?);
     let bind = BindTable::new(
         &device,
         options.table_cases,
@@ -574,7 +574,9 @@ pub struct BridgeDevice {
     native: Retained<ProtocolObject<dyn MTLDevice>>,
     api: ApiPath,
     epochs: Arc<Epochs>,
-    table: NativeTable<NativeObject>,
+    /// Shared with its surfaces, which inscribe the textures of their layers in it and hold it
+    /// weakly: it goes with the device.
+    table: Arc<NativeTable<NativeObject>>,
     timelines: QueueTimelines,
     queues: Box<[QueueObject]>,
     events: QueueEvents,
@@ -776,6 +778,13 @@ impl BridgeDevice {
 
     pub(crate) fn table(&self) -> &NativeTable<NativeObject> {
         &self.table
+    }
+
+    /// The table, held weakly by a surface, which inscribes the textures of its layer in it
+    /// without the device (`docs/design/gpu.md` amendment 16 line 16 (b)): it goes with the
+    /// device, never kept by a surface that outlives it (P194).
+    pub(crate) fn weak_table(&self) -> std::sync::Weak<NativeTable<NativeObject>> {
+        Arc::downgrade(&self.table)
     }
 
     pub(crate) fn timelines(&self) -> &QueueTimelines {
@@ -1045,6 +1054,11 @@ impl BridgeDevice {
         let resident = self.table.is_ready(desc.resource)?;
         let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
+            // A texture of a layer has no view (`docs/design/gpu.md` amendment 16 line 15 (i)):
+            // refused before any count is taken.
+            if matches!(resource, NativeObject::LayerTexture(_)) {
+                return Err(BridgeError::UsageMismatch);
+            }
             // A shader reads a buffer by its address up to its own length, which no neutral
             // buffer has: a view of a buffer waits for nothing, its buffer is ready first.
             if !resident && matches!(resource, NativeObject::Buffer(_)) {
@@ -1076,8 +1090,10 @@ impl BridgeDevice {
     }
 
     /// Retires the object of `slot`, from any thread (F11 `retire`, P28): refused, and nothing
-    /// marked, for a slot of another device, stale, or already retiring. It is given back by the
-    /// service point once no batch nor the GPU can still name it.
+    /// marked, for a slot of another device, stale, or already retiring, and, once its generation
+    /// is checked, for a texture of the layer of a surface, which its surface alone retires
+    /// (`gpu.usage_mismatch`; a mark of the word the retirement reads already). It is given back
+    /// by the service point once no batch nor the GPU can still name it.
     pub fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         self.table.retire(slot)
     }
@@ -3459,14 +3475,64 @@ pub(crate) mod tests {
         };
         let buffer_view = view(buffer, 0);
         let texture_view = view(texture, 1);
+        let (_layer, layer_texture) = crate::surface::layer_texture_for_tests(device);
         let holds = |slot: NativeSlot| {
             device
                 .table()
                 .with_object(slot.rank(), |object| object.map(NativeObject::holds_native))
         };
+        // A texture of a layer is its layer's: not counted in `kept_at_close` (amendment 46 line
+        // 2). Fault seen failing: the texture of a layer said to hold a native object.
         assert_eq!(
-            [buffer, texture, texture_view, buffer_view, heap.anchor].map(holds),
-            [Some(true), Some(true), Some(true), Some(false), Some(false)]
+            [
+                buffer,
+                texture,
+                texture_view,
+                buffer_view,
+                heap.anchor,
+                layer_texture
+            ]
+            .map(holds),
+            [
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false)
+            ]
+        );
+    }
+
+    /// `a_texture_of_a_layer_has_no_view_and_takes_no_count` (`docs/design/gpu.md` amendment 16
+    /// line 15 (i), amendment 46 line 2): on a device whose textures are at their limit, a view of
+    /// a texture of a layer is refused by `gpu.usage_mismatch`, before any count is taken. Fault
+    /// seen failing: the refusal left to the making of the view, after the count, which refuses
+    /// first by `gpu.table_full`.
+    #[test]
+    fn a_texture_of_a_layer_has_no_view_and_takes_no_count() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let full = OpenOptions {
+            max_textures: 1,
+            ..options(ApiPath::Metal3)
+        };
+        let opened = open(adapter.registry_id, &full).must();
+        let device = &opened.device;
+        device
+            .create_texture(&texture_desc(TextureUsage::SHADER_READ, MemoryKind::Device))
+            .must();
+        let (_layer, layer_texture) = crate::surface::layer_texture_for_tests(device);
+        assert_eq!(
+            device
+                .create_view(&ViewDesc {
+                    resource: layer_texture,
+                    case: 0,
+                    writable: false,
+                })
+                .err(),
+            Some(BridgeError::UsageMismatch)
         );
     }
 
