@@ -6,8 +6,9 @@
 //! A task of the bench counts itself on the counter of the participant that runs it: a line of its
 //! own, written by that participant only, one relaxed read and one relaxed write, never a
 //! read-modify-write on a line another thread writes. The count of a lot is the sum of every
-//! counter, read by the thread that times the lot, outside its time: a lot whose units are not
-//! all there is refused, and the path stops on it.
+//! counter, read by the thread that times the lot, outside its time but for « steal », which sweeps
+//! them once a sweep to see the end of a burst: a lot whose units are not all there is refused,
+//! and the path stops on it.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -171,12 +172,12 @@ impl Played {
     pub fn written(&self, name: &str) -> Value {
         json!({
             "path": name,
-            "fires_per_lot": self.units,
+            "units_per_lot": self.units,
             "values": self.values,
             "refused": self.refused.map(|r| json!({
                 "lot": r.lot,
                 "expected": r.expected,
-                "fired": r.counted,
+                "counted": r.counted,
             })),
             "table": self.table,
             "scheduler_config": self.scheduler_config,
@@ -335,10 +336,16 @@ pub fn narrow(params: &ParamsReader, key: &str) -> Result<u32, String> {
     u32::try_from(params.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
 }
 
-/// The printed result of a part: its paths, then the step of the clock read once, outside any
-/// lot.
-pub fn result(params: &ParamsReader, played: Vec<Value>) -> Result<Value, String> {
-    let step = bench_runner::clock_step_ns(params.whole("clock_step_changes")?)
+/// The changes of the clock its step is read over, read from `params` with the other settings of
+/// a part, before any lot: a malformed field stops the launch before anything is played.
+pub fn clock_step_changes(params: &ParamsReader) -> Result<u64, String> {
+    params.whole("clock_step_changes")
+}
+
+/// The printed result of a part: its paths, then the step of the clock read once, over
+/// `changes` changes, outside any lot.
+pub fn result(changes: u64, played: Vec<Value>) -> Result<Value, String> {
+    let step = bench_runner::clock_step_ns(changes)
         .ok_or("the step of the clock was not read: no change asked")?;
     Ok(json!({ "paths": played, "clock_step_ns": step }))
 }

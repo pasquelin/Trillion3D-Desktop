@@ -209,9 +209,6 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
             values.push(per_unit(sum, units));
         }
     }
-    if refused.is_none() && (counts.len() as u64) < retake.lots.all() {
-        refused = refused_lot(counts.len() as u64, units, 0);
-    }
     Ok(Played {
         // The divisor of the step of the clock: each poster's time is one difference of two
         // reads, divided by N in the mean of the P posters.
@@ -239,12 +236,13 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         lots: Lots::read(params)?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
+    let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     for p in posters {
         played.push(play(p, &retake, &topology)?.written(&name(p)));
     }
-    common::result(params, played)
+    common::result(changes, played)
 }
 
 #[cfg(test)]

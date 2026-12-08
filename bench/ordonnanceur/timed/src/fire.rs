@@ -241,8 +241,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
         warmup_lots: params.whole("warmup_lots")?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
-    // Read with the others: a malformed field stops the launch before any lot.
-    let clock_step_changes = params.whole("clock_step_changes")?;
+    let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
@@ -251,9 +250,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
         one["timers"] = json!(fire.timers);
         played.push(one);
     }
-    let step = bench_runner::clock_step_ns(clock_step_changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
-    Ok(json!({ "paths": played, "clock_step_ns": step }))
+    common::result(changes, played)
 }
 
 #[cfg(test)]

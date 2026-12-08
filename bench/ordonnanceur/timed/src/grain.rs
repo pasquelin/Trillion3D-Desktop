@@ -173,12 +173,13 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         rounds: params.whole("rounds")?,
         lots: Lots::read(params)?,
     };
+    let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     if !paths.is_empty() {
         played.push(play(&grain, &topology)?.written(FINE_GRAIN));
     }
-    common::result(params, played)
+    common::result(changes, played)
 }
 
 #[cfg(test)]

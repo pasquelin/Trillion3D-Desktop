@@ -318,16 +318,17 @@ verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la command
 | `T3DD_ORDONNANCEUR_PUMP_BUDGET_NS` | `bench.ordonnanceur.pump_budget_ns` | 1 000 000 000 (1 s) | au moins 1 | bien plus long qu'une ronde : un appel ne s'arrête jamais sur lui ici, sa recherche ne trouvant rien après la ronde |
 | `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 696 | au moins 1 | voir ci-dessous |
 | `T3DD_ORDONNANCEUR_PART` | `bench.ordonnanceur.part` | `fire` | `fire`, `bound`, `grain`, `steal`, `retake` | la première partie du banc : une commande qui n'en nomme pas joue ce qu'elle jouait avant les autres |
-| `T3DD_ORDONNANCEUR_WORKERS` | `bench.ordonnanceur.workers` | 4 | au moins 1 ; le programme mesuré refuse plus de fils occupés que d'unités de la machine | `bound`, `grain`, `steal` : avec le conducteur et un poseur, six fils occupés, moins que les huit cœurs rapides de la machine de mesure du moment, pour qu'aucun fil n'attende un cœur ni ne tombe sur un cœur d'un autre niveau faute de place ; une autre machine donne le sien |
+| `T3DD_ORDONNANCEUR_WORKERS` | `bench.ordonnanceur.workers` | 4 | de 1 à 2³² − 1 ; le programme mesuré lit les unités de la machine à chaque lancement et refuse plus de fils occupés qu'elle n'en a (les workers, le conducteur, et le poseur d'un chemin de boîte ou de « vol en rafale ») | `bound`, `grain`, `steal` : un défaut du banc, pas un trait de machine (DEC-148) : assez peu pour que les fils occupés d'un chemin restent peu nombreux ; vérifié au lancement, chaque série peut donner le sien |
 | `T3DD_ORDONNANCEUR_BOUND_PATHS` | `bench.ordonnanceur.bound.paths` | les trois chemins | `bound-nodes`, `inbox-waiting`, `inbox-away` | les trois se lisent ensemble (voir « Partie « nœuds liés » ») |
 | `T3DD_ORDONNANCEUR_BOUND_NODES` | `bench.ordonnanceur.bound.nodes` | 64 (C) | au moins 1 | chaque exécution pose 64 nœuds liés dans la boîte du conducteur : le départ et la fin d'une exécution, qui ne sont pas un nœud lié, se divisent par 64 |
 | `T3DD_ORDONNANCEUR_BOUND_ROUNDS` | `bench.ordonnanceur.bound.rounds` | 16 (R) | au moins 1 | N = 16 × 64 = 1 024 nœuds liés, le N du chemin « à un coup » de « tir », qui met le pas de l'horloge sous un cycle |
 | `T3DD_ORDONNANCEUR_BOUND_POSTS` | `bench.ordonnanceur.bound.posts` | 1 024 (K) | au moins 1 | le même N que `bound-nodes` ; la boîte et la réserve en prennent leur taille |
-| `T3DD_ORDONNANCEUR_GRAIN_BLOCKS` | `bench.ordonnanceur.grain.blocks` | 256 (B) | au moins 1 ; au plus les workers × 64, refusé au-delà par le programme mesuré | les workers par défaut × le plus haut `task.batches_per_participant` (64) : le plus de blocs qu'une exécution tienne en lots d'un bloc |
+| `T3DD_ORDONNANCEUR_GRAIN_BLOCKS` | `bench.ordonnanceur.grain.blocks` | les workers × 64 (B ; 256 à 4 workers), dérivé | de 1 aux workers × 64, refusé au-delà avant tout build | le plus de blocs qu'une exécution tienne en lots d'un bloc : les workers × la borne haute de `task.batches_per_participant` (64), que le programme mesuré revérifie contre la crate bâtie |
 | `T3DD_ORDONNANCEUR_GRAIN_ROUNDS` | `bench.ordonnanceur.grain.rounds` | 16 (R) | au moins 1 | N = 16 × 256 = 4 096 lots |
 | `T3DD_ORDONNANCEUR_STEAL_PATHS` | `bench.ordonnanceur.steal.paths` | les deux chemins | `burst-urgent`, `burst-frame` | les deux se lisent ensemble (voir « Partie « vol en rafale » ») |
-| `T3DD_ORDONNANCEUR_STEAL_TASKS` | `bench.ordonnanceur.steal.tasks` | 16 384 (K) | au moins 1 ; les étagères et la réserve en prennent leur taille, dans leurs bornes | environ quatre mille prises par worker aux workers par défaut : l'ouverture des portes et la fin de la rafale, vue par un balayage des compteurs de l'ordre d'une microseconde, qui ne sont pas une prise, se divisent par 16 384 ; le N d'un lot d'un chemin périodique de « tir » |
-| `T3DD_ORDONNANCEUR_RETAKE_POSTERS` | `bench.ordonnanceur.retake.posters` | `1,4,8` | des entiers d'au moins 1, chacun au plus `task.attached_participants_max` à sa borne (64) et au plus les unités de la machine | les comptes de poseurs de l'amendement 43 point 2 (d) ; un chemin `retake-<P>` par compte, le premier servant de comparaison aux autres |
+| `T3DD_ORDONNANCEUR_STEAL_TASKS` | `bench.ordonnanceur.steal.tasks` | 16 384 (K) | au moins 1 ; K + les workers au plus 1 048 576 (les places d'une étagère globale), refusé au-delà avant tout build | environ quatre mille prises par worker aux workers par défaut : l'ouverture des portes et la fin de la rafale, qui ne sont pas une prise, se divisent par 16 384 ; le N d'un lot d'un chemin périodique de « tir » |
+| `T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` | `bench.ordonnanceur.steal.sweep_ns` | 1 000 | au moins 1 | le temps entre deux balayages des compteurs pendant une rafale : la ligne d'un worker est lue au plus une fois par microseconde, une fois toutes les quelques dizaines de ses prises ; la fin d'une rafale de 16 384 prises se voit à une microseconde près, environ 0,06 ns par prise |
+| `T3DD_ORDONNANCEUR_RETAKE_POSTERS` | `bench.ordonnanceur.retake.posters` | `1,4,8` | des entiers de 1 à 64 (la borne haute de `task.attached_participants_max`), refusés au-delà avant tout build ; rangés du plus petit au plus grand ; au plus les unités de la machine, refusé au lancement | les comptes de poseurs de l'amendement 43 point 2 (d) ; un chemin `retake-<P>` par compte, chacun comparé au plus petit |
 | `T3DD_ORDONNANCEUR_RETAKE_CHAIN` | `bench.ordonnanceur.retake.chain` | 16 384 (N) | au moins 1 | le N d'un lot d'un chemin périodique de « tir » (amendement 34 point 10 (2) : N assez grand pour l'horloge) |
 | `T3DD_ORDONNANCEUR_WAIT_LIMIT_MS` | `bench.ordonnanceur.wait_limit_ms` | 10 000 | au moins 1 | le plus qu'une attente du banc hors du temps d'un lot dure (une porte prise, une boîte vidée, une exécution tenue ouverte qui démarre) : des microsecondes sur une machine calme ; au-delà, le chemin s'arrête, jamais un lancement qui ne finit pas |
 
@@ -394,7 +395,7 @@ nom publié. Un contrôle « A contre A » (la même crate des deux côtés) pre
 autre tête, donner `--output`. Les autres parties suivent la même règle à partir de leur nom
 publié : leurs chemins quand une partie ne les joue pas tous, puis leurs réglages qui changent
 les chiffres et diffèrent du défaut (`workers`, `nodes`, `rounds`, `posts`, `blocks`, `tasks`,
-`posters`, `chain`), puis `control` (`ordonnanceur-lies-control.json` pour « nœuds liés » aux
+`sweep`, `posters-<comptes>` (par exemple `posters-2-6`), `chain`), puis `control` (`ordonnanceur-lies-control.json` pour « nœuds liés » aux
 défauts, la tête contre elle-même).
 
 ## Métriques
@@ -411,9 +412,9 @@ défauts, la tête contre elle-même).
 | `decision.issue` | 1, 2 ou 3 | l'issue du point 30 (e) |
 | `decision.control` | | pour le contrôle : `passed`, `failed_on`, `below_the_clock_on` ; pour une mesure : `accepted`, `read_from` (d'où il a été lu), et `control` (ce qu'elle en garde : date, commit, tête, décision, lectures par chemin) ou `why_not` s'il ne sert pas |
 | `launches[].paths[].table` | nombres | ce que la table a compté après le chemin (rondes, tirs, périodes sautées) : un contrôle, pas une mesure ; pour les autres parties, la forme du chemin (paires, exécutions, blocs, tâches, poseurs, workers) |
-| `fires_per_lot` | entier | N, les unités par lesquelles le temps d'un lot se divise : les tirs de « tir », les nœuds liés de `bound-nodes`, les poses d'un chemin de boîte, les lots d'un bloc de `fine-grain`, les tâches d'une rafale, les tâches de la chaîne d'un poseur de `retake-<P>` ; les valeurs des autres parties sont en ns par cette unité |
-| `decision.head_faster_on` | chemins | les chemins où la tête est plus rapide au-delà du bruit, au p50 ou au p99 : ce que lit une partie neuve pour dire si son changement paie |
-| `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, le pas de l'horloge divisé par le plus petit de leurs N ; `first_slower` : le premier plus lent au-delà du bruit ; `not_read_because` sinon |
+| `units_per_lot` | entier | N, les unités par lesquelles le temps d'un lot se divise : les tirs de « tir », les nœuds liés de `bound-nodes`, les poses d'un chemin de boîte, les lots d'un bloc de `fine-grain`, les tâches d'une rafale, les tâches de la chaîne d'un poseur de `retake-<P>` ; les valeurs des autres parties sont en ns par cette unité |
+| `decision.head_faster_on` | chemins | à l'issue 1 seulement (vide sinon) : les chemins où la tête est plus rapide au-delà du bruit, au p50 ou au p99. Une partie neuve dit que son changement paie seulement si l'un des chemins qui le prouvent y est (`bound-nodes` ou `inbox-waiting` ; `fine-grain` ; `burst-frame` ; un `retake-<P>`) ; plus rapide ailleurs seulement, ses mots disent que cela ne dit pas s'il paie |
+| `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, le pas de l'horloge divisé par le plus petit de leurs N ; `first_slower` : le premier plus lent au-delà du bruit ; `below_the_clock` : l'écart sous le pas de l'horloge ; `not_read_because` (la liste des raisons) au lieu d'un verdict quand l'un des deux chemins ne se lit pas sur ce bâti : un lancement pas au repos, un lot refusé, un chemin pas joué, aucun lot gardé, des N différents, le pas de l'horloge non lu |
 
 ## Comparaison avec Unreal
 
@@ -553,9 +554,14 @@ par partie ; ce qu'elles partagent est dans `timed/src/common.rs`.
 ordonnanceur neuf, arrêté après lui, aux défauts de la crate bâtie (`SchedulerConfig::default()`),
 sauf : la sonde de l'étranglement éteinte ; aucun worker de service ; `task.frame_workers` à
 `T3DD_ORDONNANCEUR_WORKERS` (0 pour « poser puis reprendre ») ; et ce que dit la section de la
-partie. Le programme mesuré vérifie que l'ordonnanceur démarré a bien ces workers, et refuse plus
-de fils occupés que d'unités de la machine lues sur elle. Le résultat écrit tous les réglages
-effectifs, comme pour « tir » (`scheduler_config`).
+partie. La commande refuse, avant tout build, ce qui ne dépend pas de la machine : B au-delà des
+workers × 64, plus de 64 poseurs, une rafale et ses portes au-delà des places d'une étagère, une
+valeur au-delà de 32 bits. Le programme mesuré refuse, à chaque lancement, ce qui en dépend : il
+vérifie que l'ordonnanceur démarré a bien ces workers, revérifie les bornes contre la crate bâtie,
+et refuse plus de fils occupés que d'unités de la machine lues sur elle (les workers, le
+conducteur, et le poseur d'un chemin de boîte ; `bound-nodes` en compte un de moins ; un
+ordonnanceur sans worker est refusé pour « nœuds liés », « grain fin » et « vol en rafale »). Le
+résultat écrit tous les réglages effectifs, comme pour « tir » (`scheduler_config`).
 
 **Le compte, sans fausser la mesure.** Une tâche ou un lot du banc se compte sur le compteur du
 participant qui le joue : une ligne de cache à lui (128 octets), écrite par lui seul, une lecture
@@ -577,8 +583,8 @@ le code d'aujourd'hui.
 | Chemin | Ce qu'il joue | N | Ce qu'il dit |
 |--------|---------------|---|--------------|
 | `bound-nodes` | un graphe de C paires : un nœud libre d'un bloc, puis, après lui, un nœud d'un bloc lié au conducteur ; un worker qui finit un nœud libre pose le nœud lié dans la boîte pendant que le conducteur attend la fin de l'exécution ; un lot est R exécutions, lancées et attendues par le conducteur | R × C nœuds liés | le coût de l'attente du conducteur sur des nœuds liés, de bout en bout : le chiffre que le point 5 change |
-| `inbox-waiting` | un fil du banc pose K tâches à charge fixe dans la boîte du conducteur (`spawn_fixed_to`), l'une après l'autre, pendant que le conducteur attend une exécution tenue ouverte par un nœud exclusif sur un worker, en tournant ; il joue les tâches à mesure ; le poseur chronomètre ses K poses | K poses | une pose dans la boîte d'un conducteur qui attend |
-| `inbox-away` | les mêmes K poses, le conducteur attaché mais hors de l'ordonnanceur (endormi par le système sur la réponse du poseur) : rien ne lit sa boîte pendant les poses ; il les joue après, hors du temps | K poses | une pose dans la boîte d'un conducteur absent |
+| `inbox-waiting` | un fil du banc pose K tâches à charge fixe dans la boîte du conducteur (`spawn_fixed_to`), l'une après l'autre, pendant que le conducteur attend une exécution tenue ouverte par un nœud exclusif sur un worker, en tournant ; il joue les tâches à mesure. Hors du temps, d'abord : le poseur attend que le nœud tenu ouvert tourne, puis pose une tâche et attend que le conducteur l'ait jouée — s'il s'était endormi parce que le nœud tardait, c'est elle qui paie son réveil, pas la première pose chronométrée ; le lot compte donc K + 1 tâches. Le poseur chronomètre ensuite ses K poses | K poses | une pose dans la boîte d'un conducteur qui attend |
+| `inbox-away` | les mêmes K poses, le conducteur attaché mais hors de l'ordonnanceur : il attend la réponse du poseur sur une variable de condition du système, que le réveil envoyé à son fil par chaque pose (`Thread::unpark`) ne termine pas — une attente sur un canal, qui endort le fil par ce même réveil, le ferait sortir à chaque pose ; rien ne lit sa boîte pendant les poses ; il les joue après, hors du temps | K poses | une pose dans la boîte d'un conducteur absent |
 
 **Réglages du moteur de la partie** : `task.attached_inbox_slots` au plus grand de C (ou K) et du
 bas de sa borne (16) : la boîte tient tout un lot ; pour les chemins de boîte,
@@ -593,9 +599,11 @@ pendant que le conducteur est absent.
    par nœud lié.
 2. Il lit, dans chaque bâti, `contrasts` : `inbox-waiting` contre `inbox-away`, au p50 et au p99,
    par la même règle du bruit. **Ce qui décide** :
-   - `first_slower` faux au p50 et au p99 **dans les deux bâtis** : l'attente du conducteur ne
-     coûte rien de lisible à une pose ; le point 5 ne peut pas y gagner : **il reste écrit, non
-     codé**, et le rapport le dit (point 5 (d)) ;
+   - `first_slower` faux **et** `below_the_clock` faux, au p50 et au p99, **dans les deux
+     bâtis** : l'attente du conducteur ne coûte rien de lisible à une pose ; le point 5 ne peut
+     pas y gagner : **il reste écrit, non codé**, et le rapport le dit (point 5 (d)) ;
+   - `below_the_clock` vrai quelque part : l'écart est sous le pas de l'horloge, le contraste ne
+     tranche pas ; la série se rejoue, K relevé ;
    - `first_slower` vrai au p50 ou au p99 **dans les deux bâtis** : l'attente coûte à une pose.
      L'écart lu est **une borne haute** de ce que le point 5 peut gagner : il compte le mot
      d'emprunt, mais aussi les lignes de la file que le conducteur vide en même temps, et la file
@@ -626,8 +634,8 @@ n'en laisse qu'une là où la règle des derniers lots ne tourne pas. Son code e
 
 **Ce qui est mesuré** (`timed/src/grain.rs`). Un chemin, `fine-grain` : W workers de frame, aucun
 de service, et le conducteur attaché en `Participant`, qui prend des lots pendant qu'il attend.
-Le graphe est un nœud parallèle de B blocs qui ne font que se compter ; ses lots font un bloc
-chacun. Un lot du banc est R exécutions, lancées et attendues par le conducteur ; N = R × B lots
+Le graphe est un nœud parallèle de B blocs (par défaut W × 64, le plus qu'une exécution tienne
+en lots d'un bloc) qui ne font que se compter ; ses lots font un bloc chacun. Un lot du banc est R exécutions, lancées et attendues par le conducteur ; N = R × B lots
 du nœud. Un lot du nœud de plus d'un bloc, ou un lot manquant, refuse le lot du banc.
 
 **Réglages du moteur de la partie** : `task.batches_per_participant` à sa borne haute (64) et
@@ -655,9 +663,10 @@ T3DD_ORDONNANCEUR_CONTROL="bench/resultats/brut/ordonnanceur/controle-grain-$(da
   cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --
 ```
 
-La crate `t3dd_tasks` de `b26d126c3^` est celle de `develop` à un commit près du même lot, qui ne
-touche pas le graphe (`f6932a704`, le constructeur d'un fil de service endormi ; les deux autres
-commits de ce lot avant le point 6 sont dans `t3dd_topology`). Résultat :
+La crate `t3dd_tasks` de `b26d126c3^` est identique à celle de `develop` d'aujourd'hui (le même
+arbre, `7e78cf4fa`, relu au commit `81e77b3a4` de `develop`) : le lot `P1-audit-ordonnanceur` a
+été fusionné sans le point 6 ni C1, défaits par leurs deux `revert`. La référence est donc le
+code de `develop`, la tête ce code plus le seul point 6. Résultat :
 `bench/resultats/P1/ordonnanceur-grain.json`.
 
 ### Partie « vol en rafale » (`steal`)
@@ -674,7 +683,11 @@ compare à son parent, le commit du point 6.
 programme poste sans participer. Un lot : chaque worker tenu dans une porte (une tâche du banc
 qui tourne jusqu'à l'ouverture des portes de son lot), jusqu'à ce que chacun en tienne une ; les
 K tâches posées sur l'étagère, hors du temps (un seul poseur donnerait sinon le pas à la rafale) ;
-les portes ouvertes, chronométré de là jusqu'à ce que les K tâches soient comptées. N = K.
+les portes ouvertes, chronométré de là jusqu'à ce que les K tâches soient comptées. Pendant la
+rafale, le fil du programme ne lit que son horloge, et balaie les compteurs une fois toutes les
+`T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` (1 µs) seulement : la ligne d'un worker n'est lue qu'une fois
+par balayage, pas sans pause pendant qu'il l'écrit ; la fin de la rafale se voit à un balayage
+près (aux défauts, environ 0,06 ns par prise, le même pour les deux bâtis). N = K.
 
 | Chemin | Étagère de la rafale | Ce que paie chaque prise |
 |--------|----------------------|---------------------------|
@@ -717,7 +730,8 @@ participant, C3 (b) lirait le mot de l'attendeur avant de l'échanger. Aucun des
 la partie se joue d'abord sur `develop`.
 
 **Ce qui est mesuré** (`timed/src/retake.rs`). Un chemin par compte de poseurs P
-(`retake-<P>`), sur un ordonnanceur sans worker ; P fils du banc, chacun attaché en
+(`retake-<P>`, les comptes rangés du plus petit au plus grand ; chacun est comparé au plus petit),
+sur un ordonnanceur sans worker ; P fils du banc, chacun attaché en
 `Participant`. Un lot : chaque poseur pose le premier maillon de sa chaîne dans sa propre boîte,
 hors du temps ; puis, tous ensemble (une barrière), chacun joue sa chaîne par un seul appel de
 `pump`, chronométré d'un bloc : N tâches vides, chacune posant la suivante dans sa propre file
@@ -734,12 +748,14 @@ grand de son défaut et de P.
    chiffre d'avant de chaque chemin, et les `contrasts` : `retake-4` contre `retake-1`,
    `retake-8` contre `retake-1`, dans chaque bâti.
 2. **Ce qui décide** (point 2 (d) : le magasin ne se code que si la file globale coûte au-delà du
-   bruit) : `first_slower` faux au p50 et au p99 dans les deux bâtis, pour 4 et pour 8 poseurs :
-   partager la réserve ne coûte rien de lisible à une tâche ; **C3 (a) reste écrit, non codé**.
-   `first_slower` vrai dans les deux bâtis (au p50 ou au p99) : le partage coûte ; l'écart est une
-   **borne haute** de ce que C3 (a) peut gagner (il compte la file des places libres, mais aussi
-   toute autre ligne que les poseurs partagent) ; C3 (a) peut se coder, et la mesure tête contre
-   référence de la même partie dit sa part. Les deux bâtis en désaccord : la série se rejoue.
+   bruit) : `first_slower` faux **et** `below_the_clock` faux, au p50 et au p99, dans les deux
+   bâtis, pour 4 et pour 8 poseurs : partager la réserve ne coûte rien de lisible à une tâche ;
+   **C3 (a) reste écrit, non codé**. `first_slower` vrai dans les deux bâtis (au p50 ou au p99) :
+   le partage coûte ; l'écart est une **borne haute** de ce que C3 (a) peut gagner (il compte la
+   file des places libres, mais aussi toute autre ligne que les poseurs partagent) ; C3 (a) peut
+   se coder, et la mesure tête contre référence de la même partie dit sa part. Les deux bâtis en
+   désaccord, un contraste non lu (`not_read_because`), ou `below_the_clock` vrai : la série se
+   rejoue (N relevé pour l'horloge).
 3. **C3 (b)** (amendement 43 point 1 (e)) se reprend avec ce chiffre : le temps d'une tâche à un
    poseur, `retake-1`, dit ce que coûte la fin d'une tâche ; une forme codée se mesure ensuite tête
    contre référence, par la même partie.
@@ -775,6 +791,10 @@ puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
   peine ; tenu par une porte, un worker n'en réveille aucun autre ; le banc réveille donc les
   dormeurs (`prewake`), hors du temps, jusqu'à ce que chaque porte soit tenue.
 - **Les compteurs du banc** sont un par place de participant (1 024 places) : un ordonnanceur qui
-  en a plus est refusé au départ, jamais joué avec deux participants sur un compteur.
+  en a plus est refusé au départ, jamais joué avec deux participants sur un compteur. Un balayage
+  ne lit que les places de l'ordonnanceur du chemin.
+- **Un conducteur absent qui attendrait sur un canal** serait réveillé par chaque pose : une pose
+  dans sa boîte réveille son fil (`Thread::unpark`), et un canal endort le fil par ce réveil. Il
+  attend donc sur une variable de condition du système, que ce réveil ne termine pas.
 - **Le contraste n'est pas le gain** : `inbox-waiting` contre `inbox-away`, et `retake-<P>` contre
   `retake-1`, bornent un gain ; seule la tête codée contre sa référence le mesure.

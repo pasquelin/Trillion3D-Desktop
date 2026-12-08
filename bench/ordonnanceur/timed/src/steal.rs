@@ -14,10 +14,12 @@
 //!
 //! A lot: the workers each held in a task of the bench (a gate) until every worker holds one;
 //! the K tasks posted on the shelf from the thread of the program, which does not take part; the
-//! gates opened, timed from there until the K tasks are counted. The posts are outside the time:
+//! gates opened, timed from there until the K tasks are counted, by a sweep of the counters once
+//! every `sweep_ns` (`burst_end`). The posts are outside the time:
 //! a single poster would set the pace of the burst. Its value is its time divided by N = K.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 use std::time::Instant;
 
 use serde_json::json;
@@ -102,6 +104,28 @@ pub struct Steal {
     pub tasks: u32,
     /// The lots.
     pub lots: Lots,
+    /// The time between two sweeps of the counters while a burst runs.
+    pub sweep: Duration,
+}
+
+/// The time of a burst opened at `start`, its end seen by a sweep of the counters (`all_taken`)
+/// once every `steal.sweep` only: between two sweeps the thread reads its clock alone, so that
+/// the lines the workers count on are read at most once a sweep, not without pause while they
+/// write them; the end is seen within a sweep. Past the wait limit, the count falls short and
+/// the lot is refused.
+fn burst_end(start: Instant, steal: &Steal, mut all_taken: impl FnMut() -> bool) -> Duration {
+    let mut next = start + steal.sweep;
+    loop {
+        let now = Instant::now();
+        if now >= next {
+            let took = now.duration_since(start);
+            if all_taken() || took > steal.lots.wait_limit {
+                return took;
+            }
+            next = now + steal.sweep;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// The settings of the scheduler: `workers` workers of frame, none of service, the probe off;
@@ -181,11 +205,9 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
             }
             let start = Instant::now();
             OPENED.store(lot + 1, Ordering::Release);
-            // Past the wait limit, the count falls short and the lot is refused.
-            spin_until(steal.lots.wait_limit, || {
+            let took = burst_end(start, steal, || {
                 counted(places).0.wrapping_sub(before) >= units
             });
-            let took = start.elapsed();
             let ran = counted(places).0.wrapping_sub(before);
             if let Some(lot) = refused_lot(lot, units, ran) {
                 refused = Some(lot);
@@ -219,20 +241,21 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let steal = Steal {
         workers: common::narrow(params, "workers")?,
         tasks: common::narrow(params, "tasks")?,
+        sweep: Duration::from_nanos(params.whole("sweep_ns")?),
         lots: Lots::read(params)?,
     };
+    let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
         played.push(play(path, &steal, &topology)?.written(path.name()));
     }
-    common::result(params, played)
+    common::result(changes, played)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::time::Duration;
 
     /// Every path plays its lots whole: K tasks each, counted by the tasks.
     #[test]
@@ -247,6 +270,7 @@ mod tests {
                 warmup: 1,
                 wait_limit: Duration::from_secs(10),
             },
+            sweep: Duration::from_micros(1),
         };
         for &path in Path::ALL {
             let played = play(path, &small, &topology).unwrap_or_else(|e| panic!("{e}"));

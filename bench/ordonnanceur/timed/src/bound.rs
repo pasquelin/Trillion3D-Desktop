@@ -13,11 +13,12 @@
 //!   the figure point 5 changes, read head against reference once its code exists.
 //! - `inbox-waiting`: one thread posts K tasks of fixed payload in the conductor's inbox, one
 //!   after the other (`spawn_fixed_to`), while the conductor waits for a run held open by a node
-//!   on a worker, spinning; the conductor runs the tasks as they come. The poster times its K
-//!   posts.
+//!   on a worker, spinning; the conductor runs the tasks as they come. Before the time, one task
+//!   posted and run makes sure the conductor is awake in its wait. The poster times its K posts.
 //! - `inbox-away`: the same K posts while the conductor is attached but away from the scheduler
-//!   (blocked on the poster's answer, parked by the system): nothing reads its inbox during the
-//!   posts. It runs them after, outside the time.
+//!   (waiting for the poster's answer on a condition variable of the system, which the wake each
+//!   post sends its thread does not end): nothing reads its inbox during the posts. It runs them
+//!   after, outside the time.
 //!
 //! The gap between `inbox-waiting` and `inbox-away`, in the same build, bounds what the wait of
 //! the conductor costs a post: the word of the borrow, but also the lines of the queue the
@@ -28,6 +29,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 use serde_json::json;
@@ -144,10 +146,6 @@ impl ExclusiveTask for Hold {
     }
 }
 
-/// Fixed (structure): the busy threads of a path beside its workers: the conductor, and the poster
-/// of an inbox path.
-const BESIDE_THE_WORKERS: u64 = 2;
-
 /// The settings of the scheduler of `path`: `workers` workers of frame, none of service, the
 /// probe off; an inbox of the conductor that holds every task a lot gives it at once; and for an
 /// inbox path, a reserve of tasks of fixed payload that holds the posts of a lot, all in flight
@@ -171,12 +169,15 @@ fn config(path: Path, bound: &Bound) -> SchedulerConfig {
 
 /// Plays `path` on a scheduler of its own, started on `topology` and stopped after.
 pub fn play(path: Path, bound: &Bound, topology: &CpuTopology) -> Result<Played, String> {
+    if bound.workers == 0 {
+        return Err(format!(
+            "{}: no worker plays the free nodes nor holds a run open",
+            path.name()
+        ));
+    }
     // The workers, the conductor, and the poster of an inbox path.
-    common::fits(
-        u64::from(bound.workers) + BESIDE_THE_WORKERS,
-        topology,
-        path.name(),
-    )?;
+    let poster = u64::from(path != Path::BoundNodes);
+    common::fits(u64::from(bound.workers) + 1 + poster, topology, path.name())?;
     let config = config(path, bound);
     let scheduler = common::started(&config, topology, bound.workers, path.name())?;
     let written = format!("{config:?}");
@@ -272,6 +273,36 @@ struct Posted {
     refused: Option<String>,
 }
 
+/// What the poster gives the conductor at the end of a lot, waited for on a condition variable
+/// of the system. Not a channel, whose wait parks the thread: each post to the inbox unparks the
+/// conductor's thread (`Thread::unpark`), and a conductor away on a channel would be woken by
+/// every one of them; a condition variable does not use the parking of the thread.
+#[derive(Default)]
+struct Mailbox {
+    posted: Mutex<Option<Posted>>,
+    ready: Condvar,
+}
+
+impl Mailbox {
+    /// Gives what a lot did.
+    fn put(&self, posted: Posted) {
+        if let Ok(mut held) = self.posted.lock() {
+            *held = Some(posted);
+        }
+        self.ready.notify_one();
+    }
+
+    /// What the lot did, waited for at most `limit`: none past it.
+    fn take(&self, limit: Duration) -> Option<Posted> {
+        let held = self.posted.lock().ok()?;
+        let (mut held, _) = self
+            .ready
+            .wait_timeout_while(held, limit, |posted| posted.is_none())
+            .ok()?;
+        held.take()
+    }
+}
+
 /// Posts K tasks to the inbox of `to`, one after the other, timed in one block.
 fn post_all(scheduler: &Scheduler, to: AttachedId, posts: u32) -> Posted {
     let start = Instant::now();
@@ -290,49 +321,73 @@ fn post_all(scheduler: &Scheduler, to: AttachedId, posts: u32) -> Posted {
     }
 }
 
+/// For `inbox-waiting`, before the time: the node that holds the run open runs (the conductor
+/// has launched it and waits for it); then one task is posted to the conductor and run by it,
+/// so that it is awake in its wait and back to spinning when the timed posts begin — had the node
+/// been slow to start, the conductor would have gone to sleep, and the first timed post would
+/// pay its wake. Why not, when it does not come within `limit`.
+fn wake_the_waiting_conductor(
+    scheduler: &Scheduler,
+    to: AttachedId,
+    limit: Duration,
+) -> Result<(), String> {
+    if !spin_until(limit, || HOLD_ENTERED.load(Ordering::Acquire)) {
+        return Err("the run held open never started".to_owned());
+    }
+    let place = to.participant().0;
+    let before = counted_at(place);
+    scheduler
+        .spawn_fixed_to(to, &COUNT_POSTED, TaskPayload::default(), Band::Frame)
+        .map_err(|e| format!("the first post, untimed: {e}"))?;
+    if !spin_until(limit, || counted_at(place) != before) {
+        return Err("the conductor did not run the first post, untimed".to_owned());
+    }
+    Ok(())
+}
+
 /// The poster of an inbox path, on its own thread: at each start the conductor sends, K posts,
-/// timed, then what it did sent back. For `inbox-waiting`, it posts once the node that holds the
-/// run open runs (the conductor waits), and releases that node after its posts. It ends when the
-/// conductor stops sending: a conductor that stops never leaves it waiting.
+/// timed, then what it did put in the mailbox. For `inbox-waiting`, it first wakes the waiting
+/// conductor (`wake_the_waiting_conductor`), and releases the node that holds the run open after
+/// its posts. It ends when the conductor stops sending: a conductor that stops never leaves it
+/// waiting.
 fn poster(
     scheduler: &Scheduler,
     to: AttachedId,
     path: Path,
     bound: &Bound,
     starts: &Receiver<()>,
-    done: &Sender<Posted>,
+    mailbox: &Mailbox,
 ) {
     while starts.recv().is_ok() {
-        let posted = if path == Path::InboxWaiting
-            && !spin_until(bound.lots.wait_limit, || {
-                HOLD_ENTERED.load(Ordering::Acquire)
-            }) {
-            Posted {
+        let woken = match path {
+            Path::InboxWaiting => wake_the_waiting_conductor(scheduler, to, bound.lots.wait_limit),
+            _ => Ok(()),
+        };
+        let posted = match woken {
+            Ok(()) => post_all(scheduler, to, bound.posts),
+            Err(why) => Posted {
                 took: Duration::ZERO,
-                refused: Some("the run held open never started".to_owned()),
-            }
-        } else {
-            post_all(scheduler, to, bound.posts)
+                refused: Some(why),
+            },
         };
         HOLD_RELEASED.store(true, Ordering::Release);
-        if done.send(posted).is_err() {
-            return;
-        }
+        mailbox.put(posted);
     }
 }
 
 /// The conductor of an inbox path, lot by lot: it starts the poster; for `inbox-waiting`, it
 /// waits for a run held open by a node on a worker, running the posted tasks as they come, then
-/// takes what the poster did; for `inbox-away`, it blocks on the poster's answer, away from the
-/// scheduler, during the posts. Then it runs what is left in its inbox, outside the time. It gives
-/// what the poster did and what each lot counted; it stops at the first post refused or drain
-/// that does not end.
+/// takes what the poster did; for `inbox-away`, it waits for the poster's answer on a condition
+/// variable of the system, away from the scheduler, during the posts. Then it runs what is left
+/// in its inbox, outside the time, giving back the error of a `pump` refused. It gives what the
+/// poster did and what each lot counted, `first_post` the untimed post of a lot included; it stops
+/// at the first post refused or drain that does not end.
 fn conductor_lots(
     conductor: &mut AttachedThread,
     hold: Option<GraphSlot>,
     bound: &Bound,
     starts: Sender<()>,
-    done: &Receiver<Posted>,
+    mailbox: &Mailbox,
 ) -> Result<Vec<(Posted, u64)>, String> {
     let me = conductor
         .id()
@@ -340,6 +395,7 @@ fn conductor_lots(
         .participant()
         .0;
     let budget = NanoDuration(bound.pump_budget_ns);
+    let expected = u64::from(bound.posts) + u64::from(hold.is_some());
     let mut lots = Vec::new();
     for _ in 0..bound.lots.all() {
         HOLD_ENTERED.store(false, Ordering::Release);
@@ -351,16 +407,26 @@ fn conductor_lots(
         if let Some(slot) = hold {
             common::run_once(conductor, slot)?;
         }
-        let posted = done.recv().map_err(|_| "the poster is gone".to_owned())?;
-        let stop = posted.refused.is_some();
+        let posted = mailbox
+            .take(bound.lots.wait_limit)
+            .ok_or("the poster gave nothing within the wait limit")?;
+        if posted.refused.is_some() {
+            lots.push((posted, counted_at(me).wrapping_sub(before)));
+            break;
+        }
         // What is left in the inbox, run here; the poster is done.
-        let drained = stop
-            || spin_until(bound.lots.wait_limit, || {
-                conductor.pump(budget).checked().is_ok()
-                    && counted_at(me).wrapping_sub(before) >= u64::from(bound.posts)
-            });
-        lots.push((posted, counted_at(me).wrapping_sub(before)));
-        if stop || !drained {
+        let started = Instant::now();
+        while counted_at(me).wrapping_sub(before) < expected
+            && started.elapsed() <= bound.lots.wait_limit
+        {
+            conductor
+                .pump(budget)
+                .checked()
+                .map_err(|e| format!("pump, draining the inbox: {e}"))?;
+        }
+        let counted = counted_at(me).wrapping_sub(before);
+        lots.push((posted, counted));
+        if counted < expected {
             break;
         }
     }
@@ -399,11 +465,14 @@ fn inbox_posts(
             path.name()
         ));
     }
+    // The untimed post of `inbox-waiting` counts with the K timed ones.
+    let first_post = u64::from(hold.is_some());
     let (starts, started) = channel();
-    let (posted, done) = channel();
+    let mailbox = Mailbox::default();
     let lots = std::thread::scope(|scope| {
-        let poster = scope.spawn(move || poster(scheduler, to, path, bound, &started, &posted));
-        let lots = conductor_lots(&mut conductor, hold, bound, starts, &done);
+        let mailbox = &mailbox;
+        let poster = scope.spawn(move || poster(scheduler, to, path, bound, &started, mailbox));
+        let lots = conductor_lots(&mut conductor, hold, bound, starts, mailbox);
         poster
             .join()
             .map_err(|_| "the poster panicked".to_owned())
@@ -415,7 +484,7 @@ fn inbox_posts(
         if let Some(why) = &one.refused {
             return Err(format!("{}, lot {lot}: {why}", path.name()));
         }
-        if let Some(lot) = refused_lot(lot, units, *counted) {
+        if let Some(lot) = refused_lot(lot, units + first_post, *counted) {
             refused = Some(lot);
             break;
         }
@@ -429,10 +498,11 @@ fn inbox_posts(
         refused,
         table: json!({
             "posts_per_lot": bound.posts,
+            "untimed_first_post": first_post,
             "workers": bound.workers,
             "conductor": match path {
-                Path::InboxWaiting => "waits for a run held open, spinning",
-                _ => "away from the scheduler, blocked on the poster's answer",
+                Path::InboxWaiting => "waits for a run held open, spinning, woken by an untimed first post",
+                _ => "away from the scheduler, waiting on a condition variable of the system",
             },
         }),
         scheduler_config,
@@ -450,12 +520,13 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         lots: Lots::read(params)?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
+    let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
         played.push(play(path, &bound, &topology)?.written(path.name()));
     }
-    common::result(params, played)
+    common::result(changes, played)
 }
 
 #[cfg(test)]

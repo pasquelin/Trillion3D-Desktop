@@ -9,7 +9,7 @@ use bench_runner::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-use crate::parts;
+use crate::parts::{self, Part};
 use crate::rules::{Control, Measure};
 
 /// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
@@ -105,7 +105,7 @@ pub struct Settings {
     /// The launches of each build.
     pub executions: u64,
     /// The part played.
-    pub part: String,
+    pub part: Part,
     /// The paths played, in the order the measured program plays them.
     pub paths: Vec<String>,
     /// The control of the session: this run, or the one a measure read.
@@ -155,10 +155,10 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     let cycle = NS_PER_US / cycle_mhz as f64;
     json!({
         "path": path,
-        "fires_per_lot": units,
+        "units_per_lot": units,
         "clock_step_ns": step,
         "one_step_factor": ONE_STEP_FACTOR,
-        "clock_resolution_per_fire_ns": per_unit,
+        "clock_resolution_per_unit_ns": per_unit,
         "cycle_ns": cycle,
         "under_one_cycle": per_unit < cycle,
     })
@@ -171,14 +171,14 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
 pub fn variant_parts(
     all_paths: bool,
     paths: &[String],
-    differing: &[&str],
+    differing: &[String],
     same_crate: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
     if !all_paths {
         out.push(paths.join("+"));
     }
-    out.extend(differing.iter().map(|d| (*d).to_owned()));
+    out.extend(differing.iter().cloned());
     if same_crate {
         out.push(CONTROL_PART.to_owned());
     }
@@ -250,7 +250,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             "N is too small for the step of this clock ({step} ns): {ONE_STEP_FACTOR} steps \
              divided by N must stay under one cycle at {cycle_mhz} MHz; raise the units of a lot \
              of the part {} (README.md, « Réglages »): {}",
-            part.part,
+            part.part.name(),
             json!(coarse)
         )));
     }
@@ -258,7 +258,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let same_crate = head.tasks_tree == reference.tasks_tree;
     let variant = variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
     let mut params = part.params.clone();
-    params["part"] = json!(part.part);
+    params["part"] = json!(part.part.name());
     params["lots"] = json!(lots);
     params["warmup_lots"] = json!(warmup_lots);
     params["pump_budget_ns"] = json!(pump_budget_ns);
@@ -313,7 +313,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "settings_by_variable": by_variable,
         "work_folder": WORK,
         "executions_per_build": executions,
-        "part": part.part,
+        "part": part.part.name(),
         "params": params,
         "cycle_mhz": cycle_mhz,
         "cycle": cycle,
@@ -326,7 +326,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         reference,
         work,
         executions,
-        part: part.part.clone(),
+        part: part.part,
         paths: part.paths.clone(),
         params,
         control,
@@ -530,7 +530,12 @@ mod tests {
         let all: Vec<String> = parts::FIRE.iter().map(|p| (*p).to_owned()).collect();
         assert!(variant_parts(true, &all, &[], false).is_empty());
         assert_eq!(
-            variant_parts(false, &["one-shot".to_owned()], &["timers"], false),
+            variant_parts(
+                false,
+                &["one-shot".to_owned()],
+                &["timers".to_owned()],
+                false
+            ),
             vec!["one-shot".to_owned(), "timers".to_owned()]
         );
         assert_eq!(

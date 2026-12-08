@@ -31,6 +31,7 @@ use bench_runner::{
     Bench, Context, CpuLevel, RunFolder, Stop, VariantOutput, machine_cpu, output_of, text_in,
 };
 use copies::{Build, TIMED_PROGRAM, WorkCopy};
+use parts::Part;
 use rules::Launch;
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -50,24 +51,26 @@ const RUN_PREFIX: &str = "run-";
 /// The file that marks a run folder of this bench: only such a folder is removed as left over.
 const RUN_MARKER: &str = ".ordonnanceur-run";
 
-/// The result file of each part, in the order of `parts::PARTS`: its published file with the
+/// The result file of each part, in the order of `Part::ALL`: its published file with the
 /// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for « fire »); otherwise named after the
 /// paths played and the settings that change the figures (`settings::variant_parts`).
-static OUTPUTS: [VariantOutput; parts::PARTS.len()] = [
-    VariantOutput::new(parts::PARTS[0].1),
-    VariantOutput::new(parts::PARTS[1].1),
-    VariantOutput::new(parts::PARTS[2].1),
-    VariantOutput::new(parts::PARTS[3].1),
-    VariantOutput::new(parts::PARTS[4].1),
+static OUTPUTS: [VariantOutput; Part::ALL.len()] = [
+    VariantOutput::new(Part::Fire.published()),
+    VariantOutput::new(Part::Bound.published()),
+    VariantOutput::new(Part::Grain.published()),
+    VariantOutput::new(Part::Steal.published()),
+    VariantOutput::new(Part::Retake.published()),
 ];
 
 /// The result file of the part `part`.
-fn result_file_of(part: &str) -> &'static VariantOutput {
-    OUTPUTS
-        .iter()
-        .zip(parts::PARTS)
-        .find(|(_, (name, _))| *name == part)
-        .map_or(&OUTPUTS[0], |(output, _)| output)
+fn result_file_of(part: Part) -> &'static VariantOutput {
+    match part {
+        Part::Fire => &OUTPUTS[0],
+        Part::Bound => &OUTPUTS[1],
+        Part::Grain => &OUTPUTS[2],
+        Part::Steal => &OUTPUTS[3],
+        Part::Retake => &OUTPUTS[4],
+    }
 }
 
 #[derive(Default)]
@@ -154,10 +157,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn default_output(&self) -> &'static str {
-        let part = self
-            .settings
-            .as_ref()
-            .map_or(parts::DEFAULT_PART, |s| &s.part);
+        let part = self.settings.as_ref().map_or(Part::DEFAULT, |s| s.part);
         result_file_of(part).get()
     }
 
@@ -180,7 +180,7 @@ impl Bench for Ordonnanceur {
             bench_runner::situates_a_build,
             "the build behind the bench's level and profile",
         )?;
-        result_file_of(&s.part).name(&s.variant);
+        result_file_of(s.part).name(&s.variant);
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
         self.settings = Some(s);
@@ -289,8 +289,8 @@ impl Bench for Ordonnanceur {
             .iter()
             .map(|path| rules::read_path(&launches, path, step))
             .collect();
-        let decision = rules::decide(&s.part, &read, &launches, &s.control);
-        let contrasts = rules::contrasts(&parts::contrasts(&s.part, paths), &launches, step);
+        let decision = rules::decide(s.part, &read, &launches, &s.control);
+        let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches, step);
         let cpu = self
             .cpu
             .as_ref()
@@ -298,7 +298,7 @@ impl Bench for Ordonnanceur {
         let written: Vec<Value> = launches.iter().map(|l| l.written(paths)).collect();
         Ok(json!({
             "decision": decision,
-            "part": s.part,
+            "part": s.part.name(),
             "paths": read,
             "contrasts": contrasts,
             "noise_rule": rules::noise_rule(),
@@ -339,9 +339,8 @@ mod tests {
     /// Each part has its result file, the published one of the part with the defaults.
     #[test]
     fn each_part_has_its_result_file() {
-        assert_eq!(OUTPUTS.len(), parts::PARTS.len());
-        for (part, file) in parts::PARTS {
-            assert_eq!(result_file_of(part).get(), *file);
+        for part in Part::ALL {
+            assert_eq!(result_file_of(part).get(), part.published());
         }
     }
 
