@@ -37,6 +37,9 @@ error_codes! {
     /// A warning, not a refusal: seeded tables were made before the start put the seed of the
     /// tables, each with a seed of its own. Said once per process, by the host that put it.
     pub HASH_SEED_LATE = "engine.hash_seed_late";
+    /// The thread of the conductor, made when a loop of the system takes the main thread, ended
+    /// on a panic: the loop was asked to leave, and the host stopped as the panic unwound.
+    pub CONDUCTOR_PANICKED = "engine.conductor_panicked";
 }
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.

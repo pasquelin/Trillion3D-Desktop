@@ -134,12 +134,18 @@ pub(crate) fn finish(
     drop(scheduler);
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
     if journal_file {
-        // The last records of the stop go into the file while it is open; then it is closed,
-        // by a second drain: nothing the host opened stays open after it.
-        said_if_busy(t3dd_journal::drain(), "the last records of the stop");
-        t3dd_journal::set_journal_file(None);
-        said_if_busy(t3dd_journal::drain(), "the closing of its file");
+        close_journal_file();
     }
+}
+
+/// Closes the file of the journal the host opened: the last records go into the file while it is
+/// open; then it is closed, by a second drain: nothing the host opened stays open after it. Called
+/// by the end common to both stops, or, when the conductor runs on a thread of its own, by the
+/// main thread once its loop left, so that what the loop said at its end is written.
+pub(crate) fn close_journal_file() {
+    said_if_busy(t3dd_journal::drain(), "the last records of the stop");
+    t3dd_journal::set_journal_file(None);
+    said_if_busy(t3dd_journal::drain(), "the closing of its file");
 }
 
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In

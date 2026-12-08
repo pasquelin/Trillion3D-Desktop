@@ -109,6 +109,10 @@ t3dd_base::error_codes! {
     /// A preparation asks an emitter of a topic that none of the sets of commands of its module
     /// declares: a module emits its own topics only.
     pub TOPIC_NOT_ITS_OWN = "module.topic_not_its_own";
+    /// A loop was given the main thread already: one passes its door per engine.
+    pub MAIN_THREAD_GIVEN = "module.main_thread_given";
+    /// The main thread no longer waits for a loop: the engine stops.
+    pub MAIN_THREAD_GONE = "module.main_thread_gone";
 }
 
 #[cfg(test)]
