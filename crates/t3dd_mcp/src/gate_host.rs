@@ -26,15 +26,27 @@
 //! job ended, whose events came, or whose time is past gives its place back, and its answer goes
 //! to its call. Between two, the router sleeps: no round at rest, none before a deadline, and a
 //! wait wakes it only when it brings that deadline earlier.
+//!
+//! The source keeps its keys of request (amendment 43 points 28 to 30, `mcp.request_keys_kept`
+//! and `mcp.request_keys_bytes`): every answer of a call that holds a key is given to
+//! `CallSource::remember` under the lock of the source before any call reads it, so that a call
+//! again by its key finds either its first call in flight or its answer kept, never neither. The
+//! answer of a call is taken by the call itself, which holds the source; an answer the router
+//! hands holds the source first, tried, never waited for: held, it waits for the call that holds
+//! the source, as an envelope held for a deposit does. An answer is measured off every lock of
+//! the table; one longer than `mcp.request_keys_bytes`, or without JSON, is kept as a short
+//! refusal that says the call ran. One call at most waits for an invocation: a call again whose
+//! first call still waits is refused `busy` at once, never kept, its key left in flight.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
 
+use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, Envelope, InvocationId, NearestWait, OutboundWaker,
-    Registry,
+    CallRequest, CallSource, CallTicket, CommandError, Envelope, InvocationId, JsonMeasure,
+    NearestWait, OutboundWaker, Registry, Status, codes,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -43,6 +55,99 @@ use crate::settings::McpSettings;
 
 /// The name of the thread that hands the envelopes to the calls that wait for them.
 const ROUTER_THREAD: &str = "t3dd-mcp-answers";
+
+/// The refusal of a call again of a key whose first call still waits in the gate (amendment 43
+/// point 42).
+static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
+    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered",
+    &[],
+    None,
+    None,
+);
+
+/// The refusal kept under a key in the place of an answer longer than
+/// `mcp.request_keys_bytes` (amendment 43 point 30 (c)).
+static TOO_LONG_TO_KEEP: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is too long to keep under its key: do not call it again; read its result again, in parts smaller than mcp.request_keys_bytes",
+    &[],
+    None,
+    None,
+);
+
+/// The refusal kept under a key in the place of an answer without JSON (amendment 43 point 43).
+static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
+    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
+    &[],
+    None,
+    None,
+);
+
+/// What a key of request keeps of an answer, measured once, off every lock of the table: the
+/// answer itself when `in_place` is empty, or that short envelope; and the bytes it counts.
+struct Kept {
+    in_place: Option<Box<Envelope>>,
+    bytes: u64,
+}
+
+/// An envelope on its way to its call, with what its key keeps of it while not yet given to
+/// the source: `None` for an answer without a key, when the gate keeps none, or once given.
+struct Outbound {
+    envelope: Box<Envelope>,
+    kept: Option<Kept>,
+}
+
+/// Gives the source what the key of `envelope` keeps of it, if it keeps something.
+fn remember(source: &mut CallSource, envelope: &Envelope, kept: Option<&Kept>) {
+    if let Some(kept) = kept {
+        source.remember(kept.in_place.as_deref().unwrap_or(envelope), kept.bytes);
+    }
+}
+
+/// The short envelope a key keeps in the place of `envelope`, said with `code` and the text of
+/// `template`: for an answer `pending` (the call runs still), a short `pending` of the same
+/// invocation and job, without result, which the end of the call replaces; for an answer of
+/// end, its refusal, not worth retrying, since the call ran.
+fn in_place_of(
+    envelope: &Envelope,
+    code: ErrorCode,
+    template: &'static MessageTemplate,
+) -> Envelope {
+    let mut kept = Envelope::link_interrupted(envelope.invocation);
+    if envelope.status == Status::Pending {
+        kept.status = Status::Pending;
+        kept.error = None;
+        kept.job = envelope.job;
+    } else {
+        kept.error = Some(CommandError::new(
+            code,
+            ErrorMessage::Encoded {
+                template,
+                args: MessageArgs::EMPTY,
+            },
+        ));
+    }
+    kept.command = envelope.command;
+    kept.track = envelope.track;
+    kept.request_key.clone_from(&envelope.request_key);
+    kept
+}
+
+/// The refusal of a call again whose first call still waits: `busy`, worth retrying, of no
+/// invocation, never kept.
+fn call_again_busy() -> Box<Envelope> {
+    let mut busy = Envelope::link_interrupted(InvocationId::NONE);
+    busy.error = Some(
+        CommandError::new(
+            codes::BUSY,
+            ErrorMessage::Encoded {
+                template: &CALL_AGAIN_WAITS,
+                args: MessageArgs::EMPTY,
+            },
+        )
+        .worth_retrying(),
+    );
+    Box::new(busy)
+}
 
 /// One place of the table of the answers.
 enum Slot {
@@ -61,9 +166,10 @@ enum Slot {
     Answered(Box<Envelope>),
     /// The gate closed while the call waited here.
     Interrupted,
-    /// The wait held here was cancelled: its call leaves without an answer, and gives the place
-    /// back once its wait left the source.
-    Left,
+    /// The wait held here for `invocation` was cancelled: its call leaves without an answer, and
+    /// gives the place back once its wait left the source; till then, a call again of its key
+    /// is refused `busy`, as while it waited.
+    Left { invocation: InvocationId },
 }
 
 /// The table of the answers, under its lock.
@@ -73,9 +179,10 @@ struct Table {
     closed: bool,
     /// An envelope the router found while a call was on its way through the gate, no call
     /// waiting for it yet: perhaps the envelope of that very call, which the gate queued and the
-    /// boundary answered before the call took its place. The router takes nothing more from the
-    /// registry until that call took it or left it.
-    held: Option<Box<Envelope>>,
+    /// boundary answered before the call took its place. Or an answer under a key the router
+    /// found while a call held the source, not yet given to it. The router takes nothing more
+    /// from the registry until that call took it or left it.
+    held: Option<Outbound>,
     /// The router found the source held by a call on its way through the gate: that call wakes
     /// it once it gave the source back, to serve the waits of the source.
     waits_due: bool,
@@ -128,6 +235,10 @@ struct Answers {
     router: Router,
     /// The envelopes no call waited for, left with the registry.
     unclaimed: AtomicU64,
+    /// The bytes the answers kept under the keys of the source may take
+    /// (`mcp.request_keys_bytes`); `None` when the source keeps no key (`mcp.request_keys_kept`
+    /// at 0), and no answer is measured.
+    keys_bytes: Option<u64>,
 }
 
 /// What a call that waited in its place got.
@@ -141,6 +252,20 @@ enum Awaited {
     Left,
 }
 
+/// What the gate gave a call, read under the lock of the source.
+struct Gave {
+    ticket: CallTicket,
+    /// What the key of its answer now keeps of it, measured.
+    kept: Option<Kept>,
+    /// Its answer now announces a second one (the mark `answer_follows`).
+    answered_later: bool,
+    /// What finds the call held when it is cancelled.
+    caller: Option<usize>,
+    /// The invocation given is not one its source just drew for it: a call again joined under
+    /// its key, or a call that started a job, which drew the number of its job after its own.
+    joined: bool,
+}
+
 /// Where a call stands once the gate answered it.
 enum Deposited {
     /// Its envelope, now.
@@ -152,8 +277,9 @@ enum Deposited {
 }
 
 impl Answers {
-    /// `places` places, all free, the router not started.
-    fn new(places: usize) -> Self {
+    /// `places` places, all free, the router not started; the answers kept under the keys of
+    /// the source within `keys_bytes`, `None` when it keeps none.
+    fn new(places: usize, keys_bytes: Option<u64>) -> Self {
         Self {
             table: Mutex::new(Table {
                 slots: (0..places).map(|_| Slot::Free).collect(),
@@ -175,7 +301,35 @@ impl Answers {
                 life_wake: Condvar::new(),
             },
             unclaimed: AtomicU64::new(0),
+            keys_bytes,
         }
+    }
+
+    /// What the key of `envelope` keeps of it, measured without being written, no further than
+    /// `mcp.request_keys_bytes`: `None` for an answer without a key, or when the source keeps
+    /// none. One serialization that stops at the bound, for an answer under a key alone.
+    fn kept_of(&self, registry: &Registry, envelope: &Envelope) -> Option<Kept> {
+        let most = self.keys_bytes?;
+        envelope.request_key.as_ref()?;
+        let (code, template) = match envelope.measure_json(registry, most) {
+            JsonMeasure::Fits(bytes) => {
+                return Some(Kept {
+                    in_place: None,
+                    bytes,
+                });
+            }
+            JsonMeasure::Past => (codes::LIMIT_EXCEEDED, &TOO_LONG_TO_KEEP),
+            JsonMeasure::Unwritable => (codes::IO_FAILED, &UNWRITABLE),
+        };
+        let short = in_place_of(envelope, code, template);
+        let bytes = match short.measure_json(registry, u64::MAX) {
+            JsonMeasure::Fits(bytes) => bytes,
+            JsonMeasure::Past | JsonMeasure::Unwritable => 0,
+        };
+        Some(Kept {
+            in_place: Some(Box::new(short)),
+            bytes,
+        })
     }
 
     /// The table; a poisoned lock is taken as it is (every place stays whole).
@@ -240,35 +394,53 @@ impl Answers {
     /// is this call's, or no call's (every other call took its place before its deposit ended):
     /// taken, or left with the registry and counted; the router, which stopped for it, is woken
     /// to go on.
+    ///
+    /// Under the lock of the source too, which the call holds: its answer now, and an envelope
+    /// held under a key, are given to the source before any other call reads it. A call again
+    /// joined under its key while its first call waits, or leaves, in a place is refused `busy`
+    /// at once, never kept, its key left in flight for that first call (amendment 43 point 42).
     fn deposited(
         &self,
         table: &mut Table,
         rank: usize,
-        ticket: CallTicket,
-        answered_later: bool,
-        caller: Option<usize>,
+        gave: Gave,
+        source: &mut CallSource,
     ) -> Deposited {
         self.depositing.store(false, Ordering::SeqCst);
         let held = table.held.take();
         let resume = held.is_some();
-        let (deposited, unclaimed) = match ticket {
+        let joined_to = match &gave.ticket {
+            CallTicket::Ready(envelope) if gave.answered_later => Some(envelope.invocation),
+            CallTicket::Ready(_) => None,
+            CallTicket::Queued(invocation) => Some(*invocation),
+        }
+        .filter(|invocation| gave.joined && awaited(table, *invocation));
+        let (deposited, other) = match gave.ticket {
+            _ if joined_to.is_some() => (Deposited::Now(call_again_busy()), held),
             // Its answer of end comes from a service of the waits, never through the outbound
             // queue: no envelope held is its own, and its answer now is dropped for it.
-            CallTicket::Ready(envelope) if answered_later => {
-                (wait_in(table, rank, envelope.invocation, caller), held)
+            CallTicket::Ready(envelope) if gave.answered_later => {
+                (wait_in(table, rank, envelope.invocation, gave.caller), held)
             }
-            CallTicket::Ready(envelope) => (Deposited::Now(envelope), held),
+            CallTicket::Ready(envelope) => {
+                remember(source, &envelope, gave.kept.as_ref());
+                (Deposited::Now(envelope), held)
+            }
             CallTicket::Queued(invocation) => match held {
-                Some(held) if held.invocation == invocation => (Deposited::Now(held), None),
+                Some(held) if held.envelope.invocation == invocation => {
+                    remember(source, &held.envelope, held.kept.as_ref());
+                    (Deposited::Now(held.envelope), None)
+                }
                 other => (wait_in(table, rank, invocation, None), other),
             },
         };
         if !matches!(deposited, Deposited::Wait(_)) {
             self.free(table, rank);
         }
-        if let Some(envelope) = unclaimed {
-            self.unclaimed.fetch_add(1, Ordering::Relaxed);
-            drop(envelope);
+        // Another call's, or no call's: handed, or left with the registry and counted.
+        if let Some(other) = other {
+            remember(source, &other.envelope, other.kept.as_ref());
+            self.route(table, other.envelope);
         }
         if resume {
             self.wake_router();
@@ -289,9 +461,9 @@ impl Answers {
         cancelled: Option<&AtomicBool>,
     ) -> Awaited {
         if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
-            && matches!(table.slots[rank], Slot::Waiting { .. })
+            && let Slot::Waiting { invocation, .. } = table.slots[rank]
         {
-            table.slots[rank] = Slot::Left;
+            table.slots[rank] = Slot::Left { invocation };
         }
         while matches!(table.slots[rank], Slot::Waiting { .. }) {
             table = self.called[rank]
@@ -300,17 +472,17 @@ impl Answers {
         }
         let awaited = match std::mem::replace(&mut table.slots[rank], Slot::Reserved) {
             Slot::Answered(envelope) => Awaited::Given(envelope),
-            Slot::Left => return Awaited::Left,
+            Slot::Left { .. } => return Awaited::Left,
             _ => Awaited::Interrupted,
         };
         self.free(&mut table, rank);
         awaited
     }
 
-    /// Hands `envelope` to the call that waits for it, under the lock of the table. `false` when
-    /// it is held, a call being on its way through the gate: the router takes nothing more until
-    /// that call took it or left it. No call waits for it otherwise: it stays with the registry,
-    /// counted.
+    /// Hands `envelope`, already given to the source when it has a key, to the call that waits
+    /// for it, under the lock of the table. `false` when it is held, a call being on its way
+    /// through the gate: the router takes nothing more until that call took it or left it. No
+    /// call waits for it otherwise: it stays with the registry, counted.
     fn route(&self, table: &mut Table, envelope: Box<Envelope>) -> bool {
         let waiting = table.slots.iter().position(|slot| {
             matches!(slot, Slot::Waiting { invocation, .. } if *invocation == envelope.invocation)
@@ -322,7 +494,10 @@ impl Answers {
                 true
             }
             None if self.depositing.load(Ordering::SeqCst) => {
-                table.held = Some(envelope);
+                table.held = Some(Outbound {
+                    envelope,
+                    kept: None,
+                });
                 false
             }
             None => {
@@ -346,16 +521,15 @@ impl Answers {
         source: &Mutex<CallSource>,
         nearest: &NearestWait,
     ) -> bool {
+        let held = self.table().held.take();
+        if let Some(held) = held
+            && !self.deliver(source, held)
         {
-            let mut table = self.table();
-            if let Some(held) = table.held.take()
-                && !self.route(&mut table, held)
-            {
-                return false;
-            }
+            return false;
         }
         while let Some(envelope) = commands.take_outbound() {
-            if !self.route(&mut self.table(), envelope) {
+            let kept = self.kept_of(commands, &envelope);
+            if !self.deliver(source, Outbound { envelope, kept }) {
                 return false;
             }
         }
@@ -363,6 +537,25 @@ impl Answers {
             return true;
         }
         self.serve_waits(commands, source)
+    }
+
+    /// Hands `outbound` to its call ([`Answers::route`]); an answer under a key is given to the
+    /// source first, which the router only tries: held by a call, the answer is held for that
+    /// call, which takes it in its deposit or wakes the router once it gave the source back
+    /// ([`Answers::second_look`]). Whether it was handed or counted (`false`: held).
+    fn deliver(&self, source: &Mutex<CallSource>, outbound: Outbound) -> bool {
+        let Some(kept) = &outbound.kept else {
+            return self.route(&mut self.table(), outbound.envelope);
+        };
+        let Some(mut taken) = first_look(source).or_else(|| self.second_look(source)) else {
+            self.table().held = Some(outbound);
+            return false;
+        };
+        remember(&mut taken, &outbound.envelope, Some(kept));
+        // The source held while it is handed: no call reads the key between the two.
+        let handed = self.route(&mut self.table(), outbound.envelope);
+        drop(taken);
+        handed
     }
 
     /// The waits of the source (amendment 33 point 12 (c)): those whose job ended, whose events
@@ -378,10 +571,15 @@ impl Answers {
         let answered = commands.service_waits(&mut source);
         // Handed while the router holds the source: no call starts its way through the gate
         // meanwhile (a call takes the source first), so none is held for a deposit and each
-        // answer goes to its call, or is counted. The router holds the source the time of a few
-        // looks at the table, never of a wait. The table is taken once for them all, and not at
-        // all when none was answered.
+        // answer goes to its call, or is counted; an answer under a key is given to the source
+        // first. The router holds the source the time of a few looks at the table, and of the
+        // measure of an answer under a key, never of a wait. The table is taken once for them
+        // all, and not at all when none was answered.
         if !answered.is_empty() {
+            for envelope in &answered {
+                let kept = self.kept_of(commands, envelope);
+                remember(&mut source, envelope, kept.as_ref());
+            }
             let mut table = self.table();
             for envelope in answered {
                 self.route(&mut table, envelope);
@@ -546,6 +744,15 @@ fn take_place(table: &mut Table) -> Option<PlaceAsked> {
     Some(PlaceAsked::Taken(rank))
 }
 
+/// Whether a call waits in `table` for the answer of `invocation`, or leaves its place, its wait
+/// cancelled: one look at the places, for a call again joined under its key alone.
+fn awaited(table: &Table, invocation: InvocationId) -> bool {
+    table.slots.iter().any(|slot| {
+        matches!(slot, Slot::Waiting { invocation: waits, .. } | Slot::Left { invocation: waits }
+            if *waits == invocation)
+    })
+}
+
 /// The call in place `rank` of `table` waits there for the answer of `invocation`, found by
 /// `caller` when it is cancelled; once the gate closed, it hears `link.interrupted` at once.
 fn wait_in(
@@ -654,7 +861,8 @@ impl GateHost {
     /// The gate of `commands` for the connection `source`: of the origin `link`, made by an
     /// agent, with the scopes of `mcp.grants`, `mcp.confirm_classes` and `--grant`; `approve` is
     /// taken from it here, whatever it held. The table of the answers has
-    /// `McpSettings::call_threads` places, made now; the router starts on a thread of `threads`
+    /// `McpSettings::call_threads` places, made now; the source keeps `mcp.request_keys_kept`
+    /// keys of request within `mcp.request_keys_bytes`; the router starts on a thread of `threads`
     /// and is installed as the one waker of the registry. An error when its thread does not
     /// start, or when the registry already wakes another endpoint (one way out for its
     /// answers, amendment 33 point 6); either way nothing is left behind: no waker installed
@@ -667,8 +875,13 @@ impl GateHost {
         threads: &dyn ServeThreads,
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
+        let keys = usize::try_from(settings.request_keys_kept()).unwrap_or(usize::MAX);
+        source.keep_request_keys(keys, settings.request_keys_bytes());
         let nearest = source.nearest_wait();
-        let answers = Arc::new(Answers::new(settings.call_threads()));
+        let answers = Arc::new(Answers::new(
+            settings.call_threads(),
+            (keys > 0).then_some(settings.request_keys_bytes()),
+        ));
         let source = Arc::new(Mutex::new(source));
         let (routed, registry, served) = (
             Arc::clone(&answers),
@@ -818,10 +1031,8 @@ impl GateHost {
             answers,
             over: false,
         };
-        let ticket = self
-            .gate
-            .commands
-            .call(&mut source, CallRequest::json(call.name, call.args));
+        let commands = self.gate.commands.as_ref();
+        let ticket = commands.call(&mut source, CallRequest::json(call.name, call.args));
         // The mark of the gate: a `pending` that announces its answer of end; one read of a field.
         let answered_later =
             matches!(&ticket, CallTicket::Ready(envelope) if envelope.answer_follows);
@@ -829,11 +1040,30 @@ impl GateHost {
         let caller = call.cancelled.filter(|_| answered_later).map(caller_of);
         // Whether its wait brought the nearest deadline earlier: read for a call held only.
         let nearer = answered_later && source.take_nearest_advanced();
+        // A call that waits, given an invocation its source did not just draw: one comparison.
+        let joined = match &ticket {
+            CallTicket::Ready(envelope) => {
+                answered_later && !source.is_latest_invocation(envelope.invocation)
+            }
+            CallTicket::Queued(invocation) => !source.is_latest_invocation(*invocation),
+        };
+        // Its answer now, measured before the table is taken, when its key keeps it.
+        let kept = match &ticket {
+            CallTicket::Ready(envelope) if !answered_later => answers.kept_of(commands, envelope),
+            _ => None,
+        };
+        let gave = Gave {
+            ticket,
+            kept,
+            answered_later,
+            caller,
+            joined,
+        };
         let mut table = answers.table();
         deposit.over = true;
         // From here the place is the table's: given back by the end of the call, below.
         taken.rank = None;
-        let deposited = answers.deposited(&mut table, rank, ticket, answered_later, caller);
+        let deposited = answers.deposited(&mut table, rank, gave, &mut source);
         // The source is free for the next call before this one waits.
         drop(source);
         answers.source_given_back(&mut table);
@@ -887,8 +1117,10 @@ impl McpHost for GateHost {
         let held = table.slots.iter().position(
             |slot| matches!(slot, Slot::Waiting { caller: found, .. } if *found == caller),
         );
-        if let Some(rank) = held {
-            table.slots[rank] = Slot::Left;
+        if let Some(rank) = held
+            && let Slot::Waiting { invocation, .. } = table.slots[rank]
+        {
+            table.slots[rank] = Slot::Left { invocation };
             answers.called[rank].notify_one();
         }
     }
@@ -931,7 +1163,7 @@ mod tests {
     /// two never interleave is the exclusion of the lock of the table, which this does not play.
     #[test]
     fn either_order_of_a_second_look_and_a_source_given_back_takes_the_source_or_wakes() {
-        let answers = Answers::new(1);
+        let answers = Answers::new(1, None);
         let source = source();
         // A call holds the source: the first look of the router fails.
         let held = source.lock().unwrap_or_else(PoisonError::into_inner);

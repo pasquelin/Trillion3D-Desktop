@@ -2241,3 +2241,90 @@ fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> O
     serving.returned()?;
     Ok(())
 }
+
+/// The arguments of `command.call` naming `name` with the value `value`, under the key of
+/// request `key`.
+fn keyed_args(name: &str, value: u32, key: &str) -> String {
+    json!({"name": name, "args": {"value": value}, "request_key": key}).to_string()
+}
+
+/// A call of `command.call` with `args` through `gate`: what the gate answers it.
+fn called_by_name(gate: &GateHost, args: &str) -> Result<Value, serde_json::Error> {
+    json_of(&gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, args)))
+}
+
+#[test]
+fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let (go, threads) = HeldRouter::held();
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &threads,
+    )?;
+    let args = keyed_args("relay.value.set", 5, "set-five");
+    let first = {
+        let (gate, args) = (gate.clone(), args.clone());
+        std::thread::spawn(move || gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args)))
+    };
+    // The first call applied at the boundary: its answer waits for the router, not started.
+    boundary.apply(&registry, 1)?;
+    // Called again while the first waits for its answer: `busy` at once, worth retrying,
+    // nothing queued, the key left in flight.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(again["error"]["code"], "command.busy", "{again}");
+    assert_eq!(boundary.step(&registry), 0);
+    // The router hands the first its answer, which the key keeps.
+    go.send(())?;
+    let first = json_of(&joined(first, "the answer of the first call")?)?;
+    assert_eq!(first["status"], "done", "{first}");
+    assert_eq!(first["result"]["value"], 5, "{first}");
+    // Called again once answered: the answer kept, of the first invocation; nothing applied.
+    let kept = called_by_name(&gate, &args)?;
+    assert_eq!(kept["status"], "done", "{kept}");
+    assert_eq!(kept["invocation"], first["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 5, "{kept}");
+    assert_eq!(boundary.step(&registry), 0);
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn gate_host_keeps_an_answer_given_at_once_under_its_key() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let first = called_by_name(&gate, &keyed_args("relay.value.get", 3, "get-three"))?;
+    assert_eq!(first["result"]["value"], 3, "{first}");
+    // The same key, other arguments: the answer kept, the command not run again.
+    let kept = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-three"))?;
+    assert_eq!(kept["invocation"], first["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 3, "{kept}");
+    // Another key runs.
+    let other = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-four"))?;
+    assert_ne!(other["invocation"], first["invocation"], "{other}");
+    assert_eq!(other["result"]["value"], 4, "{other}");
+    Ok(())
+}
+
+#[test]
+fn gate_host_keeps_the_end_of_a_job_the_router_hands_under_its_key() -> Outcome {
+    let (registry, boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let args = keyed_args("relay.value.run", 6, "run-six");
+    let launched = called_by_name(&gate, &args)?;
+    assert_eq!(launched["status"], "pending", "{launched}");
+    // The end of the job goes through the router, which no call waits for: given to the source
+    // before it is counted.
+    boundary.run_jobs(&registry);
+    until("the end of the job handed", || {
+        gate.unclaimed_envelopes() == 1
+    })?;
+    let kept = called_by_name(&gate, &args)?;
+    assert_eq!(kept["status"], "done", "{kept}");
+    assert_eq!(kept["invocation"], launched["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 6, "{kept}");
+    // No second job.
+    assert_eq!(boundary.jobs.held(), 0);
+    Ok(())
+}
