@@ -2,7 +2,7 @@
 //! through `sysctl`. One kernel for all of them; iOS, iPadOS, tvOS and visionOS are
 //! designed, not measured.
 
-use sysctl::{Ctl, Sysctl};
+use sysctl::{Ctl, CtlType, Sysctl};
 
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{MemoryPressure, PressureReading, PressureSource, PressureThresholds};
@@ -16,6 +16,11 @@ const CACHE_LINE_KEY: &str = "hw.cachelinesize";
 const MEMORY_KEY: &str = "hw.memsize";
 /// The key of the kernel's memory pressure level.
 const PRESSURE_KEY: &str = "kern.memorystatus_vm_pressure_level";
+/// Fixed (format): the kernel's format of the pressure key, a signed 32-bit integer. Given
+/// with its name, the key is read by name in two calls to the kernel and two allocations
+/// (the name made a C string, the value's buffer), where reading it by its identifier asks
+/// the kernel its format first, in three calls and five allocations.
+const PRESSURE_FORMAT: &str = "I";
 
 /// Fixed (standard): the kernel's level of a warning pressure (its levels are bits:
 /// 1 normal, 2 warning, 4 critical).
@@ -62,19 +67,19 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
 
 /// Reads the kernel's pressure level.
 pub(crate) struct PressureProbe {
-    /// The key, found once.
+    /// The key, found once with its type: each reading then goes by name.
     key: Option<Ctl>,
 }
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
         Self {
-            key: Ctl::new(PRESSURE_KEY).ok(),
+            key: Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok(),
         }
     }
 
-    /// The pressure and the allowed memory now. Allocates a little, on the service
-    /// thread, at the pressure interval.
+    /// The pressure and the allowed memory now. Allocates twice (the kernel key's library
+    /// reads into a buffer of its own), on the service thread, at the pressure interval.
     pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,
