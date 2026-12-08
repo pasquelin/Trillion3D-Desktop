@@ -610,7 +610,10 @@ fn propagation_costs_follow_the_frame_workers() {
         );
         let mut more = crate::l2_common::config(2, None);
         more.frame_workers = t3dd_tasks::Count::Set(MORE_FRAME_WORKERS);
-        if let Err(error) = rig.scheduler.apply(&more, &crate::l2_common::one_level(8)) {
+        if let Err(error) = rig
+            .scheduler
+            .apply(&more, &t3dd_topology::test_support::one_level_machine(8))
+        {
             panic!("the frame workers added: {error}");
         }
         play(&mut rig, start, 4..8);
@@ -653,7 +656,7 @@ fn propagation_costs_are_taken_back_under_two_frame_workers() {
             config.frame_workers = t3dd_tasks::Count::Set(workers);
             if let Err(error) = rig
                 .scheduler
-                .apply(&config, &crate::l2_common::one_level(8))
+                .apply(&config, &t3dd_topology::test_support::one_level_machine(8))
             {
                 panic!("{workers} frame workers applied: {error}");
             }

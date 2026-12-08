@@ -4918,13 +4918,7 @@ mod tests {
         config.attached_participants_max = 0;
         config.max_participants =
             t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-        let topology = t3dd_topology::CpuTopology::from_description(
-            &t3dd_topology::TopologyDescription::of_levels(
-                vec![t3dd_topology::LevelDescription::cores("Performance", 4)],
-                128,
-                16_384,
-            ),
-        )?;
+        let topology = t3dd_topology::CpuTopology::given_one_level(4)?;
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;

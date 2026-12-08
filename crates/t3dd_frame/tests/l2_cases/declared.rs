@@ -22,13 +22,15 @@ use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, S
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, one_level,
-    wakes, within,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, wakes, within,
 };
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
 fn made(settings: &FrameSettings) -> Option<t3dd_frame::track::FrameError> {
-    let scheduler = match Scheduler::start(&config(2, None), &one_level(8)) {
+    let scheduler = match Scheduler::start(
+        &config(2, None),
+        &t3dd_topology::test_support::one_level_machine(8),
+    ) {
         Ok(scheduler) => scheduler,
         Err(error) => panic!("the scheduler did not start: {error}"),
     };

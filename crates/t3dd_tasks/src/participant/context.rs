@@ -196,9 +196,7 @@ mod tests {
     use super::TaskContext;
     use crate::commands::TaskSettings;
     use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::{
-        AttachedRole, Count, Scheduler, SchedulerConfig, TaskError, given_machine,
-    };
+    use crate::participant::{AttachedRole, Count, Scheduler, SchedulerConfig, TaskError};
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
 
@@ -293,7 +291,7 @@ mod tests {
         config.local_queue_slots = LOCAL;
         let scheduler = Scheduler::start_with(
             &config,
-            &given_machine(&[("Performance", 2)])?,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
             Box::new(NoThreads),
         )?;
         let mut me = scheduler

@@ -128,18 +128,7 @@ fn every_task_set_enters_the_registry() {
 #[test]
 fn derived_defaults_follow_the_rule_of_the_workers() {
     let measure = registry(HostProfile::Development, reference_facts());
-    let topology = match CpuTopology::from_description(&TopologyDescription::of_levels(
-        vec![
-            LevelDescription::cores("performance", 8),
-            LevelDescription::cores("efficiency", 4),
-        ],
-        0,
-        0,
-    )) {
-        Ok(topology) => topology,
-        Err(error) => panic!("{error}"),
-    };
-    let plan = plan_workers(&topology, 0, &TaskRuleSettings::default().rules());
+    let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
     assert_eq!(
         value(&measure, "task.frame_workers"),
         SettingValue::Unsigned(u64::from(plan.frame))
@@ -402,17 +391,8 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
 
 /// The machine of the test of the derived numbers: 8 fast cores and 4 slow ones.
 fn eight_and_four() -> CpuTopology {
-    match CpuTopology::from_description(&TopologyDescription::of_levels(
-        vec![
-            LevelDescription::cores("performance", 8),
-            LevelDescription::cores("efficiency", 4),
-        ],
-        0,
-        0,
-    )) {
-        Ok(topology) => topology,
-        Err(error) => panic!("{error}"),
-    }
+    CpuTopology::given_levels(&[("performance", 8), ("efficiency", 4)])
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// `task.rule.*` (amendment 26 point 4): the derived numbers of workers read them, and the

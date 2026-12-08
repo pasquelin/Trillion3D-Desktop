@@ -21,7 +21,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::Scheduler;
 
-use l2_common::{config, one_level, within};
+use l2_common::{config, within};
 
 /// The methods this target carries.
 fn carried() -> Vec<WaitMethod> {
@@ -47,7 +47,10 @@ fn wait_of(method: WaitMethod, margin_us: u32) -> FrameWaitSettings {
 #[test]
 fn waiter_made_from_its_settings() {
     within(|| {
-        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+        let scheduler = match Scheduler::start(
+            &config(1, None),
+            &t3dd_topology::test_support::one_level_machine(2),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };
@@ -98,7 +101,10 @@ fn waiter_made_from_its_settings() {
 #[test]
 fn an_unavailable_wait_method_is_refused() {
     within(|| {
-        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+        let scheduler = match Scheduler::start(
+            &config(1, None),
+            &t3dd_topology::test_support::one_level_machine(2),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };

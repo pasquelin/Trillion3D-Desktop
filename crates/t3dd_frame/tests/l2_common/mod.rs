@@ -33,7 +33,6 @@ use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, GraphSlot, GraphSpec,
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
@@ -135,19 +134,6 @@ pub fn wakes(count: usize) -> core::num::NonZeroUsize {
     match core::num::NonZeroUsize::new(count) {
         Some(window) => window,
         None => panic!("a window of no wake"),
-    }
-}
-
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
     }
 }
 
@@ -721,10 +707,11 @@ impl Rig {
         drive: ConductorDrive,
         waiter: impl FnOnce(&Scheduler) -> Box<dyn ConductorWaiter>,
     ) -> Self {
-        let scheduler = match Scheduler::start(config, &one_level(8)) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("the scheduler did not start: {error}"),
-        };
+        let scheduler =
+            match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
+                Ok(scheduler) => scheduler,
+                Err(error) => panic!("the scheduler did not start: {error}"),
+            };
         let attached = match scheduler
             .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         {

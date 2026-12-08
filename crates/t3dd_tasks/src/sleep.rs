@@ -1236,7 +1236,7 @@ mod calibration_tests {
     use super::{
         BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger, unpark_participant,
     };
-    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError, given_machine};
+    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// Rounds of the test: each lasts the longest a calibration may, 20 ms.
@@ -1259,7 +1259,7 @@ mod calibration_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &given_machine(&[("Performance", 2)])?,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
             Box::new(NoThreads),
         )?;
         let shared = &scheduler.shared;
@@ -1301,7 +1301,7 @@ mod calibration_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &given_machine(&[("Performance", 2)])?,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
             Box::new(NoThreads),
         )?;
         let pinger = scheduler
@@ -1367,9 +1367,7 @@ mod rule_tests {
 
     use super::{Sleep, StopSearch, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
-    use crate::participant::{
-        Family, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError, given_machine,
-    };
+    use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
     use crate::threads::NoThreads;
 
@@ -1387,7 +1385,7 @@ mod rule_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &given_machine(&[("Performance", 4)])?,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
             Box::new(NoThreads),
         )?;
         scheduler.shared.tunables.wanted[Family::Frame.index()].store(2, Ordering::Relaxed);

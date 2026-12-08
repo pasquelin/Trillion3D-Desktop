@@ -353,18 +353,8 @@ fn saturated(clocks: &[TestClock], length: ProbeLength) -> Vec<Vec<NanoDuration>
 
 /// A machine of two levels whose capacity the system does not give, as macOS.
 fn names_only() -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![
-            LevelDescription::cores("performance", 8),
-            LevelDescription::cores("efficiency", 4),
-        ],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("{error}"),
-    }
+    CpuTopology::given_levels(&[("performance", 8), ("efficiency", 4)])
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 #[test]

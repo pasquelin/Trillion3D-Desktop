@@ -1304,7 +1304,7 @@ mod tests {
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
-        TaskError, given_machine, until,
+        TaskError, until,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -1329,7 +1329,7 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
         adjust(&mut config);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -1529,7 +1529,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
             panic!("no topology");
         };
         let Ok(scheduler) =
@@ -1564,7 +1564,7 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(1);
         config.service_helps_frame = crate::participant::Choice::On;
-        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)]) else {
             panic!("no topology");
         };
         let Ok(scheduler) =

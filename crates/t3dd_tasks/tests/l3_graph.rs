@@ -2469,18 +2469,8 @@ fn tail_config() -> t3dd_tasks::SchedulerConfig {
 /// itself — a configuration may not force it, `task.tail_fast_only` offers `auto` and `off`
 /// only.
 fn tail_machine() -> t3dd_topology::CpuTopology {
-    let description = t3dd_topology::TopologyDescription::of_levels(
-        vec![
-            t3dd_topology::LevelDescription::cores("Performance", 2),
-            t3dd_topology::LevelDescription::cores("Efficiency", 2),
-        ],
-        0,
-        0,
-    );
-    match t3dd_topology::CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
+    t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])
+        .unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 
 /// The blocks of the node of a test of the tail.

@@ -552,13 +552,13 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 mod tests {
     use super::{STATE_TOPICS, StateTopic, TaskEvents, state_words};
     use crate::diagnostics::{PanicSource, Signal, name_head};
-    use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError, given_machine};
+    use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError};
 
     /// Two panics caught on two places cross: the event of the first, its words read after the
     /// second was counted, tells the head of its own message, never of the other's.
     #[test]
     fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
@@ -593,7 +593,7 @@ mod tests {
     /// last look with the words of a later panic.
     #[test]
     fn worker_panics_reads_the_count_with_its_words() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);

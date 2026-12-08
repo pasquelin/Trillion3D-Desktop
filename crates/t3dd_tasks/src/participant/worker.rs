@@ -1380,7 +1380,7 @@ pub(super) mod tests {
 
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
@@ -1437,7 +1437,7 @@ pub(super) mod tests {
     /// and no queue of a frame is left marked as holding work.
     #[test]
     fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(2);
@@ -1460,7 +1460,7 @@ pub(super) mod tests {
     /// the new worker takes the rank the one gone left, never one a kept worker holds.
     #[test]
     fn a_new_worker_never_takes_a_rank_held() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 8)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 8)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(4);
@@ -1506,7 +1506,7 @@ pub(super) mod tests {
     /// hand, so that the one woken is the one that leaves.
     #[test]
     fn a_worker_that_leaves_passes_its_wake_on() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(2);
@@ -1582,7 +1582,7 @@ pub(super) mod tests {
     /// it; nobody searches when it hands the role over.
     #[test]
     fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -1643,7 +1643,7 @@ pub(super) mod tests {
     /// it, it hands no role over; the chain alone wakes one worker (amendment 10 point 3).
     #[test]
     fn a_keeper_counted_when_it_finds_work_hands_nothing_over() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 6)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 6)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -1742,7 +1742,7 @@ pub(super) mod tests {
     /// the number a birth reads: ten thousand tasks, a hundred rests, workers added.
     #[test]
     fn no_priming_reads_nothing() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 8)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 8)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(2);
@@ -1843,7 +1843,7 @@ pub(super) mod tests {
     /// its request stays posed; it plays at its rest.
     #[test]
     fn a_frame_worker_with_a_request_reads_nothing_more_per_task() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -1917,7 +1917,7 @@ pub(super) mod tests {
 
     /// One worker of frame, none of service, the test thread attached as `Main` to wait.
     fn one_frame_worker() -> Result<(Scheduler, crate::participant::AttachedThread), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2101,7 +2101,7 @@ pub(super) mod tests {
     /// topic `task.worker_panicked` has it to tell, with its place and its origin.
     #[test]
     fn on_system_stop_takes_up_no_panic() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2160,7 +2160,7 @@ pub(super) mod tests {
     /// (`ordonnanceur.md` amendment 38).
     #[test]
     fn the_timekeeper_fires_what_is_due_on_its_own_place() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2194,7 +2194,7 @@ pub(super) mod tests {
         change: impl FnOnce(&mut SchedulerConfig),
         provider: Box<dyn crate::threads::ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
@@ -2420,7 +2420,7 @@ pub(super) mod tests {
     /// its place: the task ends while the thread is held, and the timekeeper runs once let go.
     #[test]
     fn a_growth_inside_a_task_never_waits_for_the_timekeeper() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2483,7 +2483,7 @@ pub(super) mod tests {
             timekeeper_listed(&scheduler).map(|record| record.requested),
             Some(t3dd_topology::ThreadClass::Standard)
         );
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
@@ -2523,7 +2523,7 @@ pub(super) mod tests {
             timekeeper_listed(&scheduler).is_none(),
             "no timekeeper without a worker of service"
         );
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
@@ -2577,7 +2577,7 @@ pub(super) mod tests {
     /// read the flag down, would not wait for.
     #[test]
     fn a_stop_written_before_the_timekeeper_is_asked_makes_no_thread() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2633,7 +2633,7 @@ pub(super) mod tests {
     /// themselves.
     #[test]
     fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2680,7 +2680,7 @@ pub(super) mod tests {
     /// state the scheduler shared lives on — held here through the stop.
     #[test]
     fn the_stop_clears_the_table_of_priming() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
@@ -2756,7 +2756,7 @@ pub(super) mod tests {
     #[test]
     fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
     {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);

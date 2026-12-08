@@ -14,12 +14,15 @@ use t3dd_frame::conductor::{FrameSettings, HelperSleepWaiter};
 use t3dd_frame::settings::FrameWaitHelperSettings;
 use t3dd_tasks::Scheduler;
 
-use l2_common::{config, one_level, wakes, within};
+use l2_common::{config, wakes, within};
 
 #[test]
 fn helper_count_outside_its_bounds_is_refused() {
     within(|| {
-        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+        let scheduler = match Scheduler::start(
+            &config(1, None),
+            &t3dd_topology::test_support::one_level_machine(2),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };

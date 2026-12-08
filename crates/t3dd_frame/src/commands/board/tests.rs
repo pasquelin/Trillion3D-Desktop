@@ -11,9 +11,9 @@ use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::FixedRecord;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec,
-    NodeKind, NodeSpec, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    NodeKind, NodeSpec, RunInput, Scheduler, TaskContext, TaskFault,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use super::{
     CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
@@ -118,20 +118,11 @@ impl Rig {
 
     /// The rig of `new`, its conductor driven as `drive`.
     fn driven(drive: ConductorDrive) -> Outcome<Self> {
-        let mut config = SchedulerConfig::default();
+        let mut config = t3dd_tasks::test_support::test_config();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         config.max_participants = Count::Set(3);
-        config.stack_bytes_frame = 256 << 10;
-        config.stack_bytes_service = 256 << 10;
-        config.arena_initial_bytes = Some(64 << 10);
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let scheduler = Scheduler::start(&config, &CpuTopology::from_description(&description)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(2)?)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         let settings = FrameSettings::default();

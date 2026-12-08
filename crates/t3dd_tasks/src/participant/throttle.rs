@@ -1216,9 +1216,7 @@ mod measure_tests {
     use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
     use crate::fixed::TaskTraits;
     use crate::participant::worker::tests::until;
-    use crate::participant::{
-        Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig, given_machine,
-    };
+    use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig};
     use crate::queue::Band;
     use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
 
@@ -1227,7 +1225,8 @@ mod measure_tests {
     /// its setting admits, is no configuration the scheduler takes, and these tests judge
     /// the measure alone.
     fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
-        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let topology =
+            t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let scheduler =
             Scheduler::start_with(&SchedulerConfig::default(), &topology, Box::new(NoThreads))?;
         lock(&scheduler.shared.throttle.settings).level_calibration = window;
@@ -1242,7 +1241,8 @@ mod measure_tests {
     /// setting admits a window of no length; it is given to the measure itself.
     #[test]
     fn a_measure_of_no_length_leaves_no_worker_idle() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let topology =
+            t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let scheduler = Scheduler::start(&SchedulerConfig::default(), &topology)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1462,7 +1462,7 @@ mod measure_tests {
     /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
     #[test]
     fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 1)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
@@ -1580,7 +1580,8 @@ mod measure_tests {
     /// and read, its end said.
     #[test]
     fn a_scheduler_started_inside_a_task_returns_and_measures_later() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let topology =
+            t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let first = Scheduler::start(&two_of_frame(), &topology)?;
         let go = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Mutex::new(None));
@@ -1628,7 +1629,8 @@ mod measure_tests {
     #[test]
     fn a_measure_asked_at_a_start_that_did_not_wait_never_runs_with_the_calibration()
     -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let topology =
+            t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1662,7 +1664,7 @@ mod measure_tests {
     #[test]
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
     -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1701,7 +1703,7 @@ mod measure_tests {
     #[test]
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
     -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1755,7 +1757,7 @@ mod measure_tests {
     #[test]
     fn a_probe_turned_on_after_a_start_that_did_not_wait_calibrates_its_loop_at_once()
     -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let provider = HeldThreads {
             go: Arc::new(AtomicBool::new(true)),
             caller_may_block: false,
@@ -1784,7 +1786,7 @@ mod measure_tests {
     #[test]
     fn a_probe_turned_on_during_the_spinning_leaves_its_loop_to_a_worker() -> Result<(), TaskError>
     {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1831,7 +1833,7 @@ mod measure_tests {
     /// loop asked and calibrate nothing; the worker let go calibrates it, once.
     #[test]
     fn a_setting_applied_while_the_loop_is_asked_leaves_it_to_a_worker() -> Result<(), TaskError> {
-        let topology = given_machine(&[("Performance", 4)])?;
+        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
