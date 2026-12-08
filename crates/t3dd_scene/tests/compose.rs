@@ -336,9 +336,7 @@ impl Open {
             sources: self,
             types: &self.types,
             migrations: &self.migrations,
-            // The depths and ratios of these tests lie within their ranges, which
-            // `limits_out_of_range_are_refused` holds.
-            limits: ResolveLimits::new(max_depth, self.keep_ratio).unwrap_or_default(),
+            limits: ResolveLimits::new(max_depth, self.keep_ratio)?,
             expanded,
         };
         resolver.resolve(root, &context, out)

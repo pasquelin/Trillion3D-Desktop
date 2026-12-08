@@ -19,6 +19,7 @@ use t3dd_reflect::{TypeDesc, ValueKind};
 use crate::compose::Resolution;
 use crate::document::{Document, DocumentKey};
 use crate::load::LoadReport;
+use crate::project::error::ProjectionError;
 use crate::project::map::ProjectionMap;
 use crate::project::partial::AddRequest;
 use crate::project::plan::ProjectionPlan;
@@ -174,6 +175,14 @@ pub enum TrackWork {
     /// Project deferred objects of a document edited in this world, with everything under
     /// them (`scene.projection.add`).
     Add(Box<AddRequest>),
+    /// The preparation of a partial projection ended before reaching the track: refused
+    /// (`Some`), or cancelled or dropped (`None`).
+    PrepareFailed {
+        /// The document.
+        document: DocumentKey,
+        /// Why, when it was refused.
+        error: Option<ProjectionError>,
+    },
 }
 
 impl TrackWork {
@@ -183,6 +192,7 @@ impl TrackWork {
             Self::Prepared(prepared) => prepared.document,
             Self::Filled(filled) => filled.prepared.document,
             Self::FillFailed { document, .. }
+            | Self::PrepareFailed { document, .. }
             | Self::Cancel(document)
             | Self::Unload(document)
             | Self::Remove { document, .. } => *document,
@@ -202,7 +212,7 @@ pub(crate) struct Projected {
     pub(crate) sources: Option<Arc<ProjectionSources>>,
     /// Its entities.
     pub(crate) map: Arc<ProjectionMap>,
-    /// The deferred objects projected on demand: resolved, with what lies under them.
+    /// The deferred objects projected on demand, sorted: resolved, with what lies under them.
     pub(crate) expanded: Arc<Vec<StableId>>,
 }
 
@@ -309,11 +319,7 @@ pub fn with_document(
 /// under way and not waiting for a job of the background (whose end, deposited, is work
 /// received).
 pub fn has_work(world: &World) -> bool {
-    world.resource::<SceneWorld>().is_ok_and(|state| {
-        !state.inbox.is_empty()
-            || state
-                .under_way
-                .as_ref()
-                .is_some_and(|under_way| !under_way.waits())
-    })
+    world
+        .resource::<SceneWorld>()
+        .is_ok_and(|state| crate::project::apply::ready(state.under_way.as_ref(), &state.inbox))
 }

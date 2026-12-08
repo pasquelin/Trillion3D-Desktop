@@ -198,6 +198,10 @@ pub struct DiffWindow {
     limit: NonZeroU64,
 }
 
+/// Fixed (format): the name a refused limit of a page of comparison is said by: the argument
+/// `limit` of the commands of comparison, bounded by `scene.diff.max_entries`.
+pub const PAGE_LIMIT: &str = "scene.diff (limit of a page)";
+
 impl DiffWindow {
     /// Every entry: no limit, no cursor.
     pub const ALL: Self = Self {
@@ -209,17 +213,20 @@ impl DiffWindow {
     ///
     /// # Errors
     ///
-    /// A limit of zero, or past the most `scene.diff.max_entries` admits (`setting.out_of_range`).
+    /// A limit of zero, or past the most `scene.diff.max_entries` admits (`setting.out_of_range`,
+    /// naming the limit of a page, `PAGE_LIMIT`, and its own bounds).
     pub fn new(skip: u64, limit: u64) -> Result<Self, SettingOutOfRange> {
         // A page holds one entry at least (amendment 18 point 6), and never more than the
         // setting admits.
-        SettingOutOfRange::check(
-            SceneDiffSettings::MAX_ENTRIES,
-            limit,
-            &(1..=*SceneDiffSettings::MAX_ENTRIES_RANGE.end()),
-        )?;
-        // The range starts at one: a limit it admits is never zero.
-        let limit = NonZeroU64::new(limit).unwrap_or(NonZeroU64::MIN);
+        let most = *SceneDiffSettings::MAX_ENTRIES_RANGE.end();
+        let Some(limit) = NonZeroU64::new(limit).filter(|limit| limit.get() <= most) else {
+            return Err(SettingOutOfRange {
+                setting: PAGE_LIMIT,
+                value: limit,
+                least: 1,
+                most,
+            });
+        };
         Ok(Self { skip, limit })
     }
 

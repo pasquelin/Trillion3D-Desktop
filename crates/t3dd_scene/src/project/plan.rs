@@ -256,6 +256,14 @@ impl ProjectionPlan {
             .iter()
             .try_for_each(|&index| self.plan_object(index, resolution, sources, types, &derived));
         self.places = places;
+        if self.excluded > 0 {
+            t3dd_journal::journal!(
+                warn,
+                "scene",
+                "scene.component_not_projected: {} components left out of the projection: of a type without a starting value, or of a type of link",
+                self.excluded
+            );
+        }
         planned
     }
 

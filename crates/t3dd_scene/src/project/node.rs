@@ -67,8 +67,12 @@ impl SceneNode {
     /// of the track is lowered once nothing is left for the node, and while the module is off:
     /// the conductor no longer asks a service batch for it.
     pub(crate) fn serve(&self, track: TrackId, world: &mut World) -> u32 {
+        // Off, the node does nothing; the flag stays raised while work waits, so that the work
+        // deposited before the module went off goes on once it is on again.
         if !self.switched_on.load(Ordering::Acquire) || !has_work(world) {
-            self.flags.lower(track);
+            if !has_work(world) {
+                self.flags.lower(track);
+            }
             return 0;
         }
         let budget = world.batch_budget();
@@ -165,6 +169,17 @@ mod tests {
         switched_on.store(false, Ordering::Release);
         flags.raise(track);
         assert_eq!(node.serve(track, &mut world), 0);
+        assert!(!has_pending(track, &flags));
+        // Work deposited before the module went off keeps its flag, and is done once on.
+        crate::project::deposit(
+            &mut world,
+            crate::project::TrackWork::Unload(DocumentKey(t3dd_base::StableId::from_bits(1))),
+        )?;
+        flags.raise(track);
+        assert_eq!(node.serve(track, &mut world), 0);
+        assert!(has_pending(track, &flags), "the work waits for the module");
+        switched_on.store(true, Ordering::Release);
+        assert_eq!(node.serve(track, &mut world), 1, "its end said");
         assert!(!has_pending(track, &flags));
         Ok(())
     }

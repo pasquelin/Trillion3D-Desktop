@@ -2,18 +2,19 @@
 //! (docs/design/scene.md §3.11, step 2): the only place the loading holds the world. Each
 //! passage at the node reserves slices of `scene.load.reserve_chunk` entities while its budget
 //! lasts — twelve bytes written per entity, the clock read between two slices — and leaves the
-//! rest to the next passage. The handles are real, known in advance, in an order that depends
-//! only on the plan. A projection cancelled gives back what it reserved.
+//! rest to the next passage. The buffer is only made room for at the start, never filled
+//! ahead: each slice writes its own handles. The handles are real, known in advance, in an
+//! order that depends only on the plan.
 
 use t3dd_base::{NanoDuration, ThreadStopwatch};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-/// Handles being reserved for a projection: the buffer is the projection's, its room kept from
-/// one projection to the next.
+/// Handles being reserved for a projection.
 #[derive(Default)]
 pub struct HandleReservation {
     handles: Vec<EntityHandle>,
-    reserved: usize,
+    /// The handles wanted.
+    wanted: usize,
 }
 
 /// What one passage reserved.
@@ -28,27 +29,19 @@ pub struct ReservedSlices {
 }
 
 impl HandleReservation {
-    /// No handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Begins the reservation of `count` handles, forgetting the last one (whose handles must
-    /// have been used or given back).
-    pub fn begin(&mut self, count: usize) {
-        self.handles.clear();
-        self.handles.resize(count, EntityHandle::DANGLING);
-        self.reserved = 0;
+    /// The reservation of `count` handles, its room made now and nothing written.
+    pub fn new(count: usize) -> Self {
+        let mut handles = Vec::new();
+        handles.reserve_exact(count);
+        Self {
+            handles,
+            wanted: count,
+        }
     }
 
     /// Whether every handle is reserved.
     pub fn is_done(&self) -> bool {
-        self.reserved == self.handles.len()
-    }
-
-    /// The handles reserved so far, in the order of the plan.
-    pub fn handles(&self) -> &[EntityHandle] {
-        self.handles.get(..self.reserved).unwrap_or_default()
+        self.handles.len() == self.wanted
     }
 
     /// Reserves slices of `chunk` handles in `world` until every handle is reserved or the
@@ -57,7 +50,8 @@ impl HandleReservation {
     ///
     /// # Errors
     ///
-    /// The world refused (its table of entities full): what was reserved stays reserved.
+    /// The world refused (its table of entities full): what was reserved stays reserved, to
+    /// give back (`take`).
     pub fn reserve(
         &mut self,
         world: &mut World,
@@ -67,15 +61,20 @@ impl HandleReservation {
         let stopwatch = ThreadStopwatch::start();
         let chunk = (chunk as usize).max(1);
         let mut done = ReservedSlices::default();
-        while self.reserved < self.handles.len() {
-            let end = (self.reserved + chunk).min(self.handles.len());
-            let slice = self.handles.get_mut(self.reserved..end).unwrap_or_default();
-            world.reserve_entities(slice)?;
+        while self.handles.len() < self.wanted {
+            let start = self.handles.len();
+            let end = (start + chunk).min(self.wanted);
+            self.handles.resize(end, EntityHandle::DANGLING);
+            let reserved =
+                world.reserve_entities(self.handles.get_mut(start..end).unwrap_or_default());
+            if let Err(error) = reserved {
+                self.handles.truncate(start);
+                return Err(error);
+            }
             done.entities = done
                 .entities
-                .saturating_add(t3dd_base::noise::saturated_u32(end - self.reserved));
+                .saturating_add(t3dd_base::noise::saturated_u32(end - start));
             done.slices = done.slices.saturating_add(1);
-            self.reserved = end;
             if stopwatch.elapsed() >= budget {
                 break;
             }
@@ -84,23 +83,10 @@ impl HandleReservation {
         Ok(done)
     }
 
-    /// Gives back to `world` the handles reserved and never applied (a projection cancelled):
-    /// their generation moves on. How many were given back.
-    ///
-    /// # Errors
-    ///
-    /// The world refused.
-    pub fn cancel(&mut self, world: &mut World) -> Result<u32, EcsError> {
-        let given = world.cancel_reserved(self.handles())?;
-        self.handles.clear();
-        self.reserved = 0;
-        Ok(given)
-    }
-
-    /// The handles, taken out with the room of the buffer, once every one is reserved: what
-    /// the filling of the batch receives. The reservation is empty after.
+    /// The handles reserved, taken out: those of a reservation done, for the filling of the
+    /// batch; or those of a reservation stopped, to give back to the world.
     pub fn take(&mut self) -> Vec<EntityHandle> {
-        self.reserved = 0;
+        self.wanted = 0;
         core::mem::take(&mut self.handles)
     }
 }

@@ -18,7 +18,7 @@ use t3dd_tasks::{SteppedJob, TaskContext};
 use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading};
 use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
-use crate::format::{ReadReport, RecordReader};
+use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::load::hosts::ModulesNotHosted;
 use crate::load::report::LoadReport;
 use crate::migrate::MigrationRegistry;
@@ -151,6 +151,10 @@ impl LoadJob {
         let text = request.text.as_str();
         Ok(match self.stage {
             Stage::Head => {
+                // A text past 4 GiB is refused before it is cut, as the reading would.
+                if u32::try_from(text.len()).is_err() {
+                    return Err(SceneError::FileTooLarge.into());
+                }
                 cut_blocks(text, &mut self.blocks);
                 let format = self.document.begin_reading(
                     (text, &self.blocks),
@@ -177,6 +181,8 @@ impl LoadJob {
                     self.document
                         .finish_reading(&mut self.reading, &context, &mut self.read);
                     self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
+                    // A document played that fails is refused before its sources are read.
+                    self.judge()?;
                     self.building =
                         Some(ProjectionSources::new(core::mem::take(&mut self.document)));
                     Stage::Sources { next: 0 }
@@ -184,9 +190,10 @@ impl LoadJob {
             },
             Stage::Sources { next } => match request.source_texts.get(next) {
                 Some(source) => {
+                    // Its remarks go to the report of the loading: they are said, and count for
+                    // `scene.load.on_error`.
                     let mut document = Document::new();
-                    let mut report = ReadReport::new();
-                    document.read(source, &context, &mut self.reader, &mut report)?;
+                    document.read(source, &context, &mut self.reader, &mut self.read)?;
                     if let Some(building) = self.building.as_mut() {
                         building.push(document);
                     }
@@ -195,15 +202,14 @@ impl LoadJob {
                 None => Stage::Finish,
             },
             Stage::Finish => {
+                self.judge()?;
                 self.sources = self.building.take().map(Arc::new);
-                self.report =
-                    LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
-                let play = matches!(request.options.mode, ProjectionMode::Play);
-                if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
-                    return Err(ProjectionError::LoadFailed {
-                        errors: self.report.errors,
-                    });
-                }
+                // The reading is over: its memory goes back before the resolution and the plan.
+                self.request.text = String::new();
+                self.request.source_texts = Vec::new();
+                self.blocks = Blocks::new();
+                self.reading = DocumentReading::new();
+                self.reader = RecordReader::new();
                 Stage::Resolve
             }
             Stage::Resolve => {
@@ -280,12 +286,40 @@ impl LoadJob {
         Ok(())
     }
 
-    /// Says that the loading ended before reaching its track, once.
+    /// The report of what was read so far; refused for a document played with errors when
+    /// `scene.load.on_error` is `fail`.
+    fn judge(&mut self) -> Result<(), ProjectionError> {
+        let request = &self.request;
+        self.report = LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
+        let play = matches!(request.options.mode, ProjectionMode::Play);
+        if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
+            return Err(ProjectionError::LoadFailed {
+                errors: self.report.errors,
+            });
+        }
+        Ok(())
+    }
+
+    /// Says that the loading ended before reaching its track, once: for objects of a document
+    /// already open, to the track itself, whose node waits for it (`PrepareFailed`); for a
+    /// whole document, to the command that asked it.
     fn refuse(&mut self, refusal: Option<ProjectionError>) {
         if matches!(self.stage, Stage::Done) {
             return;
         }
         self.stage = Stage::Done;
+        if self.request.partial.is_some()
+            && let Some(document) = self.key
+        {
+            self.back.give(
+                self.request.track,
+                TrackWork::PrepareFailed {
+                    document,
+                    error: refusal,
+                },
+            );
+            return;
+        }
         let refusal = refusal.map(|error| {
             let report = LoadReport::of(
                 &self.read,

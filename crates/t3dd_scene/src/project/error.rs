@@ -43,6 +43,10 @@ pub mod codes {
         pub WRONG_TRACK = "scene.wrong_track"
     );
     t3dd_base::error_code!(
+        /// A partial projection that names no object: refused, nothing asked of the background.
+        pub NOTHING_ASKED = "scene.nothing_asked"
+    );
+    t3dd_base::error_code!(
         /// A component the projection leaves out, counted and said: of a type without a
         /// starting value, or of a type of link.
         pub COMPONENT_NOT_PROJECTED = "scene.component_not_projected"
@@ -57,6 +61,7 @@ pub mod codes {
         &ALREADY_PROJECTED,
         &WRONG_TRACK,
         &COMPONENT_NOT_PROJECTED,
+        &NOTHING_ASKED,
     ];
 }
 
@@ -87,6 +92,10 @@ pub enum ProjectionError {
     },
     /// A whole projection of a document already projected into this world.
     AlreadyProjected,
+    /// A partial projection that names no object.
+    NothingAsked,
+    /// The job of the background stopped before its end (cancelled, dropped).
+    Stopped,
     /// The batch of a projection could not be filled off the frame: its handles given back.
     Unfilled,
     /// The document is not edited in the world of this track.
@@ -129,6 +138,8 @@ impl HasErrorCode for ProjectionError {
             Self::MemoryInsufficient { .. } => codes::MEMORY_INSUFFICIENT,
             Self::LoadFailed { .. } => codes::LOAD_FAILED,
             Self::AlreadyProjected => codes::ALREADY_PROJECTED,
+            Self::NothingAsked => codes::NOTHING_ASKED,
+            Self::Stopped => codes::LOAD_FAILED,
             Self::Unfilled => codes::LOAD_FAILED,
             Self::WrongTrack => codes::WRONG_TRACK,
             Self::Unidentified => crate::format::codes::PARSE_FAILED,
@@ -160,6 +171,14 @@ impl fmt::Display for ProjectionError {
                 f,
                 "the document is already projected into this world: unload it before projecting \
                  it whole again"
+            ),
+            Self::NothingAsked => write!(
+                f,
+                "the partial projection names no object: name the deferred objects to project"
+            ),
+            Self::Stopped => write!(
+                f,
+                "the job of the background stopped before its end: nothing is applied"
             ),
             Self::Unfilled => write!(
                 f,

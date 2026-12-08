@@ -418,7 +418,7 @@ mod tests {
             DocumentLimits::new(15).map(|_| ()),
             "scene.source_key.max_bytes",
         );
-        refused(DiffWindow::new(0, 0).map(|_| ()), "scene.diff.max_entries");
+        refused(DiffWindow::new(0, 0).map(|_| ()), crate::diff::PAGE_LIMIT);
         let mut catalog = DocumentCatalog::new(CatalogLimits::default())?;
         refused(catalog.set_limit(1), "scene.documents.limit");
         let mut document = crate::document::Document::new();
