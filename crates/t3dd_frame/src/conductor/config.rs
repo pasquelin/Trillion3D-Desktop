@@ -104,9 +104,9 @@ pub struct FrameSettings {
     /// `frame.output.phase_master`: the name key of the master stage; one that no living
     /// stage has gives the main stage, or the first stage when there is no main one.
     pub phase_master: NameKey,
-    /// `frame.output.owed_lots_max`: the lots of steps after which a stage that may skip and
-    /// took nothing closes its run, and the most lots that carry what such stages lost.
-    pub owed_lots_max: u32,
+    /// `frame.output.hidden_after_ms`: how long a stage that may skip launches no image, at
+    /// least two of its periods, before it counts as hidden.
+    pub hidden_after_ms: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -358,7 +358,7 @@ impl FrameSettings {
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
             phase_master: sets.output.phase_master,
-            owed_lots_max: sets.output.owed_lots_max,
+            hidden_after_ms: sets.output.hidden_after_ms,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -463,9 +463,9 @@ impl FrameSettings {
             &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
         )?;
         within(
-            FrameOutputSettings::OWED_LOTS_MAX,
-            self.owed_lots_max,
-            &FrameOutputSettings::OWED_LOTS_MAX_RANGE,
+            FrameOutputSettings::HIDDEN_AFTER_MS,
+            self.hidden_after_ms,
+            &FrameOutputSettings::HIDDEN_AFTER_MS_RANGE,
         )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,

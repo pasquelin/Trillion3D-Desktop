@@ -265,9 +265,9 @@ fn every_line() -> [(SettingRef, Outside, bool); 18] {
             true,
         ),
         (
-            FrameOutputSettings::OWED_LOTS_MAX,
+            FrameOutputSettings::HIDDEN_AFTER_MS,
             |s, above| {
-                s.owed_lots_max = outside_u32(&FrameOutputSettings::OWED_LOTS_MAX_RANGE, above)
+                s.hidden_after_ms = outside_u32(&FrameOutputSettings::HIDDEN_AFTER_MS_RANGE, above)
             },
             true,
         ),

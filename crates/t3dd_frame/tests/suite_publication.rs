@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, ResourceRead,
-    TypeRegistry, World, component_set, system,
+    Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
+    ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, WorldId, component_set, system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::{FrameSettings, OutputId, OutputRedraw, TrackGraphs};
@@ -45,11 +45,12 @@ use t3dd_frame::track::TrackState;
 use t3dd_math::WorldPosition;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
-use t3dd_tasks::{BoundGraph, ExclusiveOutcome};
+use t3dd_settings::SettingValue;
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
-use l2_common::settings::{TrialSettings, key};
-use l2_common::{Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
-use trial::{add_track_in, core, idle};
+use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::{MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -87,6 +88,67 @@ fn hop(
     })
 }
 
+/// A level raised one at a time, its echo following: each jump happens when the echo reaches
+/// its step, and once the level reaches its top nothing writes, so the track falls asleep.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "suite_test.level")]
+struct Level {
+    value: u64,
+}
+
+/// The echo of the level.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "suite_test.echo")]
+struct Echo {
+    value: u64,
+}
+
+/// The resources of the level and its echo.
+static LEVEL_RESOURCES: ResourceSet = ResourceSet {
+    module: "suite_test",
+    resources: &[Level::DECL, Echo::DECL],
+    events: &[],
+};
+
+/// Raises the level one above its echo, up to `top`, the step after the last jump of `hops`
+/// entities.
+#[system(module = "suite_test", after = "suite_test.echo_and_hop")]
+fn raise_level(echo: ResourceRead<'_, Echo>, mut level: ResourceWrite<'_, Level>) {
+    if echo.value == level.value && level.value < LEVEL_TOP {
+        level.value += 1;
+    }
+}
+
+/// The level the raise stops at: past the last jump of the scenes of the tests that sleep.
+const LEVEL_TOP: u64 = FIRST_HOP + 48;
+
+/// Echoes the level, and moves by `HOP_METRES` each entity whose step is the level echoed.
+#[system(module = "suite_test")]
+fn echo_and_hop(
+    level: ResourceRead<'_, Level>,
+    mut echo: ResourceWrite<'_, Echo>,
+    mut rows: Query<'_, (&Hop, &mut Placement)>,
+) -> Result<(), EcsError> {
+    if echo.value == level.value {
+        return Ok(());
+    }
+    echo.value = level.value;
+    let at = level.value;
+    rows.for_each_chunk(|view| {
+        let (hops, mut placements) = view.split();
+        placements.write_tracked_with(hops, |placement, hop| {
+            if hop.at != at {
+                return *placement;
+            }
+            let [x, y, z] = placement.position.to_array();
+            Placement {
+                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
 /// The steps of the first jump: the steps before it publish the scene still.
 const FIRST_HOP: u64 = 6;
 
@@ -104,9 +166,11 @@ struct ViewState {
     records: BTreeMap<u64, usize>,
 }
 
-/// A view: the stage that draws it, the flag that stalls it, and its state.
+/// A view: the stage that draws it and the slot of its graph, the flag that stalls it, and its
+/// state.
 struct View {
     output: OutputId,
+    graph: GraphSlot,
     stalled: Arc<AtomicBool>,
     state: Arc<Mutex<ViewState>>,
 }
@@ -182,6 +246,7 @@ fn add_view_drawn(
     let output = rig.add_stage(key(name), stage);
     View {
         output,
+        graph: slot,
         stalled,
         state,
     }
@@ -198,7 +263,16 @@ fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
     types.declare(&DISPLAY_SET_TYPES);
     types.declare(&HOP_TYPES);
     types.declare_resources(&STEP_RESOURCES);
+    types.declare_resources(&LEVEL_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
+    for placed in [
+        world.insert_resource(Level::default()),
+        world.insert_resource(Echo::default()),
+    ] {
+        if let Err(error) = placed {
+            panic!("a resource of the tests: {error}");
+        }
+    }
     assert!(world.keep_hierarchy().is_ok());
     // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
     // sets of the publication gives it.
@@ -410,13 +484,15 @@ fn step_graph_of(rig: &mut Rig, track: TrackId, systems: &[StepSystem]) -> Bound
     }
 }
 
-/// While set, `suite_test.breaker` fails its next step, once.
-static BREAK: AtomicBool = AtomicBool::new(false);
+/// The worlds whose `suite_test.breaker` fails its next step, once each.
+static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
 
-/// Fails the step it runs in once `BREAK` is set.
+/// Fails the step it runs in, once, in a world `BREAK` names.
 #[system(module = "suite_test", exclusive)]
-fn breaker(_world: &mut World) -> Result<(), EcsError> {
-    if BREAK.swap(false, Ordering::AcqRel) {
+fn breaker(world: &mut World) -> Result<(), EcsError> {
+    let mut breaks = locked(&BREAK);
+    if let Some(at) = breaks.iter().position(|&id| id == world.id()) {
+        breaks.swap_remove(at);
         return Err(EcsError::Full);
     }
     Ok(())
@@ -433,7 +509,8 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
         // A stage added, then the lot that carries its resume fails after node 1 gave it to the
         // publication: the track pauses on the fault.
         let late = add_view(&mut rig, "suite_late", 120, true, start);
-        BREAK.store(true, Ordering::Release);
+        let world = rig.home_lot(track).world.id();
+        locked(&BREAK).push(world);
         play(&mut rig, start, 10, 12);
         let paused = |rig: &Rig| {
             rig.conductor
@@ -557,15 +634,16 @@ fn an_ordinary_lot_carries_no_resume() {
             0,
             "no ordinary lot carried a resume"
         );
-        // The probe sees a resume: a stage added makes the next lot carry one.
+        // A stage added to a track that never published asks nothing either: its first
+        // publication is complete anyway.
         let _second = add_view(&mut rig, "suite_second", 120, true, start);
         play(&mut rig, start, 400, 402);
-        assert!(
-            seen.resumes.load(Ordering::Acquire) > 0,
-            "a lot carried the resume"
-        );
+        assert_eq!(seen.resumes.load(Ordering::Acquire), 0);
     });
 }
+
+/// The patience of the tests of a hidden stage, in milliseconds: six steps at 120 a second.
+const HIDDEN_AFTER_MS: u32 = 50;
 
 #[test]
 fn a_hidden_stage_makes_nothing_published_again() {
@@ -573,11 +651,10 @@ fn a_hidden_stage_makes_nothing_published_again() {
         let hops = 160;
         let (world, truth, _) = scene(hops);
         // Two slots a track, and a short patience: the slots of the hidden stage are taken back
-        // at each lot.
-        let max = 8_u32;
+        // at each lot, and it counts as hidden after 50 ms, six steps.
         let settings = FrameSettings {
             pipeline_slots: 2,
-            owed_lots_max: max,
+            hidden_after_ms: HIDDEN_AFTER_MS,
             ..FrameSettings::default()
         };
         let (mut rig, _, start) = rig_of(&settings, world, &systems());
@@ -591,7 +668,7 @@ fn a_hidden_stage_makes_nothing_published_again() {
         assert!(rig.conductor.steps_skipped(hidden.output).unwrap_or(0) > 0);
         // Past the patience, each step publishes its own jump alone: nothing again for the
         // hidden stage.
-        let settled = FIRST_HOP + 4 * u64::from(max);
+        let settled = FIRST_HOP + 2 * u64::from(HIDDEN_AFTER_MS) * MS / STEP_120;
         let records = master.records();
         let again: Vec<(u64, usize)> = records
             .range(settled..end)
@@ -638,5 +715,280 @@ fn a_world_emptied_empties_an_on_demand_stage() {
             BTreeMap::new(),
             "the emptied world empties the view"
         );
+    });
+}
+
+/// Plays the steps `from..to` of the rig, and says whether `track` owed a publication after any
+/// of them.
+fn play_owing(rig: &mut Rig, track: TrackId, start: Nanos, from: u64, to: u64) -> bool {
+    let mut owed = false;
+    for step in from..to {
+        play(rig, start, step, step + 1);
+        owed = owed || rig.conductor.owes_publication(track);
+    }
+    owed
+}
+
+#[test]
+fn a_refused_image_moves_no_run() {
+    within(|| {
+        let hops = 48;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 40, false, start);
+        let refused_from = FIRST_HOP + 8;
+        play(&mut rig, start, 0, refused_from);
+        // The graph of its image out of its slot: every image of the wall is refused, its slots
+        // given back unread, while jumps are played.
+        let kept = match rig.scheduler.clear_graph(wall.graph) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => panic!("the slot held the graph of the image"),
+            Err(error) => panic!("the graph was not cleared: {error}"),
+        };
+        play(&mut rig, start, refused_from, refused_from + 12);
+        assert!(
+            rig.conductor.status().run_refused[t3dd_frame::conductor::LotKind::Image.rank()] > 0
+        );
+        if let Err(refused) = rig.scheduler.install_graph(wall.graph, kept) {
+            panic!("not installed again: {}", refused.error);
+        }
+        play(
+            &mut rig,
+            start,
+            refused_from + 12,
+            FIRST_HOP + u64::from(hops) + 30,
+        );
+        assert_eq!(
+            wall.rows(),
+            truth,
+            "the wall holds every jump its refused images missed"
+        );
+    });
+}
+
+#[test]
+fn a_track_that_owes_is_woken_and_paid() {
+    within(|| {
+        let hops = 40;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        // Its level and echo keep it awake no longer than the jumps last: it falls asleep after
+        // the last.
+        let (mut rig, track, start) =
+            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 15, false, start);
+        play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 120);
+        let asleep = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
+        assert!(asleep, "the still track sleeps at the end");
+        assert!(rig.conductor.steps_skipped(wall.output).unwrap_or(0) > 0);
+        assert_eq!(master.rows(), truth);
+        assert_eq!(
+            wall.rows(),
+            truth,
+            "the wall holds the last jumps it skipped"
+        );
+        assert!(!rig.conductor.owes_publication(track));
+    });
+}
+
+#[test]
+fn a_slow_view_is_never_hidden() {
+    within(|| {
+        let hops = 120;
+        let (world, truth, _) = scene(hops);
+        // A short patience, under the period of the view (100 ms, twelve steps): only its own
+        // periods judge it. Room for every slot it leaves waiting.
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let slow = add_view(&mut rig, "suite_slow", 10, false, start);
+        play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 60);
+        assert!(slow.images() > 3, "the view draws");
+        assert_eq!(slow.rows(), truth, "the slow view holds the whole scene");
+        assert_eq!(
+            slow.completes(),
+            1,
+            "never judged hidden: one complete publication"
+        );
+    });
+}
+
+#[test]
+fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
+    within(|| {
+        let (world, truth, _) = scene(0);
+        let systems = [core(&HOP), core(&BREAKER)];
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems);
+        let _first = add_view(&mut rig, "suite_first", 120, true, start);
+        play(&mut rig, start, 0, 10);
+        // Paused, then a stage added: its resume leaves with a lot without a step, which a
+        // version of the settings in the mailbox makes, and stays in it.
+        let now = |step: u64| start.saturating_add(NanoDuration(step * STEP_120));
+        let _ = rig.sim_mut(track).pause(now(10));
+        let late = add_view(&mut rig, "suite_late", 120, true, start);
+        // The sets of the publication and a set of each track, born again in the world.
+        let mut sets: Vec<(&'static str, &'static SettingSetDecl)> =
+            PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
+        sets.push(("trial", &TRIAL_TRACK_SET));
+        let mut settings = TestSettings::new(&sets);
+        settings.born(&mut rig, track, "suite_world");
+        settings.write(
+            &mut rig,
+            track,
+            "trial.track.weight@suite_world",
+            SettingValue::Unsigned(1),
+        );
+        play(&mut rig, start, 10, 12);
+        assert!(
+            rig.conductor.status().settings_only_lots > 0,
+            "a lot without a step left"
+        );
+        // The next lot carries it to node 1, and fails.
+        let world = rig.home_lot(track).world.id();
+        locked(&BREAK).push(world);
+        rig.sim_mut(track).resume(now(12));
+        play(&mut rig, start, 12, 14);
+        let paused = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }));
+        assert!(paused, "the track paused on its fault");
+        // A graph installed before the next step: it takes the resume sent again.
+        let graph = step_graph_of(&mut rig, track, &systems);
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track at home");
+        };
+        lot.service.next_step_graph = Some(graph);
+        rig.ask_service(track);
+        play(&mut rig, start, 14, 16);
+        rig.sim_mut(track).resume(now(16));
+        play(&mut rig, start, 16, 40);
+        assert_eq!(late.rows(), truth, "the late view holds every still row");
+    });
+}
+
+#[test]
+fn a_still_track_owes_nothing() {
+    within(|| {
+        let (world, truth, _) = scene(0);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 15, false, start);
+        // Awake, nothing moving: the wall skips slots that published nothing, and loses nothing.
+        let owed = play_owing(&mut rig, track, start, 0, 200);
+        assert!(rig.conductor.steps_skipped(wall.output).unwrap_or(0) > 0);
+        assert!(!owed, "a still track owes nothing");
+        assert_eq!(wall.rows(), truth);
+    });
+}
+
+#[test]
+fn a_stage_added_while_the_track_plays_costs_one_complete_publication() {
+    within(|| {
+        let hops = 60;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        play(&mut rig, start, 0, FIRST_HOP + 10);
+        // A stage that may skip, added in the middle of the jumps.
+        let wall = add_view(&mut rig, "suite_wall", 15, false, start);
+        play(
+            &mut rig,
+            start,
+            FIRST_HOP + 10,
+            FIRST_HOP + u64::from(hops) + 60,
+        );
+        assert_eq!(wall.rows(), truth);
+        assert_eq!(
+            wall.completes(),
+            1,
+            "the wall opened by one complete publication"
+        );
+        assert_eq!(
+            master.completes(),
+            2,
+            "the track published complete once for the wall"
+        );
+    });
+}
+
+#[test]
+fn a_slot_taken_back_before_a_run_opens_owes_nothing() {
+    within(|| {
+        let hops = 40;
+        let (world, _, _) = scene(hops);
+        // Two slots a track: the slots of the wall, which never draws, are taken back at once.
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
+        wall.stalled.store(true, Ordering::Release);
+        let owed = play_owing(&mut rig, track, start, 0, FIRST_HOP + u64::from(hops));
+        assert!(rig.conductor.steps_skipped(wall.output).unwrap_or(0) > 0);
+        assert!(!owed, "nothing owed to a stage whose run never opened");
+    });
+}
+
+#[test]
+fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
+    within(|| {
+        let hops = 40;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        // Its level and echo keep it awake no longer than the jumps last.
+        let (mut rig, track, start) =
+            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
+        play(&mut rig, start, 0, FIRST_HOP);
+        // Hidden while every jump is played and the track falls asleep after them.
+        wall.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + 2 * u64::from(hops) + 40;
+        play(&mut rig, start, FIRST_HOP, end);
+        let asleep = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+        };
+        assert!(asleep(&rig), "the track sleeps once the jumps are over");
+        // Back: its run closed, it asks a complete publication, for which the track wakes.
+        wall.stalled.store(false, Ordering::Release);
+        play(&mut rig, start, end, end + 10);
+        assert_eq!(wall.rows(), truth, "the wall back holds the whole scene");
+        assert!(asleep(&rig), "and the track sleeps again");
     });
 }

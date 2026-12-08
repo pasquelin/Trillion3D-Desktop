@@ -35,7 +35,7 @@ use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
-use crate::publish::{PublishedSteps, SegmentEnds, SlotPublication, TrimShare};
+use crate::publish::{PublishCursor, PublishedSteps, SegmentEnds, SlotPublication, TrimShare};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -336,6 +336,17 @@ pub struct FrameRing {
     /// never passes the stage of an older slot out, as it never passes one that waits. Its room,
     /// one per slot, reserved with the slots.
     out: Vec<(TickIndex, u16)>,
+    /// What the slots freed unread had published, since the conductor last read it
+    /// (`take_skipped`).
+    skipped: SkippedRun,
+}
+
+/// What slots freed unread had published (`FrameRing::take_skipped`): the latest version one
+/// published through, none when none published, and whether one held a complete publication.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct SkippedRun {
+    pub(crate) through: Option<PublishCursor>,
+    pub(crate) complete: bool,
 }
 
 impl FrameRing {
@@ -374,6 +385,7 @@ impl FrameRing {
             order,
             pending_ticks: 0,
             out: Vec::with_capacity(slots),
+            skipped: SkippedRun::default(),
         })
     }
 
@@ -584,6 +596,7 @@ impl FrameRing {
         let mut waiting = self.waiting.remove(at)?;
         let ticks = waiting.slot.ticks();
         Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
+        self.note_skipped(&waiting.slot);
         let mut slot = waiting.slot;
         // Its copies of the settings of the render go to the next slot that stage reads; with
         // none, the slot keeps them for it.
@@ -721,7 +734,44 @@ impl FrameRing {
         stage: u16,
         take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) -> u32 {
-        self.take_for_image_of(stage, true, take)
+        self.take_for_image_of(stage, true, true, take)
+    }
+
+    /// Every slot waiting for the stage of rank `stage`, in their order, none skipped and none
+    /// left behind, even for a stage that may skip: when its track plays no step (paused or
+    /// asleep, it never waits for a slot), or when the stage has not opened its run of
+    /// publications yet and must not skip the complete publication that opens it (`frame.md`
+    /// amendment 38 point 2 (g)). `master_spares` as `take_for_image_of` says. Gives no step
+    /// skipped.
+    #[inline]
+    pub(crate) fn take_all_for_image(
+        &mut self,
+        stage: u16,
+        master_spares: bool,
+        take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
+    ) -> u32 {
+        self.take_for_image_of(stage, master_spares, false, take)
+    }
+
+    /// What the slots freed unread since the last call had published (`frame.md` amendment 38
+    /// point 5): what a stage that skipped them, or whose slot a lot took back, lost. Read by the
+    /// conductor after each such passage.
+    #[inline]
+    pub(crate) fn take_skipped(&mut self) -> SkippedRun {
+        core::mem::take(&mut self.skipped)
+    }
+
+    /// Notes what `slot`, freed unread, had published.
+    #[inline]
+    fn note_skipped(&mut self, slot: &FrameSlot) {
+        let publication = &slot.publication;
+        if let Some(through) = publication.through() {
+            self.skipped.through = Some(match self.skipped.through {
+                Some(later) if through.no_later_than(later) => later,
+                _ => through,
+            });
+        }
+        self.skipped.complete |= publication.after() == Some(PublishCursor::NEVER);
     }
 
     /// The same for a track in lockstep: it waits for the image anyway, so the master leaves no
@@ -733,19 +783,21 @@ impl FrameRing {
         stage: u16,
         take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) -> u32 {
-        self.take_for_image_of(stage, false, take)
+        self.take_for_image_of(stage, false, true, take)
     }
 
-    /// `take_for_image`, the master leaving its newest slot behind when `master_spares`.
+    /// `take_for_image`, the master leaving its newest slot behind when `master_spares`, a stage
+    /// that may skip taking every slot when `may_skip` is false.
     #[inline]
     fn take_for_image_of(
         &mut self,
         stage: u16,
         master_spares: bool,
+        may_skip: bool,
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) -> u32 {
         let order = self.order;
-        let skips = order.skips(stage);
+        let skips = may_skip && order.skips(stage);
         let skipped = if skips {
             self.free_all_but_newest(stage)
         } else {
@@ -832,6 +884,7 @@ impl FrameRing {
                 break;
             };
             skipped = skipped.saturating_add(waiting.slot.ticks());
+            self.note_skipped(&waiting.slot);
             Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
             end -= 1;
             // The newest gets its copies of the settings of the render; one that cannot be

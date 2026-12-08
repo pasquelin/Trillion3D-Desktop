@@ -343,18 +343,17 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
-    /// The lots of steps of a track after which a stage that may skip, and took none of its
-    /// slots meanwhile (a window reduced, a view hidden), closes its run of publications: the
-    /// track owes it nothing more, stops carrying what it lost, and gives it a complete
-    /// publication when it takes a slot again. Also the most lots of steps that carry what
-    /// stages that may skip lost: past them it is let go, and a stage still behind owes it
-    /// again at its next slot (`frame.md` amendment 38 point 2 (f)).
-    #[reflect(range(1..=1_000_000), unit = "count(lots)")]
-    #[setting(default = 240, machine = none,
-              origin = "reasoning: two seconds of lots at the default 120 steps a second, two images of a stage that draws once a second: a stage that draws pays what it is owed well before; one that took nothing for that long is hidden",
+    /// How long a stage that may skip launches no image before it counts as hidden (a window
+    /// reduced, a view nobody shows), at least two of its own periods: a stage that draws slowly
+    /// is never hidden while it draws. A hidden stage closes its run of publications: the
+    /// tracks owe it nothing more, and give it a complete publication when it draws again; what
+    /// only hidden stages lost is let go (`frame.md` amendment 38 point 2 (f)).
+    #[reflect(range(1..=600_000), unit = "ms")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: half a second without an image is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on two of its periods",
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
-    pub owed_lots_max: u32,
+    pub hidden_after_ms: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
