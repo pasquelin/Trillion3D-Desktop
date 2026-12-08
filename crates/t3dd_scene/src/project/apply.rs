@@ -353,14 +353,21 @@ fn run(
     }
 }
 
-/// A work in fault, said once what it had made is gone (`fault`), or at once.
-fn failure(document: DocumentKey, error: ProjectionError) -> UnderWay {
+/// The destruction of `entities` by slices, then the word `end`. An entity the world no longer
+/// holds (a row never applied, its handle given back; one destroyed by the game) is skipped
+/// there, under the budget: nothing is walked to sort them first.
+fn removing(entities: Vec<EntityHandle>, end: RemovalEnd) -> UnderWay {
     UnderWay::Removing {
-        entities: Vec::new(),
+        entities,
         unloaded: ProjectionMap::new(),
         destroyed: 0,
-        end: RemovalEnd::Failed(document, error),
+        end,
     }
+}
+
+/// A work in fault with nothing made, said at once.
+fn failure(document: DocumentKey, error: ProjectionError) -> UnderWay {
+    removing(Vec::new(), RemovalEnd::Failed(document, error))
 }
 
 /// The work under way that `work`, taken from the inbox with nothing under way, begins.
@@ -412,12 +419,10 @@ fn start(
                 end: RemovalEnd::Removed(document),
             })
         }
-        TrackWork::Remove { document, objects } => Some(UnderWay::Removing {
-            entities: take_subtrees(world, document, &objects)?,
-            unloaded: ProjectionMap::new(),
-            destroyed: 0,
-            end: RemovalEnd::Removed(document),
-        }),
+        TrackWork::Remove { document, objects } => Some(removing(
+            take_subtrees(world, document, &objects)?,
+            RemovalEnd::Removed(document),
+        )),
         TrackWork::Add(request) => {
             let document = request.document;
             node.service
@@ -562,13 +567,8 @@ fn answer(
         (UnderWay::Applying { mut filled, .. }, _) if cancel => {
             world.cancel_creation_batch(&mut filled.batch)?;
             // What was made is taken back out; nothing was installed yet.
-            let made = filled
-                .handles
-                .iter()
-                .copied()
-                .filter(|entity| world.contains(*entity))
-                .collect();
-            Ok(Some(cancelled_removing(&filled.prepared, made)))
+            let handles = core::mem::take(&mut filled.handles);
+            Ok(Some(cancelled_removing(&filled.prepared, handles)))
         }
         // Any other pairing: the work under way stays.
         (current, _) => Ok(Some(current)),
@@ -579,12 +579,7 @@ fn answer(
 fn cancelled_removing(prepared: &PreparedProjection, entities: Vec<EntityHandle>) -> UnderWay {
     let mut finished = ProjectionFinished::begun(prepared.document, prepared.options.mode);
     finished.cancelled = true;
-    UnderWay::Removing {
-        entities,
-        unloaded: ProjectionMap::new(),
-        destroyed: 0,
-        end: RemovalEnd::Cancelled(finished),
-    }
+    removing(entities, RemovalEnd::Cancelled(finished))
 }
 
 /// Moves the work under way on, within what is left of the passage.
@@ -668,18 +663,10 @@ fn advance(
                 // slices, then the fault said.
                 Err(error) => {
                     world.cancel_creation_batch(&mut filled.batch)?;
-                    let made = filled
-                        .handles
-                        .iter()
-                        .copied()
-                        .filter(|entity| world.contains(*entity))
-                        .collect();
-                    return Ok(Next::Go(Some(UnderWay::Removing {
-                        entities: made,
-                        unloaded: ProjectionMap::new(),
-                        destroyed: 0,
-                        end: RemovalEnd::Failed(finished.document, error),
-                    })));
+                    return Ok(Next::Go(Some(removing(
+                        core::mem::take(&mut filled.handles),
+                        RemovalEnd::Failed(finished.document, error),
+                    ))));
                 }
             }
             said_collisions(&finished);

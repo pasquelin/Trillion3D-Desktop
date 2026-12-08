@@ -1,6 +1,7 @@
 //! The documents a projection reads, owned: the document projected first, then the sources of
-//! its compositions and the documents it includes, each once. They travel with the projection
-//! from the background to the track, never shared: a job owns its inputs (§3.12).
+//! its compositions and the documents it includes, each once. Built by the job that reads them,
+//! then frozen behind a counted reference: the world of the edit track keeps that version, and
+//! a partial projection reads it without a copy (amendment 27 point 5).
 
 use t3dd_base::StableId;
 use t3dd_collections::FastMap;

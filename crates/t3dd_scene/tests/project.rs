@@ -11,6 +11,7 @@
 #[path = "common/documents.rs"]
 mod documents;
 
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -42,7 +43,9 @@ use t3dd_scene::project::{
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
 };
-use t3dd_tasks::{ExclusiveOutcome, JobSpawner, JobTraits, Scheduler, SchedulerConfig};
+use t3dd_tasks::{
+    ExclusiveOutcome, JobSpawner, JobTraits, Scheduler, SchedulerConfig, SteppedJob, TaskError,
+};
 use t3dd_topology::CpuTopology;
 
 use documents::open_document;
@@ -341,11 +344,10 @@ struct Heard {
 /// would, and its end kept for the next passage; a partial projection is prepared by a job of
 /// a scheduler of one worker.
 struct Inline {
-    back: Mutex<Vec<TrackWork>>,
     done: Mutex<Vec<ProjectionFinished>>,
     heard: Mutex<Heard>,
     /// Whether the next fillings fail, as a job in fault would.
-    fail_fill: core::sync::atomic::AtomicBool,
+    fail_fill: AtomicBool,
     spawner: JobSpawner,
     kept: Kept,
     _scheduler: Scheduler,
@@ -358,10 +360,9 @@ impl Inline {
             &CpuTopology::given_one_level(4)?,
         )?;
         Ok(Self {
-            back: Mutex::new(Vec::new()),
             done: Mutex::new(Vec::new()),
             heard: Mutex::new(Heard::default()),
-            fail_fill: core::sync::atomic::AtomicBool::new(false),
+            fail_fill: AtomicBool::new(false),
             spawner: scheduler.job_spawner(),
             kept: Kept::default(),
             _scheduler: scheduler,
@@ -372,21 +373,16 @@ impl Inline {
         lock(&self.done).clone()
     }
 
-    /// The works the node of the tests and the jobs gave back, taken.
+    /// The works the fillings of the tests and the jobs gave back, taken.
     fn take_back(&self) -> Vec<TrackWork> {
-        let mut back: Vec<TrackWork> = lock(&self.back).drain(..).collect();
-        back.extend(lock(&self.kept.back).drain(..));
-        back
+        lock(&self.kept.back).drain(..).collect()
     }
 }
 
 impl SceneService for Inline {
     fn prepare(&self, _track: TrackId, request: LoadRequest) {
-        self.kept.started();
         let job = LoadJob::new(request, Box::new(self.kept.clone()));
-        if self.spawner.spawn_job(Box::new(job), TRAITS).is_err() {
-            lock(&self.kept.failed).push(None);
-        }
+        let _ = self.kept.spawn(&self.spawner, Box::new(job));
     }
 
     fn cancelled(&self, _track: TrackId, finished: &ProjectionFinished) {
@@ -403,8 +399,8 @@ impl SceneService for Inline {
 
     fn fill(&self, _track: TrackId, order: FillOrder) {
         let FillOrder { prepared, handles } = order;
-        if self.fail_fill.load(core::sync::atomic::Ordering::Acquire) {
-            lock(&self.back).push(TrackWork::FillFailed {
+        if self.fail_fill.load(Ordering::Acquire) {
+            lock(&self.kept.back).push(TrackWork::FillFailed {
                 document: prepared.document,
                 handles,
             });
@@ -437,7 +433,7 @@ impl SceneService for Inline {
                 handles,
             },
         };
-        lock(&self.back).push(work);
+        lock(&self.kept.back).push(work);
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
@@ -870,8 +866,7 @@ fn a_cancelled_projection_leaves_the_world_as_before() -> Outcome {
         small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
         queue(&mut world, &many(200), small)?;
         for _ in 0..passages_before_cancel {
-            let back: Vec<TrackWork> = lock(&service.back).drain(..).collect();
-            for work in back {
+            for work in service.take_back() {
                 deposit(&mut world, work)?;
             }
             apply_pending(TRACK, &mut world, NONE, &service)?;
@@ -986,13 +981,9 @@ fn every_end_is_said() -> Outcome {
     deposit(&mut world, TrackWork::Unload(KEY))?;
     settle(&mut world, &service, AMPLE)?;
     // A filling that fails off the frame: its handles given back, the fault said.
-    service
-        .fail_fill
-        .store(true, core::sync::atomic::Ordering::Release);
+    service.fail_fill.store(true, Ordering::Release);
     project(&mut world, ROOM, options(ProjectionMode::Play), &service)?;
-    service
-        .fail_fill
-        .store(false, core::sync::atomic::Ordering::Release);
+    service.fail_fill.store(false, Ordering::Release);
     // A projection cancelled while its handles are reserved.
     let mut small = options(ProjectionMode::Play);
     small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
@@ -1214,7 +1205,7 @@ fn scene_node_follows_the_modules_and_precedes_the_trim() -> Outcome {
     let node = SceneNode::new(
         service,
         Arc::new(t3dd_scene::project::PendingFlags::new()),
-        Arc::new(core::sync::atomic::AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(true)),
     );
     let modules = t3dd_tasks::test_support::exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue));
     // The node of the modules is placed after the scene's, at rank 0: the ranks order them.
@@ -1329,22 +1320,23 @@ struct Kept {
     back: Arc<Mutex<Vec<TrackWork>>>,
     failed: Arc<Mutex<Vec<Option<ProjectionError>>>>,
     /// The jobs started and not ended.
-    running: Arc<core::sync::atomic::AtomicU32>,
+    running: Arc<AtomicU32>,
 }
 
 impl Kept {
-    fn started(&self) {
-        self.running
-            .fetch_add(1, core::sync::atomic::Ordering::AcqRel);
-    }
-
     fn running(&self) -> bool {
-        self.running.load(core::sync::atomic::Ordering::Acquire) > 0
+        self.running.load(Ordering::Acquire) > 0
     }
 
     fn ended(&self) {
-        self.running
-            .fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+        self.running.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Starts `job`, whose end comes back here. A job the scheduler refuses is dropped, and
+    /// its drop says its end: a host has nothing more to say.
+    fn spawn(&self, spawner: &JobSpawner, job: Box<dyn SteppedJob>) -> Result<(), TaskError> {
+        self.running.fetch_add(1, Ordering::AcqRel);
+        spawner.spawn_job(job, TRAITS).map(|_| ())
     }
 }
 
@@ -1376,9 +1368,7 @@ const TRAITS: JobTraits = JobTraits {
 impl SceneService for Scheduled {
     fn fill(&self, track: TrackId, order: FillOrder) {
         let job = FillJob::new(track, order, Box::new(self.kept.clone()));
-        if self.spawner.spawn_job(Box::new(job), TRAITS).is_err() {
-            lock(&self.kept.failed).push(None);
-        }
+        let _ = self.kept.spawn(&self.spawner, Box::new(job));
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
@@ -1387,9 +1377,7 @@ impl SceneService for Scheduled {
 
     fn prepare(&self, _track: TrackId, request: LoadRequest) {
         let job = LoadJob::new(request, Box::new(self.kept.clone()));
-        if self.spawner.spawn_job(Box::new(job), TRAITS).is_err() {
-            lock(&self.kept.failed).push(None);
-        }
+        let _ = self.kept.spawn(&self.spawner, Box::new(job));
     }
 
     fn cancelled(&self, _track: TrackId, _finished: &ProjectionFinished) {
@@ -1442,9 +1430,9 @@ fn load_on(
         not_hosted: ModulesNotHosted::new(),
         partial: None,
     };
-    service.spawner.spawn_job(
+    kept.spawn(
+        &service.spawner,
         Box::new(LoadJob::new(request, Box::new(kept.clone()))),
-        TRAITS,
     )?;
     for _ in 0..PASSAGES_MOST {
         let back: Vec<TrackWork> = lock(&kept.back).drain(..).collect();
