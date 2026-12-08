@@ -160,9 +160,14 @@ fn play_number(
     text: &Text,
 ) -> Vec<Intent> {
     let rect = Rect::new(10, 10, 120, look.control);
+    intents_of(events, |event| field.event(event, rect, spec, look, text))
+}
+
+/// The intents that are not `None`, of `events` each played by `play`.
+fn intents_of(events: &[Event<'_>], mut play: impl FnMut(Event<'_>) -> Intent) -> Vec<Intent> {
     events
         .iter()
-        .map(|event| field.event(*event, rect, spec, look, text))
+        .map(|event| play(*event))
         .filter(|intent| *intent != Intent::None)
         .collect()
 }
@@ -755,11 +760,7 @@ fn a_number_is_written_with_the_separator_of_the_look() {
 /// Plays `events` on a field of text at its rectangle; gives the intents that are not `None`.
 fn play_text(field: &mut TextField, events: &[Event<'_>], look: &Look, text: &Text) -> Vec<Intent> {
     let rect = Rect::new(10, 10, 200, look.control);
-    events
-        .iter()
-        .map(|event| field.event(*event, rect, look, text))
-        .filter(|intent| *intent != Intent::None)
-        .collect()
+    intents_of(events, |event| field.event(event, rect, look, text))
 }
 
 #[test]
