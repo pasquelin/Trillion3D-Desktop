@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::test_support::{answer_json, envelope_json, interface_person, listen};
+use t3dd_command::test_support::{
+    TEST_LISTENER, answer_json, envelope_json, interface_person, listen,
+};
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -2424,11 +2426,7 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
-        let (heard, mut sorter) = listen(
-            lent,
-            &["task.workers.changed"],
-            t3dd_command::SourceId::live(1),
-        )?;
+        let (heard, mut sorter) = listen(lent, &["task.workers.changed"], TEST_LISTENER)?;
         let topic = heard[0];
         let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
@@ -2507,11 +2505,7 @@ struct PanicEars {
 
 /// Listens to `engine.stopped_on_panic` on `registry`.
 fn listening(registry: &Registry) -> Result<PanicEars, String> {
-    let (heard, sorter) = listen(
-        registry,
-        &["engine.stopped_on_panic"],
-        t3dd_command::SourceId::live(1),
-    )?;
+    let (heard, sorter) = listen(registry, &["engine.stopped_on_panic"], TEST_LISTENER)?;
     Ok(PanicEars {
         topic: heard[0],
         sorter,

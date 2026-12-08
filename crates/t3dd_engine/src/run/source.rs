@@ -2469,7 +2469,8 @@ mod tests {
             let topic = commands
                 .topic("engine.stopped_on_panic")
                 .unwrap_or_else(|| panic!("the topic is declared"));
-            let _subscribed = commands.subscribe(t3dd_command::SourceId::live(1), &[topic]);
+            let _subscribed =
+                commands.subscribe(t3dd_command::test_support::TEST_LISTENER, &[topic]);
             let sorter = commands
                 .event_sorter()
                 .unwrap_or_else(|| panic!("the sorter is taken"));

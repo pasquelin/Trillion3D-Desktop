@@ -689,14 +689,39 @@ impl ArchetypeLayout {
         self.free_slots.get(start..).unwrap_or(&[])
     }
 
-    /// The bytes of the lists of the layout: the entities of the rows, the room of their list
-    /// of lists, and the lists kept for the groups that emptied.
+    /// The bytes every list of the layout holds, by its room (capacity, not length): the groups
+    /// and the list of chunks of each, the two trees of partial sums, the states of the slots
+    /// and the free ones, the entities of the rows with their list of lists, the lists kept for
+    /// the groups that emptied and those reserved for groups not made yet, each with its list.
     pub(super) fn bytes(&self) -> u64 {
-        self.entities.iter().map(crate::held::held_by).fold(
-            crate::held::held_by(&self.entities)
-                .saturating_add(spare_lists_bytes(&self.spare_lists)),
-            u64::saturating_add,
-        )
+        use crate::held::held_by;
+        let groups = self
+            .groups
+            .iter()
+            .map(|group| held_by(&group.chunks))
+            .fold(held_by(&self.groups), u64::saturating_add);
+        let entities = self
+            .entities
+            .iter()
+            .map(held_by)
+            .fold(held_by(&self.entities), u64::saturating_add);
+        let reserved = self
+            .reserved_lists
+            .iter()
+            .map(|(_, chunks)| held_by(chunks))
+            .fold(held_by(&self.reserved_lists), u64::saturating_add);
+        [
+            groups,
+            held_by(&self.row_sums.0),
+            held_by(&self.chunk_sums.0),
+            held_by(&self.slots),
+            held_by(&self.free_slots),
+            entities,
+            spare_lists_bytes(&self.spare_lists),
+            reserved,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 }
 
@@ -800,31 +825,48 @@ impl Drop for ArchetypeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::held::held_by;
+
+    /// The bytes the heap holds for `layout` at the end of `build`, which makes it from nothing:
+    /// what the heap gave and did not take back while it ran.
+    fn heap_held_by(
+        build: impl FnOnce() -> Result<ArchetypeLayout, EcsError>,
+    ) -> Result<(ArchetypeLayout, u64), EcsError> {
+        let mut built = None;
+        let held = allocation_counter::measure(|| built = Some(build())).bytes_current;
+        let layout = built.ok_or(EcsError::NoSuchRow)??;
+        Ok((layout, u64::try_from(held).unwrap_or(0)))
+    }
 
     #[test]
-    fn the_bytes_of_a_layout_count_the_room_of_its_lists_of_lists() -> Result<(), EcsError> {
+    fn the_bytes_of_a_layout_are_what_the_heap_holds_for_it() -> Result<(), EcsError> {
         let account = t3dd_alloc::declare_account("test.ecs.layout_bytes")
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let made = AtomicU64::new(0);
-        let mut layout = ArchetypeLayout::new(2, 4, account);
-        for key in [1_u128, 5, 9] {
-            layout.allocate(key, EntityHandle::DANGLING, &made)?;
-        }
-        // The list of lists of entities has room of its own, past its length too.
-        assert!(layout.entities.capacity() > 0);
-        let inner: u64 = layout.entities.iter().map(held_by).sum();
-        assert_eq!(
-            layout.bytes(),
-            held_by(&layout.entities) + inner + spare_lists_bytes(&layout.spare_lists)
-        );
-        // The lists kept for the groups that emptied: their room, not their length.
-        let mut lists: Vec<Vec<u32>> = Vec::with_capacity(4);
-        lists.push(Vec::with_capacity(3));
-        assert_eq!(
-            spare_lists_bytes(&lists),
-            u64::try_from(4 * size_of::<Vec<u32>>() + 3 * size_of::<u32>()).unwrap_or(u64::MAX)
-        );
+        let (layout, held) = heap_held_by(|| {
+            // Chunks of four rows: three groups, the second of two chunks.
+            let mut layout = ArchetypeLayout::new(2, 4, account);
+            let mut rows = Vec::new();
+            for (key, count) in [(1_u128, 3), (5, 6), (9, 1)] {
+                for _ in 0..count {
+                    rows.push((key, layout.allocate(key, EntityHandle::DANGLING, &made)?.0));
+                }
+            }
+            // The group 9 empties: its list of chunks is kept for the next group.
+            for &(key, row) in rows.iter().rev().filter(|(key, _)| *key == 9) {
+                let last = layout.last_of_group(row)?;
+                layout.free(row, last)?;
+                assert_eq!(layout.group_len(key), None);
+            }
+            drop(rows);
+            // A group not made yet has its chunks reserved, and its list of them.
+            layout.reserve_chunks(2, 12, &made)?;
+            Ok(layout)
+        })?;
+        assert!(!layout.spare_lists.is_empty() && !layout.reserved_lists.is_empty());
+        // Lists whose room passes their length: their room is what is counted.
+        assert!(layout.entities.capacity() > layout.entities.len());
+        assert!(layout.slots.capacity() > layout.slots.len());
+        assert_eq!(layout.bytes(), held);
         Ok(())
     }
 

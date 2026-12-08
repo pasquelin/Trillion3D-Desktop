@@ -30,23 +30,36 @@ use crate::{
     apply_surface_writes,
 };
 
-/// The source of the calls of a person at a terminal of the machine, numbered 1: every class
-/// granted, and `admin` when `admin`. The one source of the tests that call as a person.
+/// Fixed (test): the number of the person at a terminal whose calls the tests make
+/// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
+/// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
+/// reaches them only after four billion sources (the one test of its last numbers brings a
+/// registry of its own near them, and calls no aid), so a source of an aid is never one the
+/// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
+/// its own number.
+const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
+
+/// Fixed (test): the number of the person at the interface whose calls the tests make
+/// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
+const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
+
+/// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
+/// [`listen`] of a test on the registry of a host), below [`INTERFACE_PERSON`] for the same
+/// reason.
+pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
+
+/// The source of the calls of a person at a terminal of the machine ([`TERMINAL_PERSON`]): every
+/// class granted, and `admin` when `admin`. The one source of the tests that call as a person.
 pub fn local_person(admin: bool) -> CallSource {
     let grants = Grants::NONE.grant_all();
     CallSource::new(
-        1,
+        TERMINAL_PERSON,
         crate::CallOrigin::Local,
         if admin { grants.grant_admin() } else { grants },
         (crate::AuthorKind::Person, 0),
         true,
     )
 }
-
-/// Fixed (test): the number of the person at the interface whose calls the tests make: out of the
-/// numbers the registry reserves (`SourceId::SYSTEM`, `SourceId::ENGINE`), and apart from the
-/// listener the tests subscribe (`SourceId::live(1)`, [`Heard::of`]).
-const INTERFACE_PERSON: u32 = 2;
 
 /// The source of the calls of a person at the interface, the one source of the tests that call as
 /// such a person: every class the interface grants.
@@ -714,7 +727,7 @@ impl Heard {
     ///
     /// The text of [`listen`]: a topic not declared, the subscription refused or the sorter taken.
     pub fn of(registry: &Registry, names: &[&str]) -> Result<Self, String> {
-        let (topics, sorter) = listen(registry, names, SourceId::live(1))?;
+        let (topics, sorter) = listen(registry, names, TEST_LISTENER)?;
         Ok(Self {
             topics,
             sorter,
@@ -746,10 +759,30 @@ impl Heard {
         ranked_events(&self.topics, &read)
     }
 
-    /// The events sorted, then those after `after`: more than `at_most` fails the test.
+    /// The events sorted, then those after `after`: an event lost fails the test, named by its
+    /// topic and count, and so do more than `at_most`. The losses are looked at first: the
+    /// marks of losses take places of the `at_most + 1` records read, then leave the events,
+    /// so only a read without a loss counts its events exactly against `at_most`.
     fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
         registry.sort_events(&mut self.sorter);
         let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
+        if !read.gaps.is_empty() {
+            let lost: Vec<String> = read
+                .gaps
+                .iter()
+                .map(|&(topic, count)| {
+                    let name = registry
+                        .topic_decls()
+                        .nth(usize::from(topic))
+                        .map_or("an unknown topic", |(decl, _)| decl.name);
+                    format!("{count} of {name}")
+                })
+                .collect();
+            panic!(
+                "a test lost events it hears: {}; its ring is too small for them",
+                lost.join(", ")
+            );
+        }
         assert!(
             read.events.len() <= at_most,
             "a test heard more than {at_most} events: they would be cut"
@@ -761,6 +794,69 @@ impl Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registry of the tests whose topics keep `ring` events each, and `job.finished`.
+    fn small_rings(ring: u32) -> Result<(Registry, TopicId), String> {
+        let mut values = crate::tests::settings();
+        values.event_ring_capacity = ring;
+        let registry = crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))
+            .map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("job.finished")?;
+        Ok((registry, finished))
+    }
+
+    /// Emits `count` events of `topic` on `registry`.
+    fn emit(registry: &Registry, topic: TopicId, count: u64) {
+        for word in 0..count {
+            registry.emit(
+                topic,
+                crate::tests::MAIN,
+                TickIndex(word),
+                crate::InvocationId::NONE,
+                [word; crate::EVENT_PAYLOAD_WORDS],
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a test lost events it hears: 136 of job.finished, 1 of job.finished"
+    )]
+    fn a_ring_that_loses_fails_the_test_that_hears_it() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        // The queue keeps 64 of 200 and loses 136; the mark of the loss pushes the first of
+        // them out of the ring: 63 events, under the cap, and 137 lost.
+        emit(&registry, finished, 200);
+        let _ = heard.all(&registry, 1000);
+    }
+
+    #[test]
+    fn a_ring_that_keeps_everything_is_heard_whole_and_counted_against_the_cap() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        emit(&registry, finished, 10);
+        assert_eq!(
+            heard.since(&registry, 10).len(),
+            10,
+            "ten heard, at the cap"
+        );
+        emit(&registry, finished, 3);
+        assert_eq!(heard.since(&registry, 3).len(), 3, "the three since");
+        assert_eq!(heard.all(&registry, 13).len(), 13, "all thirteen");
+    }
+
+    #[test]
+    #[should_panic(expected = "a test heard more than 9 events")]
+    fn more_than_the_cap_fails_the_test() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        emit(&registry, finished, 10);
+        let _ = heard.all(&registry, 9);
+    }
 
     #[test]
     fn a_list_answers_for_the_first_resource_of_a_type_and_no_other() {
