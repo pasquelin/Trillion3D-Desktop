@@ -11,7 +11,7 @@ use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, ReferenceJudgments};
 
 use crate::document::store::{Column, Document, NONE, References, Work};
-use crate::document::walk::each_handle_at;
+use crate::document::walk::each_held_handle;
 use crate::format::syntax::value::to_u32;
 
 /// One reference of a value to an identity: the case of the identity, the object and the type
@@ -309,7 +309,7 @@ pub(crate) fn refer_in(
     let Some(value) = column.values.row(row) else {
         return;
     };
-    each_handle_at(value, (judgments, &mut work.walk_path), &mut |handle, _| {
+    each_held_handle(value, (judgments, &mut work.walk_path), &mut |handle, _| {
         if let Some(target) = references.id_of_handle(handle) {
             referrers.add(target, owner, key);
         }

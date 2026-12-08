@@ -354,7 +354,7 @@ impl DetachPlan {
             let mut names = false;
             resolution.override_names(rank, path, &mut |id| {
                 names |= copies.contains_key(&id);
-            });
+            })?;
             if names {
                 retexts.push(rank);
             }
@@ -430,7 +430,7 @@ impl DetachPlan {
                 if copies.contains_key(&id) {
                     named = Some(id);
                 }
-            });
+            })?;
             if let Some(object) = named {
                 let document = resolution
                     .documents

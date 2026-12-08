@@ -14,7 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
-use crate::document::walk::renumber;
+use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
@@ -207,6 +207,9 @@ pub(crate) struct Work {
     pub(crate) walk_subject: String,
     /// The values that name an object being removed: their object and their type.
     pub(crate) referring: Vec<(u32, ComponentKey)>,
+    /// The identities a value given whole names, read once by `Document::set_component`
+    /// before anything changes, then counted in the index of who refers to whom.
+    pub(crate) named: Vec<StableId>,
     /// The order keys a renewal replaced: the record, its generation, the old key in
     /// `renewed_text`.
     pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
@@ -294,7 +297,7 @@ impl References {
     /// a reference this table does not know stays as it is. `holds`: whether a value of its
     /// type can hold one (the fact its column keeps); when it cannot, nothing is walked.
     pub(crate) fn renumber(&self, value: &mut dyn Reflect, holds: bool, to: &mut References) {
-        renumber(value, holds, &mut |handle| {
+        renumber_held(value, holds, &mut |handle| {
             self.id_of_handle(handle)
                 .map_or(handle, |id| to.handle_of_id(id))
         });

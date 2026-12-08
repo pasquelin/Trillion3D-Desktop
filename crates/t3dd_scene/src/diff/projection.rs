@@ -30,7 +30,7 @@ use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch}
 use crate::diff::tree::{
     COMPARED_SIDES, EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk,
 };
-use crate::document::walk::each_handle_at;
+use crate::document::walk::{each_handle_at, unexpected_refusal};
 use crate::format::syntax::tree::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds};
 
@@ -282,13 +282,24 @@ impl ProjectionDiff {
         if !has {
             return Some(());
         }
-        // A value the writer refuses leaves the tree as it was.
+        let held = world.read_reflected(object.entity, key).ok()?;
+        // Before either tree is written, the depth of the references of the value of the world
+        // read once, nothing else: a reference deeper than a path can name leaves both trees
+        // as they were, the component said `Unwritable` alone.
+        if world.types().may_hold_references(key) {
+            each_handle_at(
+                &*held,
+                (&mut ReferenceJudgments::new(), &mut self.path),
+                &mut |_, _| {},
+            )
+            .ok()?;
+        }
+        // A value the writer refuses leaves its tree as it was. The world side resolves each
+        // reference once, while it is written, an entity without identity by a stand-in, which
+        // `used` reports.
         self.writer
             .write_component(&**value, ids, &mut self.document)
             .ok()?;
-        let held = world.read_reflected(object.entity, key).ok()?;
-        // The world side first: each reference resolved once, while it is written. An entity
-        // without identity is written with a stand-in, which `used` reports.
         let stand_in = WithStandIn {
             ids,
             used: Cell::new(false),
@@ -296,15 +307,16 @@ impl ProjectionDiff {
         self.writer
             .write_component(&*held, &stand_in, &mut self.world)
             .ok()?;
-        // Only then, and only when a stand-in served, the fields that hold one: said
-        // `Unwritable` by the walk, never compared.
+        // Only when a stand-in served, the fields that hold one: said `Unwritable`, never
+        // compared. A component the writer gave is a structure
+        // (`ComponentWriter::write_component` refuses any other kind, the whole component then
+        // said `Unwritable` above): the first piece of a path is one of its own fields.
         if stand_in.used.get() {
-            // A component the writer gave is a structure (`ComponentWriter::write_component`
-            // refuses any other kind, the whole component then said `Unwritable` above): the
-            // first piece of a path is one of its own fields.
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
-            each_handle_at(
+            // Read above with fresh verdicts, which refuse exactly what this walk refuses:
+            // never refused here.
+            unexpected_refusal(each_handle_at(
                 &*held,
                 (&mut ReferenceJudgments::new(), &mut self.path),
                 &mut |handle, path| {
@@ -317,7 +329,7 @@ impl ProjectionDiff {
                         unidentified.push((desc.stable_name, field.name));
                     }
                 },
-            );
+            ));
         }
         Some(())
     }

@@ -15,7 +15,7 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
 use crate::document::values::{Level, ValueReader};
-use crate::document::walk::each_handle_at;
+use crate::document::walk::each_held_handle;
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, to_u32};
@@ -531,7 +531,7 @@ impl Finish<'_> {
                 let Some(value) = column.values.row(u32::try_from(row).unwrap_or(NONE)) else {
                     continue;
                 };
-                each_handle_at(value, (&mut judgments, &mut path), &mut |handle, field| {
+                each_held_handle(value, (&mut judgments, &mut path), &mut |handle, field| {
                     if let Some(id) = document.references.id_of_handle(handle)
                         && !document.index.contains_key(&id)
                     {
