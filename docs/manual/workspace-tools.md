@@ -113,7 +113,7 @@ format = "t3dd.settings.v1"
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
 | `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","examples/*/src","bench/*/src","bench/*/*/src"]` | `1` to `256` items | project, session |
-| `dev.hardcoded.excluded_paths` | the folders `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
+| `dev.hardcoded.excluded_paths` | the folders or files `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
@@ -1088,11 +1088,13 @@ authors of a game copy: it holds rule n°4 as the engine does. So does every ben
 2026-11-29: its parameters of experiment are options of its program or declared settings, and it
 has nothing to declare to be read.
 
-The folders of `dev.hardcoded.excluded_paths` are left out of every path: by default the sixteen
-preparatory benches present in `bench/` on 2026-11-29 (`bench/prep-*`), whose numbers were
-measured as they are written and stay so, by the decision of the maintainer. Each folder is
-named whole, never with `*`, and a folder of the list that no longer exists is refused (status
-`2`, the folder named), so that the list keeps nothing dead. The list is closed: a test of the
+The folders and files of `dev.hardcoded.excluded_paths` are left out of every path: by default
+the sixteen preparatory benches present in `bench/` on 2026-11-29 (`bench/prep-*`), whose numbers
+were measured as they are written and stay so, by the decision of the maintainer. Each folder or
+file is named whole, never with `*`; the root of the repository (`.`, `./`) is refused, since it
+would leave everything out and the check would pass reading nothing; and a folder or file of the
+list that no longer exists is refused (status `2`, the path named), so that the list keeps
+nothing dead. The list is closed: a test of the
 tool fails when a folder of it is none of the sixteen, or when a folder of `bench/` that holds
 sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
 preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
@@ -1117,9 +1119,14 @@ never more than the files; set it to `1` while a bench holds the machine, or giv
 - in a constant whose documentation starts with `Setting default (<key>):` or
   `Setting bound (<key>):`, `<key>` the name of the setting: the default or a bound of a setting
   of a crate the settings registry cannot reach (the foundation under `t3dd_settings`), or of a
-  setting of the build, which the declaration of the setting reads. The check lists these
+  setting of the build, which the declaration of the setting reads; or the default or a bound of
+  an option of a program outside the game, an example or a bench (`Setting default
+  (p0_profilage.frames):`), which no declaration of the registry names. The check lists these
   constants, with their key and their path in their crate (`setting_constants` in the result),
-  for the coverage of the settings to join them to the declarations. A default is `pub`, for the
+  for the coverage of the settings to join them to the declarations; those of the options of the
+  examples and the benches stay unverified by rule, until the tool `t3dd` reads the declarations
+  of the game and leaves them out of the join (the examples and the benches are no modules of
+  the game). A default is `pub`, for the
   declaration in another crate to read it; a bound is `pub` or `pub(crate)`, for a check of its
   crate to read it too (`pub` in a private module is seen in the crate as well). One seen less
   far (no `pub`, `pub(super)`, `pub(in …)`, or a default `pub(crate)`) is refused at its name,

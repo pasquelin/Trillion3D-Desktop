@@ -25,9 +25,10 @@ pub struct HardcodedArgs {
     /// benches, when absent.
     #[reflect(path)]
     pub paths: Option<Vec<String>>,
-    /// The folders left out of the paths read, relative to the root of the repository, each
-    /// named whole and present (the setting `dev.hardcoded.excluded_paths`): the value of the
-    /// project, or the default of the setting, the sixteen preparatory benches, when absent.
+    /// The folders or files left out of the paths read, relative to the root of the repository,
+    /// each named whole and present, never the root (the setting
+    /// `dev.hardcoded.excluded_paths`): the value of the project, or the default of the setting,
+    /// the sixteen preparatory benches, when absent.
     #[reflect(path)]
     pub excluded_paths: Option<Vec<String>>,
     /// The root of the repository to read, an absolute path: another working tree, checked by

@@ -70,7 +70,7 @@ const EXIT_USAGE: u8 = 2;
 const OPTION_COLUMN: usize = 28;
 /// Fixed (format): the width of the column of the meanings in the list `--help` prints, the
 /// longest meaning of the column and two spaces.
-const MEANING_COLUMN: usize = 46;
+const MEANING_COLUMN: usize = 48;
 
 /// Fixed (math): the milliseconds of a second, for the plot of frame durations.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
@@ -284,7 +284,7 @@ fn help() -> String {
         ),
         option_line(
             PROFILER_POLL_OPTION,
-            &format!("pause between looks for it, ms, at least {LEAST_PROFILER_POLL_MILLIS}"),
+            &format!("pause between looks for a profiler, at least {LEAST_PROFILER_POLL_MILLIS}"),
             defaults.profiler_poll_millis,
         ),
     ]

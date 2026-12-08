@@ -544,9 +544,10 @@ fn read_file(file: &Path, allowed: &[i64], bounds: bool) -> Result<reader::Read>
 }
 
 /// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once, those
-/// under a folder of `excluded` left out. A path outside the repository, or one that names no
-/// file of Rust, is refused: a misspelt path never checks nothing in silence. A folder of
-/// `excluded` is refused when it holds a `*`, when it is not inside the repository, and when it
+/// under a folder of `excluded`, or named by it, left out. A path outside the repository, or one
+/// that names no file of Rust, is refused: a misspelt path never checks nothing in silence. A
+/// folder or file of `excluded` is refused when it holds a `*`, when it is the root itself (`.`,
+/// `./`), which would leave everything out, when it is not inside the repository, and when it
 /// does not exist: the list keeps nothing dead.
 pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Result<Vec<PathBuf>> {
     let left_out = excluded_folders(root, excluded)?;
@@ -584,8 +585,8 @@ pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Re
     Ok(files)
 }
 
-/// The folders of `excluded` under `root`, each checked: named whole, inside the repository,
-/// present on the disk, never through a link.
+/// The folders and files of `excluded` under `root`, each checked: named whole, inside the
+/// repository but never its root, present on the disk, never through a link.
 fn excluded_folders(root: &Path, excluded: &[String]) -> Result<HashSet<PathBuf>> {
     let mut folders = HashSet::new();
     for folder in excluded {

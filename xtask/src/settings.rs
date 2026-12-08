@@ -92,11 +92,11 @@ pub struct HardcodedSettings {
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
-    /// The folders the check leaves out of its paths, relative to the root of the repository,
-    /// each named whole, never with `*`: by default the sixteen preparatory benches present in
-    /// `bench/` on 2026-11-29, which stay as they were measured. A folder named that no longer
-    /// exists is refused, so that the list keeps nothing dead; a test of the tool keeps it
-    /// closed.
+    /// The folders or files the check leaves out of its paths, relative to the root of the
+    /// repository, each named whole, never with `*`, never the root itself: by default the
+    /// sixteen preparatory benches present in `bench/` on 2026-11-29, which stay as they were
+    /// measured. A folder or file named that no longer exists is refused, so that the list keeps
+    /// nothing dead; a test of the tool keeps it closed.
     #[reflect(length(0..=256), path)]
     #[setting(default = SettingList::of(&[
                   String::from("bench/prep-commandes-common"),
