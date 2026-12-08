@@ -80,7 +80,7 @@ pub const START_WAIT_LOOK_US_MOST: u64 = 1_000_000;
 /// The least gap the host admits, what it takes before node S3 gave it the step of the main
 /// track (a host served outside a lot): the bound of `module.service_min_gap_us`.
 pub(crate) const SERVICE_GAP_LEAST: t3dd_base::NanoDuration =
-    t3dd_base::NanoDuration(SERVICE_MIN_GAP_US_LEAST * t3dd_base::NS_PER_US);
+    t3dd_base::NanoDuration::from_micros(SERVICE_MIN_GAP_US_LEAST);
 
 /// The settings `module.*` of the host of the modules that this crate declares.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

@@ -15,7 +15,6 @@ pub mod facts;
 pub mod files;
 pub mod folders;
 
-use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
@@ -26,8 +25,10 @@ use t3dd_settings::fact_names::{
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
-use t3dd_base::{HostKind, HostProfile, MonotonicClock, SessionSeed, ThreadStopwatch};
-use t3dd_collections::{ContentHash, install_hash_seed};
+use t3dd_base::{
+    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+};
+use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
     BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
     MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend,
@@ -242,11 +243,6 @@ impl RunningHost {
     pub fn state(&self) -> &Arc<HostState> {
         &self.service_loop.state
     }
-
-    /// What wakes the loop of the host.
-    pub fn service_loop_waker(&self) -> &Arc<LoopWaker> {
-        self.service_loop.waker()
-    }
 }
 
 /// Fixed (structure): the first step of the main track.
@@ -256,10 +252,24 @@ const NO_INVOCATION: u64 = 0;
 /// Fixed (structure): one reading of a kind of fact.
 const ONE_READING: u32 = 1;
 
-/// Bits drawn from the entropy of the system, by the keys the standard library draws for its
-/// tables: no `unsafe`, no dependency.
-fn drawn_bits() -> u64 {
-    std::hash::RandomState::new().build_hasher().finish()
+/// Puts the seed of the seeded tables, drawn once: the host whose call put it says, once per
+/// process, how many seeded tables were made before it (`engine.hash_seed_late`); a host that
+/// finds it put says nothing, the first said all. The start goes on: nothing is wrong, those
+/// tables are less protected against keys chosen to collide.
+fn install_the_hash_seed() {
+    if !install_hash_seed(drawn_bits()) {
+        return;
+    }
+    let late = unseeded_tables();
+    if late > 0 {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "{}: {}: seeded tables made before the seed of the tables was put, each with a seed of its own, less protected against keys chosen to collide",
+            error::HASH_SEED_LATE.as_str(),
+            late
+        );
+    }
 }
 
 /// What is written before the freeze: the command line, and the files read so far.
@@ -566,7 +576,7 @@ fn freeze(
     let _first = t3dd_journal::set_clock(MonotonicClock::start());
     let clock = t3dd_journal::shared_clock();
     steps.push(BootStep::Clocks);
-    install_hash_seed(drawn_bits());
+    install_the_hash_seed();
     steps.push(BootStep::HashSeed);
     // Asked once of the provider of threads the scheduler is made with.
     let host = HostFacts {
@@ -1052,7 +1062,7 @@ pub(crate) fn start_parts(
     let service = SettingsService::new(registry, compiler, saves.id());
     steps.push(BootStep::ServiceBuilt);
     socle.apply_commands(service.registry(), &commands);
-    let energy = EnergyFollower::started(&scheduler, service.registry().facts(), machine.energy);
+    let energy = EnergyFollower::started(&scheduler, service.registry(), machine.energy);
     steps.push(BootStep::CommandValuesApplied);
     let total = match service.registry().facts().get(MEMORY_TOTAL_BYTES) {
         FactValue::Unsigned(bytes) => Some(*bytes),
@@ -1181,8 +1191,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         saves,
         budget,
         play,
-        lot_budget: ServiceOnlyLoop::duration_of_us(base.service_only.lot_budget_us),
-        drain_retry: ServiceOnlyLoop::duration_of_us(post_retry_us),
+        lot_budget: NanoDuration::from_micros(base.service_only.lot_budget_us),
+        drain_retry: NanoDuration::from_micros(post_retry_us),
         drain_retry_due: None,
         reads_left: false,
         stopped_by: None,

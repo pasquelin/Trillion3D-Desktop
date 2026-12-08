@@ -117,9 +117,9 @@ impl RunningModule for DatedRunning {
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.seen.served.fetch_add(1, Ordering::Relaxed);
-        let due = self.delay.map_or(Nanos(0), |delay| {
-            Nanos(self.clock.now().0.saturating_add(delay.0))
-        });
+        let due = self
+            .delay
+            .map_or(Nanos(0), |delay| self.clock.now().saturating_add(delay));
         self.due = Some(due);
         self.seen
             .last_due

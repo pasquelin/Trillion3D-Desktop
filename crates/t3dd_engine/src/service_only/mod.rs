@@ -34,9 +34,7 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_alloc::{PressureWatcher, pressure};
-use t3dd_base::{
-    MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND,
-};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
@@ -353,7 +351,7 @@ impl ServiceOnlyLoop {
         // A batch again: the journal no longer wakes the loop, which drains at its lots.
         t3dd_journal::disarm_idle_wake();
         let now = self.clock.now();
-        let deadline = Nanos(now.0.saturating_add(self.lot_budget.0));
+        let deadline = now.saturating_add(self.lot_budget);
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
@@ -486,8 +484,8 @@ impl ServiceOnlyLoop {
     fn follow_loop_settings(&mut self) {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
-        self.lot_budget = Self::duration_of_us(own.lot_budget_us);
-        self.drain_retry = Self::duration_of_us(
+        self.lot_budget = NanoDuration::from_micros(own.lot_budget_us);
+        self.drain_retry = NanoDuration::from_micros(
             resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
         );
         if let (Some(budget), Some(play)) = (
@@ -511,7 +509,7 @@ impl ServiceOnlyLoop {
             crate::tasks::upkeep::stop_on_worker_panic(&self.commands, &words);
         }
         self.energy
-            .follow(&self.scheduler, self.lent.service.registry().facts());
+            .follow(&self.scheduler, self.lent.service.registry());
         if self.scheduler.take_reread_request() {
             let ratio = task_sets(self.lent.service.registry())
                 .topology
@@ -601,12 +599,9 @@ impl ServiceOnlyLoop {
         let poll = self.pressure.poll(!self.active_since_poll);
         self.active_since_poll = false;
         let now = self.clock.now();
-        self.next_pressure = poll.next_poll_ms.map(|ms| {
-            Nanos(
-                now.0
-                    .saturating_add(u64::from(ms).saturating_mul(NS_PER_MS)),
-            )
-        });
+        self.next_pressure = poll
+            .next_poll_ms
+            .map(|ms| now.saturating_add(NanoDuration::from_millis(u64::from(ms))));
         if poll.changed {
             self.pending_facts.get_or_insert_with(FactSet::new).set(
                 MEMORY_PRESSURE,
@@ -667,9 +662,7 @@ impl ServiceOnlyLoop {
     /// and decides again, still without a lot; any other outcome clears that due.
     fn post_drain_at_rest(&mut self) {
         self.drain_retry_due = match self.post_journal_drain() {
-            DrainPost::Refused => {
-                Some(Nanos(self.clock.now().0.saturating_add(self.drain_retry.0)))
-            }
+            DrainPost::Refused => Some(self.clock.now().saturating_add(self.drain_retry)),
             DrainPost::NoRecord | DrainPost::OnItsWay | DrainPost::Posted | DrainPost::Stopping => {
                 None
             }
@@ -783,11 +776,6 @@ impl ServiceOnlyLoop {
     /// The budget of the boundary of the main track and the bounds of node 1 in force.
     pub fn boundary(&self) -> (BoundaryBudget, PlayLimits) {
         (self.budget, self.play)
-    }
-
-    /// The duration of `us` microseconds: a lot, or the delay of a drain tried again.
-    pub fn duration_of_us(us: u64) -> NanoDuration {
-        NanoDuration(us.saturating_mul(NS_PER_US))
     }
 
     /// When the pressure is read next; `None` when its reading is off.

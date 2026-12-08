@@ -47,6 +47,12 @@ impl Nanos {
     pub const fn saturating_since(self, earlier: Nanos) -> NanoDuration {
         NanoDuration(self.0.saturating_sub(earlier.0))
     }
+
+    /// The instant `duration` after this one, held at `u64::MAX` nanoseconds.
+    #[inline]
+    pub const fn saturating_add(self, duration: NanoDuration) -> Nanos {
+        Nanos(self.0.saturating_add(duration.0))
+    }
 }
 
 /// A duration, in nanoseconds.
@@ -274,6 +280,16 @@ mod tests {
         // Just past 2^64 nanoseconds: the seconds fit, their sum with the part does not.
         let past = core::time::Duration::new(u64::MAX / NS_PER_SECOND, 999_999_999);
         assert_eq!(NanoDuration::from_duration(past), NanoDuration(u64::MAX));
+    }
+
+    #[test]
+    fn an_instant_plus_a_duration_saturates() {
+        assert_eq!(Nanos(5).saturating_add(NanoDuration(7)), Nanos(12));
+        assert_eq!(
+            Nanos(u64::MAX - 1).saturating_add(NanoDuration(2)),
+            Nanos(u64::MAX)
+        );
+        assert_eq!(Nanos(9).saturating_add(NanoDuration(0)), Nanos(9));
     }
 
     /// Threads reading the clock together, and readings per thread.
