@@ -309,7 +309,7 @@ pub struct Resolution {
     pub(crate) collisions: u32,
     /// The steps of the walks that the tests count.
     #[cfg(test)]
-    pub(crate) steps: core::cell::Cell<u64>,
+    pub(crate) steps: crate::document::StepCount,
 }
 
 impl Resolution {

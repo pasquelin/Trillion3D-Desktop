@@ -13,7 +13,7 @@ use t3dd_command::JobStep;
 use t3dd_ecs::FrozenTypes;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
-use crate::compose::{ResolveContext, ResolveLimits, Resolution, Resolver};
+use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use crate::document::{Document, DocumentLimits, DocumentRead, DocumentReading};
 use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
 use crate::format::{ReadReport, RecordReader};
@@ -153,10 +153,7 @@ impl LoadJob {
                 errors: report.errors,
             });
         }
-        let key = self
-            .document
-            .key()
-            .ok_or(ProjectionError::Unidentified)?;
+        let key = self.document.key().ok_or(ProjectionError::Unidentified)?;
         let mut sources = ProjectionSources::new(core::mem::take(&mut self.document));
         for source in core::mem::take(&mut self.request.sources) {
             sources.push(source);
@@ -224,8 +221,7 @@ impl SteppedJob for LoadJob {
                     &self.request.not_hosted,
                     self.request.max_reported_errors,
                 );
-                self.back
-                    .failed(self.request.track, Some((error, report)));
+                self.back.failed(self.request.track, Some((error, report)));
                 JobStep::Done
             }
         }

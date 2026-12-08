@@ -8,14 +8,15 @@
 use std::collections::VecDeque;
 
 use t3dd_base::{ModuleName, NanoDuration, StableId, ThreadStopwatch, TrackId};
-use t3dd_ecs::{BatchOrigin, EntityHandle, World};
+use t3dd_ecs::{BatchOrigin, CreationBatch, EntityHandle, World};
 
 use crate::document::DocumentKey;
 use crate::load::LoadReport;
 use crate::project::error::ProjectionError;
+use crate::project::partial::{AddStep, Adding};
 use crate::project::reserve::HandleReservation;
 use crate::project::resource::{
-    FilledProjection, PreparedProjection, ProjectionMode, Projected, SCENE_MODULE, SceneWorld,
+    FilledProjection, PreparedProjection, Projected, ProjectionMode, SCENE_MODULE, SceneWorld,
     TrackWork,
 };
 use crate::settings::{Resume, Reveal};
@@ -120,6 +121,11 @@ pub(crate) enum UnderWay {
         entities: Vec<EntityHandle>,
         finished: Option<ProjectionFinished>,
     },
+    /// Deferred objects being projected, at the node, into the world of their document.
+    Adding {
+        adding: Box<Adding>,
+        finished: ProjectionFinished,
+    },
 }
 
 impl UnderWay {
@@ -127,6 +133,7 @@ impl UnderWay {
     fn document(&self) -> Option<DocumentKey> {
         match self {
             Self::Reserving { prepared, .. } => Some(prepared.document),
+            Self::Adding { adding, .. } => Some(adding.document),
             Self::Filling { document, .. } => Some(*document),
             Self::Applying { filled, .. } => Some(filled.prepared.document),
             Self::Removing { finished, .. } => finished.map(|finished| finished.document),
@@ -249,7 +256,10 @@ fn answers(work: &TrackWork, document: DocumentKey) -> bool {
     match work {
         TrackWork::Filled(filled) => filled.prepared.document == document,
         TrackWork::FillFailed { document: of, .. } | TrackWork::Cancel(of) => *of == document,
-        TrackWork::Prepared(_) | TrackWork::Unload(_) | TrackWork::Remove { .. } => false,
+        TrackWork::Prepared(_)
+        | TrackWork::Unload(_)
+        | TrackWork::Remove { .. }
+        | TrackWork::Add(_) => false,
     }
 }
 
@@ -287,7 +297,10 @@ fn start(world: &mut World, work: TrackWork) -> Result<Option<UnderWay>, Project
         TrackWork::Cancel(_) => None,
         TrackWork::Unload(document) => {
             let mut state = world.resource_mut::<SceneWorld>()?;
-            let at = state.projected.iter().position(|found| found.key == document);
+            let at = state
+                .projected
+                .iter()
+                .position(|found| found.key == document);
             at.map(|at| {
                 let mut projected = state.projected.swap_remove(at);
                 let entities = core::iter::from_fn(|| projected.map.pop())
@@ -301,12 +314,30 @@ fn start(world: &mut World, work: TrackWork) -> Result<Option<UnderWay>, Project
         }
         TrackWork::Remove { document, objects } => {
             let mut state = world.resource_mut::<SceneWorld>()?;
-            state
-                .find_mut(document)
-                .map(|projected| UnderWay::Removing {
+            state.find_mut(document).map(|projected| {
+                // Taken out, they are deferred again: the next resolution leaves them out.
+                projected.expanded.retain(|id| !objects.contains(id));
+                UnderWay::Removing {
                     entities: take_subtrees(projected, &objects),
                     finished: None,
-                })
+                }
+            })
+        }
+        TrackWork::Add(request) => {
+            let document = request.document;
+            Adding::begin(world, *request)?.map(|adding| UnderWay::Adding {
+                adding,
+                finished: ProjectionFinished {
+                    document,
+                    mode: ProjectionMode::Edit,
+                    entities: 0,
+                    identities_refused: 0,
+                    dangling: 0,
+                    resume: false,
+                    reveal_downgraded: false,
+                    cancelled: false,
+                },
+            })
         }
     })
 }
@@ -420,6 +451,15 @@ fn answer(
             uninstall(world, finished.document)?;
             Ok(Some(cancelled_removing(&filled.prepared, applied)))
         }
+        (Some(UnderWay::Adding { adding, finished }), _) if cancel => {
+            let made = adding.cancel(world)?;
+            let mut finished = finished;
+            finished.cancelled = true;
+            Ok(Some(UnderWay::Removing {
+                entities: made,
+                finished: Some(finished),
+            }))
+        }
         // Any other pairing: the work under way stays.
         (under_way, _) => Ok(under_way),
     }
@@ -455,17 +495,14 @@ fn advance(
             prepared,
             mut reservation,
         } => {
-            let reserved = match reservation.reserve(
-                world,
-                prepared.options.reserve_chunk,
-                passage.left(),
-            ) {
-                Ok(reserved) => reserved,
-                Err(error) => {
-                    reservation.cancel(world)?;
-                    return Err(error.into());
-                }
-            };
+            let reserved =
+                match reservation.reserve(world, prepared.options.reserve_chunk, passage.left()) {
+                    Ok(reserved) => reserved,
+                    Err(error) => {
+                        reservation.cancel(world)?;
+                        return Err(error.into());
+                    }
+                };
             passage.progress.reserved = passage.progress.reserved.saturating_add(reserved.entities);
             if !reserved.done {
                 return Ok(Next::Stop(Some(UnderWay::Reserving {
@@ -495,41 +532,41 @@ fn advance(
         }
         // The filling is off the frame: the node waits for its end in the inbox.
         filling @ UnderWay::Filling { .. } => Ok(Next::Stop(Some(filling))),
+        UnderWay::Adding {
+            mut adding,
+            mut finished,
+        } => {
+            let left = passage.left();
+            let stopwatch = &passage.stopwatch;
+            let budget = passage.budget;
+            let mut spent = || stopwatch.elapsed() >= budget;
+            let step = adding.step(world, &mut spent, left, &mut passage.progress.reserved)?;
+            if matches!(step, AddStep::Stopped) {
+                return Ok(Next::Stop(Some(UnderWay::Adding { adding, finished })));
+            }
+            if let Some(batch) = adding.batch.as_mut()
+                && !apply_groups(world, batch, false, passage, &mut finished)?
+            {
+                return Ok(Next::Stop(Some(UnderWay::Adding { adding, finished })));
+            }
+            said_collisions(&finished);
+            finished.entities = adding.install(world)?;
+            end(track, (finished, &LoadReport::default()), passage, service);
+            Ok(Next::Go(None))
+        }
         UnderWay::Applying {
             mut filled,
             mut finished,
             at_once,
         } => {
-            let origin = BatchOrigin::Service { owner: SCENE_OWNER };
-            loop {
-                let progress = world.apply_creation_batch(&mut filled.batch, origin)?;
-                passage.progress.groups = passage.progress.groups.saturating_add(progress.groups_applied);
-                passage.progress.entities =
-                    passage.progress.entities.saturating_add(progress.rows_applied);
-                finished.entities = finished.entities.saturating_add(progress.rows_applied);
-                finished.identities_refused = finished
-                    .identities_refused
-                    .saturating_add(progress.identities_refused);
-                if progress.done() {
-                    break;
-                }
-                if !at_once && passage.spent() {
-                    return Ok(Next::Stop(Some(UnderWay::Applying {
-                        filled,
-                        finished,
-                        at_once,
-                    })));
-                }
+            if !apply_groups(world, &mut filled.batch, at_once, passage, &mut finished)? {
+                return Ok(Next::Stop(Some(UnderWay::Applying {
+                    filled,
+                    finished,
+                    at_once,
+                })));
             }
-            if finished.identities_refused > 0 {
-                t3dd_journal::journal!(
-                    warn,
-                    "scene",
-                    "scene.identity_collision: {} objects of the document {} were not made: the world already holds their identity",
-                    finished.identities_refused,
-                    finished.document.0
-                );
-            }
+            said_collisions(&finished);
             // Made entities are counted by what the world holds: a refused row holds none.
             finished.entities = t3dd_base::noise::saturated_u32(
                 filled
@@ -568,6 +605,52 @@ fn advance(
             }
             Ok(Next::Go(None))
         }
+    }
+}
+
+/// Applies whole groups of `batch`, origin `Service { owner: "scene" }`, until it is done or,
+/// unless `at_once`, until the passage is spent: at least one call, which the world bounds by
+/// its own budget. Whether the batch is done.
+fn apply_groups(
+    world: &mut World,
+    batch: &mut CreationBatch,
+    at_once: bool,
+    passage: &mut Passage,
+    finished: &mut ProjectionFinished,
+) -> Result<bool, ProjectionError> {
+    let origin = BatchOrigin::Service { owner: SCENE_OWNER };
+    loop {
+        let progress = world.apply_creation_batch(batch, origin)?;
+        passage.progress.groups = passage
+            .progress
+            .groups
+            .saturating_add(progress.groups_applied);
+        passage.progress.entities = passage
+            .progress
+            .entities
+            .saturating_add(progress.rows_applied);
+        finished.identities_refused = finished
+            .identities_refused
+            .saturating_add(progress.identities_refused);
+        if progress.done() {
+            return Ok(true);
+        }
+        if !at_once && passage.spent() {
+            return Ok(false);
+        }
+    }
+}
+
+/// Says the objects a projection did not make because the world already held their identity.
+fn said_collisions(finished: &ProjectionFinished) {
+    if finished.identities_refused > 0 {
+        t3dd_journal::journal!(
+            warn,
+            "scene",
+            "scene.identity_collision: {} objects of the document {} were not made: the world already holds their identity",
+            finished.identities_refused,
+            finished.document.0
+        );
     }
 }
 
@@ -631,8 +714,13 @@ fn install_with(
     let mut projected = Projected {
         key: document,
         sources: edited.then_some(sources),
-        resolution: if edited { resolution } else { Default::default() },
+        resolution: if edited {
+            resolution
+        } else {
+            Default::default()
+        },
         map: crate::project::map::ProjectionMap::new(),
+        expanded: Vec::new(),
     };
     for (id, entity) in live {
         projected.map.insert(id, entity);

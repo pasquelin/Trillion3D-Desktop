@@ -1747,7 +1747,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn at_one_any_dead_room_compacts() -> Result<(), DocumentError> {
+    fn at_one_any_dead_room_compacts() -> Result<(), Box<dyn std::error::Error>> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
@@ -1755,7 +1755,7 @@ pub(crate) mod tests {
         document.set_name(slot, Some("Name 0"))?;
         assert!(document.waste.texts > 0);
         // At 1, the total room may not pass the live room: any dead room is compacted.
-        document.set_compact_dead_factor(1);
+        document.set_compact_dead_factor(1)?;
         document.set_name(slot, Some("Name 1"))?;
         assert_eq!(document.waste.texts, 0);
         assert_eq!(document.name(slot), Some("Name 1"));
@@ -1763,11 +1763,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn at_four_a_document_keeps_up_to_four_times_its_content() -> Result<(), DocumentError> {
+    fn at_four_a_document_keeps_up_to_four_times_its_content()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
-        document.set_compact_dead_factor(4);
+        document.set_compact_dead_factor(4)?;
         let mut name = String::new();
         let mut kept_past_twice = false;
         for rank in 0..1000_u32 {

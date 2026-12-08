@@ -7,6 +7,7 @@
 //! each lot adds the fields whose type it writes (DEC-234).
 
 use crate::compose::{CatalogLimits, DocumentCatalog};
+use crate::settings::SettingOutOfRange;
 
 /// The global state of the module, outside any world: lent to the node S2 of the service
 /// batch of the main track only (docs/design/scene.md §3.15, §4): one writer, no other
@@ -19,9 +20,13 @@ pub struct SceneCatalog {
 impl SceneCatalog {
     /// The state of a module switched on: its catalog of documents with the room `limits`
     /// reserve (`scene.documents.capacity`, `scene.documents.limit`).
-    pub fn new(limits: CatalogLimits) -> Self {
-        Self {
-            documents: DocumentCatalog::new(limits),
-        }
+    ///
+    /// # Errors
+    ///
+    /// A bound out of the range of its setting (`setting.out_of_range`).
+    pub fn new(limits: CatalogLimits) -> Result<Self, SettingOutOfRange> {
+        Ok(Self {
+            documents: DocumentCatalog::new(limits)?,
+        })
     }
 }

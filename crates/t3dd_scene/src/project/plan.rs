@@ -17,12 +17,11 @@
 
 use t3dd_base::StableId;
 use t3dd_collections::{FastMap, NameId};
-use t3dd_ecs::{
-    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role,
-    StableIdentity,
-};
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::spatial::ParentLink;
+use t3dd_ecs::{
+    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity,
+};
 use t3dd_reflect::Reflect;
 
 use crate::compose::{CompositionSources, Resolution, ValueScratch};
@@ -233,9 +232,9 @@ impl ProjectionPlan {
         // Each object planned, in the order of its group.
         let places = core::mem::take(&mut self.places);
         self.objects.reserve(places.len());
-        let planned = places
-            .iter()
-            .try_for_each(|&index| self.plan_object(index, resolution, sources, types, &derived, options));
+        let planned = places.iter().try_for_each(|&index| {
+            self.plan_object(index, resolution, sources, types, &derived, options)
+        });
         self.places = places;
         planned
     }
@@ -276,8 +275,11 @@ impl ProjectionPlan {
         })?;
         let end = t3dd_base::noise::saturated_u32(self.keys.len());
         self.section_keys.clear();
-        self.section_keys
-            .extend_from_slice(self.keys.get(start as usize..end as usize).unwrap_or_default());
+        self.section_keys.extend_from_slice(
+            self.keys
+                .get(start as usize..end as usize)
+                .unwrap_or_default(),
+        );
         let identity = matches!(options.identities, StableIds::Keep);
         for (wanted, key) in [
             (identity, derived.identity),
@@ -457,7 +459,12 @@ impl BatchFill {
         self.section_handles
             .resize(plan.objects.len(), EntityHandle::DANGLING);
         for (object, &handle) in plan.objects.iter().zip(handles) {
-            let at = self.starts.get(object.section as usize).copied().unwrap_or(0) + object.row as usize;
+            let at = self
+                .starts
+                .get(object.section as usize)
+                .copied()
+                .unwrap_or(0)
+                + object.row as usize;
             if let Some(slot) = self.section_handles.get_mut(at) {
                 *slot = handle;
             }

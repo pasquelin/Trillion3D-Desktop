@@ -6,6 +6,7 @@
 //! (`scene.memory_insufficient`).
 
 use crate::project::ProjectionError;
+use crate::settings::SceneLoadSettings;
 
 /// Fixed (measure: bench/resultats/P1/prep-scene-formats.json, Q-SC3): the peak of a reading
 /// block by block, text included, in hundredths of the size of the text: 1.04 times.
@@ -25,8 +26,8 @@ pub fn estimate_peak(text_bytes: u64) -> u64 {
 }
 
 /// Admits the loading of a text of `text_bytes` bytes while `allowed_left` bytes of the memory
-/// allowed to the process remain, `margin_fraction` of which it may take
-/// (`scene.load.memory_margin_fraction`): its estimated peak.
+/// allowed to the process remain, the share `scene.load.memory_margin_fraction` of `settings`
+/// of which it may take: its estimated peak.
 ///
 /// # Errors
 ///
@@ -34,10 +35,12 @@ pub fn estimate_peak(text_bytes: u64) -> u64 {
 pub fn admit_loading(
     text_bytes: u64,
     allowed_left: u64,
-    margin_fraction: f64,
+    settings: &SceneLoadSettings,
 ) -> Result<u64, ProjectionError> {
     let estimate = estimate_peak(text_bytes);
-    let room = t3dd_base::noise::whole_of(t3dd_base::noise::real(allowed_left) * margin_fraction);
+    let room = t3dd_base::noise::whole_of(
+        t3dd_base::noise::real(allowed_left) * settings.memory_margin_fraction,
+    );
     if estimate > room {
         return Err(ProjectionError::MemoryInsufficient { estimate, room });
     }
@@ -49,16 +52,15 @@ mod tests {
     use t3dd_base::HasErrorCode;
 
     use super::*;
-    use crate::settings::SceneLoadSettings;
 
     #[test]
     fn a_loading_starts_only_if_its_peak_holds_in_its_margin() {
         // 1 MiB of text: 1.04 MiB to read it, 2 MiB of values.
         let text = 1_048_576;
         assert_eq!(estimate_peak(text), 1_090_519 + 2 * text);
-        let margin = SceneLoadSettings::MEMORY_MARGIN_FRACTION_DEFAULT;
-        assert!(admit_loading(text, 8 * text, margin).is_ok());
-        let refused = admit_loading(text, 4 * text, margin);
+        let settings = SceneLoadSettings::default();
+        assert!(admit_loading(text, 8 * text, &settings).is_ok());
+        let refused = admit_loading(text, 4 * text, &settings);
         assert!(
             matches!(refused, Err(ProjectionError::MemoryInsufficient { room, .. }) if room == 2 * text)
         );

@@ -61,6 +61,8 @@ pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit,
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
+#[cfg(test)]
+pub(crate) use store::StepCount;
 pub(crate) use store::id_text;
 pub use store::{Children, Document, DocumentKey, ObjectSlot};
 pub use write::{DocumentWriter, DocumentWritten};

@@ -31,7 +31,7 @@ use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
-use crate::settings::{SceneCompositionSettings, SceneDocumentSettings};
+use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOutOfRange};
 
 /// The bounds of a resolution, from the settings of the scene: made by `from_settings` from
 /// the values the registry resolved and checked, or by `Default` from their declared defaults.
@@ -46,6 +46,28 @@ pub struct ResolveLimits {
 }
 
 impl ResolveLimits {
+    /// The bounds `max_depth` and `decoded_keep_ratio`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(max_depth: u32, decoded_keep_ratio: u32) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneCompositionSettings::MAX_DEPTH,
+            max_depth,
+            &SceneCompositionSettings::MAX_DEPTH_RANGE,
+        )?;
+        SettingOutOfRange::check(
+            SceneCompositionSettings::DECODED_KEEP_RATIO,
+            decoded_keep_ratio,
+            &SceneCompositionSettings::DECODED_KEEP_RATIO_RANGE,
+        )?;
+        Ok(Self {
+            max_depth,
+            decoded_keep_ratio,
+        })
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.composition)

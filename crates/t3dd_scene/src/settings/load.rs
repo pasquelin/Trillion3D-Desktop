@@ -7,7 +7,9 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings};
 
 /// What a world shows while a document is projected into it (`scene.load.reveal`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
 #[reflect(name = "scene.reveal_choice")]
 pub enum Reveal {
     /// The groups appear at each service batch, parents first, each whole.
@@ -18,7 +20,9 @@ pub enum Reveal {
 }
 
 /// When a track made for a document of play starts to play (`scene.load.resume`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
 #[reflect(name = "scene.resume_choice")]
 pub enum Resume {
     /// At the service batch that applies the last group, never before.
@@ -29,7 +33,9 @@ pub enum Resume {
 }
 
 /// What a loading in play does with a block it cannot read (`scene.load.on_error`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
 #[reflect(name = "scene.on_error_choice")]
 pub enum OnError {
     /// Nothing is applied: a game never starts on a world half read.
@@ -40,7 +46,9 @@ pub enum OnError {
 }
 
 /// Whether the entities of a scene loaded in play keep their identity (`scene.play.stable_ids`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
 #[reflect(name = "scene.stable_ids_choice")]
 pub enum StableIds {
     /// Kept: the identity of the network, the saves and the links between scenes need it.
@@ -149,7 +157,9 @@ mod tests {
         let defaults = SceneLoadSettingSets::default();
         assert_eq!(
             value(&registry, "scene.load.reserve_chunk"),
-            Some(SettingValue::Unsigned(u64::from(defaults.load.reserve_chunk)))
+            Some(SettingValue::Unsigned(u64::from(
+                defaults.load.reserve_chunk
+            )))
         );
         assert_eq!(
             value(&registry, "scene.load.max_reported_errors"),

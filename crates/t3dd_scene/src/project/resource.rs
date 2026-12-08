@@ -18,9 +18,10 @@ use crate::compose::Resolution;
 use crate::document::{Document, DocumentKey};
 use crate::load::LoadReport;
 use crate::project::map::ProjectionMap;
+use crate::project::partial::AddRequest;
 use crate::project::plan::ProjectionPlan;
 use crate::project::sources::ProjectionSources;
-use crate::settings::{Resume, Reveal, StableIds};
+use crate::settings::{Resume, Reveal, SceneLoadSettingSets, StableIds};
 
 /// Fixed (format): the name of the module the resources of the scene belong to.
 pub(crate) const SCENE_MODULE: &str = "scene";
@@ -68,6 +69,30 @@ pub struct ProjectionOptions {
     /// The entities the scene node reserves between two looks at its deadline
     /// (`scene.load.reserve_chunk`).
     pub reserve_chunk: u32,
+}
+
+impl ProjectionOptions {
+    /// The options `settings` give a projection in `mode` (the values the registry resolved
+    /// for the track), for a track made for the document or not, paused or not. A document
+    /// edited always keeps its identities: `scene.play.stable_ids` is read in play only.
+    pub fn from_settings(
+        settings: &SceneLoadSettingSets,
+        mode: ProjectionMode,
+        (made_for_it, paused): (bool, bool),
+    ) -> Self {
+        Self {
+            mode,
+            reveal: settings.load.reveal,
+            resume: settings.load.resume,
+            identities: match mode {
+                ProjectionMode::Edit => StableIds::Keep,
+                ProjectionMode::Play => settings.play.stable_ids,
+            },
+            made_for_it,
+            paused,
+            reserve_chunk: settings.load.reserve_chunk,
+        }
+    }
 }
 
 /// A projection prepared off the frame (`load::LoadJob`, or a projection asked of a document
@@ -134,6 +159,9 @@ pub enum TrackWork {
         /// The objects at the top of what goes.
         objects: Vec<StableId>,
     },
+    /// Project deferred objects of a document edited in this world, with everything under
+    /// them (`scene.projection.add`).
+    Add(Box<AddRequest>),
 }
 
 /// A document projected into this world.
@@ -147,6 +175,8 @@ pub(crate) struct Projected {
     pub(crate) resolution: Resolution,
     /// Its entities.
     pub(crate) map: ProjectionMap,
+    /// The deferred objects projected on demand: resolved, with what lies under them.
+    pub(crate) expanded: Vec<StableId>,
 }
 
 /// The private state of the scene in a world.

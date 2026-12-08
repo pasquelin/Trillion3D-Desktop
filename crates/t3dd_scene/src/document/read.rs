@@ -28,7 +28,7 @@ use crate::format::{
 };
 use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
-use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings};
+use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings, SettingOutOfRange};
 
 /// The keys an object record holds whole: an object with these keys only, uncommented, keeps
 /// nothing by syntax.
@@ -50,6 +50,22 @@ pub struct DocumentLimits {
 }
 
 impl DocumentLimits {
+    /// The bound `source_key_max_bytes`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(source_key_max_bytes: u32) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneSourceKeySettings::MAX_BYTES,
+            source_key_max_bytes,
+            &SceneSourceKeySettings::MAX_BYTES_RANGE,
+        )?;
+        Ok(Self {
+            source_key_max_bytes,
+        })
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.source_key)
@@ -290,7 +306,11 @@ impl RecordSink for Builder<'_> {
         match document.index.get(&head.id).copied() {
             Some(first) => {
                 flags |= flag::DUPLICATE;
-                let first_line = self.reading.spots.get(first as usize).map_or(0, |spot| spot.line);
+                let first_line = self
+                    .reading
+                    .spots
+                    .get(first as usize)
+                    .map_or(0, |spot| spot.line);
                 if let Some(record) = document.records.get_mut(first as usize) {
                     record.flags |= flag::DUPLICATE;
                 }
@@ -299,7 +319,8 @@ impl RecordSink for Builder<'_> {
                     "{}, first at line {first_line}",
                     id_text(head.id, &mut text)
                 );
-                self.reading.remarks
+                self.reading
+                    .remarks
                     .add(codes::OBJECT_ID_DUPLICATE, head.spot, &subject);
             }
             None => {
@@ -324,7 +345,8 @@ impl RecordSink for Builder<'_> {
         };
         if !is_order_key(head.order) {
             // Kept as it is; a sibling still finds a key next to it, by its bytes.
-            self.reading.remarks
+            self.reading
+                .remarks
                 .add(format_codes::VALUE_INVALID, head.spot, "order");
         }
         let order = document.store_text(head.order);
@@ -352,7 +374,8 @@ impl RecordSink for Builder<'_> {
                 aux.source_key = Some(range);
             }
             if key.len() > self.limits.source_key_max_bytes as usize {
-                self.reading.remarks
+                self.reading
+                    .remarks
                     .add(format_codes::VALUE_INVALID, head.spot, "source_key");
             }
         }
@@ -412,7 +435,12 @@ impl RecordSink for Builder<'_> {
                 // said, and the value kept as a block, never lost. Its copy is written once
                 // the references of the reading are known; a type without a starting value
                 // is written at once, with none.
-                let spot = self.reading.spots.get(open as usize).copied().unwrap_or_default();
+                let spot = self
+                    .reading
+                    .spots
+                    .get(open as usize)
+                    .copied()
+                    .unwrap_or_default();
                 self.reading.remarks.add(
                     format_codes::VALUE_INVALID,
                     spot,

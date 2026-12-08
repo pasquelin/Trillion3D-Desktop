@@ -9,9 +9,11 @@
 //! A name of setting is the domain of its set followed by the name of its field: one set per
 //! domain, gathered in `SceneDocumentSettings`.
 
-use t3dd_base::{BuildSetting, build_setting};
+use core::ops::RangeInclusive;
+
+use t3dd_base::{BuildSetting, ErrorCode, HasErrorCode, build_setting};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, SettingSetDecl, Settings};
+use t3dd_settings::{SettingList, SettingRef, SettingSetDecl, Settings};
 
 /// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds; below,
 /// it would spare a few tens of bytes of stack, and a deep path would cost its depth squared.
@@ -161,6 +163,87 @@ pub struct SceneQuerySettings {
               takes_effect = build(reason = "the window is the length of an array on the stack of a lookup"))]
     pub ancestor_window: u64,
 }
+
+/// A value of a setting of the scene given out of its range to a constructor open to the code
+/// without the registry (amendment 19 points 8 (f) and 10 (d); `reglages.md` amendment 19
+/// point 14): refused with the range its declaration gives, never taken in silence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SettingOutOfRange {
+    /// The setting, as its declaration names it.
+    pub setting: &'static str,
+    /// The value given.
+    pub value: u64,
+    /// The least value the declaration admits.
+    pub least: u64,
+    /// The most.
+    pub most: u64,
+}
+
+impl SettingOutOfRange {
+    /// Refuses `value` of `setting` out of `range`, the range its declaration gives.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, with the range.
+    pub(crate) fn check(
+        setting: SettingRef,
+        value: u32,
+        range: &RangeInclusive<u32>,
+    ) -> Result<(), Self> {
+        if range.contains(&value) {
+            return Ok(());
+        }
+        Err(Self {
+            setting: setting.name(),
+            value: u64::from(value),
+            least: u64::from(*range.start()),
+            most: u64::from(*range.end()),
+        })
+    }
+
+    /// `check` for a setting of 64 bits.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, with the range.
+    pub(crate) fn check_wide(
+        setting: SettingRef,
+        value: u64,
+        range: &RangeInclusive<u64>,
+    ) -> Result<(), Self> {
+        if range.contains(&value) {
+            return Ok(());
+        }
+        Err(Self {
+            setting: setting.name(),
+            value,
+            least: *range.start(),
+            most: *range.end(),
+        })
+    }
+}
+
+impl HasErrorCode for SettingOutOfRange {
+    fn code(&self) -> ErrorCode {
+        t3dd_settings::codes::OUT_OF_RANGE
+    }
+}
+
+impl core::fmt::Display for SettingOutOfRange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{}: {} is {}, out of its range {} to {}; give a value within the range",
+            self.code(),
+            self.setting,
+            self.value,
+            self.least,
+            self.most
+        )
+    }
+}
+
+impl std::error::Error for SettingOutOfRange {}
 
 /// Every setting of the documents that the merged lots read: one set per domain. The module
 /// (lot scene-L7) inscribes `SETS` and passes the values the registry resolved.
@@ -327,7 +410,7 @@ mod tests {
         let mut settings = SceneDocumentSettings::default();
         settings.documents.capacity = capacity;
         settings.documents.limit = limit;
-        let mut catalog = DocumentCatalog::new(CatalogLimits::from_settings(&settings));
+        let mut catalog = DocumentCatalog::new(CatalogLimits::from_settings(&settings))?;
         assert_eq!(catalog.capacity(), capacity);
         let key = |rank: u32| DocumentKey(StableId::from_parts(1, u64::from(rank)));
         for rank in 0..limit {
@@ -340,7 +423,7 @@ mod tests {
                 limit
             })
         );
-        let defaults = DocumentCatalog::new(CatalogLimits::default());
+        let defaults = DocumentCatalog::new(CatalogLimits::default())?;
         assert_eq!(defaults.capacity(), 1_024);
         Ok(())
     }

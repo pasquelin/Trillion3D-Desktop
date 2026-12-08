@@ -30,7 +30,7 @@ use crate::format::syntax::SyntaxReader;
 use crate::format::syntax::tree::{
     ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, PARENT, SourceTree, TARGET, Table, TableKind,
 };
-use crate::settings::{SceneDiffSettings, SceneDocumentSettings};
+use crate::settings::{SceneDiffSettings, SceneDocumentSettings, SettingOutOfRange};
 
 /// What a difference is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -204,6 +204,26 @@ impl DiffWindow {
         skip: 0,
         limit: NonZeroU64::MAX,
     };
+
+    /// The page of `limit` entries after the first `skip`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A limit out of the range of `scene.diff.max_entries` (`setting.out_of_range`).
+    pub fn new(skip: u64, limit: u64) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check_wide(
+            SceneDiffSettings::MAX_ENTRIES,
+            limit,
+            &SceneDiffSettings::MAX_ENTRIES_RANGE,
+        )?;
+        let limit = NonZeroU64::new(limit).ok_or(SettingOutOfRange {
+            setting: SceneDiffSettings::MAX_ENTRIES.name(),
+            value: 0,
+            least: *SceneDiffSettings::MAX_ENTRIES_RANGE.start(),
+            most: *SceneDiffSettings::MAX_ENTRIES_RANGE.end(),
+        })?;
+        Ok(Self { skip, limit })
+    }
 
     /// The first page that `settings` bound (`scene.diff.max_entries`).
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {

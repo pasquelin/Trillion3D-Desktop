@@ -83,8 +83,7 @@ impl FillJob {
             sources: &prepared.sources,
             projected: None,
         };
-        self.fill
-            .fill(&inputs, batch, &mut || ctx.should_yield())
+        self.fill.fill(&inputs, batch, &mut || ctx.should_yield())
     }
 }
 

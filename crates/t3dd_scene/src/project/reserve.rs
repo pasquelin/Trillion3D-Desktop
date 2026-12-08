@@ -69,10 +69,7 @@ impl HandleReservation {
         let mut done = ReservedSlices::default();
         while self.reserved < self.handles.len() {
             let end = (self.reserved + chunk).min(self.handles.len());
-            let slice = self
-                .handles
-                .get_mut(self.reserved..end)
-                .unwrap_or_default();
+            let slice = self.handles.get_mut(self.reserved..end).unwrap_or_default();
             world.reserve_entities(slice)?;
             done.entities = done
                 .entities
