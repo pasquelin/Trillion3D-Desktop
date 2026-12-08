@@ -1167,7 +1167,7 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     let Some(case) = table.case(index) else {
         return LaneClosed { dropped: 0 };
     };
-    // The queue borrowed before the lane is closed, and kept until what waits is dropped: a
+    // The queue borrowed before the lane is closed, and kept until the end of its emptying: a
     // drain may free the case as soon as it is closed, and an opening that takes it again waits
     // out this borrow before it touches the case (`put_cell`), so that nothing of the lane
     // opened again is ever dropped here.
@@ -1189,7 +1189,7 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     // point 4).
     core::sync::atomic::fence(Ordering::SeqCst);
     #[cfg(test)]
-    panic_tests::hold_close(case);
+    crate::participant::hold_at_point(&case.holds_close, &case.close_held);
     let words = case.words(&table.waiting, generation);
     let lane = EngineLane {
         shared,
@@ -1210,6 +1210,9 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
             dropped += 1;
         }
     }
+    // Emptied: nothing below touches the queue. A case taken again from here on carries
+    // another generation, and the free below fails on it without a write.
+    drop(queue);
     case.dropped
         .fetch_add(u64::from(dropped), Ordering::Relaxed);
     core::sync::atomic::fence(Ordering::SeqCst);
@@ -1747,16 +1750,6 @@ mod panic_tests {
         case.refuses_head.load(Ordering::Relaxed) && case.refuses_head.swap(false, Ordering::AcqRel)
     }
 
-    /// Tests only: the close of `case` holds once its phase is written, while a test asks it,
-    /// and says so — at most the bound of `until`, so that a test that fails never leaves it
-    /// hanging.
-    pub(super) fn hold_close(case: &LaneCase) {
-        if case.holds_close.load(Ordering::Acquire) {
-            case.close_held.store(true, Ordering::Release);
-            let _let_go = until(|| !case.holds_close.load(Ordering::Acquire));
-        }
-    }
-
     /// A sequencer of the band `Service`.
     fn sequencer(name: &'static str) -> LaneSpec {
         LaneSpec {
@@ -2007,10 +2000,15 @@ mod panic_tests {
                 pushed.store(true, Ordering::Release);
                 Ok(again)
             });
-            let _pushed = t3dd_base::test_support::until_within(SETTLE, SETTLE_LOOK, &mut || {
+            let went_on = t3dd_base::test_support::until_within(SETTLE, SETTLE_LOOK, &mut || {
                 pushed.load(Ordering::Acquire)
             });
+            // The close let go before any check, so that a test that fails never leaves it held.
             case.holds_close.store(false, Ordering::Release);
+            assert!(
+                !went_on,
+                "the opening did not wait out the borrow of the close"
+            );
             (closer.join(), opener.join())
         });
         let closed = closed.unwrap_or_else(|_| panic!("the close panicked"));
