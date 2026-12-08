@@ -1559,12 +1559,12 @@ static KEYED_WITH_COMPANION: ComponentSet = ComponentSet {
 
 #[test]
 fn a_companion_outside_the_archetype_is_refused() -> Outcome {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&HOLD);
-    registry.declare(&KEYED_WITH_COMPANION);
-    let refused = World::new(&registry.freeze()?, &page_rules())
-        .err()
-        .ok_or("a companion it would never give")?;
+    let refused = World::new(
+        &t3dd_ecs::test_support::types_of(&[&HOLD, &KEYED_WITH_COMPANION])?,
+        &page_rules(),
+    )
+    .err()
+    .ok_or("a companion it would never give")?;
     assert!(matches!(
         refused,
         EcsError::DeclarationRefused {

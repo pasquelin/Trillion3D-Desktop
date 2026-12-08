@@ -1255,9 +1255,10 @@ mod tests {
             page_bytes: 16 * KIB_32,
             ..test_facts()
         };
-        let mut types = TypeRegistry::new();
-        types.declare(&GLOW_TYPES);
-        let world = World::new(&types.freeze()?, &EcsRules::from_settings(&settings, facts))?;
+        let world = World::new(
+            &crate::test_support::types_of(&[&GLOW_TYPES])?,
+            &EcsRules::from_settings(&settings, facts),
+        )?;
         assert_eq!(
             world.status()?.chunk_target_bytes,
             settings.chunk.target_bytes
@@ -1295,9 +1296,7 @@ mod tests {
 
     /// A world of the sparks and the rings made with `rules`.
     fn ring_world_of(rules: &EcsRules) -> Result<World, EcsError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&RING_TYPES);
-        World::new(&types.freeze()?, rules)
+        World::new(&crate::test_support::types_of(&[&RING_TYPES])?, rules)
     }
 
     /// The rows per chunk of the archetype of a spark and a ring of `world`, made with one

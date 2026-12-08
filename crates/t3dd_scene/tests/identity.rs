@@ -2157,9 +2157,7 @@ fn a_restore_that_fails_changes_nothing_and_can_be_played_again() -> Outcome {
     // first value, before any object comes back.
     document.clear();
     let empty = written(&document)?;
-    let mut registry = TypeRegistry::new();
-    registry.declare(&UI_TYPES);
-    let others = registry.freeze()?;
+    let others = t3dd_ecs::test_support::types_of(&[&UI_TYPES])?;
     assert!(document.restore_subtree(&removed, None, &others).is_err());
     assert_eq!(document.len(), 0, "no object came back");
     assert_eq!(written(&document)?, empty, "the same bytes");

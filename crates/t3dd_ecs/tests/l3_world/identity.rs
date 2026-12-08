@@ -35,9 +35,7 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
     assert_eq!(types.modules(), &["identity", "test"]);
     assert!(types.key_of::<StableIdentity>() < Some(position));
     // A former name finds its type.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ALIASED_TYPES);
-    let aliased = registry.freeze()?;
+    let aliased = t3dd_ecs::test_support::types_of(&[&ALIASED_TYPES])?;
     let lantern = aliased.key_of::<Lantern>().ok_or("lantern")?;
     assert_eq!(aliased.type_by_name("alias.lantern")?, lantern);
     assert_eq!(aliased.type_by_name("alias.lamp")?, lantern);
@@ -117,16 +115,12 @@ fn freeze_refuses_what_cannot_hold() {
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&EXTRA_TYPES);
-    assert!(registry.freeze().is_ok());
+    assert!(t3dd_ecs::test_support::types_of(&[&EXTRA_TYPES]).is_ok());
 }
 
 #[test]
 fn solo_build_pays_no_net_marks() -> Outcome {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&NET_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&NET_TYPES])?;
     let replicated = types.type_by_name("net.signal")?;
     let predicted = types.type_by_name("net.stance")?;
     let expected = |built: bool| {

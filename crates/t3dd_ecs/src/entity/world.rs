@@ -3908,8 +3908,7 @@ mod tests {
     use crate::test_support::world_of_sets;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, GroupKey,
-        OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,
-        World,
+        OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, World,
     };
 
     /// A position: a value of a column.
@@ -4119,9 +4118,7 @@ mod tests {
         let mut world = move_world()?;
         let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
         world.cells.run_versions.register(&rewind)?;
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        world.rekey(&registry.freeze()?)?;
+        world.rekey(&crate::test_support::types_of(&[&MOVE_TYPES])?)?;
         let start = world.version().0 + 1;
         let step = VersionRange {
             start: WorldVersion(start),
@@ -4140,9 +4137,7 @@ mod tests {
     #[test]
     fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
         let mut world = move_world()?;
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        let types = registry.freeze()?;
+        let types = crate::test_support::types_of(&[&MOVE_TYPES])?;
         world.set_lanes(1)?;
         let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
         let gone = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
@@ -4342,11 +4337,11 @@ mod tests {
         // Every other list of a destruction given its room, by a larger knot.
         let root = knot(&mut world, 16, false)?;
         world.destroy_now(root)?;
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        registry.declare(&FALL_TYPES);
-        registry.declare(&BIND_TYPES);
-        world.rekey(&registry.freeze()?)?;
+        world.rekey(&crate::test_support::types_of(&[
+            &MOVE_TYPES,
+            &FALL_TYPES,
+            &BIND_TYPES,
+        ])?)?;
         let root = knot(&mut world, 4, true)?;
         let mut outcome = Ok(());
         let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
@@ -4364,9 +4359,7 @@ mod tests {
     fn a_node_bound_by_for_node_refuses_other_types() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let old = world.types().stamp();
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MOVE_TYPES);
-        world.rekey(&registry.freeze()?)?;
+        world.rekey(&crate::test_support::types_of(&[&MOVE_TYPES])?)?;
         let mut binding = world.storage_binding()?;
         let refused = super::StorageBinding::for_node(&mut binding, world.id(), old)
             .map(|_| ())

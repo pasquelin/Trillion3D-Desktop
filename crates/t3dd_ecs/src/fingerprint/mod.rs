@@ -698,9 +698,7 @@ impl World {
 mod tests {
     use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
     use crate::test_support::Two;
-    use crate::{
-        Component, ComponentDecl, ComponentSet, Role, StableIdentity, TypeRegistry, World,
-    };
+    use crate::{Component, ComponentDecl, ComponentSet, Role, StableIdentity, World};
     use t3dd_base::{KIB, StableId};
     use t3dd_collections::ContentHash;
 
@@ -736,9 +734,7 @@ mod tests {
     /// A small world written in the test: three placed entities with an identity, a count on
     /// the second, the first destroyed.
     fn small_world() -> Result<World, Box<dyn std::error::Error>> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&PIN_TYPES);
-        let types = registry.freeze()?;
+        let types = crate::test_support::types_of(&[&PIN_TYPES])?;
         let rules = crate::test_support::test_rules_with_l1d(u32::try_from(64 * KIB)?);
         let mut world = World::new(&types, &rules)?;
         let placed = |rank: u16| {

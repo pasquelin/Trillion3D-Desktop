@@ -316,7 +316,6 @@ mod tests {
 
     use super::*;
     use crate::registry::decl::ComponentSet;
-    use crate::registry::frozen::TypeRegistry;
 
     #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
     #[reflect(name = "graph.mark0")]
@@ -334,9 +333,7 @@ mod tests {
 
     #[test]
     fn the_archetypes_from_a_number_are_those_after_it() -> Result<(), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&MARKS);
-        let types = registry.freeze()?;
+        let types = crate::test_support::types_of(&[&MARKS])?;
         let rules = crate::test_support::test_rules();
         let keys: Vec<ComponentKey> = types.keys().collect();
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
