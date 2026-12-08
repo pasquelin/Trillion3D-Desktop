@@ -14,6 +14,8 @@ pub static PRESENT: &[&t3dd_module::PresentModule] = &[
     &MODULE_LINK,
 ];
 
+/// Fixed (format): the module `link` as this build links it, its load fingerprint as
+/// the generation computed it.
 #[cfg(feature = "t3dd-test")]
 #[rustfmt::skip]
 static MODULE_LINK: t3dd_module::PresentModule = t3dd_module::PresentModule {
