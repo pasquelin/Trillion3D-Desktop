@@ -2,7 +2,6 @@
 //! declares its own, a host over a real registry in the process, and a client of each server.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_command::HostFacts;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
@@ -191,22 +190,16 @@ static DIRECTORY: &[KnownModule] = &[
 
 /// A registry of the foundation and of the modules `present`, frozen after `previous` when
 /// one is given (a hot reload: a new generation).
-pub fn registry(
-    present: &[&str],
-    previous: Option<&Registry>,
-) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder =
-        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    for (module, set) in MODULES {
-        if present.contains(&module) {
-            builder.add_set(set)?;
-        }
-    }
-    if let Some(previous) = previous {
-        builder.after(previous);
-    }
-    Ok(builder.freeze()?)
+pub fn registry(present: &[&str], previous: Option<&Registry>) -> Result<Registry, String> {
+    let sets: Vec<&'static CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
+        .chain(
+            MODULES
+                .into_iter()
+                .filter(|(module, _)| present.contains(module))
+                .map(|(_, set)| set),
+        )
+        .collect();
+    t3dd_command::test_support::test_registry_after(DIRECTORY, &sets, previous)
 }
 
 /// What the host of the tests holds: the registry and the connection of MCP to it.

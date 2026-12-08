@@ -3,7 +3,6 @@
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use t3dd_command::HostFacts;
 
 use t3dd_base::{
     HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
@@ -98,12 +97,12 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 }];
 
 /// A registry of the foundation and of the module `game`.
-fn registry() -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder =
-        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    builder.add_set(&game::SET)?;
-    Ok(builder.freeze()?)
+fn registry() -> Result<Registry, String> {
+    t3dd_command::test_support::test_registry_after(
+        DIRECTORY,
+        &[&t3dd_command::CORE_SET, &game::SET],
+        None,
+    )
 }
 
 /// What the commands of the systems report: counted.

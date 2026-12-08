@@ -12,7 +12,8 @@
 )]
 mod common;
 
-use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
+use t3dd_command::test_support::{envelope_json, interface_person};
+use t3dd_command::{CallRequest, CallTicket};
 use t3dd_engine::RunningHost;
 
 use common::Project;
@@ -46,8 +47,7 @@ const NOTES: usize = 1_500;
 
 /// The count of items of the list `name`, as `setting.get` answers it.
 fn items_of(host: &mut RunningHost, name: &str) -> usize {
-    let mut person = CallSource::interface(u32::MAX);
-    person.set_grants(Grants::interface().grant_all());
+    let mut person = interface_person();
     let args = format!(r#"{{"names":["{name}"]}}"#);
     let request = CallRequest::json("setting.get", &args);
     let commands = std::sync::Arc::clone(host.commands());
@@ -64,14 +64,7 @@ fn items_of(host: &mut RunningHost, name: &str) -> usize {
             }
         }
     };
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    let answer: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => panic!("the envelope is JSON: {error}"),
-    };
+    let answer = envelope_json(host.commands(), &envelope);
     let value = answer["result"]["states"][0]["value"]
         .as_str()
         .unwrap_or_default();
