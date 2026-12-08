@@ -1,7 +1,8 @@
 //! The bodies of the commands that write the world: at node 1 of the boundary, on the world
 //! itself, one after the other, out of a step. Each checks everything it can refuse before its
-//! first write, and says in its result what it replaced, so that calling it again with that
-//! puts the world back (docs/design/ecs.md amendment 32).
+//! first write, so that a refusal leaves the world as it was, and says in its result what it
+//! replaced, so that calling it again with that puts the world back (docs/design/ecs.md
+//! amendment 32).
 
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};

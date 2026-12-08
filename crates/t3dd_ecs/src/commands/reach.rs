@@ -51,7 +51,7 @@ pub(crate) fn refused(error: EcsError) -> CommandError {
         ),
         EcsError::NoComponent => CommandError::new(
             error.code(),
-            message!("the entity does not have this component"; hint_command = "entity.get"),
+            message!("the entity does not have this component"; hint_command = "entity.list"),
         ),
         EcsError::NotToggle => CommandError::new(
             error.code(),
@@ -73,53 +73,39 @@ pub(crate) fn refused(error: EcsError) -> CommandError {
         .worth_retrying(),
         other => CommandError::new(
             other.code(),
-            message!("the world refused: {reason}", reason = other.to_string(); hint_command = "world.status"),
+            message!("the world refused: {reason}", reason = other.to_string()),
         ),
     }
 }
 
-/// The refusal of new keys for the types of the world, the world as it was: why, the type when
-/// one is named, what to do, and the command that shows what is in the way.
+/// The refusal of new keys for the types of the world, the world as it was: why, in the words of
+/// `RekeyRefusal::cause`, the type when one is named, what to do (`RekeyRefusal::remedy`), and a
+/// registered command that shows what is in the way when one does.
 fn rekey_refused(
     code: t3dd_base::ErrorCode,
     ty: Option<&'static str>,
     reason: RekeyRefusal,
 ) -> CommandError {
-    let remedy = reason.remedy();
+    let (cause, remedy) = (reason.cause(), reason.remedy());
     let message = match (reason, ty) {
         (RekeyRefusal::SharesAlive { shares }, _) => message!(
-            "the types keep their keys, nothing changed: {shares} shares of the storage live; {remedy}",
+            "the types keep their keys, nothing changed: {shares} {cause}; {remedy}",
             shares = shares,
+            cause = cause,
             remedy = remedy;
-            hint_command = "world.status"
+            hint_command = "task.graph.list"
         ),
-        (RekeyRefusal::DeferredPending, _) => message!(
-            "the types keep their keys, nothing changed: deferred changes wait; {remedy}",
-            remedy = remedy;
-            hint_command = "world.status"
+        (RekeyRefusal::DeferredPending, _) | (_, None) => message!(
+            "the types keep their keys, nothing changed: {cause}; {remedy}",
+            cause = cause,
+            remedy = remedy
         ),
-        (RekeyRefusal::LayoutChanged, Some(ty)) => message!(
-            "the types keep their keys, nothing changed: `{ty}` has another shape, version or type of value; {remedy}",
+        (_, Some(ty)) => message!(
+            "the types keep their keys, nothing changed: `{ty}` {cause}; {remedy}",
             ty = ty,
+            cause = cause,
             remedy = remedy;
             hint_command = "component.describe"
-        ),
-        (RekeyRefusal::DeclarationChanged, Some(ty)) => message!(
-            "the types keep their keys, nothing changed: `{ty}` is declared otherwise in the new types; {remedy}",
-            ty = ty,
-            remedy = remedy;
-            hint_command = "component.describe"
-        ),
-        (RekeyRefusal::TypeGone, Some(ty)) => message!(
-            "the types keep their keys, nothing changed: `{ty}` is absent from the new types and held by the world; {remedy}",
-            ty = ty,
-            remedy = remedy;
-            hint_command = "component.describe"
-        ),
-        (_, None) => message!(
-            "the types keep their keys, nothing changed: a type of the world is refused; {remedy}",
-            remedy = remedy;
-            hint_command = "component.list"
         ),
     };
     CommandError::new(code, message)
