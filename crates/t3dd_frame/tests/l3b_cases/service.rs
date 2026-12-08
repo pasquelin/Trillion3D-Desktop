@@ -281,9 +281,15 @@ fn setting_due_opens_the_pass_on_time() {
         serve_now(&mut rig, main);
         // A fact that gives cores back settles: its lot of service leaves when it is posed.
         let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
-        assert!(rig.home_settings().push(SettingsEntry::Facts(more)).is_ok());
+        assert!(
+            super::home_settings::home_settings(&mut rig)
+                .push(SettingsEntry::Facts(more))
+                .is_ok()
+        );
         serve_now(&mut rig, main);
-        let posed = rig.home_settings().registry().next_fact_due();
+        let posed = super::home_settings::home_settings(&mut rig)
+            .registry()
+            .next_fact_due();
         let due = rig
             .conductor
             .main_service_load()
@@ -291,12 +297,16 @@ fn setting_due_opens_the_pass_on_time() {
         assert!(posed.is_some());
         assert_eq!(due, posed);
         opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
-        assert_eq!(rig.home_settings().registry().next_fact_due(), None);
+        assert_eq!(
+            super::home_settings::home_settings(&mut rig)
+                .registry()
+                .next_fact_due(),
+            None
+        );
         // A file of the player changes: its lot of service leaves when it is due.
-        rig.home_settings().mark_user_changed(None);
+        super::home_settings::home_settings(&mut rig).mark_user_changed(None);
         serve_now(&mut rig, main);
-        let saved = rig
-            .home_settings()
+        let saved = super::home_settings::home_settings(&mut rig)
             .user_saves()
             .first()
             .map(|save| save.due);
@@ -484,7 +494,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         // and the next lot of service reads it again.
         let played = rig.conductor.track_steps(main);
         pause(&mut rig, main);
-        write(rig.home_settings(), 16, 2);
+        write(super::home_settings::home_settings(&mut rig), 16, 2);
         let at = start.saturating_add(NanoDuration(10 * STEP_120));
         rig.ask_service(main);
         rig.settle(at);

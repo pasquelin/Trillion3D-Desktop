@@ -3131,7 +3131,6 @@ mod store_walk_tests {
     use crate::deferred::{DeferredWriter, SystemId};
     use crate::entity::EntityHandle;
     use crate::registry::ComponentKey;
-
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, ReflectedValues,
         RelationDecl, RelationTargets, Storage, World,
@@ -3331,7 +3330,6 @@ mod tests {
 
     use super::*;
     use crate::deferred::lanes::WriterId;
-
     use crate::{Component, ComponentSet, ReflectedValues, TypeRegistry};
 
     /// A position, which brings its companion `Mark`.
@@ -3435,9 +3433,13 @@ mod tests {
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
+        let mut planned = false;
         hold(table.live(writer)?, &mut || {
             assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        })
+            planned = true;
+        })?;
+        assert!(planned, "the plan is tried while the part is held");
+        Ok(())
     }
 
     /// A step of base `start`, entered at its node 6, and four writers: left open, written,

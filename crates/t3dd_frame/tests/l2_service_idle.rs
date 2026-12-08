@@ -18,6 +18,10 @@
 )]
 mod l2_common;
 
+/// The settings service of the main track at home, shared with the cases of l3b.
+#[path = "l3b_cases/home_settings.rs"]
+mod home_settings;
+
 /// The host and the commands of the tests of the graph of a step, shared whole.
 #[expect(
     dead_code,
@@ -587,7 +591,7 @@ impl Bench {
 
     /// The settings service of the main track, at home.
     fn service(&mut self) -> &mut SettingsService {
-        self.rig.home_settings()
+        home_settings::home_settings(&mut self.rig)
     }
 
     /// The lots of service of the main track that came back having done nothing.

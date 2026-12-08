@@ -3,7 +3,7 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a registry of the tests, the topics a test hears with their sorter, the result an answer
+//! terminal, a call answered at once and one that waits (`call_now`, `queued`), a registry of the tests, the topics a test hears with their sorter, the result an answer
 //! carries and the runner that holds the background jobs for the test to step (amendment 50 point
 //! 2 (c)), each written once.
 
@@ -57,6 +57,7 @@ pub fn call_now(
 }
 
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
+#[track_caller]
 pub fn queued(ticket: CallTicket) -> crate::InvocationId {
     match ticket {
         CallTicket::Queued(invocation) => invocation,

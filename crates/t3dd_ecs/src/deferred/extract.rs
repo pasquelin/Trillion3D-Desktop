@@ -1153,7 +1153,6 @@ mod tests {
     use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
-
     use crate::test_support::types_of;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,

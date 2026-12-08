@@ -3905,7 +3905,6 @@ mod tests {
     use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
-
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, GroupKey,
         OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,

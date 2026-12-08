@@ -20,6 +20,7 @@ mod boundary;
 mod clock;
 mod foundation;
 mod global;
+pub mod home_settings;
 mod passes;
 mod service;
 mod service_nodes;

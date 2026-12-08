@@ -1131,9 +1131,8 @@ mod tests {
     use t3dd_reflect::Reflect;
 
     use super::*;
-    use crate::registry::decl::{Component, ComponentSet};
-
     use crate::ReflectedValues;
+    use crate::registry::decl::{Component, ComponentSet};
 
     /// A value written by the walk.
     #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]

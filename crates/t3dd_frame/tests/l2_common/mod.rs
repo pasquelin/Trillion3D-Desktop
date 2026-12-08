@@ -830,18 +830,6 @@ impl Rig {
         }
     }
 
-    /// The settings service of the main track, at home: the test fails here when it is out.
-    pub fn home_settings(&mut self) -> &mut t3dd_settings::commands::SettingsService {
-        match self
-            .conductor
-            .main_service_load()
-            .and_then(|load| load.settings.as_deref_mut())
-        {
-            Some(service) => service,
-            None => panic!("the settings service is home"),
-        }
-    }
-
     /// The lot of `track`, at home: the test fails here when it is out.
     pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
         match self.conductor.track_lot(track) {

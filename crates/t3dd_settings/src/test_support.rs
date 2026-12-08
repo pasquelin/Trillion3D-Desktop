@@ -3,8 +3,8 @@
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person, a file written by hand, the registry of the sets of a crate, and the facts of a
-//! synthetic machine.
+//! of a person, a file written by hand, the registry of the sets of a crate, the facts of a
+//! synthetic machine, and the waits of a reload a lot said.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};

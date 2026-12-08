@@ -901,7 +901,11 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
         let write = session_write("trial.track.weight@main", value);
-        assert!(rig.home_settings().push(write).is_ok());
+        assert!(
+            super::home_settings::home_settings(&mut rig)
+                .push(write)
+                .is_ok()
+        );
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(u64::from(round) * STEP_120)));
     }
