@@ -2,11 +2,11 @@
 //! the set it changed, with its changed fields and its running values; a rank whose set did
 //! not change, or that no set has, reads nothing.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
+use t3dd_base::{HostKind, Nanos};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    EntryValue, FactSet, SettingSetDecl, SettingValue, Settings, SettingsBatch, SettingsBuilder,
-    SettingsRegistry, Source, VersionOut,
+    EntryValue, FactSet, SettingSetDecl, SettingValue, Settings, SettingsBatch, SettingsRegistry,
+    Source, VersionOut, test_support::registry_of_sets,
 };
 
 /// A first set of the test.
@@ -41,15 +41,12 @@ pub struct SecondSettings {
 
 /// A registry of the two sets.
 fn registry() -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    for set in [FirstSettings::DECL, SecondSettings::DECL] {
-        if let Err(error) = builder.add_set(ModuleName("rank"), set) {
-            panic!("the set is taken: {error}");
-        }
-    }
-    builder.add_facts(FactSet::new());
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
+    let sets = [
+        ("rank", FirstSettings::DECL),
+        ("rank", SecondSettings::DECL),
+    ];
+    match registry_of_sets(HostKind::Game, &sets, FactSet::new(), None) {
+        Ok(registry) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
     }
 }
