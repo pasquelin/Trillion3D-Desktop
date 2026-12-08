@@ -292,11 +292,11 @@ impl LoopLink {
         false
     }
 
-    /// Notes the class the loop posed on the main thread, and the class read back.
+    /// Notes the class the loop posed on the main thread, and what reading it back gave.
     pub(crate) fn note_main_class(
         &self,
         posed: t3dd_topology::ThreadClass,
-        read: Option<t3dd_topology::ThreadClass>,
+        read: t3dd_topology::ReadBack,
     ) {
         let number = |class: t3dd_topology::ThreadClass| {
             t3dd_topology::ThreadClass::ALL
@@ -306,8 +306,13 @@ impl LoopLink {
                 .unwrap_or(0)
         };
         self.main_class.store(number(posed), Ordering::Relaxed);
-        self.main_class_read
-            .store(read.map_or(0, number), Ordering::Relaxed);
+        let read = match read {
+            t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
+                number(class)
+            }
+            t3dd_topology::ReadBack::NotReadable => 0,
+        };
+        self.main_class_read.store(read, Ordering::Relaxed);
     }
 
     /// The class the loop posed on the main thread, once attached.

@@ -620,13 +620,9 @@ impl WindowTable {
         let Some(kept) = self.slots.get_mut(slot) else {
             return false;
         };
-        let key = key.filter(|key| displays.iter().any(|display| display.key == *key));
-        kept.on_display = key.and_then(|key| {
-            displays
-                .iter()
-                .find(|display| display.key == key)
-                .map(DisplayBounds::of)
-        });
+        let found = key.and_then(|key| displays.iter().find(|display| display.key == key));
+        kept.on_display = found.map(DisplayBounds::of);
+        let key = found.map(|display| display.key);
         let changed = kept.described.on_display != key;
         kept.described.on_display = key;
         changed

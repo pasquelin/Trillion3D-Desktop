@@ -161,7 +161,7 @@ mod set {
     ) -> HandlerResult {
         let id = ctx.with_module_state::<WindowState, _>(|state| {
             let spec = args.spec(state)?;
-            state.known_display(Some(spec.mode))?;
+            state.known_display(spec.mode)?;
             state.client.request_create(&spec).map_err(refused)
         })??;
         result.id = id_text(id);
@@ -173,7 +173,7 @@ mod set {
     fn window_create_plan(args: &CreateArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         ctx.with_module_state::<WindowState, _>(|state| {
             let spec = args.spec(state)?;
-            state.known_display(Some(spec.mode))
+            state.known_display(spec.mode)
         })??;
         Ok(Plan {
             summary: "a window would be asked of the loop".to_owned(),
@@ -296,7 +296,7 @@ mod set {
     ) -> Result<(), CommandError> {
         for change in changes {
             if let WindowChange::Mode(mode) = change {
-                state.known_display(Some(*mode))?;
+                state.known_display(*mode)?;
             }
         }
         focus_given(view, changes)

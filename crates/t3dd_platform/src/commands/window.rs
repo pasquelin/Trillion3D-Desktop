@@ -503,8 +503,8 @@ impl WindowState {
     }
 
     /// The refusal of a display no display of the list the loop last read has, named by `mode`.
-    pub(crate) fn known_display(&self, mode: Option<WindowMode>) -> Result<(), CommandError> {
-        let Some(key) = mode.and_then(WindowMode::display) else {
+    pub(crate) fn known_display(&self, mode: WindowMode) -> Result<(), CommandError> {
+        let Some(key) = mode.display() else {
             return Ok(());
         };
         let mut displays = Vec::new();
@@ -779,14 +779,12 @@ mod tests {
             display: Some(DisplayKey(9)),
         };
         assert_eq!(
-            state
-                .known_display(Some(named))
-                .map_err(|error| error.0.code),
+            state.known_display(named).map_err(|error| error.0.code),
             Err(crate::codes::UNKNOWN_DISPLAY)
         );
         assert!(
             state
-                .known_display(Some(WindowMode::Exclusive { display: None }))
+                .known_display(WindowMode::Exclusive { display: None })
                 .is_ok()
         );
     }

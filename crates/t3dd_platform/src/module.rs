@@ -300,16 +300,10 @@ fn started(
             t3dd_tasks::CoreOccupancy::Sleeping,
         )
         .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
-    let read = match t3dd_topology::current_thread_class() {
-        t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-            Some(class)
-        }
-        t3dd_topology::ReadBack::NotReadable => None,
-    };
-    life.client
-        .shared
-        .link
-        .note_main_class(life.settings.pump_class.class(), read);
+    life.client.shared.link.note_main_class(
+        life.settings.pump_class.class(),
+        t3dd_topology::current_thread_class(),
+    );
     let backend = make_backend()?;
     // The settings of the life were applied by its preparation, and since by their changes.
     Ok(WindowPump::of_life(Some(attached), backend, life, clock))
