@@ -803,11 +803,17 @@ struct JsonFields<'a> {
 impl JsonFields<'_> {
     /// The value of `key`; none when absent or `null`.
     fn given(&self, key: &str) -> Option<&serde_json::Value> {
-        self.object.get(key).filter(|value| !value.is_null())
+        given(self.object, key)
     }
 }
 
-/// A field `key` read as `what`: `found` is none when the field is absent, and holds none when
+/// The value of `key` in `object`; none when absent or `null`.
+fn given<'v>(object: &'v serde_json::Value, key: &str) -> Option<&'v serde_json::Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// A field `key` read as `what`: `found` is none when the field is absent (or `null`, for the
+/// JSON reader), and holds none when
 /// it is there but of another kind, refused at `place`. The key and the place are only written
 /// out for a refusal.
 fn converted<T>(
@@ -824,11 +830,8 @@ fn converted<T>(
 }
 
 /// The texts of `items`, when every item is a text.
-fn owned_texts<'v>(mut items: impl Iterator<Item = Option<&'v str>>) -> Option<Vec<String>> {
-    items.try_fold(Vec::new(), |mut texts, item| {
-        texts.push(item?.to_owned());
-        Some(texts)
-    })
+fn owned_texts<'v>(items: impl Iterator<Item = Option<&'v str>>) -> Option<Vec<String>> {
+    items.map(|item| item.map(str::to_owned)).collect()
 }
 
 impl Fields for JsonFields<'_> {
@@ -861,13 +864,7 @@ impl Fields for JsonFields<'_> {
         match self.given(key) {
             None => Ok(None),
             Some(table @ serde_json::Value::Object(_)) => {
-                let table = JsonFields {
-                    object: table,
-                    place: self.place,
-                };
-                let found = table
-                    .given(field)
-                    .map(|found| found.as_str().map(str::to_owned));
+                let found = given(table, field).map(|found| found.as_str().map(str::to_owned));
                 converted(
                     || self.place(),
                     format_args!("{key}.{field}"),

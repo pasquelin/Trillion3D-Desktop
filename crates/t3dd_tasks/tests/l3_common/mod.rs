@@ -1,7 +1,7 @@
 //! What the tests of lot L3 share: the bound of time, machines given rather than read, a
 //! port of end that keeps what comes back, a harness that plays the conductor of a track from
-//! an attached participant, nodes made of closures, and queues filled to the brim. Each test
-//! program of the lot uses all of it.
+//! an attached participant, nodes made of closures, queues filled to the brim, and the versions
+//! of the exclusive nodes. Each test program of the lot uses all of it.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
