@@ -243,7 +243,7 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
                     tint: u32,
                 }
             },
-            "this is a display: `color`, `angle`, `length`, `slider` or `hidden`",
+            "`bold` is not a display: `color`, `angle`, `length`, `slider` or `hidden`",
         ),
     ];
     for (input, expected) in &cases {

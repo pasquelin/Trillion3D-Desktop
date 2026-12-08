@@ -104,19 +104,32 @@ fn a_word_names_its_value_among_its_list() {
 fn a_word_value_is_read_among_its_list() {
     let mut read = None;
     let refused = refusals("side = right", |meta| {
-        read = Some(word_value(&meta, SIDES, "`left` or `right`")?.0);
+        read = Some(word_value(&meta, SIDES, "")?.0);
         Ok(())
     });
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(read, Some(1));
     assert_eq!(
-        refusals("side = up", |meta| word_value(
-            &meta,
-            SIDES,
-            "`left` or `right`"
-        )
-        .map(|_| ())),
-        ["this is `left` or `right`"]
+        refusals("side = up", |meta| word_value(&meta, SIDES, "").map(|_| ())),
+        ["`up` is not `left` or `right`"]
+    );
+}
+
+/// The refusal of an unknown word names it and lists every word, read from the list itself,
+/// after what the words are when the macro says it.
+#[test]
+fn an_unknown_word_is_named_with_the_words_of_its_list() {
+    const PHASES: Words<u8> = &[("now", 0), ("boundary", 1), ("later", 2)];
+    assert_eq!(
+        refusals("phase = soon", |meta| word_value(&meta, PHASES, "a phase")
+            .map(|_| ())),
+        ["`soon` is not a phase: `now`, `boundary` or `later`"]
+    );
+    const ONE: Words<u8> = &[("only", 0)];
+    assert_eq!(
+        refusals("side = other", |meta| word_value(&meta, ONE, "")
+            .map(|_| ())),
+        ["`other` is not `only`"]
     );
 }
 
@@ -124,10 +137,9 @@ fn a_word_value_is_read_among_its_list() {
 #[test]
 fn a_quoted_word_is_refused_as_a_bare_one() -> syn::Result<()> {
     let written: LitStr = syn::parse_str("\"right\"")?;
-    assert_eq!(quoted_word(&written, SIDES, "`left` or `right`")?, 1);
+    assert_eq!(quoted_word(&written, SIDES, "")?, 1);
     let unknown: LitStr = syn::parse_str("\"up\"")?;
-    let refused =
-        quoted_word(&unknown, SIDES, "`left` or `right`").map_err(|error| error.to_string());
-    assert_eq!(refused, Err("this is `left` or `right`".to_owned()));
+    let refused = quoted_word(&unknown, SIDES, "").map_err(|error| error.to_string());
+    assert_eq!(refused, Err("`up` is not `left` or `right`".to_owned()));
     Ok(())
 }

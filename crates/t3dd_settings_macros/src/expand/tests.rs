@@ -996,7 +996,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(only_in = shipped),
-            "this is `all`, `development` or `test`",
+            "`shipped` is not `all`, `development` or `test`",
         ),
         (
             quote::quote!(origin = "guess: none"),
@@ -1004,7 +1004,8 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(sources = "project, disk"),
-            "`disk` is not a source",
+            "`disk` is not a source: `project`, `platform`, `scene`, `user` or `session`, separated \
+             by commas; the default is always one",
         ),
         (
             quote::quote!(sources = "user, user"),
@@ -1016,11 +1017,11 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(writer = nobody),
-            "this is `author` or `player`",
+            "`nobody` is not `author` or `player`",
         ),
         (
             quote::quote!(scope = world),
-            "this is a scope: `global`, `track`, `output` or `user`",
+            "`world` is not a scope: `global`, `track`, `output` or `user`",
         ),
         (
             quote::quote!(writer = player, writer = author),
@@ -1078,7 +1079,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         &text,
         "the setting `kit.first` does not say who may change it in a shipped game",
     )?;
-    holds(&text, "this is `author` or `player`")
+    holds(&text, "`nobody` is not `author` or `player`")
 }
 
 #[test]

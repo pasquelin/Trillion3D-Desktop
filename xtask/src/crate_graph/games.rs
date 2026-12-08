@@ -6,7 +6,8 @@
 //! The graph of a game is the one Cargo resolves for it, once per system, with
 //! `cargo metadata --locked` and without `--no-deps`: it runs no build script, and
 //! `--locked` makes it fail rather than rewrite the lock file. Only the dependencies a
-//! build links are followed. Cargo resolves the features of the whole workspace at once:
+//! build links are followed: normal ones, and not those of a crate of procedural macros,
+//! built for the machine that compiles (`workspace.md` amendment 36). Cargo resolves the features of the whole workspace at once:
 //! a dependency a feature of another member turns on is in the graph too, which can only
 //! make the check stricter.
 //!
@@ -63,7 +64,10 @@ const RESOLVED: Shape<'static> = Shape::of(ORIGIN);
 
 /// What a build of a game, on one system, takes from the resolved graph.
 struct GameGraph {
-    /// The packages the build links, the game left out, in the order of their names.
+    /// The packages the build links or builds for the game, the game left out, in the order
+    /// of their names: its normal dependencies, the crates of procedural macros among them,
+    /// but not the dependencies of those, built for the machine that compiles
+    /// (`workspace.md` amendment 36).
     linked: Vec<Package>,
     /// The crates from the game to [`MACRO_SUPPORT_CRATE`], both included, when a path that
     /// goes through no crate of procedural macros reaches it.

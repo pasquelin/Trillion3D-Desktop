@@ -399,11 +399,7 @@ fn editor_value(
         } else if inner.path.is_ident("category") && not_variant {
             set_once(&mut editor.category, text_value(&inner)?, &inner)
         } else if inner.path.is_ident(DISPLAY_KEY) && not_variant {
-            let display = quoted_word(
-                &text_value(&inner)?,
-                Display::WORDS,
-                "a display: `color`, `angle`, `length`, `slider` or `hidden`",
-            )?;
+            let display = quoted_word(&text_value(&inner)?, Display::WORDS, "a display")?;
             editor.set_display(display, DISPLAY_KEY, &inner)
         } else if inner.path.is_ident(HIDDEN_KEY) && not_variant {
             refuse_value(&inner)?;

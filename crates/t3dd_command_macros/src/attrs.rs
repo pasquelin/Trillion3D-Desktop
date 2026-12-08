@@ -367,32 +367,19 @@ impl CommandAttrs {
         } else if path.is_ident("title") {
             set_once(&mut self.title, text_value(meta)?, meta)
         } else if path.is_ident("effect") {
-            let effect = word_value(
-                meta,
-                EffectWord::WORDS,
-                "a class of effect: `observe`, `control`, `edit`, `persist`, `destroy` or \
-                 `external`",
-            )?;
+            let effect = word_value(meta, EffectWord::WORDS, "a class of effect")?;
             set_once(&mut self.effect, effect.into(), meta)
         } else if path.is_ident("phase") {
-            let phase = word_value(
-                meta,
-                PhaseWord::WORDS,
-                "a phase: `immediate`, `frame_boundary` or `background`",
-            )?;
+            let phase = word_value(meta, PhaseWord::WORDS, "a phase")?;
             set_once(&mut self.phase, phase.into(), meta)
         } else if path.is_ident("scope") {
-            let scope = word_value(meta, ScopeWord::WORDS, "a scope: `track` or `global`")?;
+            let scope = word_value(meta, ScopeWord::WORDS, "a scope")?;
             set_once(&mut self.scope, scope.into(), meta)
         } else if path.is_ident("undo") {
-            let undo = word_value(
-                meta,
-                UndoWord::WORDS,
-                "a way of undoing: `none`, `step` or `recoverable`",
-            )?;
+            let undo = word_value(meta, UndoWord::WORDS, "a way of undoing")?;
             set_once(&mut self.undo, undo.into(), meta)
         } else if path.is_ident("play") {
-            let play = word_value(meta, PlayWord::WORDS, "`none` or `input`")?;
+            let play = word_value(meta, PlayWord::WORDS, "")?;
             set_once(&mut self.play, play.into(), meta)
         } else if path.is_ident("rate") {
             set_once(&mut self.rate, rate_value(meta)?, meta)
@@ -418,7 +405,7 @@ impl CommandAttrs {
         } else if path.is_ident("requires") {
             set_once(&mut self.requires, words_list(meta)?, meta)
         } else if path.is_ident("when_module_off") {
-            let rule = word_value(meta, ModuleOffWord::WORDS, "`refuse` or `allow`")?;
+            let rule = word_value(meta, ModuleOffWord::WORDS, "")?;
             set_once(&mut self.when_module_off, rule.0, meta)
         } else if path.is_ident("admin") {
             flag_at(&mut self.admin, meta)
@@ -431,18 +418,10 @@ impl CommandAttrs {
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
         } else if path.is_ident("priority") {
-            let priority = word_value(
-                meta,
-                PriorityWord::WORDS,
-                "a rank: `interactive`, `normal` or `background`",
-            )?;
+            let priority = word_value(meta, PriorityWord::WORDS, "a rank")?;
             set_once(&mut self.priority, priority.into(), meta)
         } else if path.is_ident("resumable") {
-            let resumable = word_value(
-                meta,
-                ResumableWord::WORDS,
-                "`none`, `in_process` or `checkpoint`",
-            )?;
+            let resumable = word_value(meta, ResumableWord::WORDS, "")?;
             set_once(&mut self.resumable, resumable.into(), meta)
         } else if path.is_ident("since") {
             let since = number_value(meta, 1, "a level of API, one at least")?;

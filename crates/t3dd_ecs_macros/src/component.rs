@@ -102,7 +102,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
             targets = Some(quoted_word(
                 &text_of(&inner)?,
                 &[("one", TargetsKind::One), ("many", TargetsKind::Many)],
-                "`one` or `many`",
+                "",
             )?);
         } else if inner.path.is_ident("on_target_destroyed") {
             refuse_twice(on_target_destroyed.is_some(), &inner)?;
@@ -113,7 +113,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
                     ("destroy_source", DestroyedKind::DestroySource),
                     ("keep_dangling", DestroyedKind::KeepDangling),
                 ],
-                "`remove`, `destroy_source` or `keep_dangling`",
+                "",
             )?);
         } else if inner.path.is_ident("ordered") {
             flag_at(&mut ordered, &inner)?;
@@ -162,7 +162,7 @@ impl Attrs {
                     let kind = quoted_word(
                         &text_of(&meta)?,
                         &[("dense", StorageKind::Dense), ("keyed", StorageKind::Keyed)],
-                        "`dense` or `keyed`",
+                        "",
                     )?;
                     attrs.storage = Some((kind, span));
                 } else if meta.path.is_ident("tracking") {
@@ -174,7 +174,7 @@ impl Attrs {
                             ("rows", TrackingKind::Rows),
                             ("chunks", TrackingKind::Chunks),
                         ],
-                        "`rows` or `chunks`",
+                        "",
                     )?;
                     attrs.tracking = Some((kind, span));
                 } else if meta.path.is_ident("role") {
@@ -187,7 +187,7 @@ impl Attrs {
                             ("runtime", RoleKind::Runtime),
                             ("derived", RoleKind::Derived),
                         ],
-                        "`authored`, `runtime` or `derived`",
+                        "",
                     )?);
                 } else if meta.path.is_ident("toggle") {
                     flag_at(&mut attrs.toggle, &meta)?;

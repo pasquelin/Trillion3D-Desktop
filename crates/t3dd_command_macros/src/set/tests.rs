@@ -986,7 +986,7 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         ),
         (
             quote!(phase = later),
-            "this is a phase: `immediate`, `frame_boundary` or `background`",
+            "`later` is not a phase: `immediate`, `frame_boundary` or `background`",
         ),
         (
             quote!(errors = "demo.not_paused"),

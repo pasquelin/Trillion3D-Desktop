@@ -11,10 +11,10 @@
 //! compiles and never enters a program; `dev.crate_graph.check` refuses a game that reaches it
 //! otherwise.
 //!
-//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`] and [`set_once`] are generic in
-//! a public interface between crates: the rule that forbids it serves the rebuilds of the
-//! engine and of a game, which this crate never touches; one copy per type of value would
-//! multiply the functions for nothing.
+//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`], [`known_word`] and
+//! [`set_once`] are generic in a public interface between crates: the rule that forbids it
+//! serves the rebuilds of the engine and of a game, which this crate never touches; one copy
+//! per type of value would multiply the functions for nothing.
 
 use proc_macro2::{Span, TokenTree};
 use syn::meta::ParseNestedMeta;
@@ -30,6 +30,27 @@ pub const GIVEN_TWICE: &str = "this key is given twice";
 /// every macro: it names the key and the form to write.
 fn takes_no_value(key: &str) -> String {
     format!("`{key}` takes no value: write `{key}` alone")
+}
+
+/// Fixed (format): the refusal of a word that is not among `words`, in every attribute of
+/// every macro: it names the word, then what the words are (`kind`, when not empty) and every
+/// word of the list, `a`, `b` or `c`.
+fn unknown_word<T>(word: &str, kind: &str, words: Words<T>) -> String {
+    let mut text = format!("`{word}` is not ");
+    if !kind.is_empty() {
+        text.push_str(kind);
+        text.push_str(": ");
+    }
+    let last = words.len().saturating_sub(1);
+    for (rank, (listed, _)) in words.iter().enumerate() {
+        if rank > 0 {
+            text.push_str(if rank == last { " or " } else { ", " });
+        }
+        text.push('`');
+        text.push_str(listed);
+        text.push('`');
+    }
+    text
 }
 
 /// A word of an attribute, and the value it names.
@@ -51,28 +72,29 @@ pub fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
         .map_or("", |(word, _)| word)
 }
 
-/// The value the word `text`, written at `span`, names among `words`; refused with the list
-/// `expected`, in the one message of an unknown word.
-fn known_word<T: Copy>(text: &str, span: Span, words: Words<T>, expected: &str) -> syn::Result<T> {
-    word_named(words, text).ok_or_else(|| syn::Error::new(span, format!("this is {expected}")))
+/// The value the word `text`, written at `span`, names among `words` (a word read from a
+/// longer text, as one of a list); otherwise refused by the one message of an unknown word,
+/// which lists `words` after `kind` (empty: the list alone).
+pub fn known_word<T: Copy>(text: &str, span: Span, words: Words<T>, kind: &str) -> syn::Result<T> {
+    word_named(words, text).ok_or_else(|| syn::Error::new(span, unknown_word(text, kind, words)))
 }
 
-/// Reads `= <word>` among `words`, with where the word is written; refused with the list
-/// `expected` otherwise.
+/// Reads `= <word>` among `words`, with where the word is written; otherwise refused by the
+/// message that names the word and lists `words` after `kind` (empty: the list alone).
 pub fn word_value<T: Copy>(
     meta: &ParseNestedMeta,
     words: Words<T>,
-    expected: &str,
+    kind: &str,
 ) -> syn::Result<(T, Span)> {
     let ident: Ident = meta.value()?.parse()?;
     let span = ident.span();
-    known_word(&ident.to_string(), span, words, expected).map(|value| (value, span))
+    known_word(&ident.to_string(), span, words, kind).map(|value| (value, span))
 }
 
-/// The value a word written between quotes (`storage = "dense"`) names among `words`; refused
-/// with the list `expected` otherwise, in the words of [`word_value`].
-pub fn quoted_word<T: Copy>(text: &LitStr, words: Words<T>, expected: &str) -> syn::Result<T> {
-    known_word(&text.value(), text.span(), words, expected)
+/// The value a word written between quotes (`storage = "dense"`) names among `words`;
+/// otherwise refused in the words of [`word_value`].
+pub fn quoted_word<T: Copy>(text: &LitStr, words: Words<T>, kind: &str) -> syn::Result<T> {
+    known_word(&text.value(), text.span(), words, kind)
 }
 
 /// Refuses the key of `meta` when it is already `given`. Called before the value is read, it
