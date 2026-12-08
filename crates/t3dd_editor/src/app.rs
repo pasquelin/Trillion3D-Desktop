@@ -2702,11 +2702,17 @@ impl Running {
             || self.button_down
     }
 
+    /// The rank of the window apart the surface of `level` opened from: the density its control
+    /// is played and drawn at.
+    fn opener_rank(&mut self, level: widgets::Level) -> Option<usize> {
+        let opener = self.host(level).opener();
+        self.apart_rank(opener)
+    }
+
     /// Gives `event`, in the pixels of the surface of `level` open, to the control that opened
     /// it, at the density of the window it opened from, and plays what it asks.
     fn give_surface(&mut self, level: widgets::Level, event: widgets::Event<'_>) {
-        let opener = self.host(level).opener();
-        let from = self.apart_rank(opener);
+        let from = self.opener_rank(level);
         self.standing_in(from, |running| running.play_surface(level, event));
     }
 
@@ -3018,8 +3024,7 @@ impl Running {
     /// Draws the surface of `level` open, if one is, by the control that opened it, at the
     /// density of the window it opened from; then presents it.
     fn draw_surface(&mut self, level: widgets::Level) -> Result<(), String> {
-        let opener = self.host(level).opener();
-        let from = self.apart_rank(opener);
+        let from = self.opener_rank(level);
         self.standing_in(from, |running| running.paint_surface(level))
     }
 
