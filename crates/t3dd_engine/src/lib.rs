@@ -14,7 +14,9 @@
 //! [`EngineBuilder`]: the same start, its modules declared before the freeze, then the conductor
 //! attached, the modules prepared and the main track added with the graphs of generation 1;
 //! [`Engine::run`] runs the conductor on the calling thread until a stop is asked
-//! (`engine.stop`), and [`Engine::stop`] stops the host in order. Every host serves the commands
+//! (`engine.stop`), and [`Engine::stop`] stops the host in order. When the module `window` is
+//! present and on, the conductor runs on a thread of its own and [`Engine::run`] gives the
+//! calling thread to the loop of the system's events the module gives it. Every host serves the commands
 //! of the foundation (`journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`,
 //! `engine.stop`, `profiling.status`).
 //!
