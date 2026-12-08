@@ -180,9 +180,12 @@ impl FrameSlot {
     /// bytes given back. On a free slot, lent to the lot of service that trims (node S5), on a
     /// worker: its lanes stay, for the next lot. A second trim before a lot takes the slot
     /// again keeps the same need: at a share as high or higher, it gives nothing and walks no
-    /// lane; at a lower share, it gives back down to that share of the need.
+    /// lane; at a lower share, it gives back down to that share of the need. A slot whose last
+    /// lot played no step (its index empty) has no need measured: its lanes hold the lot before
+    /// it, and the first trim gives nothing back, so that a lot of that shape grows none.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
         let share = match self.trimmed_at {
+            None if self.steps.is_empty() => return 0,
             None => TrimShare::OfNeed { keep_permille },
             Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
                 keep_permille,

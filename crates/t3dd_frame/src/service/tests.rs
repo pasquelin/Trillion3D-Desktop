@@ -13,7 +13,7 @@ use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta
 use t3dd_tasks::RunInput;
 
 use super::{MainSettings, ServiceTemplate};
-use crate::clock::{RateAnchor, SimStep};
+use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, LotKind, MainServiceLoad, NoServices,
     ParkWaiter, ServiceBundle, ServiceDemand, TrackLot,
@@ -389,9 +389,9 @@ fn a_lot_without_trim_allocates_nothing_and_walks_nothing() -> Outcome {
     Ok(())
 }
 
-/// What a lot of `records` records leaves in the first lane of `slot`, through the case `case`,
-/// as the closing node of a step does: the case emptied and filled, then exchanged against the
-/// lane.
+/// What a lot of one step of `records` records leaves in the first lane of `slot`, through the
+/// case `case`, as the closing node of a step does: the case emptied and filled, exchanged
+/// against the lane, then the step closed in the index of the slot.
 fn publish_into(slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, records: usize) {
     slot.restart(TickIndex(0));
     case.recycle();
@@ -399,6 +399,10 @@ fn publish_into(slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, r
         case.push(TransformRecord::default());
     }
     slot.publication_mut().transforms_mut().exchange(case);
+    assert!(
+        slot.close_tick(SimClock::default()).is_ok(),
+        "the step closed"
+    );
 }
 
 /// The room of the first lane of `slot`, read by exchanging it against an empty case.
@@ -515,5 +519,26 @@ fn a_second_trim_keeps_the_need_of_the_last_lot() -> Outcome {
     publish_into(&mut slot, &mut case, NEED);
     slot.release_capacity_keeping(1_000);
     assert_eq!(first_lane_room(&mut slot)?, NEED);
+    Ok(())
+}
+
+/// A slot freed by a lot that played no step holds the lanes of the lot before, which no lot
+/// measured since: a trim gives nothing back, and a lot of the same shape after it allocates
+/// nothing.
+#[test]
+fn a_slot_freed_without_a_step_keeps_its_lanes() -> Outcome {
+    let (mut slot, mut case) = swollen_slot()?;
+    // A lot of steps takes it and plays none: it is free again, its index empty.
+    slot.restart(TickIndex(1));
+    assert_eq!(slot.release_capacity_keeping(1_000), 0);
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..4 {
+            publish_into(&mut slot, &mut case, NEED);
+        }
+    });
+    assert_eq!(
+        counted.count_total, 0,
+        "a lot of the same shape after the trim"
+    );
     Ok(())
 }

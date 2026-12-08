@@ -17,9 +17,9 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
-use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{AuthorityCheck, TypeRegistry, World};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
 };
@@ -60,19 +60,27 @@ struct Seen {
 }
 
 /// Gives the first lane of `slot` `ROOM` records of room, `NEED` of them held: what a lot of
-/// `NEED` records leaves in a lane made with the room of a larger case.
+/// one step of `NEED` records leaves in a lane made with the room of a larger case, its step
+/// closed in the index of the slot.
 fn swell(slot: &mut FrameSlot) {
     let mut case = FrameBuffer::new(lanes_account(), ROOM);
     for _ in 0..NEED {
         case.push(TransformRecord::default());
     }
+    slot.restart(TickIndex(0));
     slot.publication_mut().transforms_mut().exchange(&mut case);
+    assert!(
+        slot.close_tick(SimClock::default()).is_ok(),
+        "the step closed"
+    );
 }
 
-/// The room the lanes of `slot` kept at node S5, in records: what a trim that keeps nothing
-/// gives back after it.
+/// The room the first lane of the transforms of `slot` kept at node S5, in records, read by
+/// exchanging it against an empty case.
 fn room_kept(slot: &mut FrameSlot) -> usize {
-    slot.release_capacity_keeping(0) / size_of::<TransformRecord>()
+    let mut case = FrameBuffer::new(lanes_account(), 0);
+    slot.publication_mut().transforms_mut().exchange(&mut case);
+    case.capacity()
 }
 
 /// A world of the types of the tests and of the step, under rules where memory given back
