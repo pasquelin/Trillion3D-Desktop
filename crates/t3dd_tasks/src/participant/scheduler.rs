@@ -617,12 +617,7 @@ fn per_place(
 fn participants_of(config: &SchedulerConfig, topology: &CpuTopology, counts: WorkerCounts) -> u32 {
     resolve(
         config.max_participants,
-        crate::commands::participants_within(
-            topology.units_max(),
-            counts.frame,
-            counts.service,
-            config.waited_workers,
-        ),
+        crate::commands::participants_within(topology.units_max(), counts.frame, counts.service),
     )
 }
 
@@ -1121,8 +1116,10 @@ impl Scheduler {
             None,
         )?;
         let counts = resolved.counts;
-        // The participants judged are taken as they are: nothing raises them.
-        let workers = participants as usize;
+        // The participants judged are taken as they are: nothing raises them. The waited workers
+        // asked each hold a place of their own beside them (`ordonnanceur.md` amendment 46), as
+        // the places kept below: never one the rule of the numbers gives to the two families.
+        let workers = participants as usize + config.waited_workers as usize;
         // The workers, the attached threads, then the places kept for the conductor's player and
         // the timekeeper.
         let places = workers
