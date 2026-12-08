@@ -294,12 +294,12 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
 
     use t3dd_base::NanoDuration;
-    use t3dd_command::{CallRequest, CallSource, Grants, Status};
+    use t3dd_command::test_support::interface_person;
+    use t3dd_command::{CallRequest, Status};
 
     let mut test_host = host(&[]);
     let commands = Arc::clone(test_host.host.commands());
-    let mut source = CallSource::interface(u32::MAX);
-    source.set_grants(Grants::interface().grant_all());
+    let mut source = interface_person();
     // A dry run of a write of the boundary is played as a read of it, after its writes.
     let request = CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
     // A read of the boundary waits for it.

@@ -5,7 +5,6 @@
 //! the person running the tests is read or written. The hosts share the globals of the foundation:
 //! the tests run one at a time, and never two hosts live together.
 
-mod calls;
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
+use t3dd_command::test_support::{envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
@@ -29,7 +29,6 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::calls::{envelope_json, person};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
@@ -50,7 +49,7 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
 /// Calls `name` with `args` on `host` as a person, running lots until it is answered.
 fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
     let commands = Arc::clone(host.commands());
-    match commands.call(&mut person(), CallRequest::json(name, args)) {
+    match commands.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
             // A job runs on a worker meanwhile: the lots go on until its answer comes.
@@ -805,7 +804,7 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
     let commands = Arc::clone(host.commands());
     let served = Served::start(host);
-    let mut source = person();
+    let mut source = interface_person();
     for _ in 0..DEPOSITS {
         // Asleep before each deposit, or about to be: the deposit races the sleep.
         // A global read is queued.

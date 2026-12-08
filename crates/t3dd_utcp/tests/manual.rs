@@ -11,7 +11,6 @@
 //!   absent module is one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use t3dd_command::HostFacts;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
@@ -178,16 +177,16 @@ static DIRECTORY: &[KnownModule] = &[
 ];
 
 /// A registry of the foundation and of the modules `present`.
-fn registry(present: &[&str]) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder =
-        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    for (module, set) in MODULES {
-        if present.contains(&module) {
-            builder.add_set(set)?;
-        }
-    }
-    Ok(builder.freeze()?)
+fn registry(present: &[&str]) -> Result<Registry, String> {
+    let sets: Vec<&'static CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
+        .chain(
+            MODULES
+                .into_iter()
+                .filter(|(module, _)| present.contains(module))
+                .map(|(_, set)| set),
+        )
+        .collect();
+    t3dd_command::test_support::test_registry_after(DIRECTORY, &sets, None)
 }
 
 /// The HTTP server of the tests, on `ip`.

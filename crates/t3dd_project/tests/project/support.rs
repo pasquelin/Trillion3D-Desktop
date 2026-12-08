@@ -320,12 +320,27 @@ impl Fixture {
         modules: Option<&[&str]>,
     ) -> Result<(PathBuf, CreateReport), EngineError> {
         let settings = VcsSettings::default();
-        let game = self.new_project(name, modules, Some(false));
-        let report = game.create(
+        self.create_game_for_git(
+            name,
+            modules,
+            Some(false),
             &settings,
             &GitProgram::new(&settings),
-            &mut DiskWriter::default(),
-        )?;
+        )
+    }
+
+    /// Creates the game `name` with `modules` (those a new game takes when none), prepared for
+    /// git as `vcs` and `settings` say, through `git`.
+    pub fn create_game_for_git(
+        &self,
+        name: &str,
+        modules: Option<&[&str]>,
+        vcs: Option<bool>,
+        settings: &VcsSettings,
+        git: &GitProgram,
+    ) -> Result<(PathBuf, CreateReport), EngineError> {
+        let game = self.new_project(name, modules, vcs);
+        let report = game.create(settings, git, &mut DiskWriter::default())?;
         Ok((game.path, report))
     }
 }

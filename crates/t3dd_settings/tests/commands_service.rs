@@ -5,8 +5,7 @@
 //! write.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
-use t3dd_command::HostFacts;
-use t3dd_command::test_support::{HeldJobs, listen, test_registry_builder};
+use t3dd_command::test_support::{HeldJobs, listen, test_registry};
 use t3dd_command::{CallSource, CommandSet, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
@@ -671,13 +670,9 @@ static TOPIC_SET: CommandSet = CommandSet {
 
 /// A registry of commands with the topics of the domain.
 fn command_registry() -> Registry {
-    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&TOPIC_SET) {
-        panic!("the topics of the domain are taken: {error}");
-    }
-    match builder.freeze() {
+    match test_registry(&[&TOPIC_SET], Vec::new()) {
         Ok(registry) => registry,
-        Err(error) => panic!("the registry of commands freezes: {error}"),
+        Err(error) => panic!("the registry of commands of the topics: {error}"),
     }
 }
 

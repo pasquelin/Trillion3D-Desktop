@@ -3,27 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use t3dd_base::EngineError;
 use t3dd_project::{
-    ATTRIBUTES_FILE, CreateReport, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND,
-    MERGE_DRIVER_NAME, VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
+    ATTRIBUTES_FILE, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND, MERGE_DRIVER_NAME,
+    VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
 
-/// Creates the game `name` with the scene alone, prepared for git as `vcs` and `settings`
-/// say, through `git`.
-fn create_game(
-    fixture: &Fixture,
-    name: &str,
-    vcs: Option<bool>,
-    settings: &VcsSettings,
-    git: &GitProgram,
-) -> Result<(PathBuf, CreateReport), EngineError> {
-    let game = fixture.new_project(name, Some(&["scene"]), vcs);
-    let report = game.create(settings, git, &mut DiskWriter::default())?;
-    Ok((game.path, report))
-}
+/// The modules of the games of these tests: the scene alone.
+const SCENE_ALONE: Option<&[&str]> = Some(&["scene"]);
 
 /// The lines of the file `name` of the project at `root`.
 fn lines(root: &Path, name: &str) -> Result<Vec<String>, std::io::Error> {
@@ -38,7 +26,8 @@ fn project_create_prepares_git() -> Outcome {
     let fixture = Fixture::new("git")?;
     let settings = VcsSettings::default();
     let git = GitProgram::new(&settings);
-    let (game, created) = create_game(&fixture, "team", None, &settings, &git)?;
+    let (game, created) =
+        fixture.create_game_for_git("team", SCENE_ALONE, None, &settings, &git)?;
     let prepared = created.vcs.ok_or("prepared for git by default")?;
     assert_eq!(
         prepared.files,
@@ -128,7 +117,8 @@ fn a_project_inside_a_repository_is_prepared_in_it() -> Outcome {
     git_says(outer, &["init", "--quiet"])?;
     let settings = VcsSettings::default();
     let git = GitProgram::new(&settings);
-    let (game, created) = create_game(&fixture, "inner", Some(true), &settings, &git)?;
+    let (game, created) =
+        fixture.create_game_for_git("inner", SCENE_ALONE, Some(true), &settings, &git)?;
     let prepared = created.vcs.ok_or("prepared for git")?;
     // No repository of its own: its files are tracked by the one that holds it, where the
     // merge driver is registered, so that its attributes are followed.
@@ -147,7 +137,8 @@ fn vcs_generate_is_idempotent() -> Outcome {
     let fixture = Fixture::new("idempotent")?;
     let settings = VcsSettings::default();
     let git = GitProgram::new(&settings);
-    let (game, _) = create_game(&fixture, "again", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("again", SCENE_ALONE, Some(true), &settings, &git)?;
     // A line of the project's own is kept.
     let ignore = game.join(IGNORE_FILE);
     let mut ignored = std::fs::read_to_string(&ignore)?;
@@ -174,7 +165,8 @@ fn vcs_prepare_off_writes_nothing() -> Outcome {
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let (game, created) = create_game(&fixture, "alone", None, &settings, &git)?;
+    let (game, created) =
+        fixture.create_game_for_git("alone", SCENE_ALONE, None, &settings, &git)?;
     assert!(created.vcs.is_none());
     let untouched = |game: &Path| {
         !game.join(IGNORE_FILE).exists()
@@ -212,7 +204,8 @@ fn lfs_missing_is_reported() -> Outcome {
         program: git_on_search_path()?,
         search_path: Some(empty.into_os_string()),
     };
-    let (game, _) = create_game(&fixture, "heavy", Some(false), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("heavy", SCENE_ALONE, Some(false), &settings, &git)?;
     let prepared = vcs_generate(&game, &settings, &git, false, &mut DiskWriter::default())?;
     assert_eq!(prepared.repository.lfs, LfsState::Missing);
     let warning = prepared
@@ -257,7 +250,8 @@ fn lfs_that_cannot_install_itself_is_a_warning() -> Outcome {
         program,
         search_path: None,
     };
-    let (game, _) = create_game(&fixture, "hooked", Some(false), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("hooked", SCENE_ALONE, Some(false), &settings, &git)?;
     let prepared = vcs_generate(&game, &settings, &git, false, &mut DiskWriter::default())?;
     assert_eq!(prepared.repository.lfs, LfsState::NotInstalled);
     let warning = prepared
@@ -290,7 +284,8 @@ fn the_status_inspects_the_repository_once() -> Outcome {
         program: counted.program.clone(),
         search_path: None,
     };
-    let (game, _) = create_game(&fixture, "watched", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("watched", SCENE_ALONE, Some(true), &settings, &git)?;
     counted.forget()?;
     let report = vcs_status(&game, &settings, &git)?;
     assert!(report.is_ready());
@@ -307,7 +302,8 @@ fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let (game, _) = create_game(&fixture, "light", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("light", SCENE_ALONE, Some(true), &settings, &git)?;
     let report = vcs_status(&game, &settings, &git)?;
     assert_eq!(
         report.would_do.status.lfs_available,
@@ -324,7 +320,9 @@ fn a_creation_with_a_pattern_of_two_lines_writes_nothing() -> Outcome {
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let refused = create_game(&fixture, "split", Some(true), &settings, &git).err();
+    let refused = fixture
+        .create_game_for_git("split", SCENE_ALONE, Some(true), &settings, &git)
+        .err();
     assert_eq!(
         refused.map(|error| error.code),
         Some(t3dd_settings::codes::INVALID_COMBINATION)
@@ -345,7 +343,8 @@ fn a_heavy_pattern_with_a_backslash_is_written_as_it_is_and_read_by_git() -> Out
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let (game, _) = create_game(&fixture, "unquoted", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("unquoted", SCENE_ALONE, Some(true), &settings, &git)?;
     // Written as they are: git needs no quote for them.
     let attributes = lines(&game, ATTRIBUTES_FILE)?;
     for wanted in [
@@ -378,7 +377,8 @@ fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let (game, _) = create_game(&fixture, "quoted", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("quoted", SCENE_ALONE, Some(true), &settings, &git)?;
     // What git itself gives each path: the pattern with a space is one pattern, and its
     // second word never becomes an attribute of its first.
     let said = git_says(
@@ -416,7 +416,8 @@ fn a_heavy_pattern_that_starts_as_a_comment_is_read_by_git_as_a_pattern() -> Out
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
-    let (game, _) = create_game(&fixture, "commented", Some(true), &settings, &git)?;
+    let (game, _) =
+        fixture.create_game_for_git("commented", SCENE_ALONE, Some(true), &settings, &git)?;
     assert_eq!(
         git_says(&game, &["check-attr", "filter", "--", "#notes.bin"])?,
         "#notes.bin: filter: lfs\n"

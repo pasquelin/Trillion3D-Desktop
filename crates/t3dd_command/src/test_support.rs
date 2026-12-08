@@ -3,10 +3,10 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a call answered at once and one that waits (`call_now`, `queued`), a registry of the
-//! tests, the topics a test hears with their sorter, the result an answer carries and the runner
-//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
-//! once.
+//! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
+//! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
+//! sorter, the result an answer carries and the runner that holds the background jobs for the
+//! test to step (amendment 50 point 2 (c)), each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -43,6 +43,31 @@ pub fn local_person(admin: bool) -> CallSource {
     )
 }
 
+/// Fixed (test): the number of the person at the interface whose calls the tests make.
+const INTERFACE_PERSON: u32 = u32::MAX;
+
+/// The source of the calls of a person at the interface: every class the interface grants.
+/// The one source of the tests that call as a person at the interface.
+pub fn interface_person() -> CallSource {
+    let mut source = CallSource::interface(INTERFACE_PERSON);
+    source.set_grants(Grants::interface().grant_all());
+    source
+}
+
+/// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits is
+/// refused, named.
+pub fn answered_now(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Result<Box<Envelope>, String> {
+    let name = request.name;
+    registry
+        .call(source, request)
+        .ready()
+        .ok_or_else(|| format!("{name} answers at once"))
+}
+
 /// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits fails
 /// the test, named.
 pub fn call_now(
@@ -50,10 +75,43 @@ pub fn call_now(
     source: &mut CallSource,
     request: CallRequest<'_>,
 ) -> Box<Envelope> {
-    let name = request.name.to_owned();
-    match registry.call(source, request).ready() {
-        Some(envelope) => envelope,
-        None => panic!("{name} answers at once"),
+    answered_now(registry, source, request).unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// The result of `name` called with `args` by a person at a terminal of the machine granted
+/// every class, without the scope `admin` ([`local_person`]), answered at once, read as `T`.
+pub fn result_now<T: Reflect + Clone>(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<T, String> {
+    let envelope = answered_now(
+        registry,
+        &mut local_person(false),
+        CallRequest::json(name, args),
+    )?;
+    result_of(name, &envelope)
+}
+
+/// The envelope `envelope` of `registry`, as JSON: a writer that refuses it fails the test.
+pub fn envelope_json(registry: &Registry, envelope: &Envelope) -> serde_json::Value {
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(registry, &mut bytes) {
+        panic!("the envelope is written: {error}");
+    }
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("the envelope is JSON: {error}"))
+}
+
+/// What `registry` answers at once to `request` from `source`, as JSON ([`envelope_json`]);
+/// `None` when the call waits for a boundary.
+pub fn answer_json(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Option<serde_json::Value> {
+    match registry.call(source, request) {
+        CallTicket::Ready(envelope) => Some(envelope_json(registry, &envelope)),
+        CallTicket::Queued(_) => None,
     }
 }
 
@@ -92,12 +150,7 @@ pub fn test_registry(
     sets: &[&'static CommandSet],
     published: Vec<Box<dyn Any + Send + Sync>>,
 ) -> Result<Registry, String> {
-    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
-    for set in sets {
-        builder
-            .add_set(set)
-            .map_err(|error| format!("the set is taken: {error}"))?;
-    }
+    let mut builder = builder_with_sets(&[], sets)?;
     for state in published {
         builder
             .publish(state)
@@ -106,6 +159,38 @@ pub fn test_registry(
     builder
         .freeze()
         .map_err(|error| format!("the registry freezes: {error}"))
+}
+
+/// A registry of the tests, on the host of the tests ([`HostFacts::for_tests`]), of the modules
+/// `directory`: the sets `sets` added, then frozen after `previous` when one is given (a hot
+/// reload: a new generation); the refusal said when a step refuses.
+pub fn test_registry_after(
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+    previous: Option<&Registry>,
+) -> Result<Registry, String> {
+    let mut builder = builder_with_sets(directory, sets)?;
+    if let Some(previous) = previous {
+        builder.after(previous);
+    }
+    builder
+        .freeze()
+        .map_err(|error| format!("the registry freezes: {error}"))
+}
+
+/// A builder of a registry of the tests of the modules `directory`, on the host of the tests,
+/// the sets `sets` added.
+fn builder_with_sets(
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+) -> Result<RegistryBuilder, String> {
+    let mut builder = test_registry_builder(directory, HostFacts::for_tests());
+    for set in sets {
+        builder
+            .add_set(set)
+            .map_err(|error| format!("the set is taken: {error}"))?;
+    }
+    Ok(builder)
 }
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
@@ -345,12 +430,10 @@ pub struct CommandGate {
 impl CommandGate {
     /// The gate of `registry`, its main track playing the steps a second of its host.
     pub fn open(registry: &Arc<Registry>) -> Result<Self, String> {
-        let mut source = CallSource::interface(1);
-        source.set_grants(Grants::interface().grant_all());
         Ok(Self {
             registry: Arc::clone(registry),
             lot: TestServiceLot::open(registry)?,
-            source,
+            source: interface_person(),
         })
     }
 
@@ -598,9 +681,58 @@ impl BackgroundRunner for HeldJobs {
     }
 }
 
+/// The events of some topics of a registry of the tests, heard from the moment of
+/// [`HeardTopics::of`]: the topics subscribed, the one sorter of the events of the registry, and
+/// the number a read since the last one starts after.
+pub struct HeardTopics {
+    topics: Vec<TopicId>,
+    sorter: EventSorter,
+    after: u64,
+}
+
+impl HeardTopics {
+    /// Subscribes `listener` to the topics `names` of `registry`, and takes its one sorter of
+    /// events ([`listen`]).
+    pub fn of(registry: &Registry, names: &[&str], listener: SourceId) -> Result<Self, String> {
+        let (topics, sorter) = listen(registry, names, listener)?;
+        Ok(Self {
+            topics,
+            sorter,
+            after: 0,
+        })
+    }
+
+    /// Every event heard since [`HeardTopics::of`], in order: the rank of its topic among the
+    /// names heard, and its words. More than `most` is refused, never cut in silence.
+    pub fn all(
+        &mut self,
+        registry: &Registry,
+        most: usize,
+    ) -> Result<Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])>, String> {
+        registry.sort_events(&mut self.sorter);
+        let read = registry.read_events(&self.topics, 0, most.saturating_add(1));
+        if read.events.len() > most {
+            return Err(format!("more than {most} events heard: they would be cut"));
+        }
+        Ok(ranked_events(&self.topics, &read))
+    }
+
+    /// The events heard since the last call, or since [`HeardTopics::of`], in order: the rank of
+    /// each topic among the names heard, and its words.
+    pub fn since_last(
+        &mut self,
+        registry: &Registry,
+    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        registry.sort_events(&mut self.sorter);
+        let read = registry.read_events(&self.topics, self.after, usize::MAX);
+        self.after = read.last;
+        ranked_events(&self.topics, &read)
+    }
+}
+
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
-pub fn ranked_events(
+fn ranked_events(
     topics: &[TopicId],
     read: &crate::EventsRead,
 ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {

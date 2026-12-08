@@ -16,8 +16,10 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
-use t3dd_command::test_support::listen;
-use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
+use t3dd_command::test_support::{call_now, listen, local_person as source};
+use t3dd_command::{
+    CallRequest, Envelope, Plan, Registry, SourceId, Status, codes as command_codes,
+};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
@@ -32,12 +34,18 @@ use t3dd_topology::{
     ThreadClass, TopologyDescription, TopologyFact,
 };
 
-use l5_calls::{call, result, source};
+use l5_calls::result;
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use t3dd_tasks::test_support::test_config;
+
+/// Makes `request` as a person granted every class, without the scope `admin`: a command
+/// of reading declared `admin` by mistake is refused here; the envelope, at once.
+fn call(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
+    call_now(registry, &mut source(false), request)
+}
 
 /// The topology of `description`.
 fn given(description: TopologyDescription) -> CpuTopology {
@@ -49,8 +57,8 @@ fn given(description: TopologyDescription) -> CpuTopology {
 
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.
-fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command::Envelope> {
-    t3dd_command::test_support::call_now(registry, &mut source(true), request)
+fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
+    call_now(registry, &mut source(true), request)
 }
 
 /// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
