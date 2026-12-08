@@ -3550,6 +3550,10 @@ mod waited_tests {
     #[test]
     fn a_second_waited_step_posted_in_the_window_is_never_left() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(2))?;
+        // Everyone asleep: only the wakes of the order of the takes and posts move the steps.
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let hooks = &scheduler.shared.waited_test;
         hooks.hold_in_take.store(true, Ordering::Release);
         let log = Log::default();
