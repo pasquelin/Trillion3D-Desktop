@@ -63,7 +63,7 @@ t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`) and the
-# events heard ranked by their topic (`test_support::ranked_events`).
+# events heard ranked by their topic (`test_support::Heard`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
