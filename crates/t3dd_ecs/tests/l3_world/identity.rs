@@ -7,7 +7,7 @@ use t3dd_base::StableId;
 use t3dd_ecs::{
     CellKey, CellKey64, CellKey128, CellKeyPart, Component, ComponentSet, EcsError, EntityHandle,
     FingerprintForm, MachineId, REPLICATION_BUILT, ROLLBACK_BUILT, RuleId, StableIdentity,
-    Tracking, TypeRegistry, World, WorldSeed, generated_id,
+    Tracking, World, WorldSeed, generated_id,
 };
 use t3dd_math::draw;
 use t3dd_reflect::Reflect;
@@ -49,20 +49,16 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
 #[test]
 fn freeze_refuses_a_name_that_names_two_types() {
     // One former name for two types.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TWICE_ALIASED_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&TWICE_ALIASED_TYPES]),
         Err(EcsError::DuplicateType {
             name: "alias.lamp",
             ..
         })
     ));
     // A former name that is the name of another type.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ALIAS_ON_A_NAME_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&ALIAS_ON_A_NAME_TYPES]),
         Err(EcsError::DuplicateType {
             name: "alias.lantern",
             ..
@@ -86,30 +82,23 @@ static MISNAMED: ComponentSet = ComponentSet {
 
 #[test]
 fn freeze_refuses_what_cannot_hold() {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&MISNAMED);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&MISNAMED]),
         Err(EcsError::DeclarationRefused {
             ty: "test.position",
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.declare(&TEST_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&TEST_TYPES, &TEST_TYPES]),
         Err(EcsError::DuplicateType {
             first: "test",
             second: "test",
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&LAMP_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&LAMP_TYPES]),
         Err(EcsError::DeclarationRefused {
             ty: "lamp.lamp",
             ..

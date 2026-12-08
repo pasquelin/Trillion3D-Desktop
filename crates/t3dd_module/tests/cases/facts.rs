@@ -35,11 +35,11 @@ struct Giver {
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        for fact in self.gives {
-            declared.fact(fact);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            for fact in self.gives {
+                declared.fact(fact);
+            }
+        })
     }
 
     fn prepare(

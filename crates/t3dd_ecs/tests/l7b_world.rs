@@ -32,8 +32,8 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
-    GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
-    World, WriterId, component_set,
+    GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, World, WriterId,
+    component_set,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -1499,11 +1499,7 @@ static TWICE: ComponentSet = ComponentSet {
 
 #[test]
 fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&HOLD);
-    registry.declare(&TWICE);
-    let refused = registry
-        .freeze()
+    let refused = t3dd_ecs::test_support::types_of(&[&HOLD, &TWICE])
         .err()
         .ok_or("a second declaration of a type")?;
     // Both names and both modules said: where the other declaration is.

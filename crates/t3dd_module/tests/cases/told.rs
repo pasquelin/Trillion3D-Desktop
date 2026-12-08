@@ -84,14 +84,14 @@ struct Teller {
 
 impl ModuleDefinition for Teller {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        if let Some(set) = self.set {
-            declared.settings(set);
-        }
-        for &fact in self.reads {
-            declared.reads_fact(fact);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            if let Some(set) = self.set {
+                declared.settings(set);
+            }
+            for &fact in self.reads {
+                declared.reads_fact(fact);
+            }
+        })
     }
 
     fn prepare(
