@@ -219,9 +219,9 @@ impl Watch {
             if left.is_zero() {
                 break WaitOutcome::TimedOut;
             }
-            // The watch thread is the bound one: a refusal is the call of another thread, which
-            // the layer never makes; it is read as a wake, never as a deadline passed. A value
-            // late on its return sleeps on the bell, in either mode.
+            // A refusal is the sleep of a thread other than the bound one (`wait_any`): it is
+            // read as a wake, never as a deadline passed. A value late on its return sleeps on
+            // the bell, in either mode.
             let slept = match self.mode {
                 MetalWatchMode::Notify => self.sleep(device, watcher, left),
                 MetalWatchMode::Slices if late => watcher.wait(left).map(|_| ()),

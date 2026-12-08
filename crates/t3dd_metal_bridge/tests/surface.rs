@@ -2769,9 +2769,10 @@ mod apple {
             "a submission cut by a batch that presents allocated",
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let mut handed = false;
-        surface.take_presented_times(&mut |_| handed = true);
-        check(handed, "the reading of the images presented was counted")?;
+        check(
+            !taken(surface).is_empty(),
+            "the reading of the images presented was counted",
+        )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };

@@ -380,12 +380,9 @@ impl Watcher {
     /// first wait. Refused if another thread is already the one. Once bound, one atomic read and
     /// a comparison of identities, the handle of the thread never copied.
     pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
-        let bound = match self.shared.sleeper.get() {
-            Some(sleeper) => sleeper.id(),
-            // The first binding, off the image: the handle of the thread taken once; another
-            // thread that bound first wins, and this one is refused.
-            None => self.shared.sleeper.get_or_init(std::thread::current).id(),
-        };
+        // The first binding, off the image: the handle of the thread taken once; another thread
+        // that bound first wins, and this one is refused.
+        let bound = self.shared.sleeper.get_or_init(std::thread::current).id();
         if bound == this_thread() {
             Ok(())
         } else {

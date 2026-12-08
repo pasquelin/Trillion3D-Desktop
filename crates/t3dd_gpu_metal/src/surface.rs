@@ -408,14 +408,9 @@ impl MetalSurface {
     /// amendment 34 line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
     /// allocation, no read of the counts of the boundary.
     fn take_times(&mut self) {
-        let Self {
-            surface,
-            times,
-            gap,
-            ..
-        } = self;
-        let gap = *gap;
-        surface.take_presented_times(&mut |time| times.enter(gap, time));
+        let (gap, times) = (self.gap, &mut self.times);
+        self.surface
+            .take_presented_times(&mut |time| times.enter(gap, time));
     }
 
     /// The image of `image`, taken out of its case: of this chain, else `gpu.stale_handle`.
