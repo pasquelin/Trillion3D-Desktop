@@ -34,7 +34,7 @@ pub static FRAME: Frame = Frame {
     lots: LOTS,
     executions: EXECUTIONS,
     cite: "",
-    raise: "more bands in an image (a plan read over more work)",
+    raise: "more bands in an image (a plan read over more work; a variant, named apart)",
     steady: "more images in a lot",
 };
 

@@ -92,9 +92,9 @@ pub fn revisions(
 
 /// What the result file of a run adds to the published name of its bench (or of its part): the
 /// paths played (`chosen`, joined by `+`), when not all of them (`all`); then each setting that
-/// changes the figures and differs from its default (`differing`); then [`CONTROL_PART`] for a
-/// control (`same_crate`), so that neither another measure nor the control of a session takes the
-/// published name.
+/// differs from its default, as [`differing`] names it (`differing`: those that change the figures
+/// and the counts of a run); then [`CONTROL_PART`] for a control (`same_crate`), so that neither
+/// another measure nor the control of a session takes the published name.
 pub fn variant_parts(
     all: bool,
     chosen: &[String],

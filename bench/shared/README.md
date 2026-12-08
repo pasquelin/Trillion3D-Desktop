@@ -123,9 +123,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `git archive` du commit du banc où la crate seule est remise de chaque commit (`make_copy`), les
   bâtit au niveau de CPU de la machine (`Frame::build_args`), vérifie ce pour quoi chacun a été
   compilé (`Frame::built_as_asked`), lance les deux bâtis en alternance, l'ordre de chaque paire
-  inversé, la machine relevée autour de chaque lancement (`Pair::launches`), et écrit dans le
-  résultat, une fois pour tous, `copies`, `toolchain`, `cpu_level`, `build`, `profile`, `compiled`
-  et `launch_order` (`Pair::write`) ; `reading.rs` lit
+  inversé, la machine relevée autour de chaque lancement, puis lit les chemins, décide et écrit
+  le résultat dans son ordre, une fois pour tous (`Pair::run` : `decision`, `paths`,
+  `noise_rule`, `clock_step_ns`, `bench_commit`, `copies`, `toolchain`, `cpu_level`, `build`,
+  `profile`, `compiled`, `launch_order`, `launches`), le banc n'y donnant que sa règle, ses mots
+  et ses champs propres, aux places que `Fields` nomme ; `reading.rs` lit
   les lancements (p50 de tous les lots, p99 de chaque lancement, l'écart interquartile de la
   grandeur comparée, la règle du bruit au pas d'un chemin, `TickRule` : la résolution divisée par
   les unités d'un lot, ou multipliée par les lectures qu'une valeur somme) ; `control.rs` juge le

@@ -32,7 +32,7 @@ use std::process::{Command, Stdio};
 use settings::still_the_bench_commit;
 
 pub use control::{Control, Measure};
-pub use decide::{NOT_SLOWER, SLOWER, Said, UNDECIDED, Words, decide};
+pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{Launch, Reading, SUMMARY, Side, Summary, TickRule, blocked_on, read_path};
 pub use settings::{
     Revision, bench_commit, differing, enough_for_a_tail, revisions, variant_parts,
@@ -125,7 +125,7 @@ impl Frame {
     /// Whether a build is the one asked for, or why not: the check every bench shares
     /// (`CpuLevel::check_release_described`: the level, no debug assertions), then the panic
     /// strategy the bench asks, if it asks one.
-    pub fn built_as_asked(&self, compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
+    pub(crate) fn built_as_asked(&self, compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
         cpu.check_release_described(compiled)?;
         match self.panic {
             Some(panic) if compiled["panic"].as_str() != Some(panic) => Err(format!(
@@ -314,7 +314,7 @@ impl Pair {
     }
 
     /// The CPU level of the machine, read by [`Pair::build`].
-    pub fn cpu(&self) -> Result<&CpuLevel, Stop> {
+    pub(crate) fn cpu(&self) -> Result<&CpuLevel, Stop> {
         self.cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))
@@ -422,7 +422,7 @@ impl Pair {
     /// order of each pair reversed from one pair to the next (a slow drift of the machine favours
     /// neither build); the conditions of the machine read around each launch, which is judged at
     /// rest by the limits of the run.
-    pub fn launches(
+    pub(crate) fn launches(
         &self,
         context: &Context,
         executions: u64,

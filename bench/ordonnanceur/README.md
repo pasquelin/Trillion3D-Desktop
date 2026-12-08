@@ -367,13 +367,14 @@ dont un chemin ne tient pas la condition, sa résolution divisée par N ; un ess
 la période, la tolérance, les lots, les lots d'échauffement ou les lancements (`lots<n>`,
 `warmup<n>`, `executions<n>` : ils ne changent que la précision des chiffres, mais une mesure à
 d'autres nombres ne prend pas pour autant le nom publié), prend un autre nom que le nom publié
-(`ordonnanceur-tir-<chemins>-timers-rounds….json`) : une mesure plus étroite ne prend jamais le
+(`ordonnanceur-tir-<chemins>-timers<K>-rounds<R>….json`) : une mesure plus étroite ne prend jamais le
 nom publié. Un contrôle « A contre A » (la même crate des deux côtés) prend en plus la partie
 `control` (`ordonnanceur-tir-control.json` aux défauts). Pour rejouer la mesure publiée sur une
 autre tête, donner `--output`. Les autres parties suivent la même règle à partir de leur nom
 publié : leurs chemins quand une partie ne les joue pas tous, puis leurs réglages qui changent
-les chiffres et diffèrent du défaut (`workers`, `nodes`, `rounds`, `posts`, `blocks`, `tasks`,
-`sweep`, `posters-<comptes>` (par exemple `posters-2-6`), `chain`), puis `control` (`ordonnanceur-lies-control.json` pour « nœuds liés » aux
+les chiffres et diffèrent du défaut, chacun avec sa valeur (`workers<n>`, `nodes<n>`,
+`rounds<n>`, `posts<n>`, `blocks<n>`, `tasks<n>`, `sweep<n>`, `posters-<comptes>` (par exemple
+`posters-2-6`), `chain<n>`), puis `control` (`ordonnanceur-lies-control.json` pour « nœuds liés » aux
 défauts, la tête contre elle-même). Pour « nœuds liés » et « poser puis reprendre », dont le
 code n'existe pas encore, le contrôle joué sur `develop` (la tête et la référence sont `develop`)
 est publié tel quel comme chiffre d'avant, sous ce nom de contrôle :

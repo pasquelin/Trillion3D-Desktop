@@ -240,8 +240,9 @@ impl Reading {
 
 /// Reads `path` on the launches of `builds` by `rule`: blocked by a launch that did not play it,
 /// a lot refused, a build without a lot kept, units that differ or none, a resolution not written,
-/// and under [`TickRule::TimesReadings`] readings not written; with `rest`, by a launch of those
-/// builds not at rest too (the decision says that one itself for the paths it reads).
+/// and under [`TickRule::TimesReadings`], by a launch that kept values, readings not written or
+/// written as none; with `rest`, by a launch of those builds not at rest too (the decision says
+/// that one itself for the paths it reads).
 pub fn blocked_on(
     launches: &[Launch],
     path: &str,
@@ -283,19 +284,20 @@ pub fn blocked_on(
                     Some(r) => resolution = Some(resolution.map_or(r, |was| was.max(r))),
                     None => resolution_missing = true,
                 }
-                if rule == TickRule::TimesReadings {
+                // A value kept, as `Side::of` counts it (`Launch::values`), without collecting them.
+                let has_values = one["values"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|x| x.as_f64().is_some()));
+                // A launch that kept no value read none: it has no readings to write, and the lot
+                // it refused, or the build without a lot kept, says why.
+                if rule == TickRule::TimesReadings && has_values {
                     match one["readings_per_unit"].as_u64() {
                         Some(0) => readings_zero = true,
                         Some(n) => readings = Some(readings.map_or(n, |was| was.max(n))),
                         None => readings_missing = true,
                     }
                 }
-                // A value kept, as `Side::of` counts it (`Launch::values`), without collecting them.
-                if !kept.contains(&launch.build)
-                    && one["values"]
-                        .as_array()
-                        .is_some_and(|v| v.iter().any(|x| x.as_f64().is_some()))
-                {
+                if !kept.contains(&launch.build) && has_values {
                     kept.push(launch.build);
                 }
             }
@@ -461,6 +463,14 @@ mod tests {
         assert_eq!(read.tick(), None);
         assert_eq!(read.blocked.len(), 1, "{:?}", read.blocked);
         assert!(read.blocked[0].contains("no reading"), "{:?}", read.blocked);
+        // A launch that kept no value writes no readings: only the lot it lacks is said.
+        let launches = [
+            launch(0, Build::Reference, path(&[], Value::Null)),
+            launch(1, Build::Head, path(&[1.0], json!(8))),
+        ];
+        let read = blocked_on(&launches, "p", Build::BOTH, false, TickRule::TimesReadings);
+        assert_eq!(read.blocked.len(), 1, "{:?}", read.blocked);
+        assert!(read.blocked[0].contains("no lot"), "{:?}", read.blocked);
     }
 
     /// A launch's path writes the fields asked, the summary where it is named.

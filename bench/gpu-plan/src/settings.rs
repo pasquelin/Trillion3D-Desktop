@@ -148,11 +148,13 @@ fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
     Ok(())
 }
 
-/// The units the system lets this process run on.
-fn units() -> Result<u64, Stop> {
+/// The units the system lets this process run on, when it says them: otherwise the check at the
+/// start is passed over, the measured program checking the units again on the topology it reads
+/// at each launch.
+fn units() -> Option<u64> {
     std::thread::available_parallelism()
+        .ok()
         .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
-        .map_err(|e| Stop::Failed(format!("the units of the machine: {e}")))
 }
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
@@ -171,7 +173,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .collect();
     let bands = whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
-    parts_fit(bands, parts, units()?)?;
+    parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
     let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;

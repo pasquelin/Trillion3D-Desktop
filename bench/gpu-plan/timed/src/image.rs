@@ -274,10 +274,11 @@ fn config(parts: u32) -> SchedulerConfig {
     }
 }
 
-/// A lot refused: the image that did not run as asked, and why.
+/// A lot refused: the image that did not run as asked, and why. The first image of a device,
+/// played before any lot, has no lot (`None`, written `null`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Refused {
-    lot: u64,
+    lot: Option<u64>,
     image: u64,
     why: String,
 }
@@ -358,12 +359,21 @@ fn band_tape(
 }
 
 impl Stage {
-    /// One image: its tapes lent, its cases claimed, its graph run to its end, its tapes taken
+    /// One image: its cases claimed, its tapes lent, its graph run to its end, its tapes taken
     /// back, its value waited for; then what the wrapped node read of it. The image did not run
-    /// as asked (the inner error, which refuses its lot) when its cases were refused, when it
-    /// submitted no value of its own, or when its value was not reached; any other failure stops
-    /// the launch (the outer error).
+    /// as asked (the inner error, which refuses its lot) when its cases were refused for want of
+    /// a free one (`gpu.pool_exhausted`), when it submitted no value of its own, or when its value
+    /// was not reached; any other failure stops the launch (the outer error). The cases are
+    /// claimed before the list is filled: a refusal leaves the kept tapes where they were.
     fn image(&mut self) -> Result<Result<Reading, String>, String> {
+        match self.device.claim_image_cases(self.region) {
+            Ok(()) => {}
+            Err(e @ GpuError::PoolExhausted { .. }) => {
+                return Ok(Err(format!("the cases of the image were refused: {e}")));
+            }
+            Err(e) => return Err(format!("the cases of the image: {e}")),
+        }
+        self.region = (self.region + 1) % self.device.upload_ring().regions().max(1);
         let mut tapes = self.lists.take().ok_or("the list of the tapes was lost")?;
         match self.shape {
             Shape::Plain => {
@@ -382,10 +392,6 @@ impl Stage {
                 }
             }
         }
-        if let Err(e) = self.device.claim_image_cases(self.region) {
-            return Ok(Err(format!("the cases of the image were refused: {e}")));
-        }
-        self.region = (self.region + 1) % self.device.upload_ring().regions().max(1);
         self.device
             .lend_image_tapes(tapes)
             .map_err(|_| "the tapes were not lent".to_owned())?;
@@ -633,8 +639,8 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
 }
 
 /// Plays the lots of `setup` on `stage`: the warm-up, then the lots kept. The blocks expected of
-/// every plan are the parts asked: the bands are more than the parts and the floor of a block is
-/// 0, so the plan shares the bands of the main queue in as many blocks as parts.
+/// every plan are the parts asked: the parts divide the bands (`Setup::read`) and the floor of a
+/// block is 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
     let expected = u64::from(setup.parts);
@@ -643,7 +649,7 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     // are taken for one part, and the next image for all. Played before the first lot.
     if let Err(why) = stage.image()? {
         out.refused = Some(Refused {
-            lot: 0,
+            lot: None,
             image: 0,
             why: format!("the first image of the device: {why}"),
         });
@@ -655,12 +661,20 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
             let reading = match stage.image()? {
                 Ok(reading) => reading,
                 Err(why) => {
-                    out.refused = Some(Refused { lot, image, why });
+                    out.refused = Some(Refused {
+                        lot: Some(lot),
+                        image,
+                        why,
+                    });
                     return Ok(out);
                 }
             };
             if let Some(why) = not_as_asked(&reading, expected) {
-                out.refused = Some(Refused { lot, image, why });
+                out.refused = Some(Refused {
+                    lot: Some(lot),
+                    image,
+                    why,
+                });
                 return Ok(out);
             }
             plan_ns = plan_ns.saturating_add(reading.plan_ns);
@@ -680,7 +694,8 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
 impl Played {
     /// The two paths of the shape as the command reads them: `<shape>-plan` and `<shape>-parts`.
     /// `readings_per_unit` is the readings of the clock one image's value sums: one for a plan,
-    /// the calls of the parts for the parts. A lot holds `images` images.
+    /// the calls of the parts for the parts; `null` when no lot was kept, none having been read.
+    /// A lot holds `images` images.
     fn written(&self, images: u64) -> Vec<Value> {
         let lots = &self.lots;
         let refused = lots
@@ -688,6 +703,11 @@ impl Played {
             .as_ref()
             .map(|r| json!({ "lot": r.lot, "image": r.image, "why": r.why }));
         let path = |stage: &str, values: &[f64], readings: u64| {
+            let readings = if values.is_empty() {
+                Value::Null
+            } else {
+                json!(readings)
+            };
             json!({
                 "path": format!("{}-{stage}", self.shape.name()),
                 "units_per_lot": images,
