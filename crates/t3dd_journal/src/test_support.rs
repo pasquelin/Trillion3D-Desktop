@@ -120,6 +120,47 @@ pub fn lines_since(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
     lines.0
 }
 
+/// What a read of the journal keeps of each record: its instant.
+struct Instants(Vec<t3dd_base::Nanos>);
+
+impl JournalSink for Instants {
+    fn record(&mut self, entry: &JournalEntry<'_>) {
+        self.0.push(entry.instant());
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// The instants of the records of the channel `channel` (of every channel when `None`) numbered
+/// past `after`, in the order of the history. Read as it stands, as [`count_after`].
+pub fn instants_after(after: u64, channel: Option<&str>) -> Vec<t3dd_base::Nanos> {
+    let filter = JournalFilter {
+        channel,
+        ..JournalFilter::ALL
+    };
+    let mut instants = Instants(Vec::new());
+    let _read = read_after(after, &filter, &mut instants);
+    instants.0
+}
+
+/// What a read of the journal counts: every record it gives.
+struct Counted(usize);
+
+impl JournalSink for Counted {
+    fn record(&mut self, _entry: &JournalEntry<'_>) {
+        self.0 += 1;
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// How many records numbered past `after` `filter` keeps. Read as it stands, as [`count_after`].
+pub fn count_matching(after: u64, filter: &JournalFilter<'_>) -> usize {
+    let mut counted = Counted(0);
+    let _read = read_after(after, filter, &mut counted);
+    counted.0
+}
+
 /// The records of the channel `channel` (of every channel when `None`) numbered past `after`
 /// that hold `text`, and what the
 /// read did (its `missed` says the records the history overwrote before they were read). Read

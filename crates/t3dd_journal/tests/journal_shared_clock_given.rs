@@ -5,26 +5,11 @@
 
 use std::time::Duration;
 
-use t3dd_base::{MonotonicClock, Nanos};
-use t3dd_journal::{
-    JournalEntry, JournalFilter, JournalGap, JournalSink, drain, journal, read_after, set_clock,
-    shared_clock,
-};
+use t3dd_base::MonotonicClock;
+use t3dd_journal::{drain, journal, set_clock, shared_clock};
 
 /// Fixed (test): how long the clock given runs before it is given.
 const GIVEN_AHEAD: Duration = Duration::from_millis(20);
-
-/// The instants of the records of the test's channel.
-#[derive(Default)]
-struct Instants(Vec<Nanos>);
-
-impl JournalSink for Instants {
-    fn record(&mut self, entry: &JournalEntry<'_>) {
-        self.0.push(entry.instant());
-    }
-
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
 
 #[test]
 fn shared_clock_is_the_clock_given() {
@@ -44,12 +29,7 @@ fn shared_clock_is_the_clock_given() {
     while drain().busy {
         std::thread::yield_now();
     }
-    let mut seen = Instants::default();
-    let filter = JournalFilter {
-        channel: Some("test.shared"),
-        ..JournalFilter::ALL
-    };
-    read_after(0, &filter, &mut seen);
-    assert_eq!(seen.0.len(), 1);
-    assert!(before <= seen.0[0] && seen.0[0] <= after, "{:?}", seen.0);
+    let seen = t3dd_journal::test_support::instants_after(0, Some("test.shared"));
+    assert_eq!(seen.len(), 1);
+    assert!(before <= seen[0] && seen[0] <= after, "{:?}", seen);
 }

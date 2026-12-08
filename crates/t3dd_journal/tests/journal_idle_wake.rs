@@ -28,12 +28,7 @@ impl Wake for CountedWakes {
 
 /// Drains every ring until none holds a record.
 fn drain_everything() {
-    for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    t3dd_journal::test_support::settle();
     assert!(!any_ring_pending());
 }
 
