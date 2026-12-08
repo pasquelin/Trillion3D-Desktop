@@ -287,14 +287,13 @@ pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, 
 /// the merge base of the head and `develop`, would be the head itself once merged: a control,
 /// not this measure.
 fn task_end_reference(head: &str, reference: &str, first_parent: &str) -> Result<(), Stop> {
-    if reference == first_parent.trim() {
+    if reference == first_parent {
         return Ok(());
     }
     Err(Stop::Usage(format!(
         "{REFERENCE} must be the first parent of {HEAD} for the part `task-end` (amendment 34 \
          point 34 (b): the head is the merge of the lot into develop, the reference the develop \
-         before it); the first parent of {head} is {}, not {reference}",
-        first_parent.trim()
+         before it); the first parent of {head} is {first_parent}, not {reference}"
     )))
 }
 
@@ -354,7 +353,7 @@ mod tests {
     /// A measure of `task-end` takes for reference the first parent of its head, and nothing else.
     #[test]
     fn the_end_of_a_task_is_measured_against_the_first_parent() {
-        assert!(task_end_reference("m", "p", "p\n").is_ok());
+        assert!(task_end_reference("m", "p", "p").is_ok());
         let said = match task_end_reference("m", "b", "p") {
             Err(Stop::Usage(message)) => message,
             _ => String::new(),
