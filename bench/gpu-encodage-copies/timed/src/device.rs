@@ -3,7 +3,9 @@
 //! program plays between two images or two turns, outside every time read; the objects of the
 //! shapes and their preparation.
 
+use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
 
 use t3dd_alloc::declare_account;
 use t3dd_base::NanoDuration;
@@ -119,8 +121,8 @@ impl<'d> Maker<'d> {
 }
 
 /// Records a pass of copies outside an image with `record`, submits it on the main queue, waits
-/// for its value, at most `limit`, then plays a service point, which gives its background reserve
-/// back for the next submission outside an image.
+/// for its value, then plays a service point, which gives its background reserve back for the
+/// next submission outside an image; the submission and the wait together at most `limit`.
 pub fn run_outside(
     device: &GpuDevice,
     limit: NanoDuration,
@@ -133,25 +135,26 @@ pub fn run_outside(
     let tape: CommandTape = pass
         .finish()
         .map_err(|e| format!("a tape outside an image: {e}"))?;
+    let until = Instant::now() + Duration::from_nanos(limit.0);
     let point = match device.submit_background(QueueRole::Main, &[&tape], &[], None) {
         Ok(BackgroundSubmit::Submitted(point)) => point,
-        Ok(BackgroundSubmit::Queued(ticket)) => submitted_later(device, ticket, limit)?,
+        Ok(BackgroundSubmit::Queued(ticket)) => submitted_later(device, ticket, until)?,
         Err(e) => return Err(format!("a submission outside an image: {e}")),
     };
+    let left = NanoDuration::from_duration(until.saturating_duration_since(Instant::now()));
     device
-        .wait_until(point, limit)
+        .wait_until(point, left)
         .map_err(|e| format!("the value {} outside an image: {e}", point.value))?;
     serve(device)
 }
 
 /// The point a submission deposited behind a held token leaves at: service points played, which
-/// drain the deposits, until its ticket says it submitted, at most `limit`.
+/// drain the deposits, until its ticket says it submitted, at most until `until`.
 fn submitted_later(
     device: &GpuDevice,
     ticket: BackgroundTicket,
-    limit: NanoDuration,
+    until: Instant,
 ) -> Result<TimelinePoint, String> {
-    let until = std::time::Instant::now() + core::time::Duration::from_nanos(limit.0);
     loop {
         match device.background_state(ticket) {
             Ok(BackgroundState::Submitted(point)) => return Ok(point),
@@ -162,7 +165,7 @@ fn submitted_later(
             }
             Err(e) => return Err(format!("a submission outside an image, deposited: {e}")),
         }
-        if std::time::Instant::now() >= until {
+        if Instant::now() >= until {
             return Err("a submission outside an image stayed deposited".to_owned());
         }
         serve(device)?;
@@ -186,13 +189,13 @@ pub fn last_submitted(device: &GpuDevice) -> TimelinePoint {
 /// Plays service points until `ring` may be named by a tape, at most `limit`: a realization makes
 /// a ring resident at the service point after its creation.
 pub fn ready(device: &GpuDevice, ring: &ReadbackRing, limit: NanoDuration) -> Result<(), String> {
-    let until = std::time::Instant::now() + core::time::Duration::from_nanos(limit.0);
+    let until = Instant::now() + Duration::from_nanos(limit.0);
     loop {
         serve(device)?;
         if ring.is_ready(device) {
             return Ok(());
         }
-        if std::time::Instant::now() >= until {
+        if Instant::now() >= until {
             return Err("the ring of the check was never ready".to_owned());
         }
         std::thread::yield_now();
@@ -216,7 +219,7 @@ pub fn read_back(
         Ok(())
     })?;
     let mut ticket = asked.ok_or("no read back asked")?;
-    let until = std::time::Instant::now() + core::time::Duration::from_nanos(limit.0);
+    let until = Instant::now() + Duration::from_nanos(limit.0);
     loop {
         let row_bytes = ticket.row_bytes();
         let mut seen = Vec::new();
@@ -229,7 +232,7 @@ pub fn read_back(
             ReadOutcome::Unwritten => return Err("the read back was skipped".to_owned()),
             ReadOutcome::Lost => return Err("the device was lost".to_owned()),
         }
-        if std::time::Instant::now() >= until {
+        if Instant::now() >= until {
             return Err("the read back never came".to_owned());
         }
         std::thread::yield_now();

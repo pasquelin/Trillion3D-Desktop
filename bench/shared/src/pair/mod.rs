@@ -122,7 +122,8 @@ impl Frame {
 
     /// Why the crates of the frame cannot be put back as one set, if they cannot: none, a folder
     /// named twice, a folder inside another, two folders of the same name (their trees would be
-    /// written under one key) or a folder that ends with `/`.
+    /// written under one key), or a folder that is not relative to the root of the repository
+    /// (absolute, ended by `/`, with an empty part, `.` or `..`).
     pub(crate) fn crates_refused(&self) -> Option<String> {
         if self.crates.is_empty() {
             return Some("no crate".to_owned());
@@ -134,8 +135,14 @@ impl Frame {
                 .is_some_and(|rest| rest.starts_with('/'))
         };
         for (rank, dir) in self.crates.iter().enumerate() {
-            if dir.is_empty() || dir.ends_with('/') {
-                return Some(format!("the folder '{dir}' is empty or ends with '/'"));
+            let bad_part = dir
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+            if dir.is_empty() || bad_part {
+                return Some(format!(
+                    "the folder '{dir}' is not a folder of the repository: empty, absolute, ended \
+                     by '/', or with an empty part, '.' or '..'"
+                ));
             }
             for other in self.crates.iter().skip(rank + 1) {
                 if dir == other {
@@ -809,6 +816,10 @@ pub(crate) mod tests {
             &["crates/a/b", "crates/a"][..],
             &["crates/a", "tools/a"][..],
             &["crates/a/"][..],
+            &["/crates/a"][..],
+            &["crates//a"][..],
+            &["./crates/a"][..],
+            &["crates/../a"][..],
         ] {
             let frame = with(refused);
             assert!(frame.crates_refused().is_some(), "{refused:?}");

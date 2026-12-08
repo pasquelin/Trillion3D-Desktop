@@ -95,7 +95,13 @@ attendue et un point de service joué, qui rend sa réserve de fond (ce que fait
 service du module une fois la carte arrivée à sa valeur). Puis il chronomètre d'un seul tenant
 `GpuSurface::acquire` et `GpuSurface::present` (le chemin `copy`, d'une sortie `Bgra8Unorm` de la
 taille de la surface). Le temps d'un tour est la somme de ces durées. La cadence de l'écran
-rythme les tours ; elle n'entre pas dans le temps lu.
+rythme les tours ; elle n'entre pas dans le temps lu. Un tour qui fait plus de
+`T3DD_GPU_COPIES_MOST_LINK_CALLS` appels de `link_update` (un réveil spontané du fil) refuse son
+lot : un seul tour ne fait jamais grossir le pas de tout le chemin ; le résultat écrit le nombre
+de tours par nombre d'appels (`table.turns_by_calls_of_link_update`, tous les tours du
+lancement). Le fil de présentation réveille la boucle du fil principal à sa fin, panique
+comprise (une garde qui le fait en tombant) : la boucle le rejoint et dit sa panique, elle ne
+reste jamais bloquée.
 
 **Ce que le banc ne mesure pas** :
 
@@ -273,7 +279,7 @@ demandée au lien un défaut du banc qu'une série règle pour un écran plus ra
 | `T3DD_GPU_COPIES_BANDS` | 8 | de 1 à 2³² − 1 ; au plus `gpu.tape.tapes_per_image`, vérifié à chaque lancement | B, les bandes d'une image |
 | `T3DD_GPU_COPIES_COPIES` | 64 | de 1 à 2³² − 1, et B × N aussi, refusé dès la lecture ; B × N rangées au plus la hauteur d'une texture que la carte accepte (refusé à sa création) | N, les copies d'une bande |
 | `T3DD_GPU_COPIES_PARTS` | 1 | 1 au moins ; divise B ; au plus les unités du processus moins une | P, les parts (workers de frame) |
-| `T3DD_GPU_COPIES_COPY_BYTES` | 256 | 4 au moins, multiple de 4 | les octets d'une copie de tampon |
+| `T3DD_GPU_COPIES_COPY_BYTES` | 256 | de 4 à 2³² − 1, multiple de 4 ; et ses octets × B × N, la destination, sur 64 bits, refusé dès la lecture | les octets d'une copie de tampon |
 | `T3DD_GPU_COPIES_ROW_TEXELS` | 64 | de 1 à 2³² − 1 ; au plus la largeur d'une texture que la carte accepte | les texels d'une rangée copiée (`Rgba8Unorm`) |
 | `T3DD_GPU_COPIES_IMAGES` | 16 | 1 au moins | R, les images d'un lot d'encodage |
 | `T3DD_GPU_COPIES_TURNS` | 2 | 1 au moins | T, les tours d'un lot de la surface |
@@ -285,6 +291,7 @@ demandée au lien un défaut du banc qu'une série règle pour un écran plus ra
 | `T3DD_GPU_COPIES_RATE_HZ` | 60 | de 1 à 1 000 | la cadence demandée au lien d'affichage |
 | `T3DD_GPU_COPIES_LINK_LATENCY` | 2 | de 1 à 255 | la latence du lien, en images |
 | `T3DD_GPU_COPIES_UPDATE_LIMIT_MS` | 2 000 | 1 au moins | l'attente la plus longue d'une mise à jour du lien ; au-delà, la forme `surface` s'arrête |
+| `T3DD_GPU_COPIES_MOST_LINK_CALLS` | 4 | de 1 à 1 000 | le plus d'appels de `link_update` qu'un tour peut faire ; au-delà (un réveil spontané), son lot est refusé, pour qu'il n'élargisse jamais le pas de tout le chemin |
 
 Les réglages de la partie « machine » sont ceux de `bench/shared` (`T3DD_BENCH_*`). **Une
 variante** (une forme de moins, ou un réglage qui change les chiffres hors de son défaut) prend un

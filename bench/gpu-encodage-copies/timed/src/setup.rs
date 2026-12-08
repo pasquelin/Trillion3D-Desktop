@@ -76,6 +76,8 @@ pub struct Setup {
     pub link_latency: u8,
     /// The most the wait for an update of the display link lasts, in milliseconds.
     pub update_limit_ms: u64,
+    /// The most calls of `link_update` a turn may make before its lot is refused.
+    pub most_link_calls: u64,
     /// The changes of the clock read to find its step.
     pub clock_step_changes: u64,
 }
@@ -113,6 +115,7 @@ impl Setup {
             link_latency: u8::try_from(link_latency)
                 .map_err(|_| format!("--params: 'link_latency' ({link_latency}) is past a byte"))?,
             update_limit_ms: params.whole("update_limit_ms")?,
+            most_link_calls: params.whole("most_link_calls")?,
             clock_step_changes: params.whole("clock_step_changes")?,
         };
         let none = [
@@ -126,6 +129,7 @@ impl Setup {
             ("a pixel of side", u64::from(setup.side)),
             ("a hertz", u64::from(setup.rate_hz)),
             ("an image of latency", u64::from(setup.link_latency)),
+            ("a call of link_update", setup.most_link_calls),
         ];
         if let Some((what, _)) = none.iter().find(|(_, count)| *count == 0) {
             return Err(format!("--params: {what} at least"));
@@ -156,7 +160,7 @@ mod tests {
             "shapes": ["surface", "buffer"], "bands": 8, "copies": 64, "parts": 1,
             "copy_bytes": 256, "row_texels": 64, "images": 16, "turns": 2, "lots": 1,
             "warmup_lots": 0, "wait_limit_ms": 1, "side": 256, "rate_hz": 60, "link_latency": 2,
-            "update_limit_ms": 1, "clock_step_changes": 1,
+            "update_limit_ms": 1, "most_link_calls": 4, "clock_step_changes": 1,
         })
     }
 

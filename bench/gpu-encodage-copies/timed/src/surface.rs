@@ -27,6 +27,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -118,6 +119,18 @@ struct Presenter {
     visible: Arc<AtomicBool>,
     frame: u64,
     last: Option<TimelinePoint>,
+    /// How many turns made each count of calls of `link_update`, every turn of the launch.
+    calls_per_turn: BTreeMap<u64, u64>,
+}
+
+/// Runs its action when dropped, a panic's unwinding included: the end of the thread of
+/// presentation always wakes the loop of the main thread, which then joins it.
+struct WakeMain<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for WakeMain<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 impl Presenter {
@@ -150,6 +163,7 @@ impl Presenter {
     /// the outer one stops the launch.
     fn turn(&mut self, surface: &mut GpuSurface) -> Result<Result<(u64, u64), String>, String> {
         let (updated, link_ns, calls) = self.next_update(surface);
+        *self.calls_per_turn.entry(calls).or_insert(0) += 1;
         if !updated {
             return Err(if self.visible.load(Ordering::Acquire) {
                 "no update of the display link while the window is visible: the path \
@@ -161,6 +175,15 @@ impl Presenter {
                  measured on this machine now"
                     .to_owned()
             });
+        }
+        if calls > self.setup.most_link_calls {
+            // A turn woken more often than the bound (a spurious wake): its lot is refused, so
+            // that it never widens the step of every value of the path.
+            return Ok(Err(format!(
+                "{calls} calls of link_update in turn {}, past the {} a turn may make",
+                self.frame + 1,
+                self.setup.most_link_calls
+            )));
         }
         // The present before reached by the card, then a service point: the background reserve
         // of that present given back, as the module's service point gives it once the card
@@ -251,6 +274,12 @@ impl Presenter {
             "counters": format!("{:?}", surface.counters()),
             "rate_hz_asked": self.setup.rate_hz,
             "link_latency": self.setup.link_latency,
+            "most_link_calls": self.setup.most_link_calls,
+            "turns_by_calls_of_link_update": self
+                .calls_per_turn
+                .iter()
+                .map(|(calls, turns)| (calls.to_string(), json!(turns)))
+                .collect::<serde_json::Map<String, Value>>(),
             "adapter": format!("{:?}", self.device.identity()),
         });
         Ok(Played { lots, table })
@@ -333,19 +362,20 @@ impl OnMain {
             visible: Arc::clone(&self.visible),
             frame: 0,
             last: None,
+            calls_per_turn: BTreeMap::new(),
         };
         let proxy = self.proxy.clone();
         let thread = std::thread::Builder::new()
             .name("presentation".into())
             .spawn(move || {
-                let ran = lent
-                    .recv()
+                // The loop asleep on `ControlFlow::Wait` is woken to join this thread when it
+                // ends, by a return or a panic; a loop already closed needs no wake.
+                let _wake = WakeMain(move || {
+                    let _ = proxy.send_event(Ended);
+                });
+                lent.recv()
                     .map_err(|_| "the surface never came".to_owned())
-                    .and_then(|surface| presenter.run(surface));
-                // The loop asleep on `ControlFlow::Wait` is woken to join this thread; a loop
-                // already closed needs no wake.
-                let _ = proxy.send_event(Ended);
-                ran
+                    .and_then(|surface| presenter.run(surface))
             })
             .map_err(|e| format!("the thread of presentation: {e}"))?;
         let rate = self.setup.rate_hz as f32;
@@ -454,4 +484,24 @@ pub fn play(setup: &Setup) -> Result<Value, String> {
         "refused": lots.refused,
         "table": table,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guard runs its action when the thread that holds it panics: the loop of the main
+    /// thread is woken, then joins the thread and says its panic.
+    #[test]
+    fn a_thread_that_panics_still_wakes_the_main_loop() {
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _wake = WakeMain(move || {
+                let _ = woken.send(());
+            });
+            panic!("a fault of the thread of presentation");
+        });
+        assert!(thread.join().is_err());
+        assert!(wakes.try_recv().is_ok());
+    }
 }

@@ -53,6 +53,9 @@ const RATE_HZ: &str = "T3DD_GPU_COPIES_RATE_HZ";
 const LINK_LATENCY: &str = "T3DD_GPU_COPIES_LINK_LATENCY";
 /// The most the wait for an update of the display link lasts (bench.gpu_copies.update_limit_ms).
 const UPDATE_LIMIT_MS: &str = "T3DD_GPU_COPIES_UPDATE_LIMIT_MS";
+/// The most calls of `link_update` a turn may make before its lot is refused
+/// (bench.gpu_copies.most_link_calls).
+const MOST_LINK_CALLS: &str = "T3DD_GPU_COPIES_MOST_LINK_CALLS";
 /// The bench's own folder in the work folder.
 pub const WORK_FOLDER: &str = "t3dd-gpu-encodage-copies";
 /// The shapes, in the order a launch plays them, each with its path: the names of the measured
@@ -171,6 +174,17 @@ pub const MOST_LINK_LATENCY: u64 = 255;
 pub const DEFAULT_UPDATE_LIMIT_MS: u64 = 2_000;
 /// Setting bound (bench.gpu_copies.update_limit_ms): one millisecond at least.
 pub const LEAST_UPDATE_LIMIT_MS: u64 = 1;
+/// Setting default (bench.gpu_copies.most_link_calls): the most calls of `link_update` a turn may
+/// make, 4: the thread of presentation is woken by the link at its update, so a turn makes one
+/// call, two after a wake that came just before it; past 4, a spurious wake, and its lot is
+/// refused, so that it never widens the step of every value of the path.
+pub const DEFAULT_MOST_LINK_CALLS: u64 = 4;
+/// Setting bound (bench.gpu_copies.most_link_calls): one call at least, the one that finds the
+/// update.
+pub const LEAST_MOST_LINK_CALLS: u64 = 1;
+/// Setting bound (bench.gpu_copies.most_link_calls): 1 000 at most, a step of the clock times as
+/// many still far under a turn of a screen.
+pub const MOST_MOST_LINK_CALLS: u64 = 1_000;
 
 /// The settings, as read.
 pub struct Settings {
@@ -242,6 +256,21 @@ fn bounded_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u6
     at_most(name, whole_setting(name, default, least)?, most)
 }
 
+/// Refuses a destination of the shape `buffer`, the bytes of a copy times the bands times the
+/// copies, past what 64 bits hold: its bytes are a count of the layer (`BufferDesc::bytes`).
+fn bytes_fit(copy_bytes: u64, bands: u64, copies: u64) -> Result<(), Stop> {
+    match copy_bytes
+        .checked_mul(bands)
+        .and_then(|bytes| bytes.checked_mul(copies))
+    {
+        Some(_) => Ok(()),
+        None => Err(Stop::Usage(format!(
+            "{COPY_BYTES} × {BANDS} × {COPIES} ({copy_bytes} × {bands} × {copies}) is past 64 \
+             bits: the bytes of the destination of the shape buffer"
+        ))),
+    }
+}
+
 /// Refuses more commands in an image, the bands times the copies, than a count of 32 bits holds:
 /// they are the rows of the texture of the shape `rows`.
 fn rows_fit(bands: u64, copies: u64) -> Result<(), Stop> {
@@ -298,11 +327,13 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
     parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
-    let copy_bytes = whole_words(whole_setting(
+    let copy_bytes = whole_words(bounded_setting(
         COPY_BYTES,
         DEFAULT_COPY_BYTES,
         LEAST_COPY_BYTES,
+        MOST_COUNT,
     )?)?;
+    bytes_fit(copy_bytes, bands, copies)?;
     let row_texels = bounded_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
@@ -331,6 +362,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         DEFAULT_UPDATE_LIMIT_MS,
         LEAST_UPDATE_LIMIT_MS,
     )?;
+    let most_link_calls = bounded_setting(
+        MOST_LINK_CALLS,
+        DEFAULT_MOST_LINK_CALLS,
+        LEAST_MOST_LINK_CALLS,
+        MOST_MOST_LINK_CALLS,
+    )?;
     let control_named = setting_text(CONTROL)?;
 
     let same_crate = head.tree == reference.tree;
@@ -351,6 +388,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             ("side", side, DEFAULT_SIDE),
             ("hz", rate_hz, DEFAULT_RATE_HZ),
             ("latency", link_latency, DEFAULT_LINK_LATENCY),
+            ("linkcalls", most_link_calls, DEFAULT_MOST_LINK_CALLS),
         ]),
         same_crate,
     );
@@ -370,6 +408,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "rate_hz": rate_hz,
         "link_latency": link_latency,
         "update_limit_ms": update_limit_ms,
+        "most_link_calls": most_link_calls,
     });
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
@@ -395,6 +434,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         RATE_HZ: rate_hz,
         LINK_LATENCY: link_latency,
         UPDATE_LIMIT_MS: update_limit_ms,
+        MOST_LINK_CALLS: most_link_calls,
     });
     let control = pair::control::of_the_run(
         &FRAME,
@@ -431,6 +471,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             "rate_hz": DEFAULT_RATE_HZ,
             "link_latency": DEFAULT_LINK_LATENCY,
             "update_limit_ms": DEFAULT_UPDATE_LIMIT_MS,
+            "most_link_calls": DEFAULT_MOST_LINK_CALLS,
         },
     });
     Ok(Settings {
@@ -480,6 +521,11 @@ mod tests {
         assert!(rows_fit(1, MOST_COUNT).is_ok());
         assert!(matches!(rows_fit(2, MOST_COUNT), Err(Stop::Usage(_))));
         assert!(matches!(rows_fit(u64::MAX, 2), Err(Stop::Usage(_))));
+        assert!(bytes_fit(256, 8, 64).is_ok());
+        assert!(matches!(
+            bytes_fit(MOST_COUNT, MOST_COUNT, MOST_COUNT),
+            Err(Stop::Usage(_))
+        ));
         assert!(matches!(
             at_most(LINK_LATENCY, MOST_LINK_LATENCY + 1, MOST_LINK_LATENCY),
             Err(Stop::Usage(_))

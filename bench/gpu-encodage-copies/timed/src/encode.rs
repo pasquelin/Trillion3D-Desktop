@@ -94,6 +94,12 @@ enum Destination {
     Rows(TextureId),
 }
 
+/// The bytes `a` × `b` of an object of a shape, or why they are past 64 bits.
+fn product(a: u64, b: u64) -> Result<u64, String> {
+    a.checked_mul(b)
+        .ok_or_else(|| format!("{a} × {b} bytes, past 64 bits"))
+}
+
 /// The least common multiple of two steps, each one at least.
 fn least_common_multiple(a: u64, b: u64) -> u64 {
     let (a, b) = (a.max(1), b.max(1));
@@ -309,8 +315,8 @@ fn make(
             if !copy.is_multiple_of(WORD_BYTES) {
                 return Err(format!("a copy of {copy} bytes holds part of a word"));
             }
-            let source = maker.buffer(copy * u64::from(setup.copies))?;
-            let bytes = copy * places;
+            let source = maker.buffer(product(copy, u64::from(setup.copies))?)?;
+            let bytes = product(copy, places)?;
             let to = maker.buffer(bytes)?;
             let read = ReadSource::Buffer(BufferRange {
                 buffer: BufferRef::Buffer(to),
@@ -327,7 +333,7 @@ fn make(
         }
         Shape::Rows => {
             let (step, read_step) = row_steps(device, setup.row_texels);
-            let source = maker.buffer(step * u64::from(setup.copies))?;
+            let source = maker.buffer(product(step, u64::from(setup.copies))?)?;
             let height = u32::try_from(places).map_err(|_| "rows past 32 bits".to_owned())?;
             let texture = maker.texture([setup.row_texels, height], ROWS_FORMAT)?;
             let read = ReadSource::Texture {
@@ -341,12 +347,12 @@ fn make(
                 copy: step,
                 step,
             };
-            (objects, read, read_step * places)
+            (objects, read, product(read_step, places)?)
         }
         Shape::Surface => return Err("the surface is no encoding shape".to_owned()),
     };
     device::serve(device)?;
-    let source_bytes = objects.step * u64::from(setup.copies);
+    let source_bytes = product(objects.step, u64::from(setup.copies))?;
     device::run_outside(device, limit, |pass| {
         pass.fill_buffer(
             BufferRange {
@@ -415,7 +421,7 @@ fn check(
         })?;
     }
     let (rows, row) = match objects.destination {
-        Destination::Buffer(_) => (ONE, objects.copy * setup.commands_per_image()),
+        Destination::Buffer(_) => (ONE, product(objects.copy, setup.commands_per_image())?),
         Destination::Rows(_) => (
             setup.commands_per_image(),
             u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
