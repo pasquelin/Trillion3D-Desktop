@@ -51,7 +51,7 @@ docs/
   gabarits/              spec, design, rapport, banc
   specs/                 ce que fait Unreal, système par système
   references/            ce que fait Trillion3D : la cible web, et des notions
-  manual/                la documentation d'utilisation, en anglais
+  help/                  la documentation technique, rangée par langue (en/ d'abord)
   design/                l'architecture Rust — à écrire, chantier par chantier
   rapports/              un rapport par chantier — à venir
   architecture/          découpage en crates

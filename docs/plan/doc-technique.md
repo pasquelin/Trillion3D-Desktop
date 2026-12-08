@@ -67,7 +67,7 @@ animation, assets, scripts…) n'ont pas de design ; rien n'est fini.
 
 ## 3. L'arborescence de la documentation
 
-Voir `docs/help/README.md` et `docs/help/en/README.md`. Les pages de `docs/manual/` ont été
+Voir `docs/help/README.md` et `docs/help/en/README.md`. Les pages de `docs/help/` ont été
 déplacées avec `git mv` dans `docs/help/en/` ; les autres langues auront chacune
 `docs/help/<code de langue>/` (la place est réservée par `docs/help/README.md`).
 

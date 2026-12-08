@@ -17,7 +17,7 @@ cargo run -p p1-settings-host -- --project path/to/project --grant control
 
 Its standard output holds only MCP messages; everything else it says (a file it could not read,
 a refused start) goes to the standard error. The full page, with an example exchange, the
-arguments and what each step costs: `docs/manual/settings-host.md`.
+arguments and what each step costs: `docs/help/en/commands-and-automation/settings-host.md`.
 
 Its tests launch it as a subprocess, as a client does:
 

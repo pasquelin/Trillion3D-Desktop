@@ -2,12 +2,12 @@
 
 Un exemple exécutable par chantier : chaque chantier livre le sien. Trois existent :
 `p0-profilage` (`cargo run -p p0-profilage -- --help` liste ses options ; comment le voir
-dans Tracy, pas à pas : `docs/manual/profiling.md`), `p1-settings-host`, un hôte sans
+dans Tracy, pas à pas : `docs/help/en/tools/profiling.md`), `p1-settings-host`, un hôte sans
 fenêtre qui sert les réglages d'un projet par MCP sur son entrée et sa sortie standard (son
-mode d'emploi : `docs/manual/settings-host.md`), et `p2-image-d-essai`, qui écrit la mire
+mode d'emploi : `docs/help/en/commands-and-automation/settings-host.md`), et `p2-image-d-essai`, qui écrit la mire
 du moteur dans un fichier PNG sans fenêtre, sur le backend de référence ou sous Metal
 (`--backend metal`), et qui, sous Metal, la montre dans une fenêtre sur demande (`--window <ms>`)
-(son mode d'emploi : `docs/manual/gpu-readback.md`, et `docs/manual/gpu-surfaces.md` pour la
+(son mode d'emploi : `docs/help/en/gpu-and-display/gpu-readback.md`, et `docs/help/en/gpu-and-display/gpu-surfaces.md` pour la
 fenêtre).
 
 ## Règles

@@ -10,7 +10,7 @@ use crate::crate_graph::{Report, Settings, Violation, verify_at};
 #[reflect(name = "dev.crate_graph_violation", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViolationEntry {
-    /// Its stable identifier (`docs/manual/workspace-tools.md`).
+    /// Its stable identifier (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub kind: String,
     /// What is wrong, for a person.

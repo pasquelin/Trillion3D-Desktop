@@ -243,7 +243,7 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   (L1).
 - **La fenêtre n'emploie que des commandes.** Elle appelle `Registry::call` avec une source d'appels à
   elle (origine `Local`, auteur `Person` : la personne devant l'éditeur, qui écrit sans confirmation même
-  un réglage marqué `admin`, comme le dit `docs/manual/settings.md`) ; la réponse revient par la file de
+  un réglage marqué `admin`, comme le dit `docs/help/en/settings/settings.md`) ; la réponse revient par la file de
   sortie de cette source, comme pour le serveur du lien, et réveille la boucle de la fenêtre ; elle
   s'abonne aux sujets `setting.changed`, `setting.pending.changed`, `setting.file.changed` pour suivre ce
   qu'un agent, un terminal ou une relecture de fichier change pendant qu'elle est ouverte.
@@ -555,7 +555,7 @@ pub(crate) struct LineGesture { /* one value in flight, the last value waiting, 
 
 | Travail | Fil | Quand |
 |---------|-----|-------|
-| boucle de service de l'hôte (tâche de réglages S1, commandes, modules S3) | le fil de l'hôte, nommé, créé par l'éditeur à son démarrage (L1) avant que l'ordonnanceur de l'hôte n'existe : un fil dédié listé (§3.2), le seul que ce design ajoute, retiré quand la demande H à `core.md` est tenue | à chaque appel, réponse de travail ou échéance ; il dort au repos (`docs/manual/settings-host.md`, « What it costs ») |
+| boucle de service de l'hôte (tâche de réglages S1, commandes, modules S3) | le fil de l'hôte, nommé, créé par l'éditeur à son démarrage (L1) avant que l'ordonnanceur de l'hôte n'existe : un fil dédié listé (§3.2), le seul que ce design ajoute, retiré quand la demande H à `core.md` est tenue | à chaque appel, réponse de travail ou échéance ; il dort au repos (`docs/help/en/commands-and-automation/settings-host.md`, « What it costs ») |
 | écriture des fichiers | tâches de fond de l'ordonnanceur de l'hôte (`persist`) | après la pose dans la source |
 | la fenêtre : lignes, contrôles, dessin | le fil principal de l'éditeur | à un événement ; le dessin, seulement quand une ligne change |
 | la boucle de l'éditeur, réveillée par une réponse | le fil principal | quand la file de sortie de la source de la fenêtre reçoit une réponse ou un sujet |

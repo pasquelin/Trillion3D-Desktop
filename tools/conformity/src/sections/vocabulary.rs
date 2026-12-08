@@ -1,7 +1,7 @@
 //! Section 6, vocabulary: the studied engine is a subject of study and a point of comparison
 //! (DEC-018). It may be named in `docs/` and in the sheets and results of the benches, never in
 //! the engine: not in the code, wherever it is (crates, examples, benches, tools, manifests),
-//! not in the user documentation (`docs/manual/`), not in a file or folder name, not in the
+//! not in the user documentation (`docs/help/`), not in a file or folder name, not in the
 //! name of a package nor in the table of the crates.
 //!
 //! The check compares words (`crate::words`): a root is refused where it starts inside a word,
@@ -31,7 +31,7 @@ const CODE_EXTENSIONS: &[&str] = &["rs", "slang", "toml"];
 
 /// The user documentation, part of the engine; the rest of `docs/` is the development
 /// documentation, where the studied engine is studied and compared.
-const MANUAL: &str = "docs/manual";
+const MANUAL: &str = "docs/help";
 /// The folder of the benches, whose sheets (`.md`) may compare.
 const BENCH: &str = BENCH_FOLDER;
 const SHEET_EXTENSION: &str = "md";

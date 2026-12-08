@@ -131,7 +131,7 @@ pub struct Finding {
     pub section: Section,
     /// Error or warning.
     pub severity: Severity,
-    /// Its stable identifier (`docs/manual/workspace-tools.md`).
+    /// Its stable identifier (`docs/help/en/tools/workspace-tools.md`).
     pub kind: &'static str,
     /// The file, relative to the root; empty when the finding is about no file.
     pub file: String,
