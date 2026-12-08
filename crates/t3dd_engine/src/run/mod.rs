@@ -44,6 +44,36 @@ pub(crate) fn put_last<T>(queue: &BoundedQueue<T>, value: T) {
     }
 }
 
+/// What the facade does while it waits on work of the service it posted — the preparations of
+/// the start, the pump of the scheduler and the application of `task.*` at the stop —: one slice
+/// of the work of the service played on the attachment of `conductor`, so that the wait never
+/// hangs on a worker of the service the system keeps off the cores for its class; whether it
+/// played any. A refusal is said once, `waiting` naming the wait, and the wait then sleeps until
+/// the work ends, as before.
+pub(crate) fn helping<'a>(
+    conductor: &'a mut FrameConductor,
+    scheduler: &'a Scheduler,
+    waiting: &'static str,
+) -> impl FnMut() -> bool + 'a {
+    let mut said = false;
+    move || match conductor.help_service(scheduler) {
+        Ok(idle) => !idle,
+        Err(refused) => {
+            if !said {
+                said = true;
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "{} without playing the work of the service: {}",
+                    waiting,
+                    refused.to_string()
+                );
+            }
+            false
+        }
+    }
+}
+
 /// Fixed (format): the build mark of a program that names no module.
 const NO_MARK: BuildMark = BuildMark("");
 
@@ -249,7 +279,10 @@ impl Engine {
                 false
             }
         };
-        services.stop_applying(played);
+        services.stop_applying(
+            played,
+            &mut helping(&mut conductor, &scheduler, "the stop waits for the service"),
+        );
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
         // that the modules stop in order in the main world at home.

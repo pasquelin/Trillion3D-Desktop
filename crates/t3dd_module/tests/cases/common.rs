@@ -580,6 +580,13 @@ pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
     scheduler_of(Box::new(NativeThreads), Count::Set(2), Some(Count::Set(2)))
 }
 
+/// A scheduler of `scheduler` with one worker of service and room for two blocking tasks at
+/// once: a thread of the test that plays the work of the service while the worker is held takes
+/// the second place.
+pub fn scheduler_with_room_to_help() -> Outcome<Scheduler> {
+    scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(2)))
+}
+
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
 /// once when given — the default otherwise —, its threads started by `provider`.
 fn scheduler_of(
@@ -711,6 +718,8 @@ pub fn prepare_on(
         &|_| all_on,
         &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
         &mut |_| {},
+        // No attachment of its own to play the work on: it sleeps until each outcome.
+        &mut || false,
     )
 }
 

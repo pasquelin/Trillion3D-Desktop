@@ -209,8 +209,12 @@ pub(super) fn drop_offers(
 impl ModuleHost {
     /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
     /// require: the modules of a rank at once, as jobs of the background, each with the inputs
-    /// `inputs` gives it as it is posted; the calling thread sleeps until the rank is prepared,
-    /// woken by each outcome. Between two ranks, `between_ranks` is called with the board: the
+    /// `inputs` gives it as it is posted; while the rank is not prepared, the calling thread
+    /// waits « de façon coopérative » (`core.md` §3.7): it calls `help`, which plays a part of
+    /// the work of the background it may take — a preparation not yet taken by a worker among
+    /// it — and says whether it played any; when `help` played nothing, the thread sleeps until
+    /// the next outcome wakes it. A wait that never hangs on a worker of the service the system
+    /// keeps off the cores for its class, under a load of other programs. Between two ranks, `between_ranks` is called with the board: the
     /// facade takes there the facts the rank published, so that the next rank reads them. The
     /// switch-ons of the launch are marked generation 1: node S3 installs them once the graphs
     /// of that generation are in force. Once, at the start of the program, before the first
@@ -227,6 +231,7 @@ impl ModuleHost {
         initially_on: &dyn Fn(ModuleName) -> bool,
         inputs: &mut dyn FnMut(ModuleName) -> PrepareInputs,
         between_ranks: &mut dyn FnMut(&ModuleBoard),
+        help: &mut dyn FnMut() -> bool,
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
         self.opener = Some(opener.clone());
@@ -273,7 +278,11 @@ impl ModuleHost {
             // the scheduler refused gives as it drops is not one.
             while posted > 0 {
                 let Some(outcome) = self.outcomes.results.pop() else {
-                    std::thread::park();
+                    // An outcome a preparation played here gave is taken at the next turn; a
+                    // wake it posed on this thread only ends one park early.
+                    if !help() {
+                        std::thread::park();
+                    }
                     continue;
                 };
                 match self.take_outcome(outcome, None, None) {

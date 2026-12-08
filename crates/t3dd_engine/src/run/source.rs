@@ -256,9 +256,11 @@ impl TaskApplying {
         self.state.swap(STOPPED, Ordering::SeqCst) == RUNNING
     }
 
-    /// The stop: the state taken from rest once and for all, the calling thread parked between
-    /// two tries, woken by the job that gives the state back. Nothing applies after it.
-    fn stop(&self) {
+    /// The stop: the state taken from rest once and for all; between two tries, the calling
+    /// thread plays by `help` the work of the service it may take — the job posted, when no
+    /// worker took it yet — and, when `help` played nothing, parks until the job that gives the
+    /// state back wakes it. Nothing applies after it.
+    fn stop(&self, help: &mut dyn FnMut() -> bool) {
         let _ = self.stopper.set(std::thread::current());
         self.stop_waits.store(true, Ordering::SeqCst);
         loop {
@@ -267,7 +269,11 @@ impl TaskApplying {
                 .compare_exchange(IDLE, STOPPED, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) | Err(STOPPED) => return,
-                Err(_) => std::thread::park(),
+                Err(_) => {
+                    if !help() {
+                        std::thread::park();
+                    }
+                }
             }
         }
     }
@@ -526,12 +532,12 @@ impl FacadeServices {
     /// the tasks of the service still posted — a worker of the service, or the conductor that
     /// played them all just before; when none does, the application and the pump posted are not
     /// awaited, said to the journal, since nothing would ever end them.
-    pub(crate) fn stop_applying(&mut self, played: bool) {
+    pub(crate) fn stop_applying(&mut self, played: bool, help: &mut dyn FnMut() -> bool) {
         self.stopping = true;
         self.pressure.stop();
         self.stop_retry();
         if played {
-            self.applying.stop();
+            self.applying.stop(help);
         } else if self.applying.stop_unplayed() {
             t3dd_journal::journal!(
                 warn,
@@ -541,7 +547,7 @@ impl FacadeServices {
         }
         if self.upkeep.is_some() {
             if played {
-                crate::tasks::upkeep::stop_pump();
+                crate::tasks::upkeep::stop_pump(help);
             } else {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
@@ -1031,7 +1037,8 @@ impl Drop for FacadeServices {
     fn drop(&mut self) {
         self.stop_retry();
         if self.upkeep.is_some() {
-            crate::tasks::upkeep::stop_pump();
+            // Dropped without its stop: no conductor to play the task in flight, awaited asleep.
+            crate::tasks::upkeep::stop_pump(&mut || false);
         }
     }
 }
@@ -1924,7 +1931,7 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&stopped);
         let stopper = std::thread::spawn(move || {
-            applying.stop();
+            applying.stop(&mut || false);
             done.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(NO_WAKE_WAIT);
@@ -1935,7 +1942,7 @@ mod tests {
         trial.let_go();
         assert!(stopper.join().is_ok(), "the stop ended");
         assert!(stopped.load(Ordering::SeqCst));
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         // Values deposited after the stop began: never applied.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
@@ -2222,7 +2229,7 @@ mod tests {
             !harness.raised(ModuleDemand::WORK, HALF_SECOND),
             "the long delay did not end"
         );
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             harness.services.retry_timer.is_none(),
             "the stop disarmed the timer"
@@ -2333,7 +2340,7 @@ mod tests {
         let mut harness = harness();
         let board = harness.board();
         harness.recipe_for(AuthorityCheck::Remote);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         harness.lot_back();
         assert!(
             harness.services.compiling.is_none(),
@@ -2370,7 +2377,7 @@ mod tests {
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the stop waited for the pump posted again"
@@ -2396,7 +2403,7 @@ mod tests {
             // plays.
             let posted = crate::tasks::upkeep::post_pump_by(|| true);
             let held = harness.services.applying.take_state();
-            harness.services.stop_applying(false);
+            harness.services.stop_applying(false, &mut || false);
             let _sent = done.send((posted, held, crate::tasks::upkeep::pump_posted()));
         });
         let applying = applying
@@ -2649,7 +2656,7 @@ mod tests {
             catch_unwind(AssertUnwindSafe(|| apply_body(job))).is_err(),
             "the trial application panicked"
         );
-        let stopper = std::thread::spawn(move || applying.stop());
+        let stopper = std::thread::spawn(move || applying.stop(&mut || false));
         let began = Instant::now();
         while !stopper.is_finished() && began.elapsed() < MARGIN {
             std::thread::sleep(LOOK);
