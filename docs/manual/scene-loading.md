@@ -93,6 +93,10 @@ they are applied. The loading starts only if that peak holds in
 `scene.load.memory_margin_fraction` of the memory the process may still take; otherwise it is
 refused at once with `scene.memory_insufficient`, before anything is allocated.
 
+Where this stands: the check is in the loading itself, and refuses as described when it is
+given the memory that remains. Reading that figure is the work of the scene's commands, which
+arrive with `scene-L7`; until then, only a caller that passes the figure gets the check.
+
 ## Objects loaded on demand
 
 An object written `load = "deferred"` is not loaded with its scene, nor anything under it, and
@@ -100,6 +104,10 @@ the sources of a deferred instance are not even opened. `scene.projection.add` l
 objects into the world of the document when you ask, with everything under them;
 `scene.projection.remove` takes them back out, and they are again left out until you ask for
 them. This is how very large models stay workable: only the part you look at is in the world.
+
+Where this stands: the engine does this work today, but the commands `scene.projection.add`
+and `scene.projection.remove`, and the reading of a scene's files by a background task, arrive
+with `scene-L7`.
 
 ## Unloading
 

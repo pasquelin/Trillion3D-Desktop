@@ -112,7 +112,7 @@ pub struct PreparedProjection {
     /// The rows to create, in groups.
     pub plan: ProjectionPlan,
     /// The types of the world it is projected into, frozen: those the plan was made under.
-    pub types: FrozenTypes,
+    pub types: Arc<FrozenTypes>,
     /// How it is shown and ended.
     pub options: ProjectionOptions,
     /// The objects at the top of a partial projection (`scene.projection.add`); empty for a
@@ -284,6 +284,9 @@ pub(crate) struct SceneWorld {
     pub(crate) under_way: crate::project::apply::Current,
     /// The number the next work deposited takes.
     pub(crate) next_work: u64,
+    /// The types of the world, frozen, taken once when the scene is installed: what a loading
+    /// of objects is given, by a counted reference.
+    pub(crate) types: Arc<FrozenTypes>,
 }
 
 impl Resource for SceneWorld {
@@ -291,12 +294,13 @@ impl Resource for SceneWorld {
 }
 
 impl SceneWorld {
-    fn new() -> Self {
+    fn new(types: Arc<FrozenTypes>) -> Self {
         Self {
             projected: Vec::new(),
             inbox: Inbox::default(),
             under_way: None,
             next_work: 0,
+            types,
         }
     }
 
@@ -321,7 +325,9 @@ pub fn install(world: &mut World) -> Result<(), EcsError> {
     if world.resource::<SceneWorld>().is_ok() {
         return Ok(());
     }
-    world.insert_resource(SceneWorld::new())
+    // The types never change once the world is made: shared from here on, never copied again.
+    let types = Arc::new(world.types().clone());
+    world.insert_resource(SceneWorld::new(types))
 }
 
 /// Deposits `work` for the scene node of the track of `world`: what its boundary does with

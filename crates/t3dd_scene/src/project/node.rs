@@ -24,7 +24,7 @@ pub const SCENE_NODE: &str = "scene.projection";
 
 /// Fixed (structure): the rank of node S4 at the place `BeforeTrim`: after node S3 of the
 /// modules, at rank 0 (core.md amendment 25 point 125).
-pub const SCENE_NODE_RANK: u8 = 1;
+pub(crate) const SCENE_NODE_RANK: u8 = 1;
 
 /// Node S4 of a track's service batch.
 pub struct SceneNode {

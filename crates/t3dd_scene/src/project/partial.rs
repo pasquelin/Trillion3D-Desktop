@@ -34,8 +34,9 @@ use crate::settings::OnError;
 pub struct AddRequest {
     /// The document, edited in this world.
     pub document: DocumentKey,
-    /// The deferred objects to project, with what lies under them.
-    pub objects: Vec<StableId>,
+    /// The deferred objects to project, with what lies under them: shared with the loading it
+    /// asks, never copied.
+    pub objects: Arc<[StableId]>,
     /// The migration steps of the present modules, which the resolution reads.
     pub migrations: Arc<MigrationRegistry>,
     /// The bounds of the reading.
@@ -46,8 +47,8 @@ pub struct AddRequest {
     pub options: ProjectionOptions,
     /// The most errors reported in detail (`scene.load.max_reported_errors`).
     pub max_reported_errors: u32,
-    /// The modules the host does not take.
-    pub not_hosted: ModulesNotHosted,
+    /// The modules the host does not take, shared.
+    pub not_hosted: Arc<ModulesNotHosted>,
 }
 
 /// What a loading of objects of a document already projected carries: shared frozen versions,
@@ -55,8 +56,8 @@ pub struct AddRequest {
 pub struct PartialLoad {
     /// The document.
     pub document: DocumentKey,
-    /// The objects at the top of what is projected.
-    pub roots: Vec<StableId>,
+    /// The objects at the top of what is projected, as asked.
+    pub roots: Arc<[StableId]>,
     /// The documents the resolution reads, the one projected first, as the world holds them.
     pub sources: Arc<ProjectionSources>,
     /// The deferred objects already projected on demand, resolved with the roots.
@@ -97,7 +98,7 @@ pub(crate) fn snapshot(
         track,
         text: String::new(),
         source_texts: Vec::new(),
-        types: world.types().clone(),
+        types: Arc::clone(&state.types),
         migrations: Arc::clone(&request.migrations),
         document_limits: request.document_limits,
         resolve_limits: request.resolve_limits,
@@ -105,10 +106,11 @@ pub(crate) fn snapshot(
         // A document edited always opens.
         on_error: OnError::Continue,
         max_reported_errors: request.max_reported_errors,
-        not_hosted: request.not_hosted.clone(),
+        not_hosted: Arc::clone(&request.not_hosted),
+        admission: None,
         partial: Some(PartialLoad {
             document: request.document,
-            roots: request.objects.clone(),
+            roots: Arc::clone(&request.objects),
             sources: Arc::clone(sources),
             expanded: Arc::clone(expanded),
             projected: Arc::clone(map),

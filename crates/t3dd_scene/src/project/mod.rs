@@ -21,6 +21,7 @@
 
 mod apply;
 mod error;
+mod expanded;
 mod jobs;
 mod map;
 mod node;
@@ -37,11 +38,10 @@ pub use apply::{
 pub use error::{ProjectionError, codes};
 pub use jobs::{FillJob, WorkReturn};
 pub use map::ProjectionMap;
-pub use node::{SCENE_NODE, SCENE_NODE_RANK, SceneNode, with_scene_node};
+pub use node::{SCENE_NODE, SceneNode, with_scene_node};
 pub use partial::{AddRequest, PartialLoad};
 pub use pending::{PendingFlags, has_pending};
 pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
-pub use reserve::{HandleReservation, ReservedSlices};
 pub use resource::{
     FilledProjection, PreparedProjection, ProjectionMode, ProjectionOptions, SCENE_RESOURCES,
     TrackWork, WorkNumber, deposit, entity_of, has_work, install, projected_len, with_document,

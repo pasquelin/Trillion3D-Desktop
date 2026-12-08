@@ -10,7 +10,7 @@ use t3dd_base::{NanoDuration, ThreadStopwatch};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
 /// Handles being reserved for a projection.
-pub struct HandleReservation {
+pub(crate) struct HandleReservation {
     handles: Vec<EntityHandle>,
     /// The handles wanted.
     wanted: usize,
@@ -18,18 +18,18 @@ pub struct HandleReservation {
 
 /// What one passage reserved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct ReservedSlices {
+pub(crate) struct ReservedSlices {
     /// The entities reserved by this passage.
-    pub entities: u32,
+    pub(crate) entities: u32,
     /// The slices reserved by this passage.
-    pub slices: u32,
+    pub(crate) slices: u32,
     /// Whether every handle is reserved.
-    pub done: bool,
+    pub(crate) done: bool,
 }
 
 impl HandleReservation {
     /// The reservation of `count` handles, its room made now and nothing written.
-    pub fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         let mut handles = Vec::new();
         handles.reserve_exact(count);
         Self {
@@ -39,7 +39,7 @@ impl HandleReservation {
     }
 
     /// Whether every handle is reserved.
-    pub fn is_done(&self) -> bool {
+    pub(crate) fn is_done(&self) -> bool {
         self.handles.len() == self.wanted
     }
 
@@ -51,7 +51,7 @@ impl HandleReservation {
     ///
     /// The world refused (its table of entities full): what was reserved stays reserved, to
     /// give back (`take`).
-    pub fn reserve(
+    pub(crate) fn reserve(
         &mut self,
         world: &mut World,
         chunk: u32,
@@ -84,7 +84,7 @@ impl HandleReservation {
 
     /// The handles reserved, taken out: those of a reservation done, for the filling of the
     /// batch; or those of a reservation stopped, to give back to the world.
-    pub fn take(&mut self) -> Vec<EntityHandle> {
+    pub(crate) fn take(&mut self) -> Vec<EntityHandle> {
         self.wanted = 0;
         core::mem::take(&mut self.handles)
     }

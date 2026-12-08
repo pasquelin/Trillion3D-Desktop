@@ -19,6 +19,7 @@ use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading};
 use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
 use crate::format::{ReadReport, RecordReader, SceneError};
+use crate::load::estimate::{LoadAdmission, admit_loading};
 use crate::load::hosts::ModulesNotHosted;
 use crate::load::report::{IssueDocument, LoadReport};
 use crate::migrate::MigrationRegistry;
@@ -36,8 +37,8 @@ pub struct LoadRequest {
     pub text: String,
     /// The texts of the documents its compositions read.
     pub source_texts: Vec<String>,
-    /// The types of the world it is projected into, frozen.
-    pub types: FrozenTypes,
+    /// The types of the world it is projected into, frozen, shared with the world's scene.
+    pub types: Arc<FrozenTypes>,
     /// The migration steps of the present modules.
     pub migrations: Arc<MigrationRegistry>,
     /// The bounds of the reading.
@@ -50,8 +51,12 @@ pub struct LoadRequest {
     pub on_error: OnError,
     /// The most errors reported in detail (`scene.load.max_reported_errors`).
     pub max_reported_errors: u32,
-    /// The modules the host does not take.
-    pub not_hosted: ModulesNotHosted,
+    /// The modules the host does not take, shared.
+    pub not_hosted: Arc<ModulesNotHosted>,
+    /// For a document read from its files, what it is admitted against before anything is
+    /// decoded (`admit_loading`); `None` for objects of a document already open, which reads no
+    /// text.
+    pub admission: Option<LoadAdmission>,
     /// For objects of a document already projected (`scene.projection.add`): which, and what
     /// is projected already. `None` for a whole document.
     pub partial: Option<PartialLoad>,
@@ -169,6 +174,19 @@ impl LoadJob {
                 if u32::try_from(text.len()).is_err() {
                     return Err(SceneError::FileTooLarge.into());
                 }
+                // Its peak, estimated from the texts, holds in its margin before anything is
+                // decoded (`scene.memory_insufficient` otherwise).
+                if let Some(admission) = request.admission.as_ref() {
+                    let bytes = request
+                        .source_texts
+                        .iter()
+                        .fold(text.len(), |sum, source| sum.saturating_add(source.len()));
+                    admit_loading(
+                        u64::try_from(bytes).unwrap_or(u64::MAX),
+                        admission.memory_left,
+                        &admission.settings,
+                    )?;
+                }
                 cut_blocks(text, &mut self.blocks);
                 let format = self.document.begin_reading(
                     (text, &self.blocks),
@@ -284,16 +302,18 @@ impl LoadJob {
             &request.types,
             PlanOptions {
                 identities: request.options.identities,
-                roots: partial.map(|partial| partial.roots.as_slice()),
+                roots: partial.map(|partial| &*partial.roots),
                 projected: partial.map(|partial| &*partial.projected),
             },
         )?;
         let (roots, projected, revision) = match request.partial.take() {
-            Some(partial) => (
-                partial.roots,
-                Some(partial.projected),
-                Some(partial.revision),
-            ),
+            Some(partial) => {
+                // Sorted here, off the frame: the node merges them as they are.
+                let mut roots = partial.roots.to_vec();
+                roots.sort_unstable();
+                roots.dedup();
+                (roots, Some(partial.projected), Some(partial.revision))
+            }
             None => (Vec::new(), None, None),
         };
         self.back.give(
@@ -303,7 +323,7 @@ impl LoadJob {
                 sources,
                 resolution: core::mem::take(&mut self.resolution),
                 plan,
-                types: request.types.clone(),
+                types: Arc::clone(&request.types),
                 options: request.options,
                 roots,
                 projected,

@@ -50,13 +50,18 @@ impl FillJob {
 
     /// Gives back the handles of the order, unfilled: the node gives them back to the world.
     fn fail(&mut self) {
-        if let Some(order) = self.order.take() {
+        if let Some(FillOrder { prepared, handles }) = self.order.take() {
+            let (document, slice) = (prepared.document, prepared.options.reserve_chunk);
+            // What it held goes before its word: the node then holds its versions alone, and
+            // changes them in place.
+            drop(prepared);
+            self.batch = None;
             self.back.give(
                 self.track,
                 TrackWork::FillFailed {
-                    document: order.prepared.document,
-                    handles: order.handles,
-                    slice: order.prepared.options.reserve_chunk,
+                    document,
+                    handles,
+                    slice,
                 },
             );
         }

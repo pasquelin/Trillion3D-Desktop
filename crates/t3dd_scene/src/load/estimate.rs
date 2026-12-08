@@ -8,6 +8,17 @@
 use crate::project::ProjectionError;
 use crate::settings::SceneLoadSettings;
 
+/// What a loading read from files is admitted against, given by whoever asks it: the memory
+/// allowed to the process that remains then, and the settings of the loading
+/// (`scene.load.read_peak_ratio`, `scene.load.memory_margin_fraction`).
+#[derive(Clone, Debug)]
+pub struct LoadAdmission {
+    /// The bytes of the memory allowed to the process that remain.
+    pub memory_left: u64,
+    /// The settings of the loading.
+    pub settings: SceneLoadSettings,
+}
+
 /// Fixed (structure): the copies of the values while a projection is applied — the batches,
 /// then the world — each no larger than the text it is decoded from.
 const VALUE_COPIES: u64 = 2;

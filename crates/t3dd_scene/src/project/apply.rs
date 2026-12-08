@@ -18,6 +18,7 @@ use t3dd_ecs::{BatchOrigin, CreationBatch, EcsError, EntityHandle, World};
 use crate::document::DocumentKey;
 use crate::load::{LoadReport, LoadRequest};
 use crate::project::error::ProjectionError;
+use crate::project::expanded::{Compaction, Merge};
 use crate::project::map::{ProjectionMap, Taking};
 use crate::project::partial::{AddRequest, revision_of, snapshot};
 use crate::project::reserve::HandleReservation;
@@ -197,8 +198,10 @@ pub(crate) struct Removal {
     /// Objects of the map of `end`'s document still to take out, with what lies under them.
     pending: Vec<Taking>,
     /// The objects named by a removal, and those taken out under them that were projected on
-    /// demand: deferred again at the end.
+    /// demand: deferred again once the map is done, sorted then.
     unexpanded: Vec<StableId>,
+    /// Where their taking out of the objects projected on demand stands, once begun.
+    deferring: Option<Compaction>,
     /// Entities to destroy; one the world no longer holds is skipped.
     entities: Vec<EntityHandle>,
     /// A map unloaded, emptied as it goes.
@@ -220,6 +223,7 @@ impl Removal {
             give_back: GiveBack::default(),
             pending: Vec::new(),
             unexpanded: Vec::new(),
+            deferring: None,
             entities: Vec::new(),
             unloaded: ProjectionMap::new(),
             destroyed: 0,
@@ -233,6 +237,7 @@ impl Removal {
     fn is_done(&self) -> bool {
         self.give_back.handles.is_empty()
             && self.pending.is_empty()
+            && self.unexpanded.is_empty()
             && self.entities.is_empty()
             && self.unloaded.is_drained()
     }
@@ -247,6 +252,8 @@ pub(crate) enum InstallStage {
     /// The entries of the map made added to the map of the document, from `next` up: a partial
     /// projection.
     Adding { next: usize },
+    /// Its roots that the world holds merged into the objects projected on demand.
+    Merging(Merge),
     /// The objects under the marks brought back to life linked to their new entity: the mark
     /// at `next` of the list, from its child `child` (`None`: the first it had when it came
     /// back to life).
@@ -615,7 +622,7 @@ fn start(
                 .position(|found| found.key == document)
                 .ok_or(ProjectionError::WrongTrack)?;
             Some(UnderWay::Removing(Box::new(Removal {
-                unloaded: Arc::unwrap_or_clone(state.projected.swap_remove(at).map),
+                unloaded: taken_alone(state.projected.swap_remove(at).map),
                 ..Removal::of(RemovalEnd::Removed(document))
             })))
         }
@@ -839,6 +846,29 @@ fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: Remova
     removing(give_back, core::mem::take(&mut filled.handles), end)
 }
 
+/// The version `shared` of the state of the module, to change in place. No job holds it then:
+/// one work at a time at the node, and a job lets its versions go before its word — checked in
+/// the builds with assertions; were one to hold it still, it would be copied, never shared
+/// changed.
+fn alone<T: Clone>(shared: &mut Arc<T>) -> &mut T {
+    debug_assert_eq!(
+        Arc::strong_count(shared),
+        1,
+        "a version of the scene still shared"
+    );
+    Arc::make_mut(shared)
+}
+
+/// The version `shared` of the state of the module, taken whole (`alone`).
+fn taken_alone<T: Clone>(shared: Arc<T>) -> T {
+    debug_assert_eq!(
+        Arc::strong_count(&shared),
+        1,
+        "a version of the scene still shared"
+    );
+    Arc::unwrap_or_clone(shared)
+}
+
 /// Writes a fault of the world met by a removal, once per removal (`said`): the next ones are
 /// the same story.
 fn said_once(said: &mut bool, error: &EcsError, what: &str) {
@@ -954,15 +984,7 @@ fn advance(
             if !removal.is_done() {
                 return Ok(Next::Stop(Some(UnderWay::Removing(removal))));
             }
-            let Removal {
-                destroyed,
-                end,
-                unexpanded,
-                ..
-            } = *removal;
-            if !unexpanded.is_empty() {
-                defer_again(world, end.document(), unexpanded)?;
-            }
+            let Removal { destroyed, end, .. } = *removal;
             match end {
                 RemovalEnd::Removed(document) => {
                     node.service.removed(node.track, document, destroyed);
@@ -976,21 +998,6 @@ fn advance(
             Ok(Next::Go(None))
         }
     }
-}
-
-/// The objects `taken`, named by a removal or projected on demand and taken out, deferred
-/// again: the next resolution leaves them out unless asked. One sort, then one pass.
-fn defer_again(
-    world: &mut World,
-    document: DocumentKey,
-    mut taken: Vec<StableId>,
-) -> Result<(), ProjectionError> {
-    taken.sort_unstable();
-    let mut state = world.resource_mut::<SceneWorld>()?;
-    if let Some(projected) = state.find_mut(document) {
-        Arc::make_mut(&mut projected.expanded).retain(|id| taken.binary_search(id).is_err());
-    }
-    Ok(())
 }
 
 /// Moves a removal on under the budget of the passage: the handles given back by slices, then
@@ -1037,7 +1044,7 @@ fn remove_slices(
         let mut state = world.resource_mut::<SceneWorld>()?;
         match state.find_mut(document) {
             Some(projected) => {
-                let map = Arc::make_mut(&mut projected.map);
+                let map = alone(&mut projected.map);
                 while let Some(taking) = removal.pending.pop() {
                     if let Some(entity) = map.take(taking, &mut removal.pending) {
                         removal.entities.push(entity);
@@ -1053,6 +1060,38 @@ fn remove_slices(
             }
             None => removal.pending.clear(),
         }
+    }
+    // The objects named, and those taken out that were projected on demand, deferred again:
+    // the next resolution leaves them out unless asked. Sorted once — as many as the removal
+    // took —, then taken out of the list by steps.
+    if removal.pending.is_empty() && !removal.unexpanded.is_empty() {
+        if removal.deferring.is_none() {
+            removal.unexpanded.sort_unstable();
+            removal.unexpanded.dedup();
+        }
+        let done = {
+            let mut state = world.resource_mut::<SceneWorld>()?;
+            match state.find_mut(removal.end.document()) {
+                None => true,
+                Some(projected) => {
+                    let list = alone(&mut projected.expanded);
+                    let compaction = removal.deferring.get_or_insert_default();
+                    loop {
+                        if compaction.step(list, &removal.unexpanded) {
+                            break true;
+                        }
+                        if passage.spent() {
+                            break false;
+                        }
+                    }
+                }
+            }
+        };
+        if !done {
+            return Ok(());
+        }
+        removal.unexpanded.clear();
+        removal.deferring = None;
     }
     loop {
         let entity = match removal.entities.pop() {
@@ -1240,7 +1279,7 @@ fn install_slices(
         let projected = state
             .find_mut(install.prepared.document)
             .ok_or(ProjectionError::WrongTrack)?;
-        let map = Arc::make_mut(&mut projected.map);
+        let map = alone(&mut projected.map);
         while let Some((id, entity, parent)) = install.made.entry_at(next) {
             next += 1;
             if let Some(first) = map.insert(id, entity, parent) {
@@ -1254,12 +1293,32 @@ fn install_slices(
                 return stop(install);
             }
         }
-        // Only the roots the world holds now are projected on demand: one refused is not.
-        let mut roots = core::mem::take(&mut install.prepared.roots);
-        roots.retain(|id| install.made.entity(*id).is_some());
-        roots.sort_unstable();
-        roots.dedup();
-        merge_sorted(Arc::make_mut(&mut projected.expanded), &roots);
+        install.stage = InstallStage::Merging(Merge::new());
+    }
+    if let InstallStage::Merging(mut merge) = install.stage {
+        // Only the roots the world holds now are projected on demand: one refused is not. The
+        // roots come sorted from the job.
+        let merged = {
+            let mut state = world.resource_mut::<SceneWorld>()?;
+            let projected = state
+                .find_mut(install.prepared.document)
+                .ok_or(ProjectionError::WrongTrack)?;
+            let expanded = alone(&mut projected.expanded);
+            let made = &install.made;
+            let goes_in = |id| made.entity(id).is_some();
+            loop {
+                if merge.step(expanded, &install.prepared.roots, &goes_in) {
+                    break true;
+                }
+                if node.passage.spent() {
+                    break false;
+                }
+            }
+        };
+        if !merged {
+            install.stage = InstallStage::Merging(merge);
+            return stop(install);
+        }
         install.stage = InstallStage::Relinking {
             next: 0,
             child: None,
@@ -1322,62 +1381,4 @@ fn install_slices(
 fn relink_step(map: &ProjectionMap, revived: StableId, at: StableId) -> Option<RelinkStep> {
     let parent = map.entity(revived)?;
     Some((parent, map.entity(at), map.next_of(at)))
-}
-
-/// Merges the sorted `added`, without a double, into the sorted `into`, in place, from the
-/// back, after one reservation: each element moved once, an identity already there kept once,
-/// nothing else allocated.
-fn merge_sorted(into: &mut Vec<StableId>, added: &[StableId]) {
-    let fresh = added
-        .iter()
-        .filter(|id| into.binary_search(id).is_err())
-        .count();
-    if fresh == 0 {
-        return;
-    }
-    let old = into.len();
-    into.resize(old + fresh, StableId::from_bits(0));
-    let (mut read, mut write, mut from) = (old, old + fresh, added.len());
-    while let Some(at) = from.checked_sub(1) {
-        let Some(&id) = added.get(at) else {
-            break;
-        };
-        let last = read.checked_sub(1).and_then(|at| into.get(at).copied());
-        match last {
-            // Every identity above `id` is moved already: one equal to it is the last kept.
-            Some(last) if last == id => from = at,
-            Some(last) if last > id => {
-                read -= 1;
-                write -= 1;
-                into.swap(read, write);
-            }
-            _ => {
-                write -= 1;
-                if let Some(slot) = into.get_mut(write) {
-                    *slot = id;
-                }
-                from = at;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_merge_in_place_keeps_the_order_and_each_identity_once() {
-        let ids = |bits: &[u128]| -> Vec<StableId> {
-            bits.iter().copied().map(StableId::from_bits).collect()
-        };
-        let mut into = ids(&[2, 5, 9]);
-        merge_sorted(&mut into, &ids(&[1, 5, 6, 10]));
-        assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
-        merge_sorted(&mut into, &ids(&[2, 9]));
-        assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
-        let mut empty = Vec::new();
-        merge_sorted(&mut empty, &ids(&[3, 4]));
-        assert_eq!(empty, ids(&[3, 4]));
-    }
 }

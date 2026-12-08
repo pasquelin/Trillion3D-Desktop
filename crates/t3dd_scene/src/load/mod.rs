@@ -9,7 +9,7 @@ mod hosts;
 mod job;
 mod report;
 
-pub use estimate::{admit_loading, estimate_peak};
+pub use estimate::{LoadAdmission, admit_loading, estimate_peak};
 pub use hosts::ModulesNotHosted;
 pub use job::{LoadJob, LoadRequest};
 pub use report::{IssueDocument, LoadIssue, LoadReport};

@@ -33,7 +33,9 @@ use t3dd_scene::document::{
 };
 use t3dd_scene::format::syntax::{Blocks, cut_blocks};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
-use t3dd_scene::load::{IssueDocument, LoadJob, LoadReport, LoadRequest, ModulesNotHosted};
+use t3dd_scene::load::{
+    IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted, estimate_peak,
+};
 use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
 };
@@ -236,13 +238,13 @@ fn crates(count: u64) -> String {
 fn add_request(objects: &[StableId]) -> AddRequest {
     AddRequest {
         document: KEY,
-        objects: objects.to_vec(),
+        objects: Arc::from(objects),
         migrations: Arc::new(MigrationRegistry::new()),
         document_limits: DocumentLimits::default(),
         resolve_limits: ResolveLimits::default(),
         options: options(ProjectionMode::Edit),
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
-        not_hosted: ModulesNotHosted::new(),
+        not_hosted: Arc::new(ModulesNotHosted::new()),
     }
 }
 
@@ -326,7 +328,7 @@ fn prepared(
         sources: Arc::new(sources),
         resolution,
         plan,
-        types,
+        types: Arc::new(types),
         options,
         roots: Vec::new(),
         projected: None,
@@ -843,7 +845,7 @@ fn deferred_subtree_not_projected_until_added() -> Outcome {
         &mut world,
         TrackWork::Add(Box::new(AddRequest {
             document: KEY,
-            objects: vec![id(0x11)],
+            objects: Arc::from([id(0x11)]),
             ..add_request(&[id(0x11)])
         })),
     )?;
@@ -1796,14 +1798,15 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
         track: TRACK,
         text,
         source_texts: Vec::new(),
-        types: world.types().clone(),
+        types: Arc::new(world.types().clone()),
         migrations: Arc::new(migrations),
         document_limits: DocumentLimits::default(),
         resolve_limits: ResolveLimits::default(),
         options: options(ProjectionMode::Play),
         on_error: OnError::Fail,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
-        not_hosted: ModulesNotHosted::new(),
+        not_hosted: Arc::new(ModulesNotHosted::new()),
+        admission: None,
         partial: None,
     };
     let job = LoadJob::new(request, Box::new(kept.clone()));
@@ -2056,9 +2059,19 @@ type Loaded = (World, Vec<Option<ProjectionError>>, Vec<LoadReport>);
 /// `on_error`: the world once the loading ended, and what failed.
 fn load_on(
     workers: u32,
-    (text, sources): (&str, &[&str]),
+    texts: (&str, &[&str]),
     mode: ProjectionMode,
     on_error: OnError,
+) -> Result<Loaded, Box<dyn std::error::Error>> {
+    load_admitted(workers, texts, (mode, on_error), None)
+}
+
+/// `load_on`, the loading admitted against `admission`.
+fn load_admitted(
+    workers: u32,
+    (text, sources): (&str, &[&str]),
+    (mode, on_error): (ProjectionMode, OnError),
+    admission: Option<LoadAdmission>,
 ) -> Result<Loaded, Box<dyn std::error::Error>> {
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(workers, 1),
@@ -2075,14 +2088,15 @@ fn load_on(
         track: TRACK,
         text: text.to_owned(),
         source_texts: sources.iter().map(|source| (*source).to_owned()).collect(),
-        types: world.types().clone(),
+        types: Arc::new(world.types().clone()),
         migrations: Arc::new(MigrationRegistry::new()),
         document_limits: DocumentLimits::default(),
         resolve_limits: ResolveLimits::default(),
         options: options(mode),
         on_error,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
-        not_hosted: ModulesNotHosted::new(),
+        not_hosted: Arc::new(ModulesNotHosted::new()),
+        admission,
         partial: None,
     };
     kept.spawn(
@@ -2128,6 +2142,50 @@ fn load_same_document_1_and_n_workers() -> Outcome {
             .map(|entity| crate_of(&one, entity).map(|value| value.label).ok()),
         Some(Some(String::from("box")))
     );
+    Ok(())
+}
+
+#[test]
+fn a_loading_whose_peak_does_not_hold_is_refused_before_anything_is_read() -> Outcome {
+    // The memory left holds the reading of the text, not the copies of its values: refused at
+    // once, nothing applied; with room, the same loading goes.
+    let text = format!("{ROOM}{}", crates(400));
+    let settings = SceneLoadSettings::default();
+    let bytes = u64::try_from(text.len())?;
+    let peak = estimate_peak(bytes, &settings);
+    let tight = LoadAdmission {
+        memory_left: bytes,
+        settings: settings.clone(),
+    };
+    let (world, failed, _) = load_admitted(
+        1,
+        (&text, &[]),
+        (ProjectionMode::Play, OnError::Fail),
+        Some(tight),
+    )?;
+    assert!(matches!(
+        failed.as_slice(),
+        [Some(ProjectionError::MemoryInsufficient { estimate, .. })] if *estimate == peak
+    ));
+    assert_eq!(
+        failed
+            .first()
+            .and_then(|error| error.map(|error| error.code())),
+        Some(t3dd_scene::project::codes::MEMORY_INSUFFICIENT)
+    );
+    assert_eq!(world.status()?.entities, 0, "nothing applied");
+    let ample = LoadAdmission {
+        memory_left: peak.saturating_mul(4),
+        settings,
+    };
+    let (world, failed, _) = load_admitted(
+        1,
+        (&text, &[]),
+        (ProjectionMode::Play, OnError::Fail),
+        Some(ample),
+    )?;
+    assert!(failed.is_empty());
+    assert!(world.find_stable(id(0x10)).is_some());
     Ok(())
 }
 
