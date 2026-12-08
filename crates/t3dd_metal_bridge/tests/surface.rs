@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 50] = [
+    const TESTS: [Test<Body>; 53] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -309,6 +309,21 @@ mod apple {
             name: "a_raised_number_retires_nothing",
             allocation: false,
             body: a_raised_number_retires_nothing,
+        },
+        Test {
+            name: "a_held_return_does_not_close_the_turn",
+            allocation: false,
+            body: a_held_return_does_not_close_the_turn,
+        },
+        Test {
+            name: "a_held_image_keeps_its_place_at_the_end_of_a_turn",
+            allocation: false,
+            body: a_held_image_keeps_its_place_at_the_end_of_a_turn,
+        },
+        Test {
+            name: "an_image_whose_place_was_retired_is_refused",
+            allocation: false,
+            body: an_image_whose_place_was_retired_is_refused,
         },
         Test {
             name: "a_place_in_excess_is_given_back_after_a_turn",
@@ -2134,9 +2149,10 @@ mod apple {
 
     /// `a_raised_number_retires_nothing` (`docs/design/gpu.md` amendment 46 line 5): on the path
     /// `compose`, a number lowered then raised again before a whole turn of the lowered number
-    /// retires no inscription and makes none: every slot stays live and the count of the
-    /// inscriptions does not move. On each path. Fault seen failing: `configure` that retires
-    /// the inscriptions when the number changes, the slots are retired.
+    /// retires no inscription and makes none, then and over the turns that follow: every slot
+    /// stays live and the count of the inscriptions does not move. On each path. Fault seen
+    /// failing: `configure` that retires the inscriptions when the number changes, the slots are
+    /// retired.
     fn a_raised_number_retires_nothing(main: MainThreadMarker) -> Ran {
         each_path(main, raised_on)
     }
@@ -2144,7 +2160,7 @@ mod apple {
     fn raised_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(ThreeInscribed {
             made,
-            presenter: _presenter,
+            mut presenter,
             mut drawn,
             slots,
         }) = three_inscribed(main, api)?
@@ -2153,6 +2169,9 @@ mod apple {
         };
         images_in_service(&mut drawn, TWO_IMAGES)?;
         images_in_service(&mut drawn, THREE_IMAGES)?;
+        for _ in 0..THREE_IMAGES {
+            compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
+        }
         check(
             slots
                 .iter()
@@ -2163,6 +2182,127 @@ mod apple {
             drawn.counters().fresh_images == u64::from(THREE_IMAGES),
             "a number raised makes no inscription",
         )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `a_held_return_does_not_close_the_turn` (`docs/design/gpu.md` amendment 46 line 5): on the
+    /// path `compose`, three textures inscribed, the number lowered to two; an image given by Core
+    /// Animation, let go, then taken again from the way of the held images and presented: two
+    /// acquisitions, one texture given by Core Animation, so the turn is not whole and every
+    /// inscription stays live. On each path. Fault seen failing: the return counted in the turn,
+    /// which closes and retires the places not taken.
+    fn a_held_return_does_not_close_the_turn(main: MainThreadMarker) -> Ran {
+        each_path(main, held_return_on)
+    }
+
+    fn held_return_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(ThreeInscribed {
+            made,
+            mut presenter,
+            mut drawn,
+            slots,
+        }) = three_inscribed(main, api)?
+        else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        images_in_service(&mut drawn, TWO_IMAGES)?;
+        drop(some(drawn.acquire(), "an image given by Core Animation")?);
+        let image = some(drawn.acquire(), "the image held, taken again")?;
+        must(
+            compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
+            "the image taken again written and presented",
+        )?;
+        check(
+            slots
+                .iter()
+                .all(|&slot| made.opened.device.is_ready(slot) == Ok(true)),
+            "a return by the way of the held images does not close the turn",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`docs/design/gpu.md` amendment 46
+    /// line 5): on the path `compose`, three textures inscribed, an image taken and kept, the
+    /// number lowered to two; a whole turn goes by without taking that image again: its place,
+    /// held, is not retired, and the image is written and presented after the turn. On each path.
+    /// Fault seen failing: the hold not read at the end of the turn, the place retired and the
+    /// write of its slot refused.
+    fn a_held_image_keeps_its_place_at_the_end_of_a_turn(main: MainThreadMarker) -> Ran {
+        each_path(main, held_at_turn_end_on)
+    }
+
+    fn held_at_turn_end_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(ThreeInscribed {
+            made,
+            mut presenter,
+            mut drawn,
+            ..
+        }) = three_inscribed(main, api)?
+        else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let kept = some(drawn.acquire(), "an image kept through the turn")?;
+        images_in_service(&mut drawn, TWO_IMAGES)?;
+        for _ in 0..TWO_IMAGES {
+            compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
+        }
+        check(
+            kept.slot().is_ok_and(|inscribed| {
+                inscribed.is_some_and(|(_, slot, _)| made.opened.device.is_ready(slot) == Ok(true))
+            }),
+            "a place held at the end of a turn is not retired",
+        )?;
+        must(
+            compose_present(&made.opened.device, &mut drawn, &mut presenter, kept)?,
+            "the image kept written and presented after the turn",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `an_image_whose_place_was_retired_is_refused` (`docs/design/gpu.md` amendment 46 line 7):
+    /// an image taken on the path `compose`, then the layer set to `copy` and back to `compose`,
+    /// or to another format and back: its place was retired between, and the image, which no
+    /// batch could write through a slot alive, is refused by `gpu.surface.image_stale` and let
+    /// go. On each path. Fault seen failing: the check that the place still holds the slot of
+    /// the image replaced by a check of its inscription alone, the image is presented.
+    fn an_image_whose_place_was_retired_is_refused(main: MainThreadMarker) -> Ran {
+        each_path(main, place_retired_on)
+    }
+
+    fn place_retired_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let (_parent, mut drawn) = compose_surface(main, device)?;
+        let compose = drawn.desc();
+        let away = [
+            LayerDesc {
+                final_copy: FinalCopy::Copy,
+                ..compose
+            },
+            LayerDesc {
+                format: WIDE_LAYER.format,
+                ..compose
+            },
+        ];
+        for there in away {
+            let image = some(drawn.acquire(), "an image to draw")?;
+            check(
+                image.slot().is_ok_and(|inscribed| inscribed.is_some()),
+                "the image is inscribed",
+            )?;
+            must(drawn.configure(&there), "configure, away")?;
+            must(drawn.configure(&compose), "configure, back")?;
+            let mut batch = open_in(device, &mut presenter.pool)?;
+            let presented = batch.present(device, &mut drawn, None, image, None);
+            presenter.submit(device, batch)?;
+            check(
+                presented == Err(BridgeError::SurfaceImageStale),
+                &format!("an image whose place was retired by {there:?} is refused"),
+            )?;
+        }
         Ok(Outcome::Passed)
     }
 

@@ -575,8 +575,11 @@ pub(crate) fn layer_texture_for_tests(
     use crate::test_support::Must;
     crate::autorelease::per_call(|| {
         let layer = CAMetalLayer::new();
-        layer.setDevice(Some(device.native()));
-        layer.setDrawableSize(NSSize::new(4.0, 4.0));
+        // As a surface sets its layer: in a transaction closed before the next message.
+        in_transaction(|| {
+            layer.setDevice(Some(device.native()));
+            layer.setDrawableSize(NSSize::new(4.0, 4.0));
+        });
         let texture = layer.nextDrawable().must().texture();
         let reservation = device.table().reserve(None).must();
         let object = layer_texture_object(&texture, TextureFormat::Bgra8Unorm);
@@ -584,30 +587,71 @@ pub(crate) fn layer_texture_for_tests(
     })
 }
 
-/// A number of images lowered on the path `compose`, waiting for a whole turn of the new number
-/// before the places no acquisition took again are retired (`docs/design/gpu.md` amendment 46
-/// line 5).
-#[derive(Debug, Clone, Copy)]
+/// A number of images lowered on the path `compose`, armed while more places are inscribed than
+/// the new number: at the end of each whole turn, the places no acquisition took again during it
+/// and no image holds are retired (`docs/design/gpu.md` amendment 46 line 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Trim {
-    /// The mark of the last acquisition before the lowering: a place last acquired at it or
-    /// before was not taken again since.
+    /// The new number of images: the textures Core Animation gives in a whole turn.
+    images: u64,
+    /// The mark of the last acquisition before the turn: a place last acquired at it or before
+    /// was not taken again during the turn.
     since: u64,
-    /// The mark at which the turn is whole.
-    at: u64,
-    /// The acquisitions of a turn: the new number.
-    turn: u64,
+    /// The textures Core Animation gave since the turn began (`nextDrawable` or the link): an
+    /// image held coming back by the way of the held images is not one.
+    drawn: u64,
 }
 
 impl Trim {
-    /// The turn of `images` acquisitions that follows the mark `since`.
-    fn after(since: u64, images: usize) -> Self {
-        let turn = u64::try_from(images).unwrap_or(u64::MAX);
+    /// The turn of `images` textures given by Core Animation that follows the mark `since`.
+    fn after(since: u64, images: u64) -> Self {
         Self {
+            images,
             since,
-            at: since.saturating_add(turn),
-            turn,
+            drawn: 0,
         }
     }
+
+    /// One acquisition, `drawn` if its texture was given by Core Animation; whether the turn is
+    /// whole. One addition and one comparison.
+    fn acquired(&mut self, drawn: bool) -> bool {
+        self.drawn += u64::from(drawn);
+        self.drawn >= self.images
+    }
+}
+
+/// Fixed (structure): the places a whole turn judges, one bit each of the word it gives: past
+/// them, a place is never retired by the turn (a layer has at most three images, A7).
+const TURN_PLACES: usize = u64::BITS as usize;
+
+/// The end of a whole turn of a number of images lowered (`trim`): among `places` (each: the mark
+/// of the acquisition that took its texture last, `None` for a free place; and whether an image
+/// acquired or held holds it), those inscribed, last acquired at the mark of the start of the turn
+/// or before, and held by no image, are to retire: one bit each of the word given. And the turn
+/// that follows, from `mark`, while the places left inscribed are more than the new number, else
+/// `None`: a place Core Animation gave again during a turn, then no more, is retired a turn later;
+/// a place still held waits for the turn after its image.
+fn end_of_turn(
+    trim: Trim,
+    places: impl Iterator<Item = (Option<u64>, bool)>,
+    mark: u64,
+) -> (u64, Option<Trim>) {
+    let mut retired = 0_u64;
+    let mut left = 0_u64;
+    for (place, (acquired, held)) in places.enumerate() {
+        let Some(acquired) = acquired else {
+            continue;
+        };
+        if acquired <= trim.since && !held && place < TURN_PLACES {
+            retired |= 1 << place;
+        } else {
+            left += 1;
+        }
+    }
+    (
+        retired,
+        (left > trim.images).then(|| Trim::after(mark, trim.images)),
+    )
 }
 
 /// Retires the inscription of `slot`, a texture of a layer, and sends it to the service point of
@@ -1689,13 +1733,13 @@ impl BridgeSurface {
         };
         if let Some(images) = images {
             self.times.bound_kept(images, media_time);
-        }
-        if let Some(images) = images {
             // A number lowered may leave places Core Animation no longer gives a texture to:
             // those no acquisition takes again during a whole turn of the new number are retired
-            // then; an image taken before keeps its place (`docs/design/gpu.md` amendment 17 line
-            // 1, amendment 46 line 5). A number raised retires nothing.
-            self.trim = (images < in_service).then(|| Trim::after(self.marks, images));
+            // then, turn after turn while more places are inscribed than the number; an image
+            // taken before keeps its place (`docs/design/gpu.md` amendment 17 line 1, amendment 46
+            // line 5). A number raised retires nothing.
+            self.trim = (images < in_service)
+                .then(|| Trim::after(self.marks, u64::try_from(images).unwrap_or(u64::MAX)));
         }
         if remade {
             self.let_go_waiting();
@@ -1728,10 +1772,10 @@ impl BridgeSurface {
     /// went with it: nothing is left to retire. Off the steady state: a push of each inscription
     /// retired on the way to the service point, which may allocate.
     fn retire_inscriptions(&mut self) {
+        self.trim = None;
         if self.inscriptions.iter().all(Option::is_none) {
             return;
         }
-        self.trim = None;
         let table = self.table.upgrade();
         for place in &mut self.inscriptions {
             if let (Some(kept), Some(table)) = (place.take(), table.as_deref()) {
@@ -1743,38 +1787,63 @@ impl BridgeSurface {
         }
     }
 
-    /// Once a whole turn of a number of images lowered went by (`Trim`), retires the
-    /// inscriptions no acquisition took since the lowering and no image acquired or held holds;
-    /// while one such place is still held, another turn is awaited for it. Once per lowering,
-    /// off the steady state: a push of each inscription retired, which may allocate.
-    fn trim_after_lowering(&mut self, mark: u64) {
-        let Some(trim) = self.trim.filter(|trim| mark >= trim.at) else {
+    /// After a number of images lowered (`Trim`), counts the acquisition of mark `mark`, `drawn`
+    /// if its texture was given by Core Animation; at the end of each whole turn, retires the
+    /// inscriptions no acquisition took during the turn and no image acquired or held holds
+    /// ([`end_of_turn`]), and arms the next turn while more places are inscribed than the new
+    /// number. Off the steady state: armed only after a lowering; a push of each inscription
+    /// retired, which may allocate.
+    fn trim_after_lowering(&mut self, mark: u64, drawn: bool) {
+        let Some(trim) = self.trim.as_mut() else {
             return;
         };
+        if !trim.acquired(drawn) {
+            return;
+        }
+        let trim = *trim;
+        let held = &self.shared.held_places;
+        let (retired, next) = end_of_turn(
+            trim,
+            self.inscriptions
+                .iter()
+                .zip(held.iter())
+                .map(|(place, held)| {
+                    (
+                        place.as_ref().map(|kept| kept.acquired),
+                        // `Acquire`: pairs with the `Release` of the image that freed the place.
+                        held.load(Ordering::Acquire) != 0,
+                    )
+                }),
+            mark,
+        );
+        self.trim = next;
+        if retired == 0 {
+            return;
+        }
         let table = self.table.upgrade();
-        let mut still_held = false;
-        for (place, held) in self
-            .inscriptions
-            .iter_mut()
-            .zip(self.shared.held_places.iter())
-        {
-            if !place
-                .as_ref()
-                .is_some_and(|kept| kept.acquired <= trim.since)
-            {
+        for (index, place) in self.inscriptions.iter_mut().enumerate().take(TURN_PLACES) {
+            if retired & (1 << index) == 0 {
                 continue;
             }
-            // `Acquire`: pairs with the `Release` of the image that freed the place.
-            if held.load(Ordering::Acquire) != 0 {
-                still_held = true;
-            } else if let (Some(kept), Some(table)) = (place.take(), table.as_deref()) {
+            if let (Some(kept), Some(table)) = (place.take(), table.as_deref()) {
                 retire_inscription(table, &self.core, kept.slot);
             }
         }
-        self.trim = still_held.then_some(Trim {
-            at: mark.saturating_add(trim.turn),
-            ..trim
-        });
+    }
+
+    /// Whether `image`, on the path `compose`, is inscribed in a place that still holds its
+    /// slot: the condition of its presentation. Its inscription refused, its place retired since
+    /// (a `configure` of the path or of the format), or its place inscribed anew since, it is
+    /// not: no batch wrote its texture through a slot alive now. One comparison.
+    pub(crate) fn keeps_inscription_of(&self, image: &SurfaceImage) -> bool {
+        match image.inscribed {
+            Inscribed::At { place, slot, .. } => self
+                .inscriptions
+                .get(place as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|kept| kept.slot == slot),
+            Inscribed::Nowhere | Inscribed::Refused(_) => false,
+        }
     }
 
     /// The inscription of the texture of the image being given, on the path `compose`
@@ -1785,7 +1854,11 @@ impl BridgeSurface {
     ///
     /// Cost on the steady state: one comparison of addresses per place, at most as many as the
     /// layer has images, and one atomic store. No allocation, no lock.
-    fn inscribed(&mut self, texture: &Retained<ProtocolObject<dyn MTLTexture>>) -> Inscribed {
+    fn inscribed(
+        &mut self,
+        texture: &Retained<ProtocolObject<dyn MTLTexture>>,
+        drawn: bool,
+    ) -> Inscribed {
         self.marks += 1;
         let mark = self.marks;
         let found = self
@@ -1810,7 +1883,7 @@ impl BridgeSurface {
         if let Some(held) = self.shared.held_places.get(place) {
             held.store(mark, Ordering::Relaxed);
         }
-        self.trim_after_lowering(mark);
+        self.trim_after_lowering(mark, drawn);
         Inscribed::At {
             place: u32::try_from(place).unwrap_or(u32::MAX),
             slot,
@@ -2071,7 +2144,7 @@ impl BridgeSurface {
             while let Ok(held) = self.held.try_recv() {
                 let texture = held.image.0.texture();
                 if held.generation == self.generation && self.fits(&texture) {
-                    let inscribed = self.inscribed_if_composed(|| texture);
+                    let inscribed = self.inscribed_if_composed(|| texture, false);
                     return Some(self.image(
                         held.image,
                         held.drawable_id,
@@ -2099,7 +2172,7 @@ impl BridgeSurface {
                     // The identity of the drawable, read once per image, here (one message): its
                     // presentation and its time read it from the image.
                     let drawable_id = image.0.drawableID();
-                    let inscribed = self.inscribed_if_composed(|| image.0.texture());
+                    let inscribed = self.inscribed_if_composed(|| image.0.texture(), true);
                     Some(self.image(image, drawable_id, expected, inscribed))
                 }
                 None => {
@@ -2163,11 +2236,12 @@ impl BridgeSurface {
     fn inscribed_if_composed(
         &mut self,
         texture: impl FnOnce() -> Retained<ProtocolObject<dyn MTLTexture>>,
+        drawn: bool,
     ) -> Inscribed {
         if self.desc.final_copy != FinalCopy::Compose {
             return Inscribed::Nowhere;
         }
-        self.inscribed(&texture())
+        self.inscribed(&texture(), drawn)
     }
 
     fn image(
@@ -2324,12 +2398,6 @@ impl SurfaceImage {
             } => Ok(Some((place, slot, fresh))),
             Inscribed::Refused(refused) => Err(refused),
         }
-    }
-
-    /// Whether its texture is inscribed: on the path `compose`, the condition of its
-    /// presentation.
-    pub(crate) fn is_inscribed(&self) -> bool {
-        matches!(self.inscribed, Inscribed::At { .. })
     }
 
     /// The identity of its drawable in its layer (`drawableID`, read at its acquisition: no
@@ -2678,5 +2746,55 @@ mod tests {
         shared.free_place(Inscribed::Nowhere);
         shared.free_place(Inscribed::Refused(BridgeError::TableFull));
         assert_eq!(shared.held_places[0].load(Ordering::Relaxed), 3);
+    }
+
+    /// `a_held_return_does_not_close_a_turn` (`docs/design/gpu.md` amendment 46 line 5): after a
+    /// number lowered to two, the images coming back by the way of the held images do not count
+    /// in the turn; the turn is whole at the second texture Core Animation gives. Fault seen
+    /// failing: every acquisition counted, the turn closed by two returns.
+    #[test]
+    fn a_held_return_does_not_close_a_turn() {
+        let mut trim = Trim::after(10, 2);
+        assert!(!trim.acquired(false));
+        assert!(!trim.acquired(false));
+        assert!(!trim.acquired(true));
+        assert!(!trim.acquired(false));
+        assert!(trim.acquired(true));
+    }
+
+    /// `a_place_given_again_in_the_first_turn_is_retired_later` (`docs/design/gpu.md` amendment 46
+    /// line 5): three places inscribed, the number lowered to two at the mark 10. Core Animation
+    /// gives the three textures again during the first turn (one of them by a place an image
+    /// came back to): nothing is retired, and since three places stay inscribed, the next turn is
+    /// armed from the end of the first; in that turn it gives only two of them, and the third is
+    /// retired, the turns then disarmed. Fault seen failing: one turn only, the third place is
+    /// kept for ever.
+    #[test]
+    fn a_place_given_again_in_the_first_turn_is_retired_later() {
+        let first = [(Some(11), false), (Some(12), false), (Some(13), false)];
+        let (retired, next) = end_of_turn(Trim::after(10, 2), first.into_iter(), 13);
+        assert_eq!(retired, 0);
+        assert_eq!(next, Some(Trim::after(13, 2)));
+        let second = [(Some(14), false), (Some(15), false), (Some(13), false)];
+        let (retired, next) = end_of_turn(Trim::after(13, 2), second.into_iter(), 15);
+        assert_eq!(retired, 0b100);
+        assert_eq!(next, None);
+    }
+
+    /// `a_held_place_waits_for_the_turn_after_its_image` (`docs/design/gpu.md` amendment 46 line
+    /// 5): a place not taken again during the turn but held by an image is not retired, and the
+    /// next turn is armed for it; free places are passed. Fault seen failing: the hold not read,
+    /// the held place retired.
+    #[test]
+    fn a_held_place_waits_for_the_turn_after_its_image() {
+        let places = [
+            (Some(5), true),
+            (None, false),
+            (Some(11), false),
+            (Some(12), false),
+        ];
+        let (retired, next) = end_of_turn(Trim::after(10, 2), places.into_iter(), 12);
+        assert_eq!(retired, 0);
+        assert_eq!(next, Some(Trim::after(12, 2)));
     }
 }

@@ -2422,10 +2422,12 @@ impl NativeBatch {
                 image.retire();
                 return Err(BridgeError::SurfaceImageStale);
             }
-            // On the path `compose`, an image whose texture is not inscribed (taken on the path
-            // `copy` before a `configure`, or its inscription refused) is written by no batch: let
-            // go, never presented with a content not drawn (`docs/design/gpu.md` amendment 46).
-            if desc.final_copy == FinalCopy::Compose && !image.is_inscribed() {
+            // On the path `compose`, an image whose place no longer holds its slot (taken on the
+            // path `copy` before a `configure`, its inscription refused, or retired since by a
+            // `configure` of the path or of the format) is written by no batch through a slot
+            // alive: let go, never presented with a content not drawn (`docs/design/gpu.md`
+            // amendment 46 line 7).
+            if desc.final_copy == FinalCopy::Compose && !surface.keeps_inscription_of(&image) {
                 image.retire();
                 return Err(BridgeError::SurfaceImageStale);
             }
