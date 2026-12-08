@@ -215,9 +215,9 @@ struct Offering {
 
 impl ModuleDefinition for Offering {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.offers(BOMB_OFFER);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.offers(BOMB_OFFER);
+        })
     }
 
     fn prepare(

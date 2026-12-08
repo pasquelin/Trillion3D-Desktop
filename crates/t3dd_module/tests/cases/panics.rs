@@ -427,9 +427,9 @@ struct Giver {
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(self.fact);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(self.fact);
+        })
     }
 
     fn prepare(

@@ -479,10 +479,10 @@ struct QuietReader {
 
 impl ModuleDefinition for QuietReader {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.reads_fact(READ_FACT);
-        declared.reads_fact(FAMILY);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.reads_fact(READ_FACT);
+            declared.reads_fact(FAMILY);
+        })
     }
 
     fn prepare(
@@ -609,10 +609,10 @@ struct Giver;
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        declared.fact(FAMILY);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+            declared.fact(FAMILY);
+        })
     }
 
     fn prepare(
@@ -736,9 +736,9 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -766,9 +766,9 @@ struct NextRank;
 
 impl ModuleDefinition for NextRank {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.reads_fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.reads_fact(GIVEN);
+        })
     }
 
     fn prepare(

@@ -94,9 +94,9 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -156,9 +156,9 @@ struct Silent;
 
 impl ModuleDefinition for Silent {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -270,9 +270,9 @@ pub(super) struct OutboxKeeper {
 
 impl ModuleDefinition for OutboxKeeper {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(

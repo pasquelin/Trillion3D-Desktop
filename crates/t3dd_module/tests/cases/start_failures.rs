@@ -21,9 +21,9 @@ struct Touchy;
 
 impl ModuleDefinition for Touchy {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.settings(TunedSettings::DECL);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.settings(TunedSettings::DECL);
+        })
     }
 
     fn prepare(
