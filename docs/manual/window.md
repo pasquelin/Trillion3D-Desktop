@@ -54,12 +54,12 @@ it is kept.
 If the loop leaves on a fault, or cannot start, every command that would make or change a window
 answers `window.loop_failed`, and `window.status` says `loop_failed`: start the engine again.
 
-**Without a display** (a session with no screen connected), no window can be made: `window.create`
-answers `window.no_display`, and `window.status` says `no_display`. The module started again
-then (switched off and on, or reloaded by a setting) is blocked by its name,
-`module.blocked { capability: "window.display" }`, and switches on by itself as soon as the loop
-sees a display. The first start of the engine cannot know it before the loop has read the
-displays once: it runs, and refuses windows until a display appears.
+**Without a display** (a session with no screen connected, or the last one unplugged), no window
+can be made: `window.create` answers `window.no_display`, and `window.status` says
+`no_display`. The module stays on, and takes windows again by itself as soon as a display is
+back. Started again meanwhile (switched off and on, or reloaded by a setting), it is blocked by
+its name, `module.blocked { capability: "window.display" }`, and switches on by itself when a
+display appears.
 
 ## From a terminal
 
@@ -87,15 +87,16 @@ t3dd call window.status
   at least one of them; without one it is refused (`command.invalid_arguments`). Every change of
   one call is checked before any is sent, then all go to the loop together and are applied at the
   same turn; the answer says how many (`asked`), the values applied (`applied`) and those of
-  before (`before`), field by field. The system may adjust or refuse a change: `window.get` says
+  before (`before`), field by field (none of before for a window not created yet). The system may adjust or refuse a change: `window.get` says
   what it did — a cursor mode the system refused leaves the mode in force. The system never gives
   the focus to a window hidden or minimised: such a `focus` is refused (`window.focus_refused`)
-  unless the same call shows the window or gives it back.
+  unless the same call shows the window or gives it back. While an earlier creation or change of
+  the window still waits for the loop, the focus is asked of the system, which decides.
 - A display named that `window.display.list` does not have is refused
-  (`window.unknown_display`), and so is an exclusive mode on a display without a video mode of
+  (`window.unknown_display`; before the loop has read the displays once, the loop judges it), and so is an exclusive mode on a display without a video mode of
   its own size (`window.system_refused`): a window never says a mode it does not have.
 - `window.list` gives the windows from `cursor` (the slot its previous answer gives in
-  `next_cursor`), at most `limit` of them. Each window says the display its mode names
+  `next_cursor`, absent when no window remains), at most `limit` of them (1 to 256). Each window says the display its mode names
   (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
@@ -155,8 +156,8 @@ once per batch. An event of the input allocates nothing and takes no lock. The d
 again only when a window changes display (its centre against the list kept, no call to the
 system), when its scale changes, when it shows again after being hidden, on a notice of the system
 where there is one, and at `window.display.reread`; a move or a resize within one display, or out
-of every display, reads nothing. While a start waits for a display, the loop reads them at each of its passages
-that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
+of every display, reads nothing. While a start waits for a display, or a module on finds none, the loop reads them at each of its
+passages that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
 (macOS, X11, Wayland): two displays of the same model stay two; elsewhere (Windows, Android,
 iOS) its name says it, by a hash that stays the same from one version of the engine to the
 next.
