@@ -15,10 +15,7 @@ use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes};
 use crate::ring::{StampRules, Written};
 use crate::settings::Background;
-use crate::test_support::{LOOKS, Outcome};
-use t3dd_tasks::NativeThreads;
-use t3dd_tasks::test_support::start_without_workers;
-use t3dd_topology::test_support::one_level_machine;
+use crate::test_support::{LOOKS, Outcome, threads_only_scheduler};
 
 /// A producer of one life: without a device, it attaches a keyboard; then it presses its key;
 /// one panics once it wrote.
@@ -98,7 +95,7 @@ fn one_life(
 
 #[test]
 fn ring_lent_to_each_life_of_its_thread() -> Outcome {
-    let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
+    let scheduler = threads_only_scheduler()?;
     let sizes = RingSizes {
         records: NonZeroUsize::new(16).ok_or("records")?,
         touch_points: NonZeroU16::new(2).ok_or("places")?,

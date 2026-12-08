@@ -20,8 +20,7 @@ use std::time::Instant;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
-use t3dd_tasks::test_support::DOES_NOTHING;
-use t3dd_tasks::test_support::{WithoutTimekeeper, start_without_workers};
+use t3dd_tasks::test_support::{DOES_NOTHING, WithoutTimekeeper, start_without_workers};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,

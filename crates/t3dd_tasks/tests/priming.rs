@@ -223,16 +223,21 @@ fn each_worker_plays_a_priming_once_and_only_once() {
     });
 }
 
+/// The settings of a test that grows its families in play: places for `most` workers of frame
+/// and of service, the places of participant never growing, and `start` of each at the start.
+fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
+    SchedulerConfig {
+        frame_workers: Count::Set(start.0),
+        service_workers: Count::Set(start.1),
+        ..SchedulerConfig::for_tests(most.0, most.1)
+    }
+}
+
 #[test]
 fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
     within(|| {
         let topology = one_level(8);
-        // The places of the families grown later, the counts of the start.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            ..SchedulerConfig::for_tests(3, 2)
-        };
+        let mut config = growing((1, 1), (3, 2));
         let scheduler = start(&config, &topology);
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
@@ -395,12 +400,7 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
 fn a_failed_priming_is_reported_and_retired() {
     within(|| {
         let topology = one_level(8);
-        // The places of the families grown later, the counts of the start.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            ..SchedulerConfig::for_tests(3, 1)
-        };
+        let mut config = growing((1, 1), (3, 1));
         let scheduler = start(&config, &topology);
         let mut ends = Ends::new(&scheduler);
         let at = tag();
@@ -581,12 +581,7 @@ fn a_fault_on_the_main_thread_after_played_is_told() {
 fn a_fault_on_a_worker_added_after_played_is_told() {
     within(|| {
         let topology = one_level(8);
-        // The places of the families grown later, the counts of the start.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            ..SchedulerConfig::for_tests(2, 1)
-        };
+        let mut config = growing((1, 1), (2, 1));
         let scheduler = start(&config, &topology);
         let mut ends = Ends::new(&scheduler);
         let priming = enlist_failing_late(&scheduler, tag(), 2);
@@ -650,12 +645,7 @@ fn a_panicking_priming_is_caught() {
 fn a_dropped_priming_is_never_played_again() {
     within(|| {
         let topology = one_level(8);
-        // The places of the families grown later, the counts of the start.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
-            ..SchedulerConfig::for_tests(3, 1)
-        };
+        let mut config = growing((1, 1), (3, 1));
         let scheduler = start(&config, &topology);
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
@@ -955,12 +945,7 @@ static HELD_PLAY: PrimingKind = PrimingKind {
 fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
     within(|| {
         let topology = one_level(4);
-        // The places of the families grown later, the counts of the start.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(0),
-            ..SchedulerConfig::for_tests(3, 0)
-        };
+        let mut config = growing((1, 0), (3, 0));
         let scheduler = start(&config, &topology);
         let registry = registry(Some(&scheduler));
         let at = tag();

@@ -463,7 +463,6 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
         builder.add_set(&FAULTY_SET)
     })?;
     let runner = recording_runner(&registry);
-    let told = || runner.panics();
     let mut source = interface();
     let pending = registry
         .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
@@ -480,12 +479,16 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
             .collect::<Vec<_>>(),
         [(Status::Failed, Some(crate::codes::INTERNAL))]
     );
-    assert_eq!(told(), 1, "the runner is told of the panic once");
+    assert_eq!(runner.panics(), 1, "the runner is told of the panic once");
     // A job that does not panic, run to its end: the runner hears nothing more.
     let _job = start(&registry)?;
     while runner.run_once(&registry) > 0 {}
     assert_eq!(drain(&registry).len(), 1);
-    assert_eq!(told(), 1, "a step that does not panic tells nothing");
+    assert_eq!(
+        runner.panics(),
+        1,
+        "a step that does not panic tells nothing"
+    );
     Ok(())
 }
 

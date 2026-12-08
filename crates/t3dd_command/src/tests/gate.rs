@@ -747,11 +747,6 @@ fn agent_under_confirmation() -> CallSource {
     agent
 }
 
-/// The jobs `runner` was given.
-fn jobs_started(runner: &HeldJobs) -> usize {
-    runner.given()
-}
-
 #[test]
 fn a_call_again_with_a_key_in_flight_joins_the_first() -> Outcome {
     let registry = registry()?;
@@ -793,7 +788,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
         registry.call(&mut source, run()),
         CallTicket::Queued(again) if again == first
     ));
-    assert_eq!(jobs_started(&runner), 1);
+    assert_eq!(runner.given(), 1);
     while runner.run_once(&registry) > 0 {}
     let answered = remember_all(&registry, &mut source);
     assert!(
@@ -803,7 +798,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
     );
     let kept = ready(registry.call(&mut source, run()))?;
     assert_eq!((kept.invocation, kept.status), (first, Status::Done));
-    assert_eq!(jobs_started(&runner), 1);
+    assert_eq!(runner.given(), 1);
     Ok(())
 }
 
@@ -1143,7 +1138,7 @@ fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
         registry.call(&mut agent, run()),
         CallTicket::Queued(joined) if joined == job
     ));
-    assert_eq!(jobs_started(&runner), 1);
+    assert_eq!(runner.given(), 1);
     Ok(())
 }
 

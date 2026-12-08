@@ -1184,7 +1184,7 @@ fn prepared_answered_starts_no_job() -> Outcome {
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert_eq!(envelope.job, None);
     assert_eq!(host.jobs(), 0);
-    assert!(host.runner.given() == 0);
+    assert_eq!(host.runner.given(), 0);
     assert_eq!(host.slot()?, (Some(7), Vec::new()));
     Ok(())
 }

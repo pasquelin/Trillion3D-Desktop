@@ -718,17 +718,12 @@ impl Host {
                 && woken == 0
                 && self.storage.held() == 0
                 && !self.commands.global_work()
-                && self.jobs_waiting() == 0
+                && self.jobs.held() == 0
             {
                 return;
             }
         }
         panic!("the host does not calm within {SETTLE_ROUNDS} rounds");
-    }
-
-    /// The jobs that wait for a step.
-    fn jobs_waiting(&self) -> usize {
-        self.jobs.held()
     }
 
     /// Calls `name` while every operation of storage answers later (a job runs each step

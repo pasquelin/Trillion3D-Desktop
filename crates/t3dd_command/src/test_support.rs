@@ -458,10 +458,9 @@ struct HeldQueue {
 /// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`).
 #[derive(Default)]
 pub struct HeldJobs {
+    /// The jobs and what was given, under one lock: a test that sees a job given, on another
+    /// thread, finds it to step.
     held: Mutex<HeldQueue>,
-    /// The jobs given, published after the job is held: a test that reads it on another thread
-    /// finds the job to step.
-    given: AtomicUsize,
     /// The panics of handlers the registry told.
     panics: AtomicUsize,
 }
@@ -520,7 +519,7 @@ impl HeldJobs {
 
     /// The jobs given so far.
     pub fn given(&self) -> usize {
-        self.given.load(Ordering::Acquire)
+        self.locked().given.len()
     }
 
     /// The jobs of the command `name` given so far.
@@ -555,12 +554,9 @@ impl HeldJobs {
 
 impl BackgroundRunner for HeldJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        {
-            let mut held = self.locked();
-            held.given.push((job.command(), job.priority()));
-            held.waiting.push_back(job);
-        }
-        self.given.fetch_add(1, Ordering::Release);
+        let mut held = self.locked();
+        held.given.push((job.command(), job.priority()));
+        held.waiting.push_back(job);
         Ok(())
     }
 
