@@ -3,27 +3,26 @@
 //! shared between crates): its encoding by blocks on the frame workers, then its submission, run
 //! from the thread of the test, written once.
 //!
-//! Exception (4) of the rule (docs/design/gpu.md amendment 39, draft): under
+//! Exception (4) of the rule (docs/design/gpu.md amendment 39): under
 //! `cfg(any(test, feature = "test-support"))` alone, without the barrier of the debug assertions,
 //! because the tests of `t3dd_gpu_metal` build it under the profile `bridge-alloc`, which turns
 //! the debug assertions off to count the allocations.
+//!
+//! It builds neither the machine nor the configuration of its scheduler and keeps no constant of
+//! them (amendment 34 line 4): the caller gives both, built by the aids of `t3dd_topology` and
+//! `t3dd_tasks` (`one_level_machine`, `SchedulerConfig::for_tests`), and sets on the
+//! configuration only what differs: its service never helps the frame.
 
 use std::sync::Arc;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
-    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
+    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveTask, GraphSlot, GraphSpec,
+    NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
 };
 use t3dd_topology::CpuTopology;
 
 use crate::{GpuDevice, NativeEncodeTask, SubmitTask};
-
-/// Fixed (structure): the stack of each worker of the scheduler of the images, small so that
-/// many fit.
-const STACK_BYTES: usize = 256 << 10;
-/// Fixed (structure): the first arena of a task of the scheduler of the images.
-const ARENA_BYTES: usize = 64 << 10;
 
 /// A scheduler whose service never helps the frame, running the graph of an image of one
 /// device: its encoding, then its submission when asked.
@@ -35,20 +34,16 @@ pub struct TestImages {
 }
 
 impl TestImages {
-    /// The graph of the images of `device` on `frame` workers of frame of the machine
-    /// `topology`; its node of submission when `submits` (else the test submits).
-    pub fn new(device: &Arc<GpuDevice>, topology: &CpuTopology, frame: u32, submits: bool) -> Self {
-        let config = SchedulerConfig {
-            frame_workers: Count::Set(frame),
-            service_workers: Count::Set(1),
-            max_participants: Count::Set(frame + 2),
-            service_helps_frame: Choice::Off,
-            stack_bytes_frame: STACK_BYTES,
-            stack_bytes_service: STACK_BYTES,
-            arena_initial_bytes: Some(ARENA_BYTES),
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start_with(&config, topology, Box::new(NativeThreads))
+    /// The graph of the images of `device` on a scheduler of `config` on the machine `topology`;
+    /// its node of submission when `submits` (else the test submits). `config` is the caller's,
+    /// its service set never to help the frame.
+    pub fn new(
+        device: &Arc<GpuDevice>,
+        topology: &CpuTopology,
+        config: &SchedulerConfig,
+        submits: bool,
+    ) -> Self {
+        let scheduler = Scheduler::start_with(config, topology, Box::new(NativeThreads))
             .unwrap_or_else(|error| panic!("a scheduler: {error}"));
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
@@ -82,18 +77,72 @@ impl TestImages {
         }
     }
 
-    /// Runs the graph of one image, to its end.
+    /// Runs the graph of one image, to its end: the thread of the test, a participant, runs
+    /// work of the graph while it waits, and is woken by its last node.
     pub fn run(&mut self) {
         let ticket = self
             .me
             .run_graph(self.slot, Band::Frame, VersionBase(0))
             .unwrap_or_else(|error| panic!("a run: {error}"));
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("a wait: {error}"),
-            }
+        match self.me.wait(ticket) {
+            Ok(RunWait::Finished(_)) => {}
+            // Only the conductor is told "not yet"; a participant waits for the end.
+            Ok(RunWait::NotYet) => panic!("a participant is told its run is not done"),
+            Err(error) => panic!("a wait: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::backend::objects::ObjectBackend;
+    use crate::encode::ImageTape;
+    use crate::encode::tests::{buffer, copy_pass, images, words};
+    use crate::queue::QueueRole;
+    use crate::retire::tests::{device, reference};
+    use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
+
+    /// Fixed (test): the word the band writes, then copies.
+    const WORD: u32 = 7;
+    /// Fixed (test): the bytes of that word.
+    const WORD_BYTES: u64 = 4;
+
+    /// `run` runs an image to its end (`docs/design/gpu.md` amendment 34 line 4 (d)): a band that
+    /// fills a buffer and copies it, encoded and submitted on a device of the reference; once
+    /// `run` returns, the main queue reached what the image submitted and the copy arrived.
+    /// Fault seen failing: `run` that returns without waiting for its run (a participant is never
+    /// told "not yet": it waits for the end).
+    #[test]
+    fn images_run_an_image_to_its_end() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let (source, target) = (buffer(&device, 1), buffer(&device, 1));
+        let band = copy_pass(&device, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(source),
+                offset: 0,
+                bytes: WORD_BYTES,
+            };
+            pass.fill_buffer(whole, WORD);
+            pass.copy_buffer(&BufferCopy {
+                from: whole,
+                to: target,
+                to_offset: 0,
+            });
+        });
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(ImageTape::Recorded(band)).is_ok());
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        let main = device.queues().native(QueueRole::Main);
+        let before = reference(&device).completed(main);
+        let mut images = images(&device, 1, true);
+        images.run();
+        assert!(
+            reference(&device).completed(main) > before,
+            "the main queue reached the value of the image"
+        );
+        assert_eq!(words(&device, target), [WORD], "the copy arrived");
+        assert!(device.take_back_image_tapes().is_some());
     }
 }

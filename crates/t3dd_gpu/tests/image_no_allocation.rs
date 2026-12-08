@@ -22,6 +22,7 @@ use t3dd_gpu::{
     GpuSystem, ImageTape, ImageTapes, MemoryKind, PassHeader, PassRegion, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, TimelinePoint,
 };
+use t3dd_tasks::{Choice, SchedulerConfig};
 use t3dd_topology::test_support::one_level_machine;
 
 t3dd_alloc::install_counting_allocator!();
@@ -162,12 +163,13 @@ fn image_without_allocation() {
         region: 0,
         submitted: 0,
     };
-    let mut images = TestImages::new(
-        &device,
-        &one_level_machine(MACHINE_CORES),
-        FRAME_WORKERS,
-        true,
-    );
+    // The scheduler of the tests, its service never helping the frame; what it reserves at its
+    // start is made before the window opens.
+    let config = SchedulerConfig {
+        service_helps_frame: Choice::Off,
+        ..SchedulerConfig::for_tests(FRAME_WORKERS, 1)
+    };
+    let mut images = TestImages::new(&device, &one_level_machine(MACHINE_CORES), &config, true);
     for _ in 0..cases.saturating_mul(WARM_ROUNDS_PER_CASE) {
         image(&device, &mut images, &mut round);
     }

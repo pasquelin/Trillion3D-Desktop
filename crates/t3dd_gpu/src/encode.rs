@@ -2019,6 +2019,7 @@ pub(crate) mod tests {
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
 
+    use t3dd_tasks::{Choice, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
 
     use crate::test_images::TestImages;
@@ -2026,10 +2027,14 @@ pub(crate) mod tests {
     /// Fixed (structure): the cores of the machine the images of the tests run on.
     const IMAGE_CORES: u16 = 4;
 
-    /// The graph of the images of `device` on `frame` workers of frame: its encoding, then its
-    /// submission when `submits`.
+    /// The graph of the images of `device` on `frame` workers of frame and one of service, which
+    /// never helps the frame: its encoding, then its submission when `submits`.
     pub(crate) fn images(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> TestImages {
-        TestImages::new(device, &one_level_machine(IMAGE_CORES), frame, submits)
+        let config = SchedulerConfig {
+            service_helps_frame: Choice::Off,
+            ..SchedulerConfig::for_tests(frame, 1)
+        };
+        TestImages::new(device, &one_level_machine(IMAGE_CORES), &config, submits)
     }
 
     /// A buffer of `words` words of four bytes on `device`, a source and a target of copies.
