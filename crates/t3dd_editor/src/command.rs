@@ -1634,9 +1634,17 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        switched_at(&mut editor.folders_open, args.branch.into(), args.on, || {
-            refuse(&codes::UNKNOWN, t3dd_base::message!("no branch of this number"))
-        })
+        switched_at(
+            &mut editor.folders_open,
+            args.branch.into(),
+            args.on,
+            || {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no branch of this number"),
+                )
+            },
+        )
     }
     #[plan]
     fn folder_branch_set_plan(
@@ -1740,7 +1748,10 @@ pub mod preview {
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         switched_at(&mut editor.modules, args.module.into(), args.on, || {
-            refuse(&codes::UNKNOWN, t3dd_base::message!("no module of this number"))
+            refuse(
+                &codes::UNKNOWN,
+                t3dd_base::message!("no module of this number"),
+            )
         })
     }
     #[plan]
