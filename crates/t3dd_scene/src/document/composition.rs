@@ -646,10 +646,7 @@ impl Document {
             }
             self.end_keys(at);
         }
-        let comments = from
-            .record(origin)
-            .and_then(|record| from.aux_of(record))
-            .map_or((0, 0), |aux| aux.comments);
+        let comments = from.aux_range(origin, |aux| aux.comments);
         for &entry in slice(&from.comments, comments) {
             let entry = entry.with_texts(|range| self.store_text(text_in(&from.texts, range)));
             self.append_comment(at, entry);

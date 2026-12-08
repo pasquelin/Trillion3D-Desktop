@@ -324,22 +324,21 @@ impl LatenessCounts {
     /// One wake more in the class `class`: a relaxed load and store, the writer alone writes.
     #[inline]
     fn count_in(&self, class: usize) {
-        if let Some(count) = self.classes.get(class) {
-            count.store(
-                count.load(Ordering::Relaxed).saturating_add(1),
-                Ordering::Relaxed,
-            );
-        }
+        self.recount(class, |count| count.saturating_add(1));
     }
 
     /// One wake less in the class `class`.
     #[inline]
     fn count_out(&self, class: usize) {
+        self.recount(class, |count| count.saturating_sub(1));
+    }
+
+    /// The count of the class `class` changed by `change`: a relaxed load and store, the writer
+    /// alone writes.
+    #[inline]
+    fn recount(&self, class: usize, change: impl FnOnce(u32) -> u32) {
         if let Some(count) = self.classes.get(class) {
-            count.store(
-                count.load(Ordering::Relaxed).saturating_sub(1),
-                Ordering::Relaxed,
-            );
+            count.store(change(count.load(Ordering::Relaxed)), Ordering::Relaxed);
         }
     }
 

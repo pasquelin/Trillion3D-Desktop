@@ -1041,10 +1041,7 @@ impl SwitchRules {
             it.phase = RulePhase::Off;
             it.ending.take()
         });
-        self.touch(module, out);
-        let cause = ending.map_or_else(|| self.cause_of_change(module), |end| end.cause);
-        let code = ending.map_or(self.codes.start_cancelled, |end| end.code);
-        self.answer_ends(module, cause, code, unstarted, out);
+        self.answer_ended(module, ending, unstarted, out);
     }
 
     /// The outcome of the preparation of the module at `module`, no longer asked on, dropped:
@@ -1056,10 +1053,22 @@ impl SwitchRules {
             it.ending = None;
             it.fall.take()
         });
+        self.answer_ended(module, fall, true, out);
+    }
+
+    /// The module at `module`, now off, ended by `end` (none: its cause of change, the start
+    /// cancelled): touched, and its list answered.
+    fn answer_ended(
+        &mut self,
+        module: usize,
+        end: Option<Ending>,
+        unstarted: bool,
+        out: &mut Effects,
+    ) {
         self.touch(module, out);
-        let cause = fall.map_or_else(|| self.cause_of_change(module), |end| end.cause);
-        let code = fall.map_or(self.codes.start_cancelled, |end| end.code);
-        self.answer_ends(module, cause, code, true, out);
+        let cause = end.map_or_else(|| self.cause_of_change(module), |end| end.cause);
+        let code = end.map_or(self.codes.start_cancelled, |end| end.code);
+        self.answer_ends(module, cause, code, unstarted, out);
     }
 
     /// Answers the list of the module at `module`, ended for `cause`: switch-offs said stopped

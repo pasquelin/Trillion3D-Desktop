@@ -247,22 +247,7 @@ pub fn place_system_buttons(
     main: MainThreadMarker,
     plan: &mut dyn TitleBarPlan,
 ) -> Result<ButtonsPlacement, BridgeError> {
-    match window.as_raw() {
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(handle) => drive(plan, None, || {
-            Ok(TitleBar::find(
-                appkit_view(view_of(handle.ns_view, window))?,
-                main,
-            ))
-        })
-        .map(ButtonsPlacement::from),
-        #[cfg(not(target_os = "macos"))]
-        RawWindowHandle::UiKit(_) => {
-            let _ = main;
-            judged(plan).map(|()| ButtonsPlacement::NoButtons)
-        }
-        _ => Err(BridgeError::WindowKindUnsupported),
-    }
+    placed_in(window, main, None, plan)
 }
 
 /// Puts `place` back into the title bar of `window` as it is now, by the rule R `plan` follows
@@ -280,14 +265,29 @@ pub fn restore_system_buttons(
     place: &TitleBarPlace,
     plan: &mut dyn TitleBarPlan,
 ) -> Result<ButtonsPlacement, BridgeError> {
+    placed_in(window, main, Some(place), plan)
+}
+
+/// [`place_system_buttons`], or, given `place`, [`restore_system_buttons`]: the container of the
+/// title bar of `window` found, then the plan driven, from the numbers of `place` when given.
+fn placed_in(
+    window: &WindowHandle<'_>,
+    main: MainThreadMarker,
+    place: Option<&TitleBarPlace>,
+    plan: &mut dyn TitleBarPlan,
+) -> Result<ButtonsPlacement, BridgeError> {
     match window.as_raw() {
         #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(handle) => drive(plan, Some((&place.bar, &place.numbers)), || {
-            Ok(TitleBar::find(
-                appkit_view(view_of(handle.ns_view, window))?,
-                main,
-            ))
-        })
+        RawWindowHandle::AppKit(handle) => drive(
+            plan,
+            place.map(|place| (&place.bar, &place.numbers)),
+            || {
+                Ok(TitleBar::find(
+                    appkit_view(view_of(handle.ns_view, window))?,
+                    main,
+                ))
+            },
+        )
         .map(ButtonsPlacement::from),
         #[cfg(not(target_os = "macos"))]
         RawWindowHandle::UiKit(_) => {

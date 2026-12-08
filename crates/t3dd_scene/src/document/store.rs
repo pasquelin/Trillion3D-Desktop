@@ -600,16 +600,23 @@ impl Document {
         self.column(key)?.values.row(link.row)
     }
 
+    /// The range `of` reads in the auxiliary record of `slot`; empty without one.
+    pub(super) fn aux_range(
+        &self,
+        slot: ObjectSlot,
+        of: fn(&ObjectAux) -> (u32, u32),
+    ) -> (u32, u32) {
+        self.record(slot)
+            .and_then(|record| self.aux_of(record))
+            .map_or((0, 0), of)
+    }
+
     /// The blocks of `slot` kept as they are: why, their stable type name, their text.
     pub fn kept_blocks(
         &self,
         slot: ObjectSlot,
     ) -> impl Iterator<Item = (KeptReason, &str, &str)> + '_ {
-        let range = self
-            .record(slot)
-            .and_then(|record| self.aux_of(record))
-            .map_or((0, 0), |aux| aux.kept);
-        slice(&self.kept, range)
+        slice(&self.kept, self.aux_range(slot, |aux| aux.kept))
             .iter()
             .map(|kept| (kept.reason, self.text(kept.type_name), self.text(kept.text)))
     }
@@ -621,11 +628,7 @@ impl Document {
         slot: ObjectSlot,
         key: ComponentKey,
     ) -> impl Iterator<Item = (&str, &str)> + '_ {
-        let range = self
-            .record(slot)
-            .and_then(|record| self.aux_of(record))
-            .map_or((0, 0), |aux| aux.unknown);
-        slice(&self.unknown, range)
+        slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown))
             .iter()
             .filter(move |unknown| unknown.key == key)
             .map(|unknown| (self.text(unknown.name), self.text(unknown.text)))
