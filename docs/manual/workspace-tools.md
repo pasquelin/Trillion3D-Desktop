@@ -937,7 +937,8 @@ The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`,
 never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
 too. For each crate, the list also names the options of the crate (Cargo features) behind
 which such code sits: after the pass with the default options, a second pass compiles, then
-analyses, those crates with their options on (the list in `xtask/src/features.rs` says which). When that pass fails first, `failed_options` names its options in the result.
+analyses, those crates with their options on (the list says which). When that pass fails
+first, `failed_options` names its options in the result.
 
 `apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
 that does not depend on it is compiled and analysed all the same, and every step of both passes
@@ -993,7 +994,10 @@ The test reads the code as text, not as the compiler does. What it does not see:
 - an option that turns on another one: only the option written in the condition is asked for;
 - a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
   there and lost;
-- two modules of the same name in one crate: each lends its condition to the other's file.
+- two modules of the same name in one crate: each lends its condition to the other's file;
+- code under an option inside an `any(…)` that holds `test` (`any(test, all(feature = "x",
+  debug_assertions))`): the option is not asked for, so that code is compiled for iOS only in
+  the form where `test` holds, with the tests, never in a library build with `x` on.
 
 What it refuses, or asks for, that the compiler would not:
 
@@ -1002,7 +1006,7 @@ What it refuses, or asks for, that the compiler would not:
   to the crate in the list to lift the refusal;
 - an option named in any inner attribute at the head of a marked file, not only in
   `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
-  of the file and asked for;
+  of the file and asked for, unless it sits under an `any(…)` that holds `test`;
 - a mark in a comment or a string of a Rust file, or a target named in a comment of a
   manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
 - `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that

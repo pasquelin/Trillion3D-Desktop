@@ -1256,6 +1256,14 @@ mod tests {
     /// false: an option named inside is one that must be off.
     const NEGATION: &str = "not";
 
+    /// The word that, before an opening parenthesis, makes all it holds a condition of which
+    /// one operand is enough.
+    const ALTERNATIVE: &str = "any";
+
+    /// The condition that holds when a crate is compiled for its tests: the first pass of the
+    /// selection compiles every target (`--all-targets`), so it holds there.
+    const TEST_CONDITION: &str = "test";
+
     /// The keyword that declares a module.
     const MODULE_KEYWORD: &str = "mod";
 
@@ -1285,14 +1293,6 @@ mod tests {
         /// How many files were read.
         files_read: usize,
     }
-
-    /// The word that, before an opening parenthesis, makes all it holds a condition of which
-    /// one operand is enough.
-    const ALTERNATIVE: &str = "any";
-
-    /// The condition that holds when a crate is compiled for its tests: the first pass of the
-    /// selection compiles every target (`--all-targets`), so it holds there.
-    const TEST_CONDITION: &str = "test";
 
     /// The options a condition text asks for: each name after [`OPTION_CONDITION`], but those
     /// inside a parenthesis opened by [`NEGATION`], at any depth (`not(any(feature = …))`
@@ -1703,8 +1703,7 @@ mod tests {
     /// an option under an `any(…)` that holds `test` among its own operands, at any depth, in a
     /// module's condition or a file's: the first pass compiles that code with the tests; under
     /// `all(test, …)`, or an `any(…)` whose operand only starts with `test`, it still gates; an
-    /// inner
-    /// condition of a module written inside a file gates that module, not the file; the
+    /// inner condition of a module written inside a file gates that module, not the file; the
     /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
