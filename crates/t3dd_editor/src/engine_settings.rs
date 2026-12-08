@@ -1157,7 +1157,6 @@ mod tests {
             .filter(|name| name.starts_with("journal.level."))
             .collect();
         assert_eq!(found, expected);
-        assert_eq!(found.len(), 9);
     }
 
     /// The name the editor gives each module it inscribes (its crate's `MODULE_NAME`) is the one

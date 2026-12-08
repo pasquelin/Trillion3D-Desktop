@@ -65,7 +65,7 @@ pub(crate) const GPU_CHANNEL: &str = "gpu";
 /// Setting default (journal.level.gpu): what the module says of its devices and of its
 /// refusals, read in development; a shipped game keeps its warnings only, the default of the
 /// host being the quieter there (the rule of `journal_level_keys` of the facade).
-pub const GPU_CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
+pub(crate) const GPU_CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
 /// Fixed (format): the capability of the host the module gives while a device is open.
 const HOST_CAPABILITY: &str = "gpu";
 /// Fixed (format): what a module blocked misses: an adapter it can open.

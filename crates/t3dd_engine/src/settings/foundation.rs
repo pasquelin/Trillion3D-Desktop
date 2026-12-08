@@ -521,10 +521,11 @@ pub fn journal_channels(
         .collect()
 }
 
-/// Fixed (format): the constant that gives the level of a channel of a module in a shipped
-/// game when the host is the quieter (`journal_level_keys`): the default of the host,
-/// `level_for_host(ShippedGame)`.
-const SHIPPED_LEVEL_ORIGIN: &str = "t3dd_journal::settings::DEFAULT_SHIPPED_LEVEL";
+/// The default of the host for a shipped game, with the path of its constant, both taken from
+/// the same tokens: what a channel of a module takes in a shipped game when the host is the
+/// quieter (`journal_level_keys`).
+const SHIPPED_HOST_LEVEL: t3dd_module::ChannelLevel =
+    t3dd_module::channel_level!(t3dd_journal::settings::DEFAULT_SHIPPED_LEVEL);
 
 /// The level a channel its module declares at `declared` (named by the constant `origin`) takes
 /// by default in a host of `profile`, with the constant that gives it: in development (and
@@ -539,11 +540,10 @@ fn module_channel_level(
     match profile {
         HostProfile::Development | HostProfile::Headless => (declared, origin),
         HostProfile::ShippedGame => {
-            let host = journal::level_for_host(profile);
-            if declared >= host {
+            if declared >= SHIPPED_HOST_LEVEL.level {
                 (declared, origin)
             } else {
-                (host, SHIPPED_LEVEL_ORIGIN)
+                (SHIPPED_HOST_LEVEL.level, SHIPPED_HOST_LEVEL.origin)
             }
         }
     }
@@ -700,9 +700,14 @@ mod tests {
             texts(HostProfile::ShippedGame),
             [
                 ("engine".to_owned(), None),
-                ("talkative".to_owned(), Some(SHIPPED_LEVEL_ORIGIN)),
+                ("talkative".to_owned(), Some(SHIPPED_HOST_LEVEL.origin)),
                 ("quiet".to_owned(), Some("QUIET_LEVEL")),
             ]
+        );
+        // The level of the host the key takes is the one the setting gives a shipped game.
+        assert_eq!(
+            SHIPPED_HOST_LEVEL.level,
+            journal::level_for_host(HostProfile::ShippedGame)
         );
     }
 

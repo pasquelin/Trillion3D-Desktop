@@ -17,10 +17,9 @@ use crate::codes;
 pub struct DeclaredChannel {
     /// The name of the channel, as `journal!` writes it.
     pub name: &'static str,
-    /// Its level until `journal.level.<channel>` says otherwise.
-    pub default_level: JournalLevel,
-    /// The path of the constant that names that level: the origin of the default of its key.
-    pub origin: &'static str,
+    /// Its level until `journal.level.<channel>` says otherwise, with the constant that names
+    /// it: the origin of the default of its key.
+    pub default_level: ChannelLevel,
 }
 
 /// The level a module gives one of its channels by default, from one constant: its value and
@@ -142,8 +141,7 @@ impl ModuleDeclarations {
     pub fn journal_channel(&mut self, name: &'static str, default_level: ChannelLevel) {
         self.channels.push(DeclaredChannel {
             name,
-            default_level: default_level.level,
-            origin: default_level.origin,
+            default_level,
         });
     }
 
@@ -261,8 +259,8 @@ impl ModuleDeclarations {
                 .map(|channel| t3dd_journal::ChannelDeclaration {
                     name: channel.name,
                     module,
-                    level: channel.default_level,
-                    origin: Some(channel.origin),
+                    level: channel.default_level.level,
+                    origin: Some(channel.default_level.origin),
                 }),
         );
     }

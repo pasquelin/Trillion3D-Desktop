@@ -4038,10 +4038,11 @@ mod tests {
     /// (a line in double that hides one missing fails, named); (2) each line of example that
     /// names a setting (the size of the text, `sample_data::MIRRORED`) names one of the registry,
     /// and each entry of `MIRRORED` a line of example: a setting renamed in the engine fails it;
-    /// (3) a line of its own is on the page `named_page` gives its domain (a setting of the
-    /// editor's own: the page its category names), never on the page of the debug unchosen; (4)
-    /// some domains are on the page written here, so that a domain put on a wrong page of
-    /// `PAGES` fails too. The sets inscribed are held by the guard of the sources, the settings
+    /// (3) a line of its own is on a page `named_page` names for its domain (a setting of the
+    /// editor's own: the page its category names): the window places it by the same function,
+    /// so this holds only that no domain falls to the page of the debug unchosen, never which
+    /// page is the right one; (4) that is held by some domains on the page written here, so that
+    /// a domain put on a wrong page of `PAGES` fails. The sets inscribed are held by the guard of the sources, the settings
     /// with keys by the test of `engine_settings`.
     #[test]
     fn every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain() {
