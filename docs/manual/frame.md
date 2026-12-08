@@ -141,7 +141,7 @@ the stage rests: it is told once, a window then pauses its signal, and the loop 
 the stage's next image in its sleep. The first piece of news — a changed step, an input, a
 request, an activity held — ends the rest. `frame.status` says, per stage, how it draws, why
 its last image left (`changed_step`, `interpolating`, `input`, `activity`, `request`,
-`dated_request`, `continuous`) and when, since when it rests, and who holds its activity.
+`dated_request`, `continuous`) and when, since when it rests, and who holds its activity now, each holder with its module.
 
 **What this asks of a module.** What changes the image without publishing a step must say so,
 or the image freezes:
@@ -232,6 +232,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |
 | `frame.activity_holders_full` | every place of activity of the stage is taken: the module draws by its requests; `frame.output.activity.list` shows who holds them |
 | `frame.activity_modules_full` | the board of the outputs counts no more module: the activity of a module it never saw is refused |
-| `frame.unknown_activity_holder` | no place of the stage has this holder: `frame.output.activity.list` names them |
+| `frame.unknown_activity_holder` | no place of the stage has this holder of this module (or the place was given back and taken again since): `frame.output.activity.list` names each module and holder |
+| `frame.activity_holder_taken` | the module already holds a place of the stage under this holder: a place is named by its module and its holder, once |
 | `frame.unknown_output` | no output stage has this number |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |

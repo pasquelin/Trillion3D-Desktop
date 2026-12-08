@@ -3,10 +3,10 @@
 //! which the host publishes with the registry (`StatusReader`).
 
 pub use set::{
-    ActivityClearArgs, ActivityClearResult, ActivityListArgs, ActivityPlaceEntry,
-    ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus, OUTPUT_ACTIVITY_RELEASED,
-    OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry,
-    TrackList, TrackListEntry,
+    ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
+    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
+    OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry,
 };
 
 #[t3dd_command::command_set]
@@ -487,10 +487,22 @@ mod set {
         pub last_image_ns: Option<u64>,
         /// Since when it rests, on the clock of the engine, in nanoseconds: none while it draws.
         pub resting_since_ns: Option<u64>,
-        /// Who holds its activity now: the places with a hold out (`frame.output.activity.list`
-        /// says each place taken).
+        /// Who holds its activity now: the places with a hold out, each with its module
+        /// (`frame.output.activity.list` says each place taken).
+        pub activity_holders: Vec<ActivityHolderEntry>,
+    }
+
+    /// One holder of the activity of a stage, as `frame.status` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_activity_holder", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ActivityHolderEntry {
+        /// The module of the place.
         #[reflect(untrusted)]
-        pub activity_holders: Vec<String>,
+        pub module: String,
+        /// Its holder, as the module named it.
+        #[reflect(untrusted)]
+        pub holder: String,
     }
 
     impl OutputEntry {
@@ -513,7 +525,10 @@ mod set {
                     .filter(|stage| stage.output == record.output)
                     .flat_map(|stage| &stage.places)
                     .filter(|place| place.holds > 0)
-                    .map(|place| place.holder.to_owned())
+                    .map(|place| ActivityHolderEntry {
+                        module: place.module.to_owned(),
+                        holder: place.holder.to_owned(),
+                    })
                     .collect(),
             }
         }
@@ -713,6 +728,9 @@ mod set {
     pub struct ActivityClearResult {
         /// The output stage.
         pub output: u32,
+        /// The module of the place.
+        #[reflect(untrusted)]
+        pub module: String,
         /// The holder.
         #[reflect(untrusted)]
         pub holder: String,
@@ -731,7 +749,7 @@ mod set {
         phase = immediate,
         scope = global,
         errors(UNKNOWN_OUTPUT, UNKNOWN_ACTIVITY_HOLDER),
-        example(args = "{\"output\":0,\"holder\":\"camera\"}"),
+        example(args = "{\"output\":0,\"module\":\"camera_module\",\"holder\":\"camera\"}"),
     )]
     fn frame_output_activity_clear(
         args: &ActivityClearArgs,
@@ -744,6 +762,7 @@ mod set {
             .map_err(CommandError::from)?;
         Ok(ActivityClearResult {
             output: args.output,
+            module: args.module.clone(),
             holder: args.holder.clone(),
             holds,
         })
@@ -762,8 +781,8 @@ mod set {
             .map_err(CommandError::from)?;
         Ok(Plan {
             summary: format!(
-                "the {holds} holds of the place of {} on the output stage {} would be cleared; the place and its key would stay",
-                args.holder, args.output
+                "the {holds} holds of the place of {} of the module {} on the output stage {} would be cleared; the place and its key would stay",
+                args.holder, args.module, args.output
             ),
             ..Plan::default()
         })

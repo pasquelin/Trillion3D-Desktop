@@ -296,6 +296,11 @@ pub struct FrameRing {
     capacity: usize,
     order: RingOrder,
     pending_ticks: u32,
+    /// The slots out in an image: the first step of each and the rank of the stage whose image
+    /// took it, from the take to its `read_by` or `give_back_unread`. A slot that changed nothing
+    /// never passes the stage of an older slot out, as it never passes one that waits. Its room,
+    /// one per slot, reserved with the slots.
+    out: Vec<(TickIndex, u16)>,
 }
 
 impl FrameRing {
@@ -331,6 +336,7 @@ impl FrameRing {
             capacity,
             order,
             pending_ticks: 0,
+            out: Vec::with_capacity(slots),
         })
     }
 
@@ -357,6 +363,7 @@ impl FrameRing {
         }
         self.waiting
             .reserve(self.slots.saturating_sub(self.waiting.len()));
+        self.out.reserve(self.slots.saturating_sub(self.out.len()));
     }
 
     /// Passes the slots through the stages of `order` from now on, when a stage is added, off
@@ -366,6 +373,9 @@ impl FrameRing {
     /// comes back.
     pub fn reorder(&mut self, order: RingOrder, moved: &[u16]) {
         self.order = order;
+        for (_, stage) in &mut self.out {
+            *stage = moved.get(usize::from(*stage)).copied().unwrap_or(u16::MAX);
+        }
         let mut at = 0;
         while let Some(waiting) = self.waiting.get_mut(at) {
             let stage = moved
@@ -398,7 +408,9 @@ impl FrameRing {
         let mut older: Option<u16> = None;
         while let Some(waiting) = self.waiting.get_mut(at) {
             if !waiting.slot.changed() {
-                let rank = passed(waiting.stage, news_only, older);
+                let first = waiting.slot.first();
+                let held = lowest(older, out_before(&self.out, first));
+                let rank = passed(waiting.stage, news_only, held);
                 if rank >= self.order.stages {
                     if let Some(Waiting { mut slot, .. }) = self.waiting.remove(at) {
                         Self::count(&mut self.pending_ticks, &mut slot, false);
@@ -568,18 +580,21 @@ impl FrameRing {
     /// order.
     #[inline]
     fn wait_from(&mut self, mut slot: FrameSlot, mut rank: u16, news_only: &[bool]) {
-        // Its place, and the lowest stage the older slots wait for, in one walk.
-        let mut place = self.waiting.len();
-        let mut older: Option<u16> = None;
-        for (at, waiting) in self.waiting.iter().enumerate() {
-            if waiting.slot.first() > slot.first() {
-                place = at;
-                break;
-            }
-            older = Some(older.map_or(waiting.stage, |older| older.min(waiting.stage)));
-        }
+        let place = self.place_of(slot.first());
         if !slot.changed() {
-            rank = passed(rank, news_only, older);
+            // The lowest stage an older slot waits for or is out in an image of: only for a slot
+            // that may pass a stage.
+            let waiting = self
+                .waiting
+                .iter()
+                .take(place)
+                .map(|waiting| waiting.stage)
+                .min();
+            rank = passed(
+                rank,
+                news_only,
+                lowest(waiting, out_before(&self.out, slot.first())),
+            );
         }
         if rank < self.order.stages {
             Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(rank));
@@ -587,6 +602,24 @@ impl FrameRing {
         } else {
             Self::count(&mut self.pending_ticks, &mut slot, false);
             self.free.push(slot);
+        }
+    }
+
+    /// Where a slot of first step `first` waits, in the order of the steps: after the last older
+    /// one, looked for from the newest, where a slot coming back usually goes.
+    #[inline]
+    fn place_of(&self, first: TickIndex) -> usize {
+        self.waiting
+            .iter()
+            .rposition(|waiting| waiting.slot.first() < first)
+            .map_or(0, |at| at + 1)
+    }
+
+    /// The slot of first step `first` is back from its image.
+    #[inline]
+    fn back_from_image(&mut self, first: TickIndex) {
+        if let Some(at) = self.out.iter().position(|&(out, _)| out == first) {
+            self.out.swap_remove(at);
         }
     }
 
@@ -691,10 +724,15 @@ impl FrameRing {
             };
             let before = waiting.slot.counted;
             Self::count(&mut self.pending_ticks, &mut waiting.slot, counted);
+            let first = waiting.slot.first();
             if let Err(mut slot) = take(waiting.slot) {
                 Self::count(&mut self.pending_ticks, &mut slot, before);
                 self.waiting.insert(at, Waiting { slot, stage });
                 break;
+            }
+            // Within the room reserved with the slots: one entry per slot at most.
+            if self.out.len() < self.out.capacity() {
+                self.out.push((first, stage));
             }
         }
         skipped
@@ -743,18 +781,46 @@ impl FrameRing {
     /// A slot an image of the stage of rank `stage` read: on to the next stage (past the stages
     /// that draw only on news, `news_only`, when it changed nothing), or free after the last.
     #[inline]
+    ///
+    /// The slots that changed nothing and were held behind it pass on now, when a stage draws
+    /// only on news.
     pub fn read_by(&mut self, slot: FrameSlot, stage: u16, news_only: &[bool]) {
+        self.back_from_image(slot.first());
         self.wait_from(slot, stage.saturating_add(1), news_only);
+        if news_only.contains(&true) {
+            self.pass_unchanged(news_only);
+        }
     }
 
     /// A slot an image of the stage of rank `stage` took but could not leave with (the
-    /// scheduler refused it): it waits again for that stage, first, and its steps count again
-    /// as pending when that stage never skips.
+    /// scheduler refused it): it waits again for that stage, at its place in the order of the
+    /// steps, and its steps count again as pending when that stage never skips.
     #[inline]
     pub fn give_back_unread(&mut self, mut slot: FrameSlot, stage: u16) {
+        self.back_from_image(slot.first());
         Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(stage));
-        self.waiting.push_front(Waiting { slot, stage });
+        let place = self.place_of(slot.first());
+        self.waiting.insert(place, Waiting { slot, stage });
     }
+}
+
+/// The lowest of two stages, either absent.
+#[inline]
+fn lowest(a: Option<u16>, b: Option<u16>) -> Option<u16> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The lowest stage among the slots out in an image (`out`) older than a slot of first step
+/// `first`.
+#[inline]
+fn out_before(out: &[(TickIndex, u16)], first: TickIndex) -> Option<u16> {
+    out.iter()
+        .filter(|&&(out, _)| out < first)
+        .map(|&(_, stage)| stage)
+        .min()
 }
 
 /// The stage a slot that changed nothing waits for, from the stage of rank `rank`: the first
@@ -968,6 +1034,90 @@ mod tests {
             "the second stage reads them in order"
         );
         assert_eq!(ring.free_slots(), 4);
+    }
+
+    /// A slot of `ring` from step `first`, of one step, that changed something when `moved`.
+    fn one_step(ring: &mut FrameRing, first: u64, moved: bool) -> FrameSlot {
+        let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
+            panic!("a slot for steps");
+        };
+        if moved {
+            let account = t3dd_alloc::declare_account("test.frame.ring_out")
+                .unwrap_or_else(|_| panic!("an account"));
+            let Ok(channel) = crate::publish::ChannelDecls::new().declare::<u32>(account) else {
+                panic!("a channel");
+            };
+            if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {
+                lane.push(1);
+            }
+        }
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        slot
+    }
+
+    /// The firsts steps of the slots that wait, in their order.
+    fn waiting_firsts(ring: &FrameRing) -> Vec<u64> {
+        ring.waiting
+            .iter()
+            .map(|waiting| waiting.slot.first().0)
+            .collect()
+    }
+
+    /// A slot that changed nothing never passes an older one out in an image: A, which changed
+    /// something, is out in an image of the first stage (on news) when B, which changed nothing,
+    /// is published; B waits behind it, and the second stage (continuous) reads A then B.
+    #[test]
+    fn a_slot_of_nothing_never_passes_an_older_one_in_an_image() {
+        let mut ring = ring_of(4, KEPT);
+        let news_only = [true, false];
+        let moved = one_step(&mut ring, 0, true);
+        ring.publish(moved, &news_only);
+        let mut out = Vec::new();
+        ring.take_for_image(0, |slot| {
+            out.push(slot);
+            Ok(())
+        });
+        assert_eq!(out.len(), 1, "A in the image");
+        let still = one_step(&mut ring, 1, false);
+        ring.publish(still, &news_only);
+        assert!(!ring.has_for(1), "B held behind A, out in its image");
+        for slot in out.drain(..) {
+            ring.read_by(slot, 0, &news_only);
+        }
+        assert!(!ring.has_for(0), "B passes the first stage once A is read");
+        assert_eq!(
+            image(&mut ring, 1),
+            [0, 1],
+            "the second stage reads A then B"
+        );
+    }
+
+    /// A slot the scheduler refused waits again at its place in the order of the steps: A, older,
+    /// waits for the third stage; B, newer, taken by the second stage, comes back behind A.
+    #[test]
+    fn a_slot_given_back_unread_keeps_the_order_of_the_steps() {
+        let mut ring = ring_of(4, RingOrder::new(3, 3));
+        let older = one_step(&mut ring, 0, true);
+        ring.publish(older, &[]);
+        assert_eq!(image(&mut ring, 0), [0]);
+        assert_eq!(image(&mut ring, 1), [0]);
+        let newer = one_step(&mut ring, 1, true);
+        ring.publish(newer, &[]);
+        assert_eq!(image(&mut ring, 0), [1]);
+        let mut out = Vec::new();
+        ring.take_for_image(1, |slot| {
+            out.push(slot);
+            Ok(())
+        });
+        for slot in out.drain(..) {
+            ring.give_back_unread(slot, 1);
+        }
+        assert_eq!(
+            waiting_firsts(&ring),
+            [0, 1],
+            "B behind A, in the order of the steps"
+        );
+        assert!(ring.out.is_empty(), "nothing out after the refusal");
     }
 
     #[test]

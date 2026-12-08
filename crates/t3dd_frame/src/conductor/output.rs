@@ -116,6 +116,12 @@ pub trait OutputStage: Send {
     /// takes the request as one for an image at once (`system_image_requested`, out of the rest),
     /// and holds no time for it.
     ///
+    /// A stage that keeps the time serves it by the conductor's rule, which binds it: the image
+    /// that serves the time is the first due image it asks whose time of display (its start when
+    /// it says none) is not earlier than the time by more than half its period (`rate`); the
+    /// conductor lets the time go at the departure of that image, or when it refuses such an
+    /// image for want of news.
+    ///
     /// A stage that follows `next_due` and holds a dated time while at rest gives in `next_due`
     /// the deadline of the first due image that serves it: the conductor counts it again until
     /// that image leaves, or until a due image that serves it is refused for want of news.

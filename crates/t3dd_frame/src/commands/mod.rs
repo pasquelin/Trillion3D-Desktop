@@ -12,8 +12,8 @@ mod declared;
 pub(crate) use board::TouchedMarks;
 pub use board::{ConductorRecord, StatusBoard, StatusReader};
 pub use declared::{
-    ActivityClearArgs, ActivityClearResult, ActivityListArgs, ActivityPlaceEntry,
-    ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus, OUTPUT_ACTIVITY_RELEASED,
-    OutputActivityList, OutputEntry, SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs,
-    TrackEntry, TrackList, TrackListEntry,
+    ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
+    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
+    OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET as FRAME_SET, SourceEntry,
+    StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
 };

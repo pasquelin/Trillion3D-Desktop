@@ -76,6 +76,8 @@ pub mod codes {
         /// The board of the outputs counts no more module: the activity of a module it never
         /// saw is refused.
         pub ACTIVITY_MODULES_FULL = "frame.activity_modules_full";
+        /// The module already holds a place of activity of the output stage under this holder.
+        pub ACTIVITY_HOLDER_TAKEN = "frame.activity_holder_taken";
         /// No taken place of activity of the output stage has this holder of this module.
         pub UNKNOWN_ACTIVITY_HOLDER = "frame.unknown_activity_holder";
         /// The board of the outputs given to a conductor wakes another thread than its wait: it is

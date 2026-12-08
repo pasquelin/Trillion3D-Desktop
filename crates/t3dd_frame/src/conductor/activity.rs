@@ -570,9 +570,9 @@ impl OutputBoard {
         Ok(count_of(place.word.load(Ordering::Acquire)))
     }
 
-    /// Clears the holds of the place of `holder` on `output` (`frame.output.activity.clear`): the
-    /// generation of its holds moves on, the place and its key stay, the holds that follow count.
-    /// The holds cleared.
+    /// Clears the holds of the place of `holder` of `module` on `output`
+    /// (`frame.output.activity.clear`), the taking found and no other: the generation of its
+    /// holds moves on, the place and its key stay, the holds that follow count. The holds cleared.
     ///
     /// # Errors
     ///
@@ -688,11 +688,21 @@ fn modules_full(stage: OutputId) -> FrameError {
     )
 }
 
+/// The module already holds a place of `stage` under the holder named.
+fn holder_taken(stage: OutputId) -> FrameError {
+    EngineError::new(
+        codes::ACTIVITY_HOLDER_TAKEN,
+        message!("this module already holds a place of activity of the output stage {output} under this holder",
+                 output = stage.to_raw();
+                 hint = "keep the key of the place, or name another holder"; hint_command = "frame.output.activity.list"),
+    )
+}
+
 /// No taken place of `output` has the holder named.
 fn unknown_holder(output: OutputId) -> FrameError {
     EngineError::new(
         codes::UNKNOWN_ACTIVITY_HOLDER,
-        message!("no place of activity of the output stage {output} has this holder", output = output.to_raw();
+        message!("no place of activity of the output stage {output} has this holder of this module", output = output.to_raw();
                  hint = "read the holders"; hint_command = "frame.output.activity.list"),
     )
 }
@@ -717,7 +727,9 @@ impl OutputActivity {
     /// `frame.activity_holders_full` when every place of the stage is taken: said in the journal
     /// once per module, and counted; the module is not stopped, it asks an image of the stage at
     /// each image it prepares while its output moves (`ImageRequestHandle::request`). A name of
-    /// holder that cannot be kept (`name.*`).
+    /// holder that cannot be kept (`name.*`). `frame.activity_holder_taken` when this module
+    /// already holds a place of the stage under this name: a place is named by its module and
+    /// its holder, once.
     pub fn register(&self, holder: &'static str) -> Result<ActivityKey, FrameError> {
         let stage = OutputId(self.stage);
         let activity = self
@@ -725,6 +737,16 @@ impl OutputActivity {
             .stage(usize::from(self.stage))
             .ok_or_else(|| super::errors::unknown_output(self.stage))?;
         let holder_name = interned(holder)?.raw().saturating_add(1);
+        let named_already = activity.places.iter().any(|place| {
+            let word = place.word.load(Ordering::Acquire);
+            word & TAKEN != 0
+                && word & WRITING == 0
+                && place.module.load(Ordering::Acquire) == self.module
+                && place.holder.load(Ordering::Acquire) == holder_name
+        });
+        if named_already {
+            return Err(holder_taken(stage));
+        }
         for (at, place) in activity.places.iter().enumerate() {
             let mut word = place.word.load(Ordering::Acquire);
             while word & TAKEN == 0 {
@@ -924,6 +946,11 @@ impl ActivityReleaser {
     /// Gives back every place `module` holds on every stage, a stage added after the handle was
     /// made included (cause `module_stopped`): the places given back. For a module that holds no
     /// place, one read. Off the frame, at the end of a module; no lock, no allocation.
+    ///
+    /// A place still in writing (taken by `register` this very moment) is passed over: its
+    /// names are not yet its own. The host calls `release` after the stop of the module, when no
+    /// `register` of it runs any more, and before the next instance of the module starts
+    /// (`frame.md` amendment 36 point 12): no place of it is then in writing.
     pub fn release(&self, module: ModuleName) -> u32 {
         let Some(name) = t3dd_collections::find_name(module.0) else {
             return 0;
@@ -1062,6 +1089,26 @@ mod tests {
         );
         drop(key);
         assert!(board.board.held_by_module().is_empty());
+        Ok(())
+    }
+
+    /// A place is named by its module and its holder, once: a second taking under the same names
+    /// is refused by its code; another module may use the name; once the key drops, the name is
+    /// free again.
+    #[test]
+    fn a_holder_is_registered_once_per_module() -> Result<(), FrameError> {
+        let board = board(4);
+        let camera = board.output_activity(OutputId(0), ModuleName("frame_test.camera"))?;
+        let other = board.output_activity(OutputId(0), ModuleName("frame_test.other"))?;
+        let key = camera.register("view")?;
+        let Err(error) = camera.register("view") else {
+            panic!("the same holder of the same module is refused");
+        };
+        assert_eq!(error.code, codes::ACTIVITY_HOLDER_TAKEN);
+        let beside = other.register("view")?;
+        drop(key);
+        let again = camera.register("view")?;
+        drop((again, beside));
         Ok(())
     }
 

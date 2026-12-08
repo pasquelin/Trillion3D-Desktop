@@ -694,7 +694,7 @@ fn activity_holders_full_refused_by_name() {
         let keys: Vec<_> = (0..32)
             .map(|place| {
                 activity
-                    .register(if place % 2 == 0 { "even" } else { "odd" })
+                    .register(format!("holder_{place}").leak())
                     .unwrap_or_else(|error| panic!("{error}"))
             })
             .collect();
