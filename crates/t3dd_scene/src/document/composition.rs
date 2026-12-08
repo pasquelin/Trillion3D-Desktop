@@ -716,26 +716,20 @@ impl Document {
     /// anything is written.
     fn read_references_of(&mut self, referring: &[(u32, ComponentKey)]) -> Result<(), EcsError> {
         let mut path = core::mem::take(&mut self.work.walk_path);
-        let mut read = Ok(());
-        for &(owner, key) in referring {
+        let read = referring.iter().try_for_each(|&(owner, key)| {
             let value = self.reference_row(owner, key).and_then(|row| {
-                self.columns
-                    .get(usize::from(key.raw()))
-                    .and_then(Option::as_ref)
+                self.column(key)
                     .filter(|column| column.holds_references)
                     .and_then(|column| column.values.row(row))
             });
-            if let Some(value) = value {
-                read = each_handle_at(
+            value.map_or(Ok(()), |value| {
+                each_handle_at(
                     value,
                     (&mut ReferenceJudgments::new(), &mut path),
                     &mut |_, _| {},
-                );
-                if read.is_err() {
-                    break;
-                }
-            }
-        }
+                )
+            })
+        });
         self.work.walk_path = path;
         read
     }

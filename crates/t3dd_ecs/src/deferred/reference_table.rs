@@ -149,11 +149,9 @@ impl ReferenceTable {
         // The nodes: those that may hold one, in a rank of their own.
         let mut dense = vec![HOLDS_NONE; met.len()];
         let mut kept = 0_usize;
-        for (rank, slot) in dense.iter_mut().enumerate() {
-            if holds.get(rank).copied().unwrap_or(false) {
-                *slot = rank_of(kept);
-                kept += 1;
-            }
+        for (slot, _) in dense.iter_mut().zip(&holds).filter(|(_, holds)| **holds) {
+            *slot = rank_of(kept);
+            kept += 1;
         }
         let to = |desc: &'static TypeDesc| -> u32 {
             if is_reference(desc) {
@@ -182,10 +180,11 @@ impl ReferenceTable {
             }
             groups.push((first, rank_of(parts.len())));
         };
-        for (rank, desc) in met.iter().enumerate() {
-            if dense.get(rank).is_none_or(|&node| node == HOLDS_NONE) {
-                continue;
-            }
+        for (desc, _) in met
+            .iter()
+            .zip(&dense)
+            .filter(|(_, node)| **node != HOLDS_NONE)
+        {
             let first = rank_of(groups.len());
             let shape = match (desc.value_kind, desc.item()) {
                 (ValueKind::List { .. }, Some(item)) => {
