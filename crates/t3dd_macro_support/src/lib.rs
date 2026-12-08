@@ -24,11 +24,6 @@ use syn::{Attribute, Expr, Lit, Token, token};
 /// macro.
 pub const GIVEN_TWICE: &str = "this key is given twice";
 
-/// The refusal of a value after a key that takes none, naming the key and the form to write.
-fn takes_no_value(key: &str) -> String {
-    format!("`{key}` takes no value: write `{key}` alone")
-}
-
 /// A word of an attribute, and the value it names.
 pub type Words<T> = &'static [(&'static str, T)];
 
@@ -64,7 +59,7 @@ fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
         return Ok(());
     }
     let key = meta.path.require_ident()?;
-    Err(meta.error(takes_no_value(&key.to_string())))
+    Err(meta.error(format!("`{key}` takes no value: write `{key}` alone")))
 }
 
 /// Reads a key without value: refused with a value, then refused a second time.

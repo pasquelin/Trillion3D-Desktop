@@ -228,14 +228,17 @@ fn macro_support_path(
     by_id: &BTreeMap<&str, &Value>,
     links: &BTreeMap<&str, Vec<&str>>,
 ) -> Result<Option<Vec<String>>> {
-    let name_of = |id: &str| match by_id.get(id) {
-        Some(package) => RESOLVED.string(package, "name"),
-        None => Err(RESOLVED.error("package of a dependency")),
+    let package_of = |id: &str| {
+        by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| RESOLVED.error("package of a dependency"))
     };
     let mut came_from: BTreeMap<&str, &str> = BTreeMap::new();
     let mut pending = VecDeque::from([game]);
     while let Some(id) = pending.pop_front() {
-        if name_of(id)? == MACRO_SUPPORT_CRATE {
+        let package = package_of(id)?;
+        if RESOLVED.string(package, "name")? == MACRO_SUPPORT_CRATE {
             let mut path = vec![id];
             let mut at = id;
             while let Some(&before) = came_from.get(at) {
@@ -245,11 +248,11 @@ fn macro_support_path(
             return path
                 .into_iter()
                 .rev()
-                .map(|id| name_of(id).map(str::to_owned))
+                .map(|id| Ok(RESOLVED.string(package_of(id)?, "name")?.to_owned()))
                 .collect::<Result<Vec<String>>>()
                 .map(Some);
         }
-        if id != game && is_proc_macro(by_id.get(id).copied()) {
+        if id != game && is_proc_macro(package)? {
             continue;
         }
         for &next in links.get(id).into_iter().flatten() {
@@ -263,22 +266,13 @@ fn macro_support_path(
 }
 
 /// Whether the package of the resolved description is a crate of procedural macros.
-fn is_proc_macro(package: Option<&Value>) -> bool {
-    package
-        .and_then(|package| package.get("targets"))
-        .and_then(Value::as_array)
-        .is_some_and(|targets| {
-            targets.iter().any(|target| {
-                target
-                    .get("kind")
-                    .and_then(Value::as_array)
-                    .is_some_and(|kinds| {
-                        kinds
-                            .iter()
-                            .any(|kind| kind.as_str() == Some(PROC_MACRO_KIND))
-                    })
-            })
-        })
+fn is_proc_macro(package: &Value) -> Result<bool> {
+    for target in RESOLVED.array(package, "targets")? {
+        if RESOLVED.strings(target, "kind")?.contains(&PROC_MACRO_KIND) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Adds what the linked packages of one game, on one system, break to `found`.
