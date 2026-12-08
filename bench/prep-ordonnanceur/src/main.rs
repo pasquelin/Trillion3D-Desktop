@@ -50,28 +50,6 @@ const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
 
-/// Runs the Cargo build `args` in `folder`, its output kept in `log`; the seconds it took,
-/// from the start of Cargo to its end. `what` names the build in an error.
-fn cargo_build(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
-    let started = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = started.elapsed().as_secs_f64();
-    let mut text = output.stdout;
-    text.extend(output.stderr);
-    std::fs::write(log, &text).map_err(|e| failed(log, e))?;
-    if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "{what} failed; its log: {}",
-            log.display()
-        )));
-    }
-    Ok(seconds)
-}
-
 /// A failure on `path`.
 fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
     Stop::Failed(format!("{}: {error}", path.display()))
@@ -1162,7 +1140,7 @@ impl Bench for PrepOrdonnanceur {
             "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
         eprintln!("prep-ordonnanceur: building the probe");
-        cargo_build(
+        bench_runner::logged_cargo(
             &folder,
             &probe_build_args(),
             &context.raw.join("build-probe.log"),

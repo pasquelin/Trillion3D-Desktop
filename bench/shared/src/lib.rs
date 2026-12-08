@@ -679,21 +679,12 @@ impl TimedBuild {
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let output = Command::new("cargo")
-            .args((timed.build_args)(&cpu))
-            .current_dir(folder)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = raw.join("build.log");
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        fs::write(&log, &text).map_err(failed_on(&log))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build failed; its log: {}",
-                log.display()
-            )));
-        }
+        let _seconds = logged_cargo(
+            folder,
+            &(timed.build_args)(&cpu),
+            &raw.join("build.log"),
+            "the build",
+        )?;
         let (program, name) = &timed.program;
         let described =
             output_of(name, Command::new(program).arg("--describe")).map_err(Stop::Failed)?;
@@ -2290,6 +2281,30 @@ pub fn recorded_versions_with(
         .collect();
     versions.sort_by_key(Value::to_string);
     Ok(versions)
+}
+
+/// Runs `cargo` with `args` in `folder` to its end, its standard input closed, and keeps what it
+/// said, output then errors, in `log`: its seconds, wall clock. A build that fails is refused,
+/// `what` failed, its log named.
+pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
+    let started = Instant::now();
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let mut text = output.stdout;
+    text.extend(output.stderr);
+    fs::write(log, &text).map_err(failed_on(log))?;
+    if !output.status.success() {
+        return Err(Stop::Failed(format!(
+            "{what} failed; its log: {}",
+            log.display()
+        )));
+    }
+    Ok(seconds)
 }
 
 /// The refusal of a failure on the file `path`, which names it.

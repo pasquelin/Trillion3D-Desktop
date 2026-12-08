@@ -229,23 +229,12 @@ impl Build {
     pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
         let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
-        let output = Command::new("cargo")
-            .args(self.args(level))
-            .current_dir(&context.root)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = context.raw.join(format!("build-{}.log", self.name));
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build {} failed; its log: {}",
-                self.name,
-                log.display()
-            )));
-        }
+        let _seconds = bench_runner::logged_cargo(
+            &context.root,
+            &self.args(level),
+            &context.raw.join(format!("build-{}.log", self.name)),
+            &format!("the build {}", self.name),
+        )?;
         let described = output_of(
             self.program,
             Command::new(self.program_path(&context.root)).arg("describe"),

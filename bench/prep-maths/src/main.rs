@@ -485,23 +485,12 @@ impl Bench for PrepMaths {
 
         for &variant in &self.params()?.variants {
             eprintln!("prep-maths: building {}", variant.name);
-            let output = Command::new("cargo")
-                .args(build_args(variant))
-                .current_dir(&kernels)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
+            let _seconds = bench_runner::logged_cargo(
+                &kernels,
+                &build_args(variant),
+                &context.raw.join(format!("build-{}.log", variant.name)),
+                &format!("the build of {}", variant.name),
+            )?;
             let described = output_of(
                 "prep-maths-kernels",
                 Command::new(program(root, variant)).arg("--describe"),

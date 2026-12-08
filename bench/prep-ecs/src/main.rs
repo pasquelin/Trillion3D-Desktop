@@ -711,23 +711,12 @@ impl Bench for PrepEcs {
         let cpu = self.params()?.cpu.clone();
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
-            let output = Command::new("cargo")
-                .args(build_args(variant, &cpu))
-                .current_dir(&loops)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
+            let _seconds = bench_runner::logged_cargo(
+                &loops,
+                &build_args(variant, &cpu),
+                &context.raw.join(format!("build-{}.log", variant.name)),
+                &format!("the build of {}", variant.name),
+            )?;
             let described = output_of(
                 "prep-ecs-loops",
                 Command::new(program(root, variant)).arg("--describe"),
