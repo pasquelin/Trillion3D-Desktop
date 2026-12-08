@@ -1616,11 +1616,12 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::objects::RegionOutcome;
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
-    use crate::encode::ImageTapes;
     use crate::encode::owed_tests::give_back;
     use crate::encode::tests::{
-        buffer, copy_tape, images, lend_all, lend_ranked, ranked_tape, refused_images, words,
+        at_the_case_floor, buffer, copy_tape, images, kept_copy_word, lend_all, lend_ranked,
+        ranked_tape, refused_images, tape_on, words,
     };
+    use crate::encode::{ImageTape, ImageTapes};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
     use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
@@ -1737,7 +1738,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_claim_asks_no_more_than_the_case_bound() {
-        let options = crate::encode::tests::at_the_case_floor(DeviceOptions::default(), 3);
+        let options = at_the_case_floor(DeviceOptions::default(), 3);
         let device = device(&options);
         let bound = device.image.case_bound;
         // The bound `gpu.status` says, that of the options.
@@ -1840,7 +1841,7 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that copies the two words of `from` into `to`.
     fn copy_words_tape(device: &GpuDevice, from: BufferId, to: BufferId) -> CommandTape {
-        crate::encode::tests::tape_on(device, QueueRole::Main, 1, |pass| {
+        tape_on(device, QueueRole::Main, 1, |pass| {
             pass.copy_buffer(&BufferCopy {
                 from: BufferRange {
                     buffer: BufferRef::Buffer(from),
@@ -2048,7 +2049,7 @@ pub(crate) mod tests {
         assert_eq!(refused_images(&device), 0);
         // A kept form between two recorded tapes: resubmitted, closing a block.
         let scratch = buffer(&device, 1);
-        let mut kept = Some(crate::encode::tests::kept_copy_word(&device, last, scratch));
+        let mut kept = Some(kept_copy_word(&device, last, scratch));
         for round in 0..3 {
             assert_eq!(device.claim_image_cases(region), Ok(()));
             region = (region + 1) % 2;
@@ -2057,7 +2058,7 @@ pub(crate) mod tests {
                 &device,
                 vec![
                     ranked_tape(&device, QueueRole::Main, 0, last, each),
-                    crate::encode::ImageTape::Kept(form),
+                    ImageTape::Kept(form),
                     ranked_tape(&device, QueueRole::Main, 1, last, each),
                 ],
             );
@@ -2093,7 +2094,7 @@ pub(crate) mod tests {
         device: &GpuDevice,
         images: &mut TestImages,
         region: u32,
-        tapes: Vec<crate::encode::ImageTape>,
+        tapes: Vec<ImageTape>,
     ) -> ImageTapes {
         assert_eq!(device.claim_image_cases(region), Ok(()));
         lend_all(device, tapes);
@@ -2105,7 +2106,6 @@ pub(crate) mod tests {
 
     /// The kept tape among `tapes`.
     fn kept_of(tapes: &mut ImageTapes) -> crate::tape::kept::KeptTape {
-        use crate::encode::ImageTape;
         tapes
             .drain()
             .find_map(|tape| match tape {
@@ -2117,8 +2117,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_held_token_deposits_its_forms() {
-        use crate::encode::ImageTape;
-        use crate::encode::tests::kept_copy_word;
         use crate::memory::kinds::DeviceObject;
 
         let (device, mut images) = opened();
@@ -2222,7 +2220,7 @@ pub(crate) mod tests {
             );
         });
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(&device, vec![ImageTape::Recorded(tape)]);
         encoding.run();
         // The token of the copy queue held: its list deposited, and the empty submission of the
         // main queue deposited behind its case, nothing submitted there, the region not sealed.
@@ -2365,7 +2363,7 @@ pub(crate) mod tests {
 
     /// A tape of the queue of `role` that fills the two words of `to` with `value`.
     fn fill_tape_on(device: &GpuDevice, role: QueueRole, to: BufferId, value: u32) -> CommandTape {
-        crate::encode::tests::tape_on(device, role, 1, |pass| {
+        tape_on(device, role, 1, |pass| {
             pass.fill_buffer(
                 BufferRange {
                     buffer: BufferRef::Buffer(to),
@@ -2572,7 +2570,7 @@ pub(crate) mod tests {
             });
         });
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        lend_all(device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(device, vec![ImageTape::Recorded(tape)]);
         reference(device).refuse_next_submission(main_of(device));
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2701,7 +2699,7 @@ pub(crate) mod tests {
         let tape = upload_tape(&device, leased.pass_region(), 7, to);
         let commands = u64::from(tape.commands());
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(&device, vec![ImageTape::Recorded(tape)]);
         images.run();
         assert!(device.take_back_image_tapes().is_some());
         assert_eq!(words(&device, to), [0], "the tape skipped");

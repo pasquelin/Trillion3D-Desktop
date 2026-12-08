@@ -1,3 +1,4 @@
+use crate::encode::tests::copy_tape;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::time::Instant;
@@ -52,7 +53,7 @@ pub(crate) fn texture_sent(
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let header = PassHeader::main(1, leased.pass_region());
-    let tape = crate::encode::tests::copy_tape(device, &header, |pass| {
+    let tape = copy_tape(device, &header, |pass| {
         let range = pass
             .upload(texels.len(), &mut |bytes| {
                 assert!(bytes.write(0, texels).is_ok());
@@ -210,7 +211,7 @@ fn a_read_waits_for_every_queue() {
     let reference = reference(&device);
     reference.hold_queue(copy, true);
     let header = PassHeader::on(1, QueueRole::Copy, PassRegion::without());
-    let tape = crate::encode::tests::copy_tape(&device, &header, |pass| {
+    let tape = copy_tape(&device, &header, |pass| {
         pass.fill_buffer(
             BufferRange {
                 buffer: BufferRef::Buffer(buffer),

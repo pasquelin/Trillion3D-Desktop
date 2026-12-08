@@ -1259,6 +1259,7 @@ impl core::fmt::Debug for UploadRing {
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::encode::tests::copy_tape;
     use crate::retire::tests::{device, refuse_past};
     use crate::settings::memory::GpuUploadSettings;
 
@@ -1337,7 +1338,7 @@ mod tests {
         use crate::tape::recorder::PassHeader;
 
         let header = PassHeader::main(1, region);
-        crate::encode::tests::copy_tape(device, &header, |pass| {
+        copy_tape(device, &header, |pass| {
             let from = pass
                 .upload(16, &mut |_| {})
                 .unwrap_or_else(|error| panic!("an upload of the lease: {error}"));

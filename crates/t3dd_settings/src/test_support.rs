@@ -4,8 +4,8 @@
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
 //! of a person, a file written by hand, the registry of the sets of a crate, the facts of a
-//! synthetic machine, the waits of a reload a lot said, and a list of notes long enough to meet a
-//! cap of lists.
+//! synthetic machine, the waits of a reload a lot said, a list of notes long enough to meet a cap
+//! of lists, and a path of the project.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -222,8 +222,9 @@ pub fn notes_json(count: usize) -> String {
     format!("[{}]", vec!["\"n\""; count].join(","))
 }
 
-/// The path `relative` in the project, made for a test: a text that is no path of the project
-/// (empty, climbing out, naming a root) stops the test.
+/// The path `relative` in the project, made for a test: a text `StoragePath::new` refuses
+/// (empty, a part that is empty, `.` or `..`, a backslash, a colon, a control character) stops
+/// the test.
 pub fn project_path(relative: &str) -> StoragePath {
     match StoragePath::new(StorageRoot::Project, relative) {
         Some(path) => path,

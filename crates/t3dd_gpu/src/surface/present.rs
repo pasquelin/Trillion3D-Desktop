@@ -138,6 +138,8 @@ impl GpuSurface {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::encode::tests::tape_on;
+    use crate::queue::QueueRole;
     use core::num::NonZeroU32;
     use core::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
@@ -371,7 +373,7 @@ pub(crate) mod tests {
             ])
         );
         // The step of another path: refused, the image held and given back next.
-        let tape = crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |_| {});
+        let tape = tape_on(&device, QueueRole::Main, 1, |_| {});
         let image = acquired(&mut surface, &device);
         let case = image.image.case;
         let refused = surface.present(

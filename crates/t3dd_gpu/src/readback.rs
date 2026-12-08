@@ -451,6 +451,7 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::commands::memory::memory_status_of;
+    use crate::encode::tests::copy_tape;
     use crate::memory::kinds::BufferUsage;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
@@ -579,7 +580,7 @@ mod tests {
             .create_readback_ring(1, 64)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
         reference(device).hold_queue(main, held);
-        let tape = crate::encode::tests::copy_tape(device, &HEADER, |pass| {
+        let tape = copy_tape(device, &HEADER, |pass| {
             let _ticket = pass
                 .read_back(&ring, source(from))
                 .unwrap_or_else(|error| panic!("a read back: {error}"));
