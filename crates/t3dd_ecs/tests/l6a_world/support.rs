@@ -522,13 +522,8 @@ pub fn wrapped(world: &World) -> Result<EventKey, EcsError> {
 
 /// Opens a step of one node after the boundary of `world`; its versions.
 pub fn open_step(world: &mut World) -> Result<VersionRange, EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(step, crate::track::next(world))?;
-    Ok(step)
+    let time = crate::track::next(world);
+    crate::track::open_only(world, time)
 }
 
 pub use t3dd_ecs::test_support::close_step;
