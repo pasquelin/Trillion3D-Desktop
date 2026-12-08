@@ -326,8 +326,9 @@ impl SchedulerControl {
     }
 
     /// Asks `count` workers occupied by `occupant` to leave, from the last place: each finishes
-    /// its task, leaves its queues to the thieves, and leaves at its next rest.
-    /// How many it asked: a worker that decided to leave on its own meanwhile is not asked.
+    /// its task, leaves its queues to the thieves, and leaves at its next rest. Gives how many it
+    /// asked: a waited worker that left on its own meanwhile (`leave_at_once`, a class refused)
+    /// is not asked, and took itself out of the count applied already.
     fn shrink(&self, occupant: Occupant, count: u32) -> u32 {
         let shared = &self.shared;
         let mut asked = 0;
@@ -436,11 +437,15 @@ impl SchedulerControl {
             if wanted < have {
                 let asked = self.shrink(Occupant::WaitedWorker, have - wanted);
                 // Those asked only: one that refused meanwhile lowered the count itself.
-                let _lowered = tunables.wanted_waited.try_update(
+                let before = tunables.wanted_waited.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |applied| Some(applied.saturating_sub(asked)),
                 );
+                // Some were wanted and none is left: the refusals took the rest.
+                if wanted > 0 && before.is_ok_and(|applied| applied <= asked) {
+                    shared.set_waited_absence(WaitedAbsence::ClassRefused);
+                }
             }
             if wanted == 0 {
                 shared.set_waited_absence(resolved.waited_absence);

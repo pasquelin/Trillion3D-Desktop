@@ -554,11 +554,13 @@ fn waited_class_holds(
 /// the waited steps go to the workers of service until a new one is born (amendment 42 point 5
 /// (f), (g)). Off every image: once per waited worker.
 ///
-/// Its departure is decided first, so that `occupants_staying` no longer counts it and an
-/// application that follows makes a new one. Only a worker that was staying — not one a
-/// reduction asked to leave already, which the count applied no longer holds — lowers the count
-/// applied by one, which `apply_waited` wrote before it made the worker; the last one gone
-/// writes why none runs.
+/// It leaves by one exchange to `LEAVING` (`leave_at_once`), so that `occupants_staying` no
+/// longer counts it, an application that follows makes a new one, and no growth keeps it. Only
+/// a worker that was staying — not one a reduction asked to leave already, which that reduction
+/// took out of the count — lowers the count applied by one; the count moves by differences
+/// only (`apply_waited`), so a refusal at any moment of an application stays counted. The one
+/// that brings it to zero writes why none runs, then reads the count again: a growth that raised
+/// it meanwhile, whose worker holds, gets `None` back by one exchange.
 #[cold]
 fn waited_class_refused(shared: &Shared, place: usize) {
     // One exchange to `LEAVING`: a growth that keeps the workers asked to leave can no longer
@@ -572,6 +574,14 @@ fn waited_class_refused(shared: &Shared, place: usize) {
         );
         if before.is_ok_and(|applied| applied <= 1) {
             shared.set_waited_absence(WaitedAbsence::ClassRefused);
+            if shared.tunables.wanted_waited.load(Ordering::Acquire) > 0 {
+                let _back = shared.waited_absence.compare_exchange(
+                    WaitedAbsence::ClassRefused as u8,
+                    WaitedAbsence::None as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
         }
     }
     t3dd_journal::journal!(
@@ -3280,6 +3290,10 @@ mod waited_tests {
     #[test]
     fn a_waited_job_past_its_budget_goes_back_to_the_service() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.waited_job_budget_ms = 1)?;
+        // Everyone asleep, as in (n): the first step goes to the waited worker, free.
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let log = Log::default();
         let mut probe = Probe::new("test.long", 3, &log);
         probe.lasts = Duration::from_millis(2);
@@ -3812,6 +3826,14 @@ mod waited_tests {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
         let hooks = &shared.waited_test;
+        // The waited worker asleep, then held at its rest once woken, before it poses its class
+        // again: it refuses only once the application read `have`.
+        assert!(until(|| waited_asleep(&scheduler)));
+        let Some(place) = waited_place(&scheduler) else {
+            panic!("a waited worker runs");
+        };
+        let rest = &shared.slots[place].state;
+        rest.hold_at_rest.store(true, Ordering::Release);
         // The class the system would read back: `idle`, that of the workers of service.
         hooks.read_back.store(
             crate::participant::class_index(ThreadClass::Idle) + 1,
@@ -3824,7 +3846,8 @@ mod waited_tests {
         let given = topology.clone();
         let applying = std::thread::spawn(move || control.apply(&config, &given).map(drop));
         assert!(until(|| hooks.held_in_apply.load(Ordering::Acquire)));
-        // The change of class wakes the waited worker, which refuses it and leaves, while the
+        rest.hold_at_rest.store(false, Ordering::Release);
+        // The change of class woke the waited worker, which now refuses it and leaves, while the
         // application holds the count of those staying it read (one).
         assert!(until(|| (0..shared.worker_places)
             .all(
@@ -3851,6 +3874,10 @@ mod waited_tests {
             config.initial_frame_period = Some(t3dd_base::NanoDuration::from_millis(1));
             config.jobs.step_overruns_before_demotion = 1;
         })?;
+        // Everyone asleep, as in (n): the first step goes to the waited worker, free.
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let log = Log::default();
         let mut probe = Probe::new("test.both", 2, &log);
         probe.lasts = Duration::from_millis(2);
