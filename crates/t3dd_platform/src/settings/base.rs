@@ -69,7 +69,7 @@ pub struct WindowBaseSettings {
     pub pump_class: DedicatedClass,
 
     /// The slots of the table of the windows.
-    #[reflect(range(1..=256), unit = "count(windows)")]
+    #[reflect(range(1..=WINDOW_MAX_MOST), unit = "count(windows)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: the windows the editor detaches and their previews",
               sources = "project, platform, user, session", writer = author,
@@ -125,6 +125,10 @@ pub struct WindowBaseSettings {
               takes_effect = reload(module, reason = "the titles are reserved with the table when the module starts"))]
     pub title_max_bytes: u32,
 }
+
+/// Setting bound (window.max): the most slots of the table of the windows, which bounds the
+/// windows `window.list` gives at once too.
+pub const WINDOW_MAX_MOST: u16 = 256;
 
 /// Setting bound (window.title_max_bytes): the fewest bytes of a title.
 pub const TITLE_MAX_BYTES_LEAST: u32 = 16;

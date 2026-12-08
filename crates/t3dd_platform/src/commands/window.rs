@@ -477,39 +477,96 @@ impl WindowState {
         }
     }
 
-    /// What `window.list` answers: from the slot `cursor`, at most `limit` windows.
-    pub(crate) fn list(&self, cursor: Option<u32>, limit: Option<u32>) -> WindowList {
+    /// What `window.list` answers: from the slot `cursor`, at most `limit` windows; a limit of
+    /// none is refused.
+    pub(crate) fn list(
+        &self,
+        cursor: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<WindowList, CommandError> {
+        if limit == Some(0) {
+            return Err(bad_argument("limit"));
+        }
         let mut views = Vec::new();
         let from = usize::try_from(cursor.unwrap_or(0)).unwrap_or(usize::MAX);
         let most = limit.map_or(usize::MAX, |limit| {
             usize::try_from(limit).unwrap_or(usize::MAX)
         });
         let next = self.client.windows_from(from, most, &mut views);
-        WindowList {
+        Ok(WindowList {
             windows: views.into_iter().map(WindowEntry::of).collect(),
             next_cursor: next.and_then(|slot| u32::try_from(slot).ok()),
-        }
+        })
     }
 
     /// What `window.display.reread` answers: the reads so far, and what the last one found.
     pub(crate) fn display_reread(&self) -> DisplayReread {
         let counts = &self.client.shared.counts;
+        let last = counts.last_read();
         DisplayReread {
             reads: counts.display_reads.load(Ordering::Relaxed),
-            added: counts.last_added.load(Ordering::Relaxed),
-            removed: counts.last_removed.load(Ordering::Relaxed),
-            changed: counts.last_changed.load(Ordering::Relaxed),
+            added: last.added,
+            removed: last.removed,
+            changed: last.changed,
         }
     }
 
+    /// `window.loop_failed`, before any other check of a command that asks the loop.
+    pub(crate) fn serving(&self) -> Result<(), CommandError> {
+        self.client.shared.serving().map_err(refused)
+    }
+
+    /// The checks of `window.create`, its command and its plan alike, in their order: the loop
+    /// serves, a display is connected, the arguments (`spec`), the display named.
+    pub(crate) fn checked_create(
+        &self,
+        spec: impl FnOnce(&Self) -> Result<WindowSpec, CommandError>,
+    ) -> Result<WindowSpec, CommandError> {
+        self.serving()?;
+        if self.client.shared.link.displays_seen() == crate::client::DisplaysSeen::None {
+            return Err(refused(crate::client::no_display()));
+        }
+        let spec = spec(self)?;
+        self.known_display(spec.mode)?;
+        Ok(spec)
+    }
+
+    /// The checks of `window.set` that read the window and the displays, its command and its
+    /// plan alike: a display named that the list has; a focus the system gives, judged here only
+    /// when the table says the window as it was asked (created, no request of it waiting),
+    /// otherwise left to the loop. The values of before: none for a window not created yet.
+    pub(crate) fn checked_set(
+        &self,
+        view: &WindowView,
+        changes: &[WindowChange],
+    ) -> Result<SetValues, CommandError> {
+        for change in changes {
+            if let WindowChange::Mode(mode) = change {
+                self.known_display(*mode)?;
+            }
+        }
+        let settled = view.created && !self.client.has_pending(view.id);
+        if settled {
+            focus_given(view, changes)?;
+        }
+        Ok(if view.created {
+            SetValues::of(changes, Some(view))
+        } else {
+            SetValues::default()
+        })
+    }
+
     /// The refusal of a display no display of the list the loop last read has, named by `mode`.
+    /// Before the first read, nothing is known: the loop judges.
     pub(crate) fn known_display(&self, mode: WindowMode) -> Result<(), CommandError> {
-        let Some(key) = mode.display() else {
+        if mode.display().is_none()
+            || self.client.shared.link.displays_seen() == crate::client::DisplaysSeen::Unknown
+        {
             return Ok(());
-        };
+        }
         let mut displays = Vec::new();
         self.client.displays().read(&mut displays);
-        if displays.iter().any(|display| display.key == key) {
+        if mode.names_one_of(&displays) {
             return Ok(());
         }
         Err(unknown_display())
@@ -778,6 +835,10 @@ mod tests {
         let named = WindowMode::Exclusive {
             display: Some(DisplayKey(9)),
         };
+        // Before the first read of the displays nothing is known: the loop judges.
+        assert!(state.known_display(named).is_ok());
+        // Read, the list without it: refused.
+        state.client.shared.link.note_displays(true);
         assert_eq!(
             state.known_display(named).map_err(|error| error.0.code),
             Err(crate::codes::UNKNOWN_DISPLAY)
@@ -787,6 +848,96 @@ mod tests {
                 .known_display(WindowMode::Exclusive { display: None })
                 .is_ok()
         );
+    }
+
+    /// The spec of the tests, asked through `window.create`.
+    fn spec_asked() -> crate::client::WindowSpec {
+        crate::client::WindowSpec {
+            title: "a".into(),
+            size_px: None,
+            mode: WindowMode::Windowed,
+            decorations: true,
+            ime: false,
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_a_creation_come_in_their_order() {
+        let state = state();
+        let bad =
+            |_: &WindowState| -> Result<crate::client::WindowSpec, t3dd_command::CommandError> {
+                Err(super::bad_argument("title"))
+            };
+        // No display: said before the arguments.
+        state.client.shared.link.note_displays(false);
+        assert_eq!(
+            state.checked_create(bad).map_err(|error| error.0.code),
+            Err(crate::codes::NO_DISPLAY)
+        );
+        // A loop gone: said before everything.
+        state
+            .client
+            .shared
+            .link
+            .failed
+            .store(true, core::sync::atomic::Ordering::Release);
+        assert_eq!(
+            state.checked_create(bad).map_err(|error| error.0.code),
+            Err(crate::codes::LOOP_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_focus_asked_of_a_window_the_loop_has_not_settled_is_left_to_the_loop() {
+        let state = state();
+        let Ok(id) = state.client.request_create(&spec_asked()) else {
+            panic!("a window is asked");
+        };
+        // Asked, not created: the table says it hidden; the loop judges, nothing of before.
+        let Ok(asked) = state.client.window(id) else {
+            panic!("the window is read");
+        };
+        assert_eq!(
+            state
+                .checked_set(
+                    &asked,
+                    &[WindowChange::Size([800, 600]), WindowChange::Focus]
+                )
+                .ok(),
+            Some(SetValues::default())
+        );
+        // Created, its creation still noted as waiting: the loop judges.
+        assert!(state.client.shared.board.move_state(
+            id,
+            crate::window::SlotState::Asked,
+            crate::window::SlotState::Open
+        ));
+        let Ok(open) = state.client.window(id) else {
+            panic!("the window is read");
+        };
+        assert!(state.checked_set(&open, &[WindowChange::Focus]).is_ok());
+        // Settled, hidden: refused here.
+        state.client.shared.board.done_pending(id);
+        assert_eq!(
+            state
+                .checked_set(&open, &[WindowChange::Focus])
+                .map(drop)
+                .map_err(|error| error.0.code),
+            Err(crate::codes::FOCUS_REFUSED)
+        );
+    }
+
+    #[test]
+    fn a_list_of_no_window_is_refused() {
+        let state = state();
+        assert_eq!(
+            state
+                .list(None, Some(0))
+                .map(drop)
+                .map_err(|error| error.0.code),
+            Err(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
+        assert!(state.list(None, Some(1)).is_ok());
     }
 
     #[test]

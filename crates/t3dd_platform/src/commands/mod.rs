@@ -19,14 +19,14 @@ mod set {
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
         DisplayReread, SetAsked, SetValues, WindowCreated, WindowDestroyed, WindowEntry,
-        WindowList, WindowSetResult, WindowState, WindowStatus, focus_given, id_text, mode_arg,
-        refused, spec_of, unknown_display, window_of,
+        WindowList, WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused,
+        spec_of, unknown_display, window_of,
     };
     use crate::client::{WindowChange, WindowSpec};
     use crate::codes::{
         BUSY, FOCUS_REFUSED, LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
     };
-    use crate::settings::TITLE_MAX_BYTES_MOST;
+    use crate::settings::{TITLE_MAX_BYTES_MOST, WINDOW_MAX_MOST};
 
     /// The module, its windows, its displays and its queue.
     ///
@@ -53,7 +53,7 @@ mod set {
         /// when absent.
         pub cursor: Option<u32>,
         /// The most windows to give; all when absent.
-        #[reflect(range(1..=256))]
+        #[reflect(range(1..=WINDOW_MAX_MOST))]
         pub limit: Option<u32>,
     }
 
@@ -69,7 +69,7 @@ mod set {
         example(args = "{\"limit\":8}"),
     )]
     fn window_list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<WindowList, CommandError> {
-        ctx.with_module_state::<WindowState, _>(|state| state.list(args.cursor, args.limit))
+        ctx.with_module_state::<WindowState, _>(|state| state.list(args.cursor, args.limit))?
     }
 
     /// The arguments of the commands that name one window.
@@ -160,8 +160,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let id = ctx.with_module_state::<WindowState, _>(|state| {
-            let spec = args.spec(state)?;
-            state.known_display(spec.mode)?;
+            let spec = state.checked_create(|state| args.spec(state))?;
             state.client.request_create(&spec).map_err(refused)
         })??;
         result.id = id_text(id);
@@ -172,8 +171,7 @@ mod set {
     #[plan]
     fn window_create_plan(args: &CreateArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         ctx.with_module_state::<WindowState, _>(|state| {
-            let spec = args.spec(state)?;
-            state.known_display(spec.mode)
+            state.checked_create(|state| args.spec(state)).map(drop)
         })??;
         Ok(Plan {
             summary: "a window would be asked of the loop".to_owned(),
@@ -269,11 +267,12 @@ mod set {
         result: &mut WindowSetResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let id = window_of(&args.id)?;
         *result = ctx.with_module_state::<WindowState, _>(|state| {
+            state.serving()?;
+            let id = window_of(&args.id)?;
             let view = state.client.window(id).map_err(refused)?;
             let changes = args.changes(state)?;
-            checked(state, &view, &changes)?;
+            let before = state.checked_set(&view, &changes)?;
             state
                 .client
                 .request_changes(id, &changes)
@@ -281,35 +280,21 @@ mod set {
             Ok::<WindowSetResult, CommandError>(WindowSetResult {
                 asked: u32::try_from(changes.len()).unwrap_or(u32::MAX),
                 applied: SetValues::of(&changes, None),
-                before: SetValues::of(&changes, Some(&view)),
+                before,
             })
         })??;
         Ok(Applied::Done)
     }
 
-    /// The checks of `window.set` that read the window and the displays: a display named that
-    /// the list has, a focus the system gives.
-    fn checked(
-        state: &WindowState,
-        view: &crate::client::WindowView,
-        changes: &[WindowChange],
-    ) -> Result<(), CommandError> {
-        for change in changes {
-            if let WindowChange::Mode(mode) = change {
-                state.known_display(*mode)?;
-            }
-        }
-        focus_given(view, changes)
-    }
-
     /// What `window.set` would ask: the changes checked, none sent.
     #[plan]
     fn window_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let id = window_of(&args.id)?;
         let changes = ctx.with_module_state::<WindowState, _>(|state| {
+            state.serving()?;
+            let id = window_of(&args.id)?;
             let view = state.client.window(id).map_err(refused)?;
             let changes = args.changes(state)?;
-            checked(state, &view, &changes)?;
+            state.checked_set(&view, &changes)?;
             Ok::<Vec<WindowChange>, CommandError>(changes)
         })??;
         Ok(Plan {
@@ -333,8 +318,9 @@ mod set {
         result: &mut WindowDestroyed,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let id = window_of(&args.id)?;
         result.window = ctx.with_module_state::<WindowState, _>(|state| {
+            state.serving()?;
+            let id = window_of(&args.id)?;
             let view = state.client.window(id).map_err(refused)?;
             state.client.request_destroy(id).map_err(refused)?;
             Ok::<WindowEntry, CommandError>(WindowEntry::of(view))
@@ -348,8 +334,11 @@ mod set {
         args: &WindowIdArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let id = window_of(&args.id)?;
-        ctx.with_module_state::<WindowState, _>(|state| state.client.window(id).map_err(refused))??;
+        ctx.with_module_state::<WindowState, _>(|state| {
+            state.serving()?;
+            let id = window_of(&args.id)?;
+            state.client.window(id).map_err(refused).map(drop)
+        })??;
         Ok(Plan {
             summary: "the window would be destroyed, its surface first".to_owned(),
             ..Plan::default()
@@ -443,8 +432,9 @@ mod set {
     #[plan]
     fn window_display_reread_plan(
         _args: &NoArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<WindowState, _>(WindowState::serving)??;
         Ok(Plan {
             summary: "the displays would be read again by the loop".to_owned(),
             ..Plan::default()

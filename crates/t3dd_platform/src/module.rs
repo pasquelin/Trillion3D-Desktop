@@ -200,8 +200,11 @@ impl WindowModule {
         if link.failed.load(Ordering::Acquire) {
             return Err(loop_failed().0);
         }
+        // What a blocked preparation of this life kept: dropped here, before a new wait.
+        drop(context.take_kept());
         // The loop found no display at its last read: blocked, until it sees one and asks the
-        // service of the module, whose preparation then runs again.
+        // service of the module, whose preparation then runs again. The guard kept by the host
+        // forgets the wait when the module is switched off meanwhile, or its life ends.
         if link.displays_seen() == DisplaysSeen::None {
             let requester = context.opener().service_requester();
             if link.wait_for_display(Box::new(move || requester.request())) {
@@ -211,7 +214,7 @@ impl WindowModule {
                         "no display is connected: the module starts when one appears";
                         hint = "connect a display"
                     ),
-                    None,
+                    Some(Box::new(DisplayWait(Arc::clone(&link)))),
                 ));
             }
         }
@@ -334,6 +337,17 @@ fn not_in_world(error: &EcsError) -> EngineError {
             "the state of the module window does not enter the world: the world refused it; its code says why"
         ),
     )
+}
+
+/// The wait of a start blocked for want of a display, kept by the host for the blocked life:
+/// dropped (the module switched off, the life ended, or the preparation running again), the loop
+/// forgets the wait.
+struct DisplayWait(Arc<LoopLink>);
+
+impl Drop for DisplayWait {
+    fn drop(&mut self) {
+        self.0.forget_display_waiter();
+    }
 }
 
 /// The module prepared: the state its commands read, and the guard of its life, which the loop
@@ -850,6 +864,11 @@ mod tests {
                 capability: super::DISPLAY_CAPABILITY
             }
         ));
+        assert!(client.shared.link.awaits_display());
+        // Switched off while blocked: the wait forgotten, nothing read for it any more.
+        switch(&host, "window", false, 3)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        assert!(!client.shared.link.awaits_display());
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };

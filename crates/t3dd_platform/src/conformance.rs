@@ -104,6 +104,8 @@ pub struct ReferenceNatives {
     pub created_minimized: Option<bool>,
     /// Where each window is, which gives the display it is on.
     places: Vec<Place>,
+    /// The display the system gives every window, whatever its place, when set.
+    pub gives_display: Option<DisplayKey>,
 }
 
 /// Where a window of the reference realisation is.
@@ -124,6 +126,7 @@ impl ReferenceNatives {
             refuses_changes: false,
             created_minimized: None,
             places: Vec::new(),
+            gives_display: None,
         }
     }
 
@@ -161,18 +164,18 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        if self.refuses_changes {
+            return Err(WindowError::new(
+                crate::codes::SYSTEM_REFUSED,
+                t3dd_base::message!("the reference system refuses every change"),
+            ));
+        }
         if let Some(place) = self.places.iter_mut().find(|place| place.id == id) {
             match change {
                 WindowChange::Position(position_px) => place.position_px = *position_px,
                 WindowChange::Size(size_px) => place.size_px = *size_px,
                 _ => {}
             }
-        }
-        if self.refuses_changes {
-            return Err(WindowError::new(
-                crate::codes::SYSTEM_REFUSED,
-                t3dd_base::message!("the reference system refuses every change"),
-            ));
         }
         self.log.write(NativeOp::Changed(id, change.clone()));
         Ok(())
@@ -184,6 +187,9 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
+        if self.gives_display.is_some() {
+            return self.gives_display;
+        }
         let place = self.places.iter().find(|place| place.id == id)?;
         let centre = crate::window::centre_of(place.position_px, place.size_px);
         self.displays
@@ -1212,6 +1218,78 @@ mod tests {
     }
 
     #[test]
+    fn a_list_full_at_its_last_window_has_no_next_cursor() {
+        let driven = Driven::new(2);
+        let mut views = Vec::new();
+        assert_eq!(driven.client.windows_from(0, 2, &mut views), None);
+        assert_eq!(views.len(), 2);
+    }
+
+    #[test]
+    fn the_counts_of_the_last_read_keep_together() {
+        let counts = crate::client::PumpCounts::default();
+        counts.note_last_read(3, 2, 1);
+        let last = counts.last_read();
+        assert_eq!((last.added, last.removed, last.changed), (3, 2, 1));
+    }
+
+    #[test]
+    fn a_window_sliding_on_its_display_reads_nothing_whatever_display_the_system_names() {
+        // Two displays side by side; the system names the second for a window whose centre is on
+        // the first: its moves within the first read nothing, and the key published is the
+        // system's.
+        let second = DisplayInfo {
+            key: DisplayKey(2),
+            position_px: [1920, 0],
+            ..display()
+        };
+        let mut driven = Driven::on(0, vec![display(), second], 1.0);
+        driven.natives.gives_display = Some(DisplayKey(2));
+        let Ok(id) = driven.client.request_create(&spec()) else {
+            panic!("a window is asked");
+        };
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.on_display == Some(DisplayKey(2)))
+        );
+        let before = driven.display_reads();
+        for x in [10, 40, 80, 120] {
+            driven.event(&PlatformEvent::Moved {
+                window: Driven::native(0),
+                position_px: [x, 10],
+            });
+            driven.turn();
+        }
+        assert_eq!(driven.display_reads(), before);
+    }
+
+    #[test]
+    fn a_life_running_without_a_display_reads_them_at_each_passage_until_it_ends() {
+        let mut driven = Driven::on(0, Vec::new(), 1.0);
+        let first = driven.display_reads();
+        driven.turn();
+        driven.turn();
+        assert_eq!(driven.display_reads(), first + 2, "read at each passage");
+        // A display back: the life takes windows again, by itself.
+        driven.natives.set_displays(vec![display()]);
+        driven.turn();
+        assert!(driven.client.request_create(&spec()).is_ok());
+        // Gone again, read, then the life ends: nothing read for it any more.
+        driven.natives.set_displays(Vec::new());
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        driven.client.shared.ask_close_all();
+        driven.turn();
+        let ended = driven.display_reads();
+        driven.turn();
+        driven.turn();
+        assert_eq!(driven.display_reads(), ended);
+    }
+
+    #[test]
     fn a_window_says_the_display_the_system_gives_it() {
         let mut driven = Driven::on(1, vec![display()], 1.0);
         let id = driven.ids[0];
@@ -1282,9 +1360,8 @@ mod tests {
     #[test]
     fn a_read_of_the_displays_keeps_what_it_found() {
         let driven = Driven::on(0, vec![display()], 1.0);
-        let counts = &driven.client.shared.counts;
-        assert_eq!(counts.last_added.load(Ordering::Relaxed), 1);
-        assert_eq!(counts.last_removed.load(Ordering::Relaxed), 0);
+        let last = driven.client.shared.counts.last_read();
+        assert_eq!((last.added, last.removed, last.changed), (1, 0, 0));
     }
 
     #[test]
@@ -1480,16 +1557,6 @@ mod tests {
         TASKS_RAN.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// The class of a read back, when one is read.
-    fn class_of(read: t3dd_topology::ReadBack) -> Option<t3dd_topology::ThreadClass> {
-        match read {
-            t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-                Some(class)
-            }
-            t3dd_topology::ReadBack::NotReadable => None,
-        }
-    }
-
     static COUNTED: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
         name: "test.window.counted",
         run: counted,
@@ -1520,7 +1587,9 @@ mod tests {
                 .ok();
             let attached_now = attached.is_some();
             // The class read back on the thread itself, as the loop of the module reads it.
-            let _told = read_send.send(class_of(t3dd_topology::current_thread_class()));
+            let _told = read_send.send(crate::client::class_read(
+                t3dd_topology::current_thread_class(),
+            ));
             let (backend, _events, _passages) =
                 ReferenceBackend::new(NativeLog::default(), Vec::new());
             let Ok(pump) = WindowPump::new(
@@ -1548,7 +1617,10 @@ mod tests {
         };
         // A class other than the one the role takes by default: the one posed is the one listed.
         assert_eq!(record.requested, t3dd_topology::ThreadClass::Prompt);
-        assert_eq!(class_of(record.read_back), read_on_loop.recv()?);
+        assert_eq!(
+            crate::client::class_read(record.read_back),
+            read_on_loop.recv()?
+        );
         for at in 0..u64::from(POSTED_TASKS) {
             scheduler.spawn_fixed(
                 &COUNTED,

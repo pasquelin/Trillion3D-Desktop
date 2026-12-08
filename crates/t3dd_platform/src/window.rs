@@ -138,6 +138,9 @@ struct BoardSlot {
     cursor_icon: AtomicU8,
     /// The holders of its native window.
     holders: AtomicU32,
+    /// The creations and changes asked of its window and not applied yet, by index, whatever
+    /// the generation: raised by a client before it posts, lowered by the loop once applied.
+    pending: AtomicU32,
 }
 
 impl BoardSlot {
@@ -159,6 +162,7 @@ impl BoardSlot {
             cursor: AtomicU8::new(0),
             cursor_icon: AtomicU8::new(0),
             holders: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
         }
     }
 }
@@ -254,6 +258,35 @@ impl WindowBoard {
             }
         }
         None
+    }
+
+    /// The counter of the requests waiting for the slot of `id`, by its index.
+    fn pending_of(&self, id: WindowId) -> Option<&AtomicU32> {
+        let at = usize::try_from(id.raw().index()).ok()?;
+        self.slots.get(at).map(|slot| &slot.pending)
+    }
+
+    /// Notes a creation or a change of `id` about to be posted.
+    pub(crate) fn note_pending(&self, id: WindowId) {
+        if let Some(pending) = self.pending_of(id) {
+            pending.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Notes a creation or a change of `id` applied by the loop, or never posted.
+    pub(crate) fn done_pending(&self, id: WindowId) {
+        if let Some(pending) = self.pending_of(id) {
+            // A count already at nothing stays there: a request never noted is never lowered.
+            let _was = pending.try_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            });
+        }
+    }
+
+    /// Whether a creation or a change of `id` waits for the loop.
+    pub(crate) fn has_pending(&self, id: WindowId) -> bool {
+        self.pending_of(id)
+            .is_some_and(|pending| pending.load(Ordering::Acquire) > 0)
     }
 
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
@@ -501,7 +534,7 @@ struct TableSlot {
     /// when none of the list: on no display, a state of its own, left only when a display of the
     /// list holds its centre. Its centre only says when to read the displays again; the display
     /// is the one the system gives.
-    on_display: Option<DisplayBounds>,
+    holding: Option<DisplayBounds>,
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,
     /// Marked due at the passage whose time reached its turn: what the writer of the tests reads.
@@ -584,7 +617,7 @@ impl WindowTable {
         self.slots.get(slot).is_some_and(|kept| {
             let centre = centre_of(kept.described.position_px, kept.described.size_px);
             kept.id.is_some()
-                && match kept.on_display {
+                && match kept.holding {
                     Some(bounds) => !bounds.holds(centre),
                     None => display_holding(displays, centre).is_some(),
                 }
@@ -620,9 +653,9 @@ impl WindowTable {
         let Some(kept) = self.slots.get_mut(slot) else {
             return false;
         };
-        let found = key.and_then(|key| displays.iter().find(|display| display.key == key));
-        kept.on_display = found.map(DisplayBounds::of);
-        let key = found.map(|display| display.key);
+        let centre = centre_of(kept.described.position_px, kept.described.size_px);
+        kept.holding = display_holding(displays, centre);
+        let key = key.filter(|key| displays.iter().any(|display| display.key == *key));
         let changed = kept.described.on_display != key;
         kept.described.on_display = key;
         changed

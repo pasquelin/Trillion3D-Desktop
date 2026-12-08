@@ -27,10 +27,8 @@ use crate::backend::{
     NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
     WindowError,
 };
-use crate::client::{
-    PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec,
-};
-use crate::display::{DisplayChanges, DisplayInfo, DisplayKeeper};
+use crate::client::{PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec};
+use crate::display::{DisplayChanges, DisplayKeeper};
 use crate::facts;
 use crate::settings::ClosePolicy;
 use crate::translate::Translator;
@@ -258,6 +256,8 @@ pub(crate) struct PumpCore {
     displays_dirty: bool,
     /// Whether the devices of the window are attached on the ring of this life.
     started: bool,
+    /// Whether this life ended (its windows closed, its ring given back): it starts no more.
+    ended: bool,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -285,6 +285,7 @@ impl PumpCore {
             outlets,
             displays_dirty: true,
             started: false,
+            ended: false,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -364,7 +365,9 @@ impl PumpCore {
 
     /// An event of the system.
     fn event(&mut self, event: &PlatformEvent<'_>, at: Nanos, end: &dyn EngineEnd) {
-        self.start();
+        if !self.ended {
+            self.start();
+        }
         match *event {
             PlatformEvent::Key {
                 window,
@@ -555,7 +558,7 @@ impl PumpCore {
         self.take_next_life(out);
         // A life ended before its first turn (its start cancelled) attaches nothing on the ring
         // it gives back.
-        if !self.shared.close_all.load(Ordering::Relaxed) {
+        if !self.ended && !self.shared.close_all.load(Ordering::Relaxed) {
             self.start();
         }
         // Lowered before the queue is read, by an exchange, never a plain store, so that no
@@ -566,17 +569,24 @@ impl PumpCore {
         // reads of the queue below then see. No fence: on the machines of the engine an exchange
         // costs what a sequentially consistent store costs.
         let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
-        // A start blocked for want of a display waits: the displays are read at each passage the
-        // system gives, none being told otherwise under winit.
-        if self.shared.link.awaits_display() {
+        // A start blocked for want of a display waits, or a life running finds none: the
+        // displays are read at each passage the system gives, none being told otherwise under
+        // winit; never a timer. A life ended reads nothing more for it.
+        if self.shared.link.awaits_display() || (self.started && self.displays.kept().is_empty()) {
             self.displays_dirty = true;
         }
         let mut applied = false;
         while let Some(request) = self.shared.requests.pop() {
             applied = true;
             match request {
-                Request::Create { id, spec } => self.create(id, spec, out),
-                Request::Change { id, changes } => self.change(id, &changes, out),
+                Request::Create { id, spec } => {
+                    self.create(id, spec, out);
+                    self.shared.board.done_pending(id);
+                }
+                Request::Change { id, changes } => {
+                    self.change(id, &changes, out);
+                    self.shared.board.done_pending(id);
+                }
                 Request::Destroy { id } => self.close(id, out),
                 Request::RereadDisplays => self.displays_dirty = true,
                 #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -593,6 +603,7 @@ impl PumpCore {
             self.close_all(out);
             self.finish();
             self.producers = PumpProducers::none();
+            self.ended = true;
         }
         if applied {
             self.shared
@@ -622,19 +633,14 @@ impl PumpCore {
             .display_reads
             .fetch_add(1, Ordering::Relaxed);
         let changes = self.displays.reread(out.displays(), &self.shared.displays);
-        let counts = &self.shared.counts;
-        counts.last_added.store(changes.added, Ordering::Relaxed);
-        counts
-            .last_removed
-            .store(changes.removed, Ordering::Relaxed);
-        counts
-            .last_changed
-            .store(changes.changed, Ordering::Relaxed);
-        for slot in 0..self.table.len() {
-            self.note_display_of(slot, out);
-        }
+        self.shared
+            .counts
+            .note_last_read(changes.added, changes.removed, changes.changed);
         if changes.any() {
             self.publish_displays(changes);
+        }
+        for slot in 0..self.table.len() {
+            self.note_display_of(slot, out);
         }
         self.shared
             .link
@@ -721,16 +727,16 @@ impl PumpCore {
         if self.displays_dirty {
             self.reread_displays(out);
         }
-        if spec.size_px.is_none() {
-            spec.size_px = self.initial_size();
-        }
-        // No display, or a display named that the list does not have: refused, the slot freed,
-        // its handle read as stale from now on.
+        // No display, or a display named that the list does not have: refused before anything
+        // is taken from the list, the slot freed, its handle read as stale from now on.
         let refused =
-            self.displays.kept().is_empty() || !known_display(self.displays.kept(), spec.mode);
+            self.displays.kept().is_empty() || !spec.mode.names_one_of(self.displays.kept());
         let made = if refused {
             Err(())
         } else {
+            if spec.size_px.is_none() {
+                spec.size_px = self.initial_size();
+            }
             out.create(&spec).map_err(drop)
         };
         match made {
@@ -794,7 +800,7 @@ impl PumpCore {
         for change in changes {
             // A mode on a display the list does not have is refused here: never written as done.
             if let WindowChange::Mode(mode) = change
-                && !known_display(self.displays.kept(), *mode)
+                && !mode.names_one_of(self.displays.kept())
             {
                 continue;
             }
@@ -878,12 +884,6 @@ impl PumpCore {
             }
         }
     }
-}
-
-/// Whether `displays`, the list kept, holds the display `mode` names, when it names one.
-fn known_display(displays: &[DisplayInfo], mode: WindowMode) -> bool {
-    mode.display()
-        .is_none_or(|key| displays.iter().any(|display| display.key == key))
 }
 
 /// Applies the settings of a life the loop reads on the board it shares with the commands.

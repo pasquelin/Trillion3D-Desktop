@@ -67,6 +67,12 @@ impl WindowMode {
             Self::Borderless { display } | Self::Exclusive { display } => display,
         }
     }
+
+    /// Whether `displays` holds the display it names, when it names one.
+    pub(crate) fn names_one_of(self, displays: &[crate::display::DisplayInfo]) -> bool {
+        self.display()
+            .is_none_or(|key| displays.iter().any(|display| display.key == key))
+    }
 }
 
 /// How a window asks the attention of the player without taking the focus.
@@ -177,12 +183,46 @@ pub(crate) struct PumpCounts {
     pub display_reads: AtomicU64,
     /// Changes of the displays the loop published (facts and events).
     pub display_changes_published: AtomicU64,
-    /// The displays the last read found added.
-    pub last_added: AtomicU32,
-    /// The displays the last read found removed.
-    pub last_removed: AtomicU32,
-    /// The displays the last read found changed.
-    pub last_changed: AtomicU32,
+    /// What the last read of the displays found, added, removed and changed, in one word
+    /// (`LAST_READ_BITS` bits each), written whole: a reader never mixes two reads.
+    pub last_read: AtomicU64,
+}
+
+/// Fixed (format): the bits of each count in the word of the last read of the displays; a count
+/// past them is kept at their most (the counts are bounded by `window.display.max`).
+const LAST_READ_BITS: u32 = 16;
+
+/// The place of the count of the displays added, above those removed and changed.
+const LAST_READ_ADDED: u32 = LAST_READ_BITS + LAST_READ_BITS;
+
+/// What the last read of the displays found: added, removed, changed.
+pub(crate) struct LastRead {
+    pub(crate) added: u32,
+    pub(crate) removed: u32,
+    pub(crate) changed: u32,
+}
+
+impl PumpCounts {
+    /// Notes what the last read of the displays found.
+    pub(crate) fn note_last_read(&self, added: u32, removed: u32, changed: u32) {
+        let most = (1_u64 << LAST_READ_BITS) - 1;
+        let field = |count: u32| u64::from(count).min(most);
+        let word =
+            (field(added) << LAST_READ_ADDED) | (field(removed) << LAST_READ_BITS) | field(changed);
+        self.last_read.store(word, Ordering::Relaxed);
+    }
+
+    /// What the last read of the displays found: added, removed, changed.
+    pub(crate) fn last_read(&self) -> LastRead {
+        let word = self.last_read.load(Ordering::Relaxed);
+        let most = (1_u64 << LAST_READ_BITS) - 1;
+        let field = |shift: u32| u32::try_from((word >> shift) & most).unwrap_or(u32::MAX);
+        LastRead {
+            added: field(LAST_READ_ADDED),
+            removed: field(LAST_READ_BITS),
+            changed: field(0),
+        }
+    }
 }
 
 /// Fixed (format): what the loop knows of the displays, its number on the link.
@@ -272,6 +312,12 @@ impl LoopLink {
         }
     }
 
+    /// Forgets the start that waited for a display: the module was switched off, or its life
+    /// ended; the loop stops reading the displays at each passage for it.
+    pub(crate) fn forget_display_waiter(&self) {
+        drop(self.display_waiter.pop());
+    }
+
     /// Whether a start waits for a display: the loop reads the displays at each passage then.
     pub(crate) fn awaits_display(&self) -> bool {
         !self.display_waiter.is_empty()
@@ -306,13 +352,8 @@ impl LoopLink {
                 .unwrap_or(0)
         };
         self.main_class.store(number(posed), Ordering::Relaxed);
-        let read = match read {
-            t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-                number(class)
-            }
-            t3dd_topology::ReadBack::NotReadable => 0,
-        };
-        self.main_class_read.store(read, Ordering::Relaxed);
+        self.main_class_read
+            .store(class_read(read).map_or(0, number), Ordering::Relaxed);
     }
 
     /// The class the loop posed on the main thread, once attached.
@@ -352,6 +393,16 @@ impl LoopLink {
             life = back;
         }
         self.wake();
+    }
+}
+
+/// The class a read back gives, when one is read.
+pub(crate) fn class_read(read: t3dd_topology::ReadBack) -> Option<t3dd_topology::ThreadClass> {
+    match read {
+        t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
+            Some(class)
+        }
+        t3dd_topology::ReadBack::NotReadable => None,
     }
 }
 
@@ -592,7 +643,9 @@ impl WindowClient {
             id,
             spec: spec.clone(),
         };
+        self.shared.board.note_pending(id);
         if let Err(refused) = self.shared.post(request) {
+            self.shared.board.done_pending(id);
             self.shared.board.unclaim(id);
             return Err(refused);
         }
@@ -610,10 +663,21 @@ impl WindowClient {
         changes: &[WindowChange],
     ) -> Result<(), WindowError> {
         self.live(id)?;
-        self.shared.post(Request::Change {
+        self.shared.board.note_pending(id);
+        let posted = self.shared.post(Request::Change {
             id,
             changes: changes.into(),
-        })
+        });
+        if posted.is_err() {
+            self.shared.board.done_pending(id);
+        }
+        posted
+    }
+
+    /// Whether a creation or a change of the window `id` waits in the queue: what the table says
+    /// of it is behind what was asked.
+    pub(crate) fn has_pending(&self, id: WindowId) -> bool {
+        self.shared.board.has_pending(id)
     }
 
     /// Asks the destruction of a window: its surface first, then the window, on the main thread.
@@ -681,7 +745,7 @@ impl WindowClient {
     }
 
     /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: the
-    /// slot to read from next when `most` stopped the reading, none at the end of the table.
+    /// slot of the next window readable when `most` stopped the reading, none when none remains.
     pub fn windows_from(
         &self,
         from: usize,
@@ -690,14 +754,15 @@ impl WindowClient {
     ) -> Option<usize> {
         out.clear();
         for slot in from..self.shared.board.len() {
-            if out.len() == most {
-                return Some(slot);
-            }
             if let BoardRead::Read(view) = self
                 .shared
                 .board
                 .view_slot(slot, self.shared.displays.read_retries())
             {
+                // Full: the slot of this window is where to go on; past the last one, nothing.
+                if out.len() == most {
+                    return Some(slot);
+                }
                 out.push(view);
             }
         }
