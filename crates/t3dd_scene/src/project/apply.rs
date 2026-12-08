@@ -633,15 +633,11 @@ fn answer(
             // Nothing of it was applied: its handles go back with its batch, by slices when the
             // world could not take the batch back.
             let end = cancelled_end(filled.prepared.document, filled.prepared.options.mode);
-            let give_back = if give_back_batch(world, &mut filled.batch) {
-                GiveBack::default()
-            } else {
-                GiveBack::of(
-                    core::mem::take(&mut filled.handles),
-                    filled.prepared.options.reserve_chunk,
-                )
-            };
-            Ok(Some(removing(give_back, Vec::new(), end)))
+            Ok(Some(removing(
+                give_back_batch(world, &mut filled),
+                Vec::new(),
+                end,
+            )))
         }
         (
             UnderWay::Waiting {
@@ -739,18 +735,19 @@ fn answer(
     }
 }
 
-/// Gives back to the world the handles of `batch` never applied, whole (the creation batch of
-/// the world has no giving back by slices: amendment 27 point 10). Whether it did: a fault is
-/// said, and its handles are then given back by the removal that follows.
-fn give_back_batch(world: &mut World, batch: &mut CreationBatch) -> bool {
-    match world.cancel_creation_batch(batch) {
-        Ok(_) => true,
+/// Gives back to the world the handles of the batch of `filled` never applied, whole (the
+/// creation batch of the world has no giving back by slices: amendment 27 point 10). What is
+/// left to give back: nothing, or, on a fault of the world, said, the handles of `filled`, by
+/// slices — the world gives back only those still reserved.
+fn give_back_batch(world: &mut World, filled: &mut FilledProjection) -> GiveBack {
+    match world.cancel_creation_batch(&mut filled.batch) {
+        Ok(_) => GiveBack::default(),
         Err(error) => {
             said_fault(
                 &error,
                 "the handles of a batch of the scene could not be given back",
             );
-            false
+            GiveBack::of(filled.handles.clone(), filled.prepared.options.reserve_chunk)
         }
     }
 }
@@ -760,13 +757,8 @@ fn give_back_batch(world: &mut World, batch: &mut CreationBatch) -> bool {
 /// or, when the world could not take the batch back, given back by slices too: the world gives
 /// back only those still reserved, and destroys only those that live.
 fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: RemovalEnd) -> UnderWay {
-    let handles = core::mem::take(&mut filled.handles);
-    let give_back = if give_back_batch(world, &mut filled.batch) {
-        GiveBack::default()
-    } else {
-        GiveBack::of(handles.clone(), filled.prepared.options.reserve_chunk)
-    };
-    removing(give_back, handles, end)
+    let give_back = give_back_batch(world, &mut filled);
+    removing(give_back, core::mem::take(&mut filled.handles), end)
 }
 
 /// Writes a fault of the world met while the scene takes something out: the work goes on.
@@ -1172,7 +1164,6 @@ fn merge_sorted(into: &mut Vec<StableId>, added: &[StableId]) {
         return;
     }
     let old = into.len();
-    into.reserve(added.len());
     into.resize(old + fresh, StableId::from_bits(0));
     let (mut read, mut write, mut from) = (old, old + fresh, added.len());
     while let Some(at) = from.checked_sub(1) {
