@@ -641,6 +641,18 @@ fn png_file(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, png::Enc
     Ok(file)
 }
 
+/// The plan of an export of `what` as a PNG file at the path `text` names.
+pub(crate) fn png_export_plan(what: &str, text: &str) -> Result<t3dd_command::Plan, CommandError> {
+    let path = export_path(text)?;
+    Ok(t3dd_command::Plan {
+        summary: format!(
+            "{what} would be written as a PNG file at {}; a file present there kept in the common store of copies",
+            path.to_text()
+        ),
+        ..t3dd_command::Plan::default()
+    })
+}
+
 /// The path `text` names: `<root>:<path>`, or a path in the project.
 pub(crate) fn export_path(text: &str) -> Result<StoragePath, CommandError> {
     StoragePath::parse(text)
@@ -1070,17 +1082,13 @@ mod set {
         args: &TextureExportArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let path = export_path(&args.path)?;
-        Ok(Plan {
-            summary: format!(
-                "the level {} of the layer {} of {} would be written as a PNG file at {}; a file present there kept in the common store of copies",
-                args.mip,
-                args.layer,
-                args.handle,
-                path.to_text()
+        super::png_export_plan(
+            &format!(
+                "the level {} of the layer {} of {}",
+                args.mip, args.layer, args.handle
             ),
-            ..Plan::default()
-        })
+            &args.path,
+        )
     }
 }
 

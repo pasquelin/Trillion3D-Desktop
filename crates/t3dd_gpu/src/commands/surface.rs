@@ -371,15 +371,10 @@ mod set {
         args: &SurfaceExportArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let path = export_path(&args.path)?;
-        Ok(Plan {
-            summary: format!(
-                "the last image {} presented would be written as a PNG file at {}; a file present there kept in the common store of copies",
-                args.surface,
-                path.to_text()
-            ),
-            ..Plan::default()
-        })
+        crate::commands::read::png_export_plan(
+            &format!("the last image {} presented", args.surface),
+            &args.path,
+        )
     }
 }
 
