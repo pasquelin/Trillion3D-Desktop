@@ -1,81 +1,26 @@
 //! The references to entities inside a value: found and rewritten through the reflection,
 //! only for a type that can hold one somewhere (any other type pays nothing). Whether it can
 //! is a fact of the freeze of the types (`FrozenTypes::may_hold_references`), read by the
-//! sites that hold the freeze and kept by each column of a document from its birth. A
-//! reference is a value of the kind « reference to an entity », an `EntityHandle` or a
-//! `RawHandle` (the same word): found so here and by the walk of the components that
-//! renumbers them.
+//! sites that hold the freeze and kept by each column of a document from its birth. Both
+//! walks are those of the components (`t3dd_ecs::each_entity_reference`,
+//! `t3dd_ecs::map_entity_references`): one way to find a reference, one judgment of what to
+//! enter.
 
 use t3dd_base::RawHandle;
-use t3dd_ecs::{EntityHandle, map_entity_references};
-use t3dd_reflect::{Reflect, TypeDesc, TypeKind, ValueKind, value_as};
+use t3dd_ecs::{EntityHandle, each_entity_reference, map_entity_references};
+use t3dd_reflect::Reflect;
 
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
 /// (`target`, `slots.target`; the items of a list share the path of the list), written into
-/// `path`, a buffer kept by the caller. A list whose items are plain values (numbers, texts)
-/// costs one look at its description.
+/// `path`, a buffer kept by the caller, through the judged walk of the components: a part
+/// that can hold no reference is not entered.
 pub(crate) fn each_handle_at(
     value: &dyn Reflect,
     path: &mut String,
     each: &mut dyn FnMut(RawHandle, &str),
 ) {
-    path.clear();
-    handles_under(value, path, each);
-}
-
-/// The walk of `each_handle_at`, under the path `path`, which it gives back as it found it.
-fn handles_under(value: &dyn Reflect, path: &mut String, each: &mut dyn FnMut(RawHandle, &str)) {
-    let desc = value.type_desc();
-    if desc.value_kind == ValueKind::EntityHandle {
-        if let Some(handle) = entity_in(value) {
-            each(handle, path);
-        }
-        return;
-    }
-    if desc.kind == TypeKind::Opaque {
-        // A list or an optional value: its items share its path.
-        if desc.item().is_some_and(|item| is_plain(item.type_desc())) {
-            return;
-        }
-        let mut index = 0;
-        while let Some(item) = value.field(index) {
-            handles_under(item, path, each);
-            index += 1;
-        }
-        return;
-    }
-    let named = match value.variant_rank() {
-        Some(rank) => desc
-            .variants
-            .get(rank)
-            .map_or(&[][..], |variant| variant.fields),
-        None => desc.fields,
-    };
-    let base = path.len();
-    for (index, field) in named.iter().enumerate() {
-        let Some(inner) = value.field(index) else {
-            continue;
-        };
-        if base > 0 {
-            path.push('.');
-        }
-        path.push_str(field.name);
-        handles_under(inner, path, each);
-        path.truncate(base);
-    }
-}
-
-/// The entity `value`, of the kind « reference to an entity », names: an `EntityHandle` or a
-/// `RawHandle`, the same word.
-fn entity_in(value: &dyn Reflect) -> Option<RawHandle> {
-    value_as::<RawHandle>(value)
-        .copied()
-        .or_else(|| value_as::<EntityHandle>(value).map(|handle| handle.raw()))
-}
-
-/// Whether a value of `desc` is plain: no field, no variant, and no reference.
-fn is_plain(desc: &'static TypeDesc) -> bool {
-    desc.fields.is_empty() && desc.variants.is_empty() && desc.value_kind != ValueKind::EntityHandle
+    // A handle of an entity and a handle of a scene are the same word.
+    each_entity_reference(value, path, &mut |held, field| each(held.raw(), field));
 }
 
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it, through

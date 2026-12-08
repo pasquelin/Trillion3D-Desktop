@@ -355,7 +355,9 @@ impl Resolver {
                     }
                 }
             } else {
-                out.forget_decoded();
+                // A row out of its column, or columns of another freeze: the values and their
+                // columns go, every text decoded again into columns of these types.
+                out.forget_decoded_types();
                 self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio);
             }
         }

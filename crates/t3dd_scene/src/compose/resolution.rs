@@ -436,7 +436,7 @@ impl Resolution {
             let Some(column) = column.as_mut() else {
                 continue;
             };
-            let holds = types.may_hold_references(key);
+            let holds = may_hold_references(types, key);
             if column.is_empty() || !holds {
                 continue;
             }
