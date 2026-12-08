@@ -40,6 +40,7 @@
 //! refused unless the list admits it.
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, Spacing, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -545,12 +546,31 @@ fn negated(value: Option<i128>) -> Option<i128> {
     value.and_then(i128::checked_neg)
 }
 
-/// The path of the attribute `#[path = "…"]` among `attrs`.
-fn path_attribute(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| match &attr.meta {
-        Meta::NameValue(pair) if pair.path.is_ident("path") => text_of(&pair.value),
+/// Fixed (format): the attribute that gives a module the file of its code, `#[path = "…"]`.
+pub(crate) const PATH_ATTRIBUTE: &str = "path";
+
+/// Fixed (format): the attribute that gives other attributes under a condition,
+/// `#[cfg_attr(<condition>, …)]`.
+pub(crate) const CONDITIONAL_ATTRIBUTE: &str = "cfg_attr";
+
+/// The path of the attribute `#[path = "…"]` among `attrs`, written plainly or under
+/// `#[cfg_attr(<condition>, …)]`, at any depth.
+pub(crate) fn path_attribute(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| path_in(&attr.meta))
+}
+
+/// The path the attribute `meta` gives, plainly or under `cfg_attr`.
+fn path_in(meta: &Meta) -> Option<String> {
+    match meta {
+        Meta::NameValue(pair) if pair.path.is_ident(PATH_ATTRIBUTE) => text_of(&pair.value),
+        Meta::List(list) if list.path.is_ident(CONDITIONAL_ATTRIBUTE) => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .ok()?
+            .iter()
+            .skip(1)
+            .find_map(path_in),
         _ => None,
-    })
+    }
 }
 
 /// The text `expr` writes, when it is a literal text.
@@ -999,13 +1019,13 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 if module.content.is_none() {
                     self.read.test_modules.push(TestModule {
                         within: self.within.clone(),
-                        name: module.ident.to_string(),
+                        name: module.ident.unraw().to_string(),
                         path: path_attribute(&module.attrs),
                     });
                 }
             }
             Item::Mod(module) if module.content.is_some() => {
-                self.within.push(module.ident.to_string());
+                self.within.push(module.ident.unraw().to_string());
                 visit::visit_item(self, item);
                 self.within.pop();
             }

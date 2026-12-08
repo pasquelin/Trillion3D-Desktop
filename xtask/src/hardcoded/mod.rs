@@ -68,8 +68,15 @@ const PACKAGE_MANIFEST: &str = "Cargo.toml";
 /// engine (reglages.md §3.15), so a package named by a path is read without them.
 const PACKAGE_FOLDERS_LEFT_OUT: &[&str] = &["tests", "benches", "examples", "target"];
 
-/// The folder of the programs of a package, whose every file is the root of one.
+/// The folder of the programs of a package, in its `src`, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
+
+/// Fixed (standard): the folders directly in a package whose every file of Rust is the root of
+/// a crate (a test, a bench, an example), as is the `main.rs` of each folder directly in them.
+const CRATE_ROOT_FOLDERS: &[&str] = &["tests", "benches", "examples"];
+
+/// Fixed (standard): the build script of a package, beside its manifest: the root of a crate.
+pub(crate) const BUILD_SCRIPT: &str = "build.rs";
 
 /// What the check is asked: the values of its settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,12 +343,34 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
-/// Whether `folder` is the folder of the programs of a package, whose every file is the root of
-/// one.
-fn programs(folder: &Path) -> bool {
-    folder
-        .file_name()
-        .is_some_and(|name| name == PROGRAMS_FOLDER)
+/// Whether `file` is the root of a crate, as Cargo finds it: the `lib.rs` or the `main.rs` of a
+/// `src`; a file directly in `src/bin`, or directly in the `tests`, `benches` or `examples` of a
+/// package (the folder beside its manifest); the `main.rs` of a folder directly in one of them;
+/// the `build.rs` beside a manifest.
+pub(crate) fn crate_root(file: &Path) -> bool {
+    let (Some(name), Some(folder)) = (file.file_name(), file.parent()) else {
+        return false;
+    };
+    let named = |place: &Path, wanted: &str| place.file_name().is_some_and(|held| held == wanted);
+    let package = |place: &Path| place.join(PACKAGE_MANIFEST).is_file();
+    let roots_folder = |place: &Path| {
+        (named(place, PROGRAMS_FOLDER) && place.parent().is_some_and(|up| named(up, SOURCE_FOLDER)))
+            || (CRATE_ROOT_FOLDERS.iter().any(|held| named(place, held))
+                && place.parent().is_some_and(package))
+    };
+    roots_folder(folder)
+        || (name == PROGRAM_ROOT && folder.parent().is_some_and(roots_folder))
+        || (CRATE_ROOT_FILES.iter().any(|root| name == *root) && named(folder, SOURCE_FOLDER))
+        || (name == BUILD_SCRIPT && package(folder))
+}
+
+/// Whether the modules of `file` lie in its own folder, not in a folder of its name beside it:
+/// a `mod.rs`, a `lib.rs` or a `main.rs` wherever it lies (a file read alone, outside a
+/// package, is taken for a root), or the root of a crate ([`crate_root`]).
+pub(crate) fn modules_beside(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| MODULE_FOLDER_FILES.iter().any(|held| name == *held))
+        || crate_root(file)
 }
 
 /// Whether `file` is one of `places`, or lies below one: a walk up its folders, each looked up
@@ -351,7 +380,7 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 }
 
 /// The file that declares the module of `file`, as the compiler looks for it: for the root of
-/// a library or a program in `src`, or a program of `src/bin`, none; for a `mod.rs`, the file of
+/// a crate ([`crate_root`]), none; for a `mod.rs`, the file of
 /// the module of the folder above; for any other file, the file of the module of its folder
 /// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). When the
 /// folder has none, its module is written inline in a file further up (`mod a { mod tests; }`
@@ -361,10 +390,7 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 fn declarer(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
-    let in_source = folder
-        .file_name()
-        .is_some_and(|parent| parent == SOURCE_FOLDER);
-    if programs(folder) || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
+    if crate_root(file) {
         return None;
     }
     let mut module_folder = if name == MODULE_FILE {
@@ -430,7 +456,7 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The file `file` as a report names it: relative to `root`, its parts separated by `/`.
-fn shown(root: &Path, file: &Path) -> String {
+pub(crate) fn shown(root: &Path, file: &Path) -> String {
     file.strip_prefix(root)
         .unwrap_or(file)
         .components()
@@ -719,20 +745,16 @@ fn matches_part(part: &str, name: &str) -> bool {
 }
 
 /// Where the module of tests `module`, declared in `file`, lies: its file, and the folder of its
-/// own modules. The folder of the modules of `file` is its own folder for the root of a library
-/// or a program and for a `mod.rs`, and a folder of its name beside it for any other file; a
-/// `#[path]` names the file from the folder of `file`.
-fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
+/// own modules. The folder of the modules of `file` is its own folder for the root of a crate
+/// and for a `mod.rs` ([`modules_beside`]), and a folder of its name beside it for any other
+/// file; a `#[path]` names the file from the folder of `file`.
+pub(crate) fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
     let Some(folder) = file.parent() else {
         return Vec::new();
     };
-    let module_folder_file = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| MODULE_FOLDER_FILES.contains(&name));
     // A `#[path]` outside any inline module names the file from the folder of `file`.
     let from_folder = module.path.is_some() && module.within.is_empty();
-    let mut base = if module_folder_file || programs(folder) || from_folder {
+    let mut base = if modules_beside(file) || from_folder {
         folder.to_path_buf()
     } else {
         file.with_extension("")

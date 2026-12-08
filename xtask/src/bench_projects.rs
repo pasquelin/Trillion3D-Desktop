@@ -433,7 +433,7 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// `path` relative to `root`, its `.` and `..` resolved as written.
-fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
+pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
     let mut plain = PathBuf::new();
     for component in path.components() {
         match component {

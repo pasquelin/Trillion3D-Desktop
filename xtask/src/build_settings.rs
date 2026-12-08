@@ -23,19 +23,19 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::num::NonZeroUsize;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use syn::ext::IdentExt;
-use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Meta, Token};
 
+use crate::bench_projects::relative_to;
 use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
-use crate::hardcoded::ListedBuildSetting;
+use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, last_name, path_attribute};
+use crate::hardcoded::{BUILD_SCRIPT, ListedBuildSetting, TestModule, module_places, shown};
 use crate::process::{self, say};
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
@@ -51,9 +51,6 @@ const TEST_LINE_OPENING: &str = "test ";
 /// What ends the line the test harness writes for a test that failed.
 const FAILED_TEST_END: &str = " ... FAILED";
 
-/// Fixed (format): the attribute that gives a module the file of its code, `#[path = "…"]`.
-const PATH_ATTRIBUTE: &str = "path";
-
 /// Fixed (format): the macro that compiles a file in place, `include!("…")`.
 const INCLUDE_MACRO: &str = "include";
 
@@ -63,31 +60,8 @@ const ATTRIBUTE_OPENING: &str = "#[";
 /// Fixed (format): the call of the macro that compiles a file in place, as its text starts.
 const INCLUDE_CALL: &str = "include!";
 
-/// Fixed (format): the attribute that gives another attribute under a condition,
-/// `#[cfg_attr(<condition>, …)]`.
-const CONDITIONAL_ATTRIBUTE: &str = "cfg_attr";
-
 /// Fixed (format): the folders of a package where Cargo looks for its code.
 const CODE_FOLDERS: &[&str] = &["src", "tests", "benches", "examples"];
-
-/// Fixed (format): the build script of a package, beside its manifest.
-const BUILD_SCRIPT: &str = "build.rs";
-
-/// Fixed (format): the folder of the code of the library and of the programs of a package.
-const SOURCE_FOLDER: &str = "src";
-
-/// Fixed (format): the roots of the library and of the main program of a package, in `src`.
-const CODE_ROOTS: &[&str] = &["lib.rs", "main.rs"];
-
-/// Fixed (format): the root of a program held in a folder of its own.
-const PROGRAM_ROOT: &str = "main.rs";
-
-/// Fixed (format): the file of a module whose submodules lie beside it.
-const MODULE_FOLDER_FILE: &str = "mod.rs";
-
-/// Fixed (format): the folders of a package, below its own folder, whose every file of Rust
-/// directly in them is the root of a crate, its modules in that folder.
-const ROOTS_FOLDERS: &[&[&str]] = &[&["src", "bin"], &["tests"], &["benches"], &["examples"]];
 
 /// A crate that reads numeric build settings, and the variables of the build that give them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,7 +183,7 @@ pub fn borrowed_files(
         .iter()
         .filter_map(|member| member.manifest.parent())
         .collect();
-    let mut files: Vec<(&Package, &Path, PathBuf)> = Vec::new();
+    let mut files: Vec<(&Package, PathBuf)> = Vec::new();
     for member in members {
         let Some(folder) = member.manifest.parent() else {
             continue;
@@ -220,21 +194,25 @@ pub fn borrowed_files(
                 let found = crate::math_api::rust_files_except(&place, &|_, path| {
                     member_folders.contains(path)
                 })?;
-                files.extend(found.into_iter().map(|file| (member, folder, file)));
+                files.extend(found.into_iter().map(|file| (member, file)));
             }
         }
         let script = folder.join(BUILD_SCRIPT);
         if script.is_file() {
-            files.push((member, folder, script));
+            files.push((member, script));
         }
     }
-    let named = in_parallel(&files, &|(_, folder, file)| named_files(file, folder))?;
+    let named = in_parallel(&files, &|(_, file)| named_files(file))?;
     let mut borrowed = Vec::new();
-    for ((member, _, _), targets) in files.iter().zip(named) {
+    for ((member, _), targets) in files.iter().zip(named) {
         borrowed.extend(
             targets
                 .iter()
-                .filter_map(|target| shown(root, target))
+                .filter_map(|target| {
+                    // Relative to the root, its `.` and `..` read as written; none outside it.
+                    let relative = relative_to(root, target).ok()?;
+                    Some(shown(root, &root.join(relative)))
+                })
                 .filter(|shown| declaring.contains(shown.as_str()))
                 .map(|file| BorrowedFile {
                     package: member.name.clone(),
@@ -296,9 +274,9 @@ fn in_parallel<T: Sync, U: Send>(
     Ok(placed.into_iter().map(|(_, one)| one).collect())
 }
 
-/// The files the code of `file`, in the member whose folder is `member`, names as code; none when
-/// it is not UTF-8, not Rust, or names none in its text.
-fn named_files(file: &Path, member: &Path) -> Result<Vec<PathBuf>> {
+/// The files the code of `file` names as code; none when it is not UTF-8, not Rust, or names
+/// none in its text.
+fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
     let bytes = fs::read(file).map_err(Error::io("read", file))?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(Vec::new());
@@ -309,7 +287,12 @@ fn named_files(file: &Path, member: &Path) -> Result<Vec<PathBuf>> {
     let Ok(parsed) = syn::parse_file(text) else {
         return Ok(Vec::new());
     };
-    let mut named = NamedFiles::of(file, member);
+    let mut named = NamedFiles {
+        file,
+        within: Vec::new(),
+        files: Vec::new(),
+        refused: Vec::new(),
+    };
     named.visit_file(&parsed);
     match named.refused.first() {
         Some(refused) => Err(Error::Failed {
@@ -333,87 +316,12 @@ fn may_name_a_file(text: &str) -> bool {
         })
 }
 
-/// The file `target`, relative to `root`, its parts separated by `/`, its `.` and `..` read
-/// without the file system; none when it lies outside.
-fn shown(root: &Path, target: &Path) -> Option<String> {
-    let mut normal = PathBuf::new();
-    for component in target.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    let parts: Vec<String> = normal
-        .strip_prefix(root)
-        .ok()?
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    Some(parts.join("/"))
-}
-
-/// Whether the modules of `file`, in the member whose folder is `member`, hold their files in
-/// its own folder, as a `mod.rs` does: a `mod.rs`; the root of a crate, which is the `lib.rs`
-/// or the `main.rs` of `src`, the `build.rs` of the member, a file directly in `src/bin`,
-/// `tests`, `benches` or `examples`, or the `main.rs` of a folder directly in one of them.
-fn holds_its_modules_beside_it(file: &Path, member: &Path) -> bool {
-    let Some(name) = file.file_name() else {
-        return false;
-    };
-    let Some(folder) = file.parent() else {
-        return false;
-    };
-    let roots: Vec<PathBuf> = ROOTS_FOLDERS
-        .iter()
-        .map(|parts| {
-            parts
-                .iter()
-                .fold(member.to_path_buf(), |at, part| at.join(part))
-        })
-        .collect();
-    let in_a_root = |place: &Path| roots.iter().any(|root| root == place);
-    name == MODULE_FOLDER_FILE
-        || in_a_root(folder)
-        || (name == PROGRAM_ROOT && folder.parent().is_some_and(in_a_root))
-        || (CODE_ROOTS.iter().any(|held| name == *held) && folder == member.join(SOURCE_FOLDER))
-        || (name == BUILD_SCRIPT && folder == member)
-}
-
-/// The path that `#[path = "…"]` among `attrs` gives, written plainly or under
-/// `#[cfg_attr(<condition>, …)]`, at any depth.
-fn path_of(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| path_in(&attr.meta))
-}
-
-/// The path that the attribute `meta` gives, plainly or under `cfg_attr`.
-fn path_in(meta: &Meta) -> Option<String> {
-    match meta {
-        Meta::NameValue(pair) if pair.path.is_ident(PATH_ATTRIBUTE) => {
-            crate::hardcoded::reader::text_of(&pair.value)
-        }
-        Meta::List(list) if list.path.is_ident(CONDITIONAL_ATTRIBUTE) => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .ok()?
-            .iter()
-            .skip(1)
-            .find_map(path_in),
-        _ => None,
-    }
-}
-
 /// The files the code of one file names as code: the target of each `#[path]` on a module and of
 /// each `include!` of a literal path.
-struct NamedFiles {
-    /// The folder of the file, where an `include!`, and a `#[path]` outside any inline module,
-    /// start from.
-    folder: PathBuf,
-    /// The folder its modules hold their files in: its own folder for a `mod.rs` or the root of
-    /// a crate, else the folder named after it.
-    modules_folder: PathBuf,
-    /// The folders the inline modules around the item add, by their names or their `#[path]`.
+struct NamedFiles<'a> {
+    /// The file read.
+    file: &'a Path,
+    /// The inline modules around the item, by their names or their `#[path]`.
     within: Vec<String>,
     /// The files named.
     files: Vec<PathBuf>,
@@ -421,41 +329,18 @@ struct NamedFiles {
     refused: Vec<String>,
 }
 
-impl NamedFiles {
-    /// What the code of `file`, in the member whose folder is `member`, names, nothing read yet.
-    fn of(file: &Path, member: &Path) -> Self {
-        let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        let modules_folder = match file.file_stem() {
-            Some(stem) if !holds_its_modules_beside_it(file, member) => folder.join(stem),
-            _ => folder.clone(),
-        };
-        Self {
-            folder,
-            modules_folder,
-            within: Vec::new(),
-            files: Vec::new(),
-            refused: Vec::new(),
-        }
-    }
-}
-
-impl<'ast> Visit<'ast> for NamedFiles {
+impl<'ast> Visit<'ast> for NamedFiles<'_> {
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        let path = path_of(&module.attrs);
+        let path = path_attribute(&module.attrs);
         if module.content.is_none() {
-            if let Some(path) = path {
-                // Outside any inline module, the path starts from the folder of the file;
-                // inside, from the folder its modules hold their files in, then theirs.
-                let start = if self.within.is_empty() {
-                    self.folder.clone()
-                } else {
-                    self.within
-                        .iter()
-                        .fold(self.modules_folder.clone(), |folder, part| {
-                            folder.join(part)
-                        })
+            if path.is_some() {
+                let declared = TestModule {
+                    within: self.within.clone(),
+                    name: module.ident.unraw().to_string(),
+                    path,
                 };
-                self.files.push(start.join(path));
+                self.files
+                    .extend(module_places(self.file, &declared).into_iter().next());
             }
             return;
         }
@@ -466,9 +351,13 @@ impl<'ast> Visit<'ast> for NamedFiles {
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        if crate::hardcoded::reader::last_name(&called.path).as_deref() == Some(INCLUDE_MACRO) {
+        if last_name(&called.path).as_deref() == Some(INCLUDE_MACRO) {
             match called.parse_body::<syn::LitStr>() {
-                Ok(path) => self.files.push(self.folder.join(path.value())),
+                Ok(path) => {
+                    if let Some(folder) = self.file.parent() {
+                        self.files.push(folder.join(path.value()));
+                    }
+                }
                 Err(_) => self.refused.push(called.tokens.to_string()),
             }
         }
@@ -911,6 +800,7 @@ mod tests {
             root,
             &crate::hardcoded::Options {
                 paths: vec![tables.to_owned()],
+                excluded_paths: Vec::new(),
                 allowed_literals: Vec::new(),
                 bounds: false,
                 threads: 1,
