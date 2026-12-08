@@ -197,16 +197,21 @@ pub const SCHEMA: &str = ".t3dd/schema/settings.schema.json";
 
 /// A builder of a development host with the three sets.
 pub fn builder() -> SettingsBuilder {
+    builder_of(&[
+        ("shadow", ShadowSettings::DECL),
+        ("render", LevelSettings::DECL),
+        ("ui_access", AccessSettings::DECL),
+    ])
+}
+
+/// A builder of a development host, with the kinds of lights, and `sets` by their module.
+fn builder_of(sets: &[(&'static str, &'static t3dd_settings::SettingSetDecl)]) -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
     builder.declare_keys(
         "light_kinds",
         &[name_key("sun").into(), name_key("spot").into()],
     );
-    for (module, set) in [
-        ("shadow", ShadowSettings::DECL),
-        ("render", LevelSettings::DECL),
-        ("ui_access", AccessSettings::DECL),
-    ] {
+    for &(module, set) in sets {
         if let Err(error) = builder.add_set(ModuleName(module), set) {
             panic!("the set {} is taken: {error}", set.type_name);
         }
@@ -222,20 +227,12 @@ pub fn index() -> DeclIndex {
 /// The index of the sets of `shadow` and `render`, without `ui_access`: what an older build
 /// knew.
 pub fn index_without_access() -> DeclIndex {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.declare_keys(
-        "light_kinds",
-        &[name_key("sun").into(), name_key("spot").into()],
-    );
-    for (module, set) in [
+    builder_of(&[
         ("shadow", ShadowSettings::DECL),
         ("render", LevelSettings::DECL),
-    ] {
-        if let Err(error) = builder.add_set(ModuleName(module), set) {
-            panic!("the set {} is taken: {error}", set.type_name);
-        }
-    }
-    builder.decl_index().clone()
+    ])
+    .decl_index()
+    .clone()
 }
 
 /// The registry frozen with `files`.

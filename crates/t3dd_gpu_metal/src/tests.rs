@@ -24,6 +24,7 @@ use t3dd_gpu::{
 };
 
 use t3dd_metal_bridge as bridge;
+use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::device::MetalDevice;
@@ -233,10 +234,11 @@ fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
 /// Fixed (structure): the cores of the machine the images of the tests run on.
 const IMAGE_CORES: u16 = 2;
 
-/// The graph of the images of `device` on one worker of frame: its encoding, then its
-/// submission.
+/// The graph of the images of `device` on one worker of frame and one of service, which never
+/// helps the frame: its encoding, then its submission.
 pub(crate) fn images(device: &Arc<GpuDevice>) -> TestImages {
-    TestImages::new(device, &one_level_machine(IMAGE_CORES), 1, true)
+    let config = SchedulerConfig::for_tests(1, 1);
+    TestImages::new(device, &one_level_machine(IMAGE_CORES), &config, true)
 }
 
 /// A render pass on `role` of `device` on `colors`, with nothing in it.
@@ -1745,6 +1747,77 @@ fn a_wake_wait_returns_at_once() {
     );
 }
 
+/// `a_second_waiter_arms_then_the_bound_thread_takes_its_notification` (`docs/design/gpu.md`
+/// amendment 34 line 10 (c)): the watcher bound to this thread, a wait from another thread reads
+/// the values, arms the notification of the next value of the main queue, then is refused at its
+/// sleep: `Woken` at once, its notification armed. Once that value is reached, the notification
+/// wakes the bound thread, which takes it and arms its own value, the one after, again; that one
+/// reached too, no notification is left in flight at the close. Faults posed, seen failing: the
+/// refusal read as a deadline passed (`TimedOut`); the notification taken by the bound thread
+/// kept armed.
+#[test]
+fn a_second_waiter_arms_then_the_bound_thread_takes_its_notification() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let metal = metal(&device);
+    let watch = &metal.watch;
+    let main = device.queues().native(QueueRole::Main);
+    let native = metal
+        .native_queue(main)
+        .unwrap_or_else(|error| panic!("a native queue: {error:?}"));
+    let submitted = metal.bridge().submitted(native);
+    let next = [NativeWait {
+        queue: main,
+        value: submitted + 1,
+    }];
+    let after = [NativeWait {
+        queue: main,
+        value: submitted + 2,
+    }];
+    let short = NanoDuration::from_duration(SHORT_DEADLINE);
+    // This thread sleeps once, and is the bound one: a wake left by the opening is taken first.
+    let deadline = Instant::now() + PATIENCE;
+    while watch.wait_any(metal, &after, short) != WaitOutcome::TimedOut {
+        assert!(Instant::now() < deadline, "the bound thread sleeps");
+    }
+    assert_eq!(watch.armed_at(main), Some(after[0].value));
+    let long = NanoDuration::from_duration(CUT_DEADLINE);
+    let (outcome, took) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let started = Instant::now();
+                (watch.wait_any(metal, &next, long), started.elapsed())
+            })
+            .join()
+            .unwrap_or_else(|_| panic!("the second waiter ends"))
+    });
+    assert!(
+        outcome == WaitOutcome::Woken && took < WOKEN_WITHIN,
+        "the second waiter is refused at its sleep: {outcome:?} after {took:?}"
+    );
+    assert_eq!(
+        watch.armed_at(main),
+        Some(next[0].value),
+        "the second waiter armed its value"
+    );
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    assert_eq!(value, next[0].value, "the value armed is submitted");
+    reach(&device, QueueRole::Main, value);
+    let started = Instant::now();
+    while watch.armed_at(main) != Some(after[0].value) {
+        assert!(
+            started.elapsed() < WOKEN_WITHIN,
+            "the bound thread takes the notification: armed at {:?}",
+            watch.armed_at(main)
+        );
+        let _ = watch.wait_any(metal, &after, short);
+    }
+    // The value of the bound thread reached: nothing left in flight at the close.
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    reach(&device, QueueRole::Main, value);
+}
+
 /// The copy queue wakes the watch while the main queue is still short of its value: one
 /// notification armed per queue, the first reached wakes it. In `notify`, the wait sleeps in one
 /// piece to its deadline, so nothing but a notification ends it before. Fault posed: only the
@@ -2450,12 +2523,11 @@ fn a_background_round_allocates_nothing() {
         }
     }
     let (copies, ticket) = record(&card);
-    // The first wait binds the watch thread, once.
+    // A wait already reached, inside the count: it reads the values and never sleeps.
     let reached = [NativeWait {
         queue: main,
         value: 0,
     }];
-    let _ = metal.wait_any(&reached, NanoDuration(0));
     // The path of a submission alone: an encoding, a submission, the value read, a wait already
     // reached; the service point is off the image.
     let mut submitted = None;
@@ -2619,6 +2691,44 @@ fn own_allocation_ready_is_noted_by_its_service_point() {
     );
     assert!(backend.release_readback_ring(ring).is_ok());
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
+}
+
+/// `the_native_table_follows_the_epochs` (`docs/design/gpu.md` amendment 34 line 9 (d)), on the
+/// card: the reading of the table of the native objects (`native_table` of `gpu.status`) says the
+/// capacity of the table of the boundary, its slots spent and the epoch it reached; that epoch
+/// rises after a retirement and service points, and a reading says the epoch the boundary reached
+/// then. Fault posed: the realization that says `Some(0)`, seen failing.
+#[test]
+fn the_native_table_follows_the_epochs() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let backend = metal(&device);
+    let (slots, spent_slots) = backend.bridge().object_slots();
+    let before = device.native_table();
+    assert_eq!(before.slots, u64::try_from(slots).unwrap_or(u64::MAX));
+    assert_eq!(before.spent_slots, spent_slots);
+    let Some(epoch) = before.reached_epoch else {
+        panic!("Metal keeps epochs");
+    };
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    let mut reached = None;
+    serve_until(&device, "the epoch reached rises past a retirement", || {
+        reached = device.native_table().reached_epoch;
+        reached.is_some_and(|reached| reached > epoch)
+    });
+    // No service point since that reading: the boundary is still at its epoch.
+    assert_eq!(
+        reached,
+        Some(backend.bridge().reached_epoch()),
+        "the epoch the boundary reached"
+    );
 }
 
 /// A service point refused (another caller of the epochs) made nothing ready: it says nothing,

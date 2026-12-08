@@ -43,9 +43,9 @@ mod apple {
         ClearColor, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange,
         HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind,
         NativeBatch, NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassStages, PoolSizes,
-        PresentReserves, PresentedKind, PresentedTimesMode, SpentBatch, SurfaceImage, SurfaceTimes,
-        TextureDesc, TextureFormat, TextureUsage, create_surface, kept_at_close, main_thread, open,
-        prime_this_thread,
+        PresentReserves, PresentedKind, PresentedTime, PresentedTimesMode, SpentBatch,
+        SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface,
+        kept_at_close, main_thread, open, prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 39] = [
+    const TESTS: [Test<Body>; 40] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -219,6 +219,11 @@ mod apple {
             name: "presented_times_read_once_per_turn",
             allocation: false,
             body: presented_times_read_once_per_turn,
+        },
+        Test {
+            name: "times_are_handed_once",
+            allocation: false,
+            body: times_are_handed_once,
         },
         Test {
             name: "replaced_link_updates_never_starve_the_layer",
@@ -387,6 +392,13 @@ mod apple {
     /// The value, or the failure of the test.
     fn some<T>(value: Option<T>, what: &str) -> Result<T, String> {
         value.ok_or_else(|| what.to_owned())
+    }
+
+    /// The times `surface` hands now, taken: handed once, they are not handed again.
+    fn taken(surface: &mut BridgeSurface) -> Vec<PresentedTime> {
+        let mut times = Vec::new();
+        surface.take_presented_times(&mut |time| times.push(time));
+        times
     }
 
     /// One reserve of presentation on the first queue of `device`: what every surface of the tests
@@ -1353,16 +1365,39 @@ mod apple {
             opaque: false,
             ..COPY_LAYER
         };
-        let Some(mut made) = made_with(main, api, &see_through)? else {
+        switch_follows_configure(
+            (main, api),
+            &see_through,
+            |layer| layer.isOpaque(),
+            [
+                "a layer made not opaque",
+                "configure, opaque",
+                "a layer set opaque",
+                "configure, not opaque",
+                "a layer set not opaque again",
+            ],
+        )
+    }
+
+    /// A switch of a layer, read by `read`: off on a layer made with `off`; on once `configure`
+    /// is given `COPY_LAYER`, which has it on; off again once given `off`. `said`: the five
+    /// steps, in this order, for the messages of a failure. On the path `api`.
+    fn switch_follows_configure(
+        (main, api): (MainThreadMarker, ApiPath),
+        off: &LayerDesc,
+        read: fn(&CAMetalLayer) -> bool,
+        said: [&str; 5],
+    ) -> Ran {
+        let Some(mut made) = made_with(main, api, off)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let layer = layer_of(&made.parent)?;
-        check(!layer.isOpaque(), "a layer made not opaque")?;
+        check(!read(&layer), said[0])?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        must(surface.configure(&COPY_LAYER), "configure, opaque")?;
-        check(layer.isOpaque(), "a layer set opaque")?;
-        must(surface.configure(&see_through), "configure, not opaque")?;
-        check(!layer.isOpaque(), "a layer set not opaque again")?;
+        must(surface.configure(&COPY_LAYER), said[1])?;
+        check(read(&layer), said[2])?;
+        must(surface.configure(off), said[3])?;
+        check(!read(&layer), said[4])?;
         Ok(Outcome::Passed)
     }
 
@@ -1620,23 +1655,18 @@ mod apple {
             display_sync: false,
             ..COPY_LAYER
         };
-        let Some(mut made) = made_with(main, api, &immediate)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
-        };
-        let layer = layer_of(&made.parent)?;
-        check(
-            !layer.displaySyncEnabled(),
-            "a layer made without the synchronisation",
-        )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        must(surface.configure(&COPY_LAYER), "configure, synchronised")?;
-        check(layer.displaySyncEnabled(), "a layer set synchronised")?;
-        must(surface.configure(&immediate), "configure, immediate")?;
-        check(
-            !layer.displaySyncEnabled(),
-            "a layer set without the synchronisation again",
-        )?;
-        Ok(Outcome::Passed)
+        switch_follows_configure(
+            (main, api),
+            &immediate,
+            |layer| layer.displaySyncEnabled(),
+            [
+                "a layer made without the synchronisation",
+                "configure, synchronised",
+                "a layer set synchronised",
+                "configure, immediate",
+                "a layer set without the synchronisation again",
+            ],
+        )
     }
 
     /// `present_output_follows_the_layer_path` (F21): on a layer of the path `copy`, a
@@ -1919,7 +1949,7 @@ mod apple {
     }
 
     /// `presented_times_read_once_per_turn` (§3.20, P149): on a surface set to estimate, the time
-    /// of an image presented enters its history when the images presented are read, and only
+    /// of an image presented is handed when the images presented are read, and only
     /// then. Without a link, `acquire` reads; `present` never does. With a link, `link_update`
     /// reads, and the `acquire` after it does not: a time presented between the two waits for the
     /// next `link_update`.
@@ -1956,7 +1986,7 @@ mod apple {
             new_view(main, 0.0, 0.0, SIDE, SIDE),
         ];
         let mut surface = made(&parents[0])?;
-        let entries = |surface: &BridgeSurface| surface.presented_times().concat().len();
+        let entries = |surface: &mut BridgeSurface| taken(surface).len();
         // Without a link: two images presented one after the other, the second while the time of
         // the first waits to be read.
         let images = [
@@ -1969,9 +1999,9 @@ mod apple {
                 "present",
             )?;
         }
-        check(entries(&surface) == 0, "present reads nothing")?;
+        check(entries(&mut surface) == 0, "present reads nothing")?;
         drop(surface.acquire());
-        check(entries(&surface) == 2, "acquire without a link reads")?;
+        check(entries(&mut surface) == 2, "acquire without a link reads")?;
         // With a link, on a layer no image was taken from without it.
         let mut surface = made(&parents[1])?;
         let sink = DisplayLinkSink {
@@ -1987,12 +2017,63 @@ mod apple {
         )?;
         drop(surface.acquire());
         check(
-            entries(&surface) == 0,
+            entries(&mut surface) == 0,
             "the acquire after link_update reads nothing",
         )?;
         run_until(|| surface.link_update().is_some(), "an update of the link")?;
-        check(entries(&surface) == 1, "link_update reads")?;
+        check(entries(&mut surface) == 1, "link_update reads")?;
         must(control.set_paused(true, main), "the link paused")?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `times_are_handed_once` (`docs/design/gpu.md` amendment 34 line 2 (d)): on a surface set
+    /// to estimate, after a turn, a first taking hands the times of the images presented, a second
+    /// none. Fault posed: the taking that does not empty the times, the second hands them again,
+    /// seen failing.
+    fn times_are_handed_once(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
+        let Some(mut opened) = device(ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
+        let device = &opened.device;
+        let estimate = SurfaceTimes {
+            mode: PresentedTimesMode::Estimate,
+            ..TIMES
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let mut surface = must(
+            create_surface(
+                device,
+                &handle_of(&parent),
+                &COPY_LAYER,
+                EXTENT,
+                estimate,
+                one_reserve(device)?,
+                main,
+            ),
+            "a surface set to estimate",
+        )?;
+        let images = [
+            some(surface.acquire(), "an image")?,
+            some(surface.acquire(), "a second image")?,
+        ];
+        let presented = images.len();
+        for image in images {
+            must(
+                presenter.present(device, &mut surface, image, None)?,
+                "present",
+            )?;
+        }
+        // The turn after: `acquire` reads the times of the images presented.
+        drop(surface.acquire());
+        check(
+            taken(&mut surface).len() == presented,
+            "the first taking hands every time",
+        )?;
+        check(taken(&mut surface).is_empty(), "the second hands none")?;
         Ok(Outcome::Passed)
     }
 
@@ -2260,10 +2341,10 @@ mod apple {
     /// shown by the test of the same name in `src/times.rs`, with times the test gives. Here, a
     /// surface set to keep its images presents many more than its layer has: each comes back once
     /// its batch is done and is kept until its time, at most as many as the layer has images, so
-    /// that its history fills, of times of the images presented only, and replaces its oldest,
-    /// counted. A surface set to estimate keeps none: its times are the ones aimed at, `Estimated`,
-    /// entered once their image is submitted, never for an image whose batch is thrown away. On
-    /// each path.
+    /// that its times not taken fill, of times of the images presented only, and lose their
+    /// oldest, counted. A surface set to estimate keeps none: its times are the ones aimed at,
+    /// `Estimated`, entered once their image is submitted, never for an image whose batch is
+    /// thrown away. On each path.
     fn presented_image_is_kept_until_its_time(main: MainThreadMarker) -> Ran {
         each_path(main, kept_until_its_time_on)
     }
@@ -2282,10 +2363,10 @@ mod apple {
             must(presenter.present(device, surface, image, None)?, "present")?;
         }
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let times = surface.presented_times().concat();
+        let times = taken(surface);
         check(
             times.len() == TIMES.history_images.get(),
-            "the history fills with the images kept, at most as many as the layer has",
+            "the times not taken fill with the images kept, at most as many as the layer has",
         )?;
         check(
             times
@@ -2295,8 +2376,8 @@ mod apple {
         )?;
         let counters = surface.counters();
         check(
-            counters.times_overwritten > 0,
-            "the history full replaces its oldest, counted",
+            counters.times_lost > 0,
+            "the times not taken full lose their oldest, counted",
         )?;
         // Set to estimate: nothing kept, the time aimed at given as it is.
         let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
@@ -2326,7 +2407,7 @@ mod apple {
         must(presenter.pool.discard(thrown), "the batch thrown away")?;
         let image = some(surface.acquire(), "the image held again")?;
         check(
-            surface.presented_times().concat().is_empty(),
+            taken(&mut surface).is_empty(),
             "an image never submitted has no time",
         )?;
         let aimed = ahead();
@@ -2336,7 +2417,7 @@ mod apple {
         )?;
         // Its time enters at the submission, read on the thread of presentation.
         drop(surface.acquire());
-        let times = surface.presented_times().concat();
+        let times = taken(&mut surface);
         check(
             times.len() == 1
                 && times[0].kind == PresentedKind::Estimated
@@ -2658,7 +2739,9 @@ mod apple {
     /// link, a new image of the layer (`nextDrawable`), then the image held; a presentation in a
     /// submission of several batches that it cuts (under Metal 4, the run before it, its own
     /// commit, the run after it); with a link, the image `link_update` took, then the one waiting
-    /// in the sink. The delegate runs on the counted thread.
+    /// in the sink. The delegate runs on the counted thread. The times each acquisition read are
+    /// taken in the count, by a sink that allocates nothing (`docs/design/gpu.md` amendment 34
+    /// line 2).
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -2687,9 +2770,11 @@ mod apple {
             must(device.create_pool(queue), "a pool")?,
             must(device.create_pool(queue), "a pool")?,
         ];
+        let mut handed = 0_u64;
         let mut cut_by_a_presentation = || -> Result<(), String> {
             let surface = some(made.surface.as_mut(), "the surface")?;
             let image = some(surface.acquire(), "an image")?;
+            surface.take_presented_times(&mut |_| handed += 1);
             must(
                 presenter.present_between(device, surface, image, &mut pools)?,
                 "present between two batches",
@@ -2705,13 +2790,9 @@ mod apple {
             counted == 0,
             "a submission cut by a batch that presents allocated",
         )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
         check(
-            surface
-                .presented_times()
-                .iter()
-                .any(|part| !part.is_empty()),
-            "the reading of the images presented was counted",
+            handed > 0,
+            "the times of the images presented were taken in the count",
         )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),

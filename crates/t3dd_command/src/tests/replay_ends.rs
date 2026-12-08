@@ -372,17 +372,6 @@ fn an_expired_call_answered_after_the_end_does_not_send_the_mark() -> Outcome {
     the_mark_waits_for_the_first_move(&registry, &mut track)
 }
 
-/// A source of another machine: its game actions take places in the windows of duplicates.
-fn remote(number: u32) -> CallSource {
-    CallSource::new(
-        number,
-        crate::ids::CallOrigin::Network,
-        crate::endpoint::Grants::NONE.grant_all(),
-        (crate::ids::AuthorKind::Agent, 1),
-        false,
-    )
-}
-
 #[test]
 fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
     let registry = registry()?;
@@ -396,7 +385,7 @@ fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
     let tick = t3dd_base::TickIndex(0);
     let _ = first.submit_due(&registry, tick);
     let _ = second.submit_due(&registry, tick);
-    let mut held = remote(9);
+    let mut held = agent_source(9, crate::ids::CallOrigin::Network);
     moved(&registry, &mut held, 1)?;
     track.step(&registry);
     for envelope in drain(&registry) {
@@ -412,7 +401,7 @@ fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
         "the second replay and the live source keep theirs"
     );
     // The mark of a live source frees its place alone, another live source holding one.
-    let mut other = remote(10);
+    let mut other = agent_source(10, crate::ids::CallOrigin::Network);
     moved(&registry, &mut other, 1)?;
     track.step(&registry);
     let _ = drain(&registry);

@@ -3,8 +3,8 @@
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person, a file written by hand, the registry of the sets of a crate, and the facts of a
-//! synthetic machine.
+//! of a person, a file written by hand, the registry of the sets of a crate, the facts of a
+//! synthetic machine, and the waits of a reload a lot said.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -197,4 +197,21 @@ pub fn synthetic_facts(name: &str) -> FactSet {
         Some(machine) => machine.facts,
         None => panic!("the synthetic machine {name}"),
     }
+}
+
+/// The waits of `target` the last lot of `service` said: each world and the value that waits.
+pub fn reload_waits(
+    service: &crate::commands::SettingsService,
+    target: crate::ReloadTarget,
+) -> Vec<(t3dd_base::TrackId, Option<u64>)> {
+    service
+        .pending_reloads(target)
+        .iter()
+        .map(|reload| {
+            (
+                reload.track,
+                reload.value.as_ref().and_then(SettingValue::as_unsigned),
+            )
+        })
+        .collect()
 }

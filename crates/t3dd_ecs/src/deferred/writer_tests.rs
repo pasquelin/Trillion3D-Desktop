@@ -14,12 +14,10 @@ use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
 use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::registry::decl::BundleValue;
-use crate::registry::rules::test_facts;
 use crate::settings::CACHED_TYPES_MOST;
 use crate::test_support::type_key;
 use crate::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsRules, ReflectedValues,
-    TypeRegistry, World,
+    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, ReflectedValues, World,
 };
 
 /// A position: a value of a column.
@@ -43,10 +41,7 @@ fn writes_world() -> Result<(World, WriterId), EcsError> {
 
 /// A world of the types of `set`, one lane per writer, and the writer of the node of rank 1.
 fn world_of(set: &'static ComponentSet) -> Result<(World, WriterId), EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(set);
-    let facts = test_facts();
-    let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+    let mut world = crate::test_support::world_of_sets(&[set])?;
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
     Ok((world, writer))

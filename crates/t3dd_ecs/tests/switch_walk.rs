@@ -5,6 +5,8 @@
 //! once, only when its bit changes; the accesses are a read and a write; a walk allocates
 //! nothing.
 
+#[path = "common/accesses.rs"]
+mod accesses;
 #[path = "common/changed_rows.rs"]
 mod changed_rows;
 #[path = "common/machine.rs"]
@@ -25,8 +27,8 @@ use t3dd_ecs::query::{
     AccessMode, AnyRowsChanged, Enabled, QueryState, RowFilter, Switch, SwitchMut,
 };
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsRules, EntityHandle,
-    ReflectedValues, TypeRegistry, World, component_set,
+    Component, ComponentDecl, ComponentSet, EcsError, EcsRules, EntityHandle, ReflectedValues,
+    TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -256,15 +258,6 @@ fn by_runs<T: Component, F: RowFilter>(
     Ok(seen)
 }
 
-/// The accesses `state` declares, in order.
-fn accesses_of<D: t3dd_ecs::query::RowAccess, F: RowFilter>(
-    state: &QueryState<D, F>,
-) -> Vec<(ComponentKey, AccessMode)> {
-    let mut seen = Vec::new();
-    state.accesses(&mut |key, mode| seen.push((key, mode)));
-    seen
-}
-
 /// A world, and its entities, whose lamps were flipped by a walk that writes them, as a system
 /// does (`set_toggle`), and by the world (`set_enabled_now`), written, and born, in the first
 /// step (`FIRST_STEP`); whose flags were switched on before it and in it, and born in it.
@@ -466,7 +459,7 @@ fn switch_shares_the_block_of_its_filter() -> Outcome {
     let lamps = world_view::<Lamp>(&world, &entities, since)?;
     // A filter on the type the access sets: no store of its own, one access of the type.
     let mut lit = QueryState::<SwitchMut<Lamp>, Enabled<Lamp>>::new(world.types())?;
-    assert_eq!(accesses_of(&lit), [(lamp, AccessMode::Write)]);
+    assert_eq!(accesses::accesses_of(&lit), [(lamp, AccessMode::Write)]);
     // Its walk reads the chunk the access holds to write: a second borrow would be refused.
     open(&mut world, NEXT_STEP)?;
     let mut switched_off = 0;
@@ -494,7 +487,7 @@ fn switch_shares_the_block_of_its_filter() -> Outcome {
     let mut moved =
         QueryState::<(Switch<Lamp>, &Spot), AnyRowsChanged<(Spot, Lamp)>>::new(world.types())?;
     assert_eq!(
-        accesses_of(&moved),
+        accesses::accesses_of(&moved),
         [(lamp, AccessMode::Read), (spot, AccessMode::Read)]
     );
     let mut kept = 0;
@@ -580,16 +573,16 @@ fn switch_accesses_are_read_and_write() -> Outcome {
     let world = world()?;
     let (lamp, spot) = (type_key::<Lamp>(&world)?, type_key::<Spot>(&world)?);
     let read = QueryState::<Switch<Lamp>>::new(world.types())?;
-    assert_eq!(accesses_of(&read), [(lamp, AccessMode::Read)]);
+    assert_eq!(accesses::accesses_of(&read), [(lamp, AccessMode::Read)]);
     let write = QueryState::<(SwitchMut<Lamp>, &Spot)>::new(world.types())?;
     assert_eq!(
-        accesses_of(&write),
+        accesses::accesses_of(&write),
         [(lamp, AccessMode::Write), (spot, AccessMode::Read)]
     );
     // A switch read beside its type read: one read. Set beside it: refused, a type written is
     // touched once.
     let both = QueryState::<(Switch<Lamp>, &Lamp)>::new(world.types())?;
-    assert_eq!(accesses_of(&both), [(lamp, AccessMode::Read)]);
+    assert_eq!(accesses::accesses_of(&both), [(lamp, AccessMode::Read)]);
     for refused in [
         QueryState::<(SwitchMut<Lamp>, &Lamp)>::new(world.types()).err(),
         QueryState::<(&mut Lamp, Switch<Lamp>)>::new(world.types()).err(),

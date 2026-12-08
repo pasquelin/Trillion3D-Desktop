@@ -7,10 +7,9 @@ use std::ops::Range;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
-    AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowAccess, RowFilter, RowsChanged,
-    With, Without,
+    AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowsChanged, With, Without,
 };
-use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, StorageShare, World};
+use t3dd_ecs::{EcsError, EntityHandle, StorageShare, World};
 use t3dd_tasks::WorkPlan;
 
 use crate::support::{
@@ -30,15 +29,6 @@ type EightReads<'a> = (
     &'a Position,
     &'a Position,
 );
-
-/// What `state` declares it borrows, in order.
-fn declared<D: RowAccess, F: RowFilter>(
-    state: &QueryState<D, F>,
-) -> Vec<(ComponentKey, AccessMode)> {
-    let mut out = Vec::new();
-    state.accesses(&mut |key, mode| out.push((key, mode)));
-    out
-}
 
 /// Whether `outcome` is the refusal of a query.
 fn refused<T>(outcome: Result<T, EcsError>) -> bool {
@@ -131,7 +121,7 @@ fn a_query_declares_what_it_borrows() -> Outcome {
     // A filter by presence borrows no store: it declares nothing.
     let frozen = QueryState::<(&Position, &Velocity), With<Frozen>>::new(&types)?;
     assert_eq!(
-        declared(&frozen),
+        crate::accesses::accesses_of(&frozen),
         [
             (key("move.position")?, AccessMode::Read),
             (key("move.velocity")?, AccessMode::Read),
@@ -143,7 +133,7 @@ fn a_query_declares_what_it_borrows() -> Outcome {
         (RowsChanged<Velocity>, RowsChanged<Position>, Without<Cell>),
     >::new(&types)?;
     assert_eq!(
-        declared(&twice),
+        crate::accesses::accesses_of(&twice),
         [
             (key("move.position")?, AccessMode::Read),
             (key("move.velocity")?, AccessMode::Read),
@@ -151,7 +141,7 @@ fn a_query_declares_what_it_borrows() -> Outcome {
     );
     let written = QueryState::<&mut Position, Enabled<Moving>>::new(&types)?;
     assert_eq!(
-        declared(&written),
+        crate::accesses::accesses_of(&written),
         [
             (key("move.position")?, AccessMode::Write),
             (key("move.moving")?, AccessMode::Read),

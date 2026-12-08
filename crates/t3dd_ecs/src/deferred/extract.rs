@@ -1153,11 +1153,10 @@ mod tests {
     use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
-    use crate::registry::rules::test_facts;
-    use crate::test_support::types_of;
+    use crate::test_support::{types_of, world_of_sets};
     use crate::{
-        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsRules, EntityHandle,
-        ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
+        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
+        ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
         ReflectedValues, RelationDecl, RelationTargets, Storage, World,
     };
 
@@ -1310,13 +1309,7 @@ mod tests {
 
     /// A world of the module `pass`, on a machine of a cache of 128 KiB.
     fn world() -> Result<World, EcsError> {
-        world_of(&[&PASS_TYPES])
-    }
-
-    /// A world of the types of `sets`, on a machine of a cache of 128 KiB.
-    fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
-        let facts = test_facts();
-        World::new(&types_of(sets)?, &EcsRules::with_rules(facts))
+        world_of_sets(&[&PASS_TYPES])
     }
 
     /// An entity of the types whose bits `shape` sets, in the order spot, weight, size, speed,
@@ -1432,7 +1425,7 @@ mod tests {
         let mut small = world()?;
         let three = made(&mut small, 3, |_| 0b1)?;
         let with_small = bytes_of(&mut small, &three, &arrival)?;
-        let mut large = world_of(&[&PASS_TYPES, &FAR_TYPES])?;
+        let mut large = world_of_sets(&[&PASS_TYPES, &FAR_TYPES])?;
         let three = made(&mut large, 3, |_| 0b1)?;
         made(&mut large, 63, |at| at + 1)?;
         let with_large = bytes_of(&mut large, &three, &arrival)?;
@@ -1545,7 +1538,7 @@ mod tests {
     fn a_moved_value_finds_its_key_of_arrival_by_the_cursor() -> Result<(), EcsError> {
         // The types of `far` come first here: the keys here differ from those of arrival.
         let arrival = types_of(&[&PASS_TYPES])?;
-        let mut world = world_of(&[&FAR_TYPES, &PASS_TYPES])?;
+        let mut world = world_of_sets(&[&FAR_TYPES, &PASS_TYPES])?;
         for (key_here, key_there) in [
             (
                 world.cells.types.key_of_decl(Weight::DECL),
@@ -1791,7 +1784,7 @@ mod tests {
         let arrival = types_of(&[&PASS_TYPES, &IDLE_TYPES])?;
         let mut asked = Vec::new();
         for sets in [&[&PASS_TYPES][..], &[&PASS_TYPES, &IDLE_TYPES][..]] {
-            let mut world = world_of(sets)?;
+            let mut world = world_of_sets(sets)?;
             let entities = made(&mut world, 20, |_| 0b1)?;
             for &entity in &entities {
                 world.insert_now(entity, Note(1))?;
@@ -1809,7 +1802,7 @@ mod tests {
         assert_eq!(asked, vec![(0, 20), (0, 20)]);
         // A link fills its store: it is read once for the links, and asked twice about each
         // entity as it leaves (as a source, as a target).
-        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES])?;
         let entities = made(&mut world, 20, |_| 0b1)?;
         for &entity in &entities {
             world.insert_now(entity, Note(1))?;
@@ -1840,7 +1833,7 @@ mod tests {
     /// it finds its room made.
     #[test]
     fn a_passage_gives_back_the_lists_of_the_world() -> Result<(), EcsError> {
-        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES])?;
         let room = |world: &World| (world.live_relations.capacity(), world.live_keyed.capacity());
         let made_room = room(&world);
         assert!(made_room.0 > 0 && made_room.1 > 0);
@@ -1907,7 +1900,7 @@ mod tests {
     /// gives the world new types leaves it the lists made for them, never the older ones.
     #[test]
     fn an_observer_that_rekeys_keeps_the_lists_made_for_the_new_types() -> Result<(), EcsError> {
-        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES])?;
         let entities = made(&mut world, 4, |_| 0b1)?;
         let larger = types_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES, &KEEP_TYPES])?;
         let done = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
@@ -1961,7 +1954,7 @@ mod tests {
     /// is never asked about an entity.
     #[test]
     fn empty_stores_of_links_never_close_a_selection() -> Result<(), EcsError> {
-        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
         let entities = made(&mut world, 10, |_| 0b1)?;
         let tie = world
             .cells
@@ -1996,7 +1989,7 @@ mod tests {
     /// same, as it is for a selection that holds entities.
     #[test]
     fn an_empty_selection_borrows_no_store_of_links() -> Result<(), EcsError> {
-        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let mut world = world_of_sets(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
         let weight = world
             .cells
             .types

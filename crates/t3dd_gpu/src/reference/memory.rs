@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
+    NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
@@ -425,6 +425,12 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self.levers.retire_refused() {
+            return Err(GpuError::NativeRefused {
+                object: "a retirement",
+            });
+        }
         self.execution.retire(slot, &self.objects)
     }
 
@@ -433,6 +439,8 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn service(&self) -> ServiceNote {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.levers.serve_inside();
         self.readback.service(&self.objects);
         self.settle_reserves();
         self.service_note()
@@ -494,6 +502,10 @@ impl ObjectBackend for ReferenceDevice {
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         self.ring.switch(ring)
+    }
+
+    fn native_table(&self) -> NativeTableReading {
+        self.objects.native_table()
     }
 }
 

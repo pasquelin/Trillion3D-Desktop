@@ -37,9 +37,20 @@ pub fn test_rules_with_l1d(l1d_bytes: u32) -> EcsRules {
     })
 }
 
+/// The rules of the machine of the tests.
+pub fn test_rules() -> EcsRules {
+    EcsRules::with_rules(test_facts())
+}
+
 /// A world of `types`, frozen, under the rules of the machine of the tests.
 pub fn test_world(types: TypeRegistry) -> Result<World, EcsError> {
-    World::new(&types.freeze()?, &EcsRules::with_rules(test_facts()))
+    World::new(&types.freeze()?, &test_rules())
+}
+
+/// A world of the types of the modules `sets`, declared in this order, under the rules of the
+/// machine of the tests.
+pub fn world_of_sets(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
+    World::new(&types_of(sets)?, &test_rules())
 }
 
 /// The types of the modules `sets`, declared in this order, frozen.

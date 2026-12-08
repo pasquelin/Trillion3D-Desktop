@@ -691,11 +691,7 @@ mod tests {
         NameRule, ReflectError, ReflectReader, TextSpan, UnknownFields, ValueEvent, value_as,
     };
 
-    use crate::registry::rules::test_facts;
-    use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, ReflectedValues, TypeRegistry,
-        World,
-    };
+    use crate::{Component, ComponentDecl, ComponentSet, EcsError, ReflectedValues, World};
 
     /// A light: a reach without a range, a level within one.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -717,10 +713,7 @@ mod tests {
 
     /// A world of the module `glow`, on a machine of a cache of 128 KiB.
     fn glow_world() -> Result<World, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&GLOW_TYPES);
-        let facts = test_facts();
-        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+        crate::test_support::world_of_sets(&[&GLOW_TYPES])
     }
 
     #[test]
