@@ -597,13 +597,7 @@ impl StructureLog {
                 self.count();
                 return given > 0;
             }
-            self.make_room(
-                [records.len(), removals],
-                CutLimits {
-                    bytes,
-                    records: [most; RINGS],
-                },
-            );
+            self.make_room([records.len(), removals], bytes, most);
         }
         if !fits {
             self.segments.push_back(Segment {
@@ -642,17 +636,16 @@ impl StructureLog {
 
     /// Out of a step, before `incoming` records come in each ring (`CHANGES`, `REMOVALS`):
     /// makes room in each ring that needs more — its records, and the more of what comes and of
-    /// what a loader was promised —, the two rings together within `limits.records`. A ring
+    /// what a loader was promised —, the two rings together within `most` records. A ring
     /// that grows doubles (`RING_GROWTH`), so that a long run of changes at the boundary moves
     /// the rings a logarithmic count of times. Where the bound leaves no room to double, the
     /// other ring gives room back only when this ring cannot even take what it must, or when
     /// the other takes records now and holds more room than this ring wants: the rings come
     /// to share the bound, and stay so. A ring that takes nothing now keeps its room (a
     /// creation leaves the ring of the removals as it is; `trim` gives that room back). Then
-    /// the oldest records go until each ring holds its own in its room, and the rooms are set:
-    /// their sum never passes the bound.
-    fn make_room(&mut self, incoming: [usize; RINGS], limits: CutLimits) {
-        let most = limits.records[CHANGES];
+    /// the oldest records go, within `bytes` too, until each ring holds its own in its room,
+    /// and the rooms are set: their sum never passes the bound.
+    fn make_room(&mut self, incoming: [usize; RINGS], bytes: u64, most: usize) {
         let promised = [self.promised, self.promised_removals];
         let lens = [self.records.len(), self.removals.len()];
         let mut room = [self.records.capacity(), self.removals.capacity()];
@@ -676,7 +669,7 @@ impl StructureLog {
             room[grows] = room[grows].max(want.min(most.saturating_sub(room[other])));
         }
         self.cut_oldest(CutLimits {
-            bytes: limits.bytes,
+            bytes,
             records: core::array::from_fn(|at| room[at].saturating_sub(least[at])),
         });
         set_room(&mut self.records, room[CHANGES]);
