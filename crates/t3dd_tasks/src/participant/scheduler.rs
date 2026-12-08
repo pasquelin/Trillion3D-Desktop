@@ -347,13 +347,24 @@ impl SchedulerControl {
 
     /// Starts `count` more waited workers (amendment 42 point 5 (b)), in free places, after the
     /// workers of the two families: never placed on units, never stealing, so with no domain.
-    /// Fails with the number kept or started before the error.
+    /// Never more waited workers at once than the places reserved for them at start
+    /// (`waited_places`): past them, the missing ones are not born — a place of the two
+    /// families is never taken (amendment 42 point 12, amendment 46 point 1). Fails with the
+    /// number kept or started before the error.
     fn grow_waited(&self, count: u32) -> Result<(), (u32, TaskError)> {
         let shared = &self.shared;
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
+        // Every place a waited worker holds, one leaving included: its place is not free yet.
+        let mut held = shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| slot.occupant() == Occupant::WaitedWorker)
+            .count();
         for place in 0..shared.worker_places {
             if started == count {
                 return Ok(());
+            }
+            if held >= shared.waited_places {
+                break;
             }
             let slot = &shared.slots[place];
             if slot.occupant() != Occupant::Free || !slot.queues_empty() {
@@ -369,12 +380,13 @@ impl SchedulerControl {
             spawn_worker(shared, place, Family::Service, None, true)
                 .map_err(|error| (started, error))?;
             started += 1;
+            held += 1;
         }
         if started < count {
             return Err((
                 started,
                 TaskError::TooManyThreads {
-                    places: "the workers (`task.max_participants`)",
+                    places: "the waited workers (`task.waited_workers` at start)",
                 },
             ));
         }
@@ -1202,6 +1214,7 @@ impl Scheduler {
                 .map(|_| ParticipantSlot::new(config.local_queue_slots))
                 .collect(),
             worker_places: workers,
+            waited_places: config.waited_workers as usize,
             band_masks: core::array::from_fn(|_| ParticipantMask::new(places)),
             domain_masks: (0..domains).map(|_| ParticipantMask::new(places)).collect(),
             globals: GlobalQueues::new(

@@ -734,8 +734,13 @@ pub(crate) struct Shared {
     pub(crate) provider: Box<dyn ThreadProvider>,
     /// The places of participants: `worker_places` workers, then the attached threads.
     pub(crate) slots: Box<[ParticipantSlot]>,
-    /// The places of workers (`task.max_participants`).
+    /// The places of workers: those of `task.max_participants`, then those of the waited
+    /// workers asked at start (`waited_places`).
     pub(crate) worker_places: usize,
+    /// The places reserved at start for the waited workers (`task.waited_workers` then,
+    /// `ordonnanceur.md` amendment 46 point 1): never more waited workers at once, so that
+    /// they never take a place of the two families.
+    pub(crate) waited_places: usize,
     /// Per band, the participants whose queue may hold work.
     pub(crate) band_masks: [ParticipantMask; Band::COUNT],
     /// Per domain of cache, its participants (stealing in one's domain first).

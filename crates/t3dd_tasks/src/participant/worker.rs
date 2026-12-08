@@ -3478,11 +3478,10 @@ mod waited_tests {
         assert!(waited_place(&scheduler).is_some());
         config.waited_workers = 0;
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| scheduler
-            .shared
-            .waited_live
-            .load(Ordering::Acquire)
-            == 0));
+        // Its place given back: the one place reserved for a waited worker is free again.
+        assert!(until(|| (0..scheduler.shared.worker_places).all(|place| {
+            scheduler.shared.slots[place].occupant() != Occupant::WaitedWorker
+        })));
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(absent(&scheduler), "none_asked");
         config.waited_workers = 1;
@@ -3518,11 +3517,14 @@ mod waited_tests {
     /// never posed: the thread is born.
     #[test]
     fn a_growth_from_a_lower_thread_waits_for_a_higher_creator() -> Result<(), TaskError> {
+        // A place reserved for a waited worker, none born: the workers of service are not
+        // under `task.waited_class` at start.
         let (scheduler, mut config, topology) = waited_scheduler(1, |config| {
             config.service_class = Some(ThreadClass::Economy);
-            config.waited_workers = 0;
+            config.waited_class = ThreadClass::Economy;
         })?;
-        config.waited_workers = 1;
+        assert_eq!(waited_place(&scheduler), None);
+        config.waited_class = ThreadClass::Prompt;
         let control = scheduler.control();
         let given = topology.clone();
         let applied = Arc::new(AtomicBool::new(false));
@@ -3886,6 +3888,50 @@ mod waited_tests {
         let jobs = scheduler.status().jobs;
         assert!(jobs.demotions >= 1, "{jobs:?}");
         assert_eq!(jobs.waited_jobs_demoted, 1, "{jobs:?}");
+        Ok(())
+    }
+
+    /// A waited worker asked past the places reserved at start never takes a place of the two
+    /// families (amendment 42 point 12, amendment 46 point 1): the service family shrunk, a
+    /// second waited worker asked is not born, and the family grows back without
+    /// `task.too_many_threads`.
+    #[test]
+    fn a_waited_worker_never_takes_a_place_of_the_families() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(2, |config| {
+            // Exactly the places of the two families, and the one of the waited worker.
+            config.max_participants = Count::Set(2);
+        })?;
+        let shared = &scheduler.shared;
+        config.service_workers = Count::Set(1);
+        scheduler.apply(&config, &topology)?;
+        // The worker of service asked to leave gave its place back.
+        assert!(until(|| shared.occupants_staying(Occupant::ServiceWorker)
+            == 1
+            && (0..shared.worker_places)
+                .filter(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+                .count()
+                == 1));
+        config.waited_workers = 2;
+        scheduler.apply(&config, &topology)?;
+        assert_eq!(shared.occupants_staying(Occupant::WaitedWorker), 1);
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        config.service_workers = Count::Set(2);
+        let grown = scheduler.apply(&config, &topology);
+        assert!(grown.is_ok(), "{grown:?}");
+        assert_eq!(scheduler.worker_counts().service, 2);
+        Ok(())
+    }
+
+    /// No waited worker past the places reserved at start, said when none runs: asked from none
+    /// to two with one place, one is born; asked from none to one with none, none, `no_thread`.
+    #[test]
+    fn a_waited_worker_past_the_places_reserved_is_said() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) =
+            waited_scheduler(1, |config| config.waited_workers = 0)?;
+        config.waited_workers = 1;
+        scheduler.apply(&config, &topology)?;
+        assert_eq!(scheduler.worker_counts().waited, 0);
+        assert_eq!(absent(&scheduler), "no_thread");
         Ok(())
     }
 }
