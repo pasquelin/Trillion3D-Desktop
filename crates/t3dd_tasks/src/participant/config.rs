@@ -234,6 +234,16 @@ pub struct SchedulerConfig {
     /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
     /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
     pub service_class: Option<ThreadClass>,
+    /// `task.waited_workers` (`ordonnanceur.md` amendment 42): the waited workers of the
+    /// service family, counted apart from `service_workers`; 0: none, the steps of the commands
+    /// declared `interactive` run on the workers of service.
+    pub waited_workers: u32,
+    /// `task.waited_class`: the class of the waited workers, posed again by each at its next
+    /// wake.
+    pub waited_class: ThreadClass,
+    /// `task.waited_job_budget_ms`: the time a job spends on the waited workers before its next
+    /// steps go back to the workers of service; read at each step.
+    pub waited_job_budget_ms: u32,
     /// `task.dedicated_class.link`: the class of a dedicated thread of the role `Service`
     /// whose spec names none.
     pub dedicated_class: ThreadClass,

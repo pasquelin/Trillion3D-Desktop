@@ -221,14 +221,17 @@ fn workers_come_and_leave_without_restarting() {
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
-        assert_eq!(scheduler.status().live_workers, 3);
+        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside the
+        // two families, whatever their count.
+        let waited = scheduler.worker_counts().waited;
+        assert_eq!(scheduler.status().live_workers, 3 + waited);
         config.frame_workers = Count::Set(5);
         let report = scheduler.apply(&config, &topology)?;
         assert_eq!((report.before.frame, report.after.frame), (2, 5));
-        assert!(until(|| scheduler.status().live_workers == 6));
+        assert!(until(|| scheduler.status().live_workers == 6 + waited));
         config.frame_workers = Count::Set(1);
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| scheduler.status().live_workers == 2));
+        assert!(until(|| scheduler.status().live_workers == 2 + waited));
         // Tasks still run on the workers left.
         for _ in 0..50 {
             scheduler.spawn_fixed(&COUNT, TaskPayload([4, 0, 0, 0]), Band::Frame)?;
@@ -482,7 +485,9 @@ fn a_family_shrunk_then_grown_at_once_keeps_its_workers() {
         config.frame_workers = Count::Set(4);
         let report = scheduler.apply(&config, &topology)?;
         assert_eq!(report.after.frame, 4);
-        assert!(until(|| scheduler.status().live_workers == 5));
+        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside.
+        let waited = scheduler.worker_counts().waited;
+        assert!(until(|| scheduler.status().live_workers == 5 + waited));
         assert_eq!(scheduler.worker_counts().frame, 4);
         for _ in 0..40 {
             scheduler.spawn_fixed(&COUNT, TaskPayload([11, 0, 0, 0]), Band::Frame)?;

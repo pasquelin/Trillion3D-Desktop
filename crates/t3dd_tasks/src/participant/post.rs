@@ -12,7 +12,7 @@ use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, Shelf, TaskRef};
-use crate::sleep::{notify, wake_worker};
+use crate::sleep::{notify, wake_waited, wake_worker};
 
 /// Who posts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,6 +104,41 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
+        Shelf::Waited => wake_for_waited(shared, start),
+    }
+}
+
+/// A token went onto the shelf of the waited steps, or into its list of resumes (P1): its count
+/// goes up (P2), then, when `wake`, who takes it is woken (P3 to P5). Only a waited worker that
+/// posts again the step it just played leaves `wake` off: it looks at the shelf itself next,
+/// before any sleep, counted free again (amendment 42 point 5 (h), (P)).
+pub(crate) fn waited_posted(shared: &Shared, start: usize, wake: bool) {
+    // P2. `SeqCst`: the write a take reads at T3 and T4, and a sleep (S) in its last look.
+    shared.waited_pending.fetch_add(1, Ordering::SeqCst);
+    if wake {
+        notify_shelf(shared, Shelf::Waited, start, false);
+    }
+}
+
+/// P3 to P5 of the post of a waited step (amendment 42 point 5 (h)): a barrier, then the free
+/// waited workers and the cap read. No place under the cap: nobody is woken — the release of a
+/// place wakes (R). Otherwise a waited worker free: one asleep is woken, one that searches sees
+/// the token in its take (T3) or in the last look of its sleep (S); none free: a sleeper of
+/// service, as for a blocking task before the amendment.
+fn wake_for_waited(shared: &Shared, start: usize) {
+    // P3. The count of P2 before the reads below, as T2 orders T1 before T3 and T4.
+    core::sync::atomic::fence(Ordering::SeqCst);
+    // P4.
+    let room = shared.running_blocking.load(Ordering::SeqCst)
+        < shared.tunables.max_blocking.load(Ordering::Relaxed);
+    if !room {
+        return;
+    }
+    // P5.
+    if shared.waited_free.load(Ordering::SeqCst) > 0 {
+        wake_waited(shared, start);
+    } else {
+        notify(shared, Family::Service, start);
     }
 }
 

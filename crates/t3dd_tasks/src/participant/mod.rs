@@ -18,7 +18,7 @@ mod take;
 mod throttle;
 mod worker;
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 
@@ -52,16 +52,17 @@ pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
     Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
+    waited_posted,
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
-pub(crate) use take::{SleeperWork, sleeper_work};
+pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 #[cfg(test)]
 pub(crate) use worker::tests::{hold_at_point, until};
-pub(crate) use worker::unpark_participant;
+pub(crate) use worker::{WAITED_ROLE, unpark_participant};
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
@@ -124,6 +125,9 @@ pub(crate) enum Occupant {
     AttachedParticipant = 3,
     /// The attached main thread: its inbox only.
     AttachedMain = 4,
+    /// A waited worker (amendment 42): a member of the service family, at
+    /// `task.waited_class`, that takes the shelf of the waited steps alone.
+    WaitedWorker = 5,
 }
 
 impl Occupant {
@@ -135,17 +139,92 @@ impl Occupant {
             2 => Self::ServiceWorker,
             3 => Self::AttachedParticipant,
             4 => Self::AttachedMain,
+            5 => Self::WaitedWorker,
             _ => Self::Free,
         }
     }
 
-    /// The family of a worker.
+    /// The family of a worker: a waited worker is one of the service family (amendment 42
+    /// point 5 (b)), though the rule of the numbers counts it apart (`Occupant::of_family`).
     #[inline]
     pub(crate) fn family(self) -> Option<Family> {
         match self {
             Self::FrameWorker => Some(Family::Frame),
-            Self::ServiceWorker => Some(Family::Service),
+            Self::ServiceWorker | Self::WaitedWorker => Some(Family::Service),
             _ => None,
+        }
+    }
+
+    /// The worker the rule of the numbers counts in `family` (§3.3): never a waited worker,
+    /// which `task.waited_workers` counts apart.
+    #[inline]
+    pub(crate) const fn of_family(family: Family) -> Self {
+        match family {
+            Family::Frame => Self::FrameWorker,
+            Family::Service => Self::ServiceWorker,
+        }
+    }
+
+    /// Whether the stop leaves it at its rest without waiting for it (amendment 26 point 17):
+    /// a worker of service, or a waited worker.
+    #[inline]
+    pub(crate) const fn rests_in_service(self) -> bool {
+        matches!(self, Self::ServiceWorker | Self::WaitedWorker)
+    }
+}
+
+/// Why no waited worker runs (amendment 42 point 5 (f)), as `task.worker.list` says it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub(crate) enum WaitedAbsence {
+    /// At least one runs, or is being made.
+    None = 0,
+    /// `task.service_workers = 0`: no family of service.
+    NoServiceWorker = 1,
+    /// `task.waited_workers = 0`.
+    NoneAsked = 2,
+    /// The class of the workers of service is not under `task.waited_class`: a thread more
+    /// would gain nothing.
+    ServiceNotBelow = 3,
+    /// The provider gave no thread, or every place of participant is taken.
+    NoThread = 4,
+    /// The class read back of the waited worker is not above that of the workers of service.
+    ClassRefused = 5,
+    /// The growth came from a thread under `task.waited_class`: the thread waits for an
+    /// application from a thread high enough.
+    WaitingForAHigherCreator = 6,
+}
+
+impl WaitedAbsence {
+    /// Fixed (structure): every reason, by its stored value.
+    const ALL: [Self; 7] = [
+        Self::None,
+        Self::NoServiceWorker,
+        Self::NoneAsked,
+        Self::ServiceNotBelow,
+        Self::NoThread,
+        Self::ClassRefused,
+        Self::WaitingForAHigherCreator,
+    ];
+
+    /// The reason of a stored value.
+    pub(crate) fn of(code: u8) -> Self {
+        Self::ALL
+            .get(usize::from(code))
+            .copied()
+            .unwrap_or(Self::None)
+    }
+
+    /// Its name, as `task.worker.list` writes it; empty while a waited worker runs.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::NoServiceWorker => "no_service_worker",
+            Self::NoneAsked => "none_asked",
+            Self::ServiceNotBelow => "service_class_not_below",
+            Self::NoThread => "no_thread",
+            Self::ClassRefused => "class_refused",
+            Self::WaitingForAHigherCreator => "waiting_for_a_higher_creator",
         }
     }
 }
@@ -464,6 +543,15 @@ pub(crate) struct Tunables {
     /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
     /// (a)).
     pub(crate) timekeeper_class: AtomicU8,
+    /// `task.waited_class`, by its place in `ThreadClass::ALL`: each waited worker poses it
+    /// again at its next wake once `class_epoch` moved (amendment 42 point 5 (b)).
+    pub(crate) waited_class: AtomicU8,
+    /// The waited workers applied (`task.waited_workers`, amendment 42): what `WorkerCounts`
+    /// and `task.workers.changed` give.
+    pub(crate) wanted_waited: AtomicU32,
+    /// `task.waited_job_budget_ms`, in nanoseconds: read at each step a waited worker plays
+    /// (amendment 42 point 5 (e)).
+    pub(crate) waited_budget_ns: AtomicU64,
     /// Moved by each change of class: a worker poses its class again at its next rest, an
     /// attached thread at its next call.
     pub(crate) class_epoch: AtomicU64,
@@ -501,6 +589,11 @@ impl Tunables {
     /// The class of the thread of the timekeeper.
     pub(crate) fn timekeeper_class(&self) -> ThreadClass {
         class_at(self.timekeeper_class.load(Ordering::Relaxed))
+    }
+
+    /// The class of the waited workers.
+    pub(crate) fn waited_class(&self) -> ThreadClass {
+        class_at(self.waited_class.load(Ordering::Relaxed))
     }
 
     /// The placement of the workers.
@@ -661,8 +754,27 @@ pub(crate) struct Shared {
     pub(crate) stage_epoch: CacheAligned<AtomicU64>,
     /// The runs of a frame band open now (lot L3 opens and closes them).
     pub(crate) runs_open: CacheAligned<AtomicU32>,
-    /// The blocking tasks running now.
+    /// The blocking tasks running now, the steps the waited workers play among them (amendment
+    /// 42 point 5 (d)).
     pub(crate) running_blocking: CacheAligned<AtomicU32>,
+    /// The waited workers free — asleep, or searching —: while it is above zero, the other
+    /// workers of service leave the shelf of the waited steps to them (amendment 42 point 5
+    /// (c), (h)).
+    pub(crate) waited_free: CacheAligned<AtomicU32>,
+    /// The tokens of the shelf of the waited steps posted and not taken yet, those of its list
+    /// of resumes among them (amendment 42 point 5 (d)). Signed: a take may come between the
+    /// push of a token and its count (P1 before P2) and leave it a moment at -1; every reader
+    /// takes a count at or under zero for none (`Shared::waited_pending`).
+    pub(crate) waited_pending: CacheAligned<AtomicI64>,
+    /// The waited workers alive and not leaving: the steps of the commands declared
+    /// `interactive` go to the shelf of the waited steps only while one is (amendment 42 point
+    /// 5 (f)).
+    pub(crate) waited_live: AtomicU32,
+    /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
+    pub(crate) waited_absence: AtomicU8,
+    /// Tests only: the latches and the counts of the waited workers.
+    #[cfg(test)]
+    pub(crate) waited_test: WaitedTestHooks,
     /// The scheduler stops: workers leave.
     pub(crate) stopping: AtomicBool,
     /// The workers started and not yet left.
@@ -835,22 +947,83 @@ impl Shared {
         self.tunables.wanted[family.index()].load(Ordering::Relaxed)
     }
 
-    /// The workers of `family` started now.
+    /// The workers of `family` started now, as the rule of the numbers counts them: never a
+    /// waited worker.
     pub(crate) fn workers_of(&self, family: Family) -> u32 {
+        self.occupants_staying(Occupant::of_family(family))
+    }
+
+    /// The workers `occupant` occupies started now, and not asked to leave.
+    pub(crate) fn occupants_staying(&self, occupant: Occupant) -> u32 {
         let count = self.slots[..self.worker_places]
             .iter()
-            .filter(|slot| {
-                slot.occupant().family() == Some(family) && !slot.state.departure_asked()
-            })
+            .filter(|slot| slot.occupant() == occupant && !slot.state.departure_asked())
             .count();
         t3dd_base::noise::saturated_u32(count)
     }
+
+    /// Why no waited worker runs now.
+    pub(crate) fn waited_absence(&self) -> WaitedAbsence {
+        WaitedAbsence::of(self.waited_absence.load(Ordering::Acquire))
+    }
+
+    /// Writes why no waited worker runs.
+    pub(crate) fn set_waited_absence(&self, absence: WaitedAbsence) {
+        self.waited_absence.store(absence as u8, Ordering::Release);
+    }
+
+    /// The tokens of the shelf of the waited steps that wait, read with `order`: a count at or
+    /// under zero reads as none (`waited_pending`).
+    #[inline]
+    pub(crate) fn waited_pending(&self, order: Ordering) -> u32 {
+        u32::try_from(self.waited_pending.load(order)).unwrap_or(0)
+    }
+}
+
+/// Tests only: what the tests of the waited workers hold or count (amendment 42 point 13).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct WaitedTestHooks {
+    /// A waited worker is held between its count given back (T1) and its take (T3) while this
+    /// is set (test (q)).
+    pub(crate) hold_in_take: AtomicBool,
+    /// A waited worker is held there now.
+    pub(crate) held_in_take: AtomicBool,
+    /// The takes the waited workers tried (test (r)).
+    pub(crate) turns: AtomicU64,
+    /// The class a waited worker reads back in place of the system's, by its place in
+    /// `ThreadClass::ALL` plus one; 0: the system's (test (p)).
+    pub(crate) read_back: AtomicU8,
+}
+
+std::thread_local! {
+    /// The class the engine last posed on the calling thread (`take_class`, and the thread of
+    /// the timekeeper): what a growth reads to know whether the thread is high enough to make
+    /// a waited worker (amendment 42 point 5 (g)). `None`: never posed, the class of the
+    /// process, which counts as high enough.
+    static POSED_CLASS: core::cell::Cell<Option<ThreadClass>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Notes that the engine posed `class` on the calling thread.
+pub(crate) fn note_posed_class(class: ThreadClass) {
+    POSED_CLASS.with(|posed| posed.set(Some(class)));
+}
+
+/// Whether the calling thread may make a thread of `class`: the class the engine posed on it,
+/// never the system's, is not under it (amendment 42 point 5 (g)); a thread the engine never
+/// posed may.
+pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
+    POSED_CLASS
+        .with(core::cell::Cell::get)
+        .is_none_or(|posed| posed.rank() >= class.rank())
 }
 
 /// Poses `class` on the calling thread, first, then reads it back (§3.4), and records what
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
+    note_posed_class(class);
     let (read_back, refused, refusal) =
         class_outcome(apply_class_to_current_thread(class), current_thread_class);
     // A real-time class of sound refused takes its fallback (amendment 25 point 4): the
