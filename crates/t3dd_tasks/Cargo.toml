@@ -44,7 +44,10 @@ allocation-probe = ["t3dd_alloc/counting"]
 # start, which a provider that counts the threads of the scheduler leaves aside; `test_support`:
 # the scheduler of the tests). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
-# (docs/regles/07-conventions-rust.md).
+# (docs/regles/07-conventions-rust.md), but for `SchedulerConfig::for_tests`, exception (1) of
+# that rule: under `cfg(any(test, feature = "test-support"))` alone, because the tests of
+# `t3dd_gpu_metal` will call it under the profile `bridge-alloc` (ordonnanceur.md amendment 40
+# point 1; gpu.md amendment 34 line 4).
 test-support = []
 
 [dependencies]

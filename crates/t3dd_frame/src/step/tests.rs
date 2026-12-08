@@ -21,9 +21,10 @@ use t3dd_settings::{
     DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
     SettingsRegistry, TrackDelta, VersionOut,
 };
+use t3dd_tasks::test_support::start_without_workers;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
-    RunInput, RunOutcome, Scheduler, VersionBase,
+    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, NativeThreads, NodeRank,
+    PortId, RunInput, RunOutcome, Scheduler, VersionBase,
 };
 use t3dd_topology::CpuTopology;
 
@@ -88,14 +89,9 @@ pub(crate) type TestScheduler = (Scheduler, AttachedThread, PortId, Arc<Keep>);
 
 /// A scheduler whose test thread does all the work of frame.
 pub(crate) fn scheduler() -> Outcome<TestScheduler> {
-    let mut config = t3dd_tasks::test_support::test_config();
-    config.throttle.probe = false;
-    config.frame_workers = Count::Set(0);
-    config.service_workers = Count::Set(0);
-    // The fewest places a scheduler takes: no worker starts, the test thread does the work.
-    config.max_participants = Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-    let topology = CpuTopology::given_one_level(8)?;
-    let scheduler = Scheduler::start(&config, &topology)?;
+    // No worker starts, the test thread does the work.
+    let scheduler =
+        start_without_workers(&CpuTopology::given_one_level(8)?, Box::new(NativeThreads))?;
     let me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let keep = Arc::new(Keep::new(NonZeroUsize::MIN.saturating_add(3)));

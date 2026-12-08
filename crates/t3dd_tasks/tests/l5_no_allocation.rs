@@ -11,8 +11,9 @@ use t3dd_command::SourceId;
 use t3dd_tasks::{Count, TaskEvents, ThrottleEvents, ThrottleReading};
 
 use l5_common::bound::within;
-use l5_common::{one_level, quiet, registry, start};
+use l5_common::{one_level, registry, start};
 use t3dd_command::test_support::listen;
+use t3dd_tasks::test_support::test_config;
 
 /// A reading of the probe that says `throttled`.
 fn reading(throttled: Option<bool>) -> ThrottleReading {
@@ -66,7 +67,7 @@ fn throttle_events_allocate_nothing() {
 #[test]
 fn state_topics_pump_allocates_nothing() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(None);
         let (_topics, _sorter) = listen(

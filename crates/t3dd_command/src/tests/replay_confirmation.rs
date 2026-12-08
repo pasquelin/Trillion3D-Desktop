@@ -31,7 +31,7 @@ fn paused_replay(run: u32, lines: &[&str]) -> Result<ScriptRun, CommandError> {
 /// A registry whose jobs a runner takes, and the source of the person.
 fn person_and_registry() -> Result<(Registry, CallSource), Box<dyn std::error::Error>> {
     let registry = registry()?;
-    recording_runner(&registry);
+    held_jobs(&registry);
     Ok((registry, interface()))
 }
 

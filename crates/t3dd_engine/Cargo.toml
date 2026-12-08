@@ -54,8 +54,10 @@ t3dd_module = { path = "../t3dd_module" }
 # thread, for the test that proves a service lot where nothing changes allocates nothing; the
 # reader of the envelopes the tests call commands through; the aids of the tests of the
 # conductor (an output stage named by its number); the aids of the tests of a host of the
-# modules (its values, the entry of a module); the sinks of a read of the journal.
+# modules (its values, the entry of a module); the sinks of a read of the journal; the task that
+# does nothing of the tests of the scheduler.
 [dev-dependencies]
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }

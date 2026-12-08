@@ -8,7 +8,6 @@
 mod bound;
 mod l4_common;
 mod poll;
-mod workers;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -17,10 +16,9 @@ use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ErrorCode, ModuleName};
 use t3dd_tasks::{
-    Band, PrimingKind, PrimingSpec, PrimingState, Scheduler, TaskContext, TaskError, TaskKind,
-    TaskPayload,
+    Band, PrimingKind, PrimingSpec, PrimingState, Scheduler, SchedulerConfig, TaskContext,
+    TaskError, TaskKind, TaskPayload,
 };
-use workers::workers;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -136,7 +134,7 @@ fn first_use() -> usize {
 
 /// A started scheduler, warm: its workers ran tasks that do not touch the value.
 fn warm() -> Result<Scheduler, TaskError> {
-    let scheduler = Scheduler::start(&workers(FRAME, SERVICE), &one_level(8))?;
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(FRAME, SERVICE), &one_level(8))?;
     burst(&scheduler, &PLAIN)?;
     Ok(scheduler)
 }

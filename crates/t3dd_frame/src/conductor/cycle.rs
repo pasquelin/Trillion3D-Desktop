@@ -4782,26 +4782,13 @@ mod tests {
         Ok(())
     }
 
-    /// A node that does nothing.
-    struct Idle;
-
-    impl t3dd_tasks::ExclusiveTask for Idle {
-        fn run(
-            &self,
-            _: &t3dd_tasks::TaskContext<'_>,
-            _: &mut dyn RunInput,
-        ) -> Result<t3dd_tasks::ExclusiveOutcome, t3dd_tasks::TaskFault> {
-            Ok(t3dd_tasks::ExclusiveOutcome::Finish)
-        }
-    }
-
     /// A graph `name` of one node that does nothing, compiled and bound.
     fn idle_graph(scheduler: &Scheduler, name: &'static str) -> BoundGraph {
         t3dd_tasks::test_support::one_node_graph(
             scheduler,
             name,
             t3dd_base::ModuleName("frame_test"),
-            Box::new(Idle),
+            Box::new(t3dd_tasks::test_support::FinishingNode),
         )
     }
 
@@ -4902,13 +4889,8 @@ mod tests {
     /// thread (`task.attached_participants_max = 0`), attached on the calling thread, with its
     /// scheduler: what plays everything itself.
     fn conductor_alone() -> crate::step::tests::Outcome<(Scheduler, FrameConductor)> {
-        let mut config = t3dd_tasks::SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = t3dd_tasks::Count::Set(0);
-        config.service_workers = t3dd_tasks::Count::Set(0);
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
-        config.max_participants =
-            t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
         let topology = t3dd_topology::test_support::one_level_machine(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =

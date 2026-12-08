@@ -8,7 +8,6 @@
 mod bound;
 mod l4_common;
 mod poll;
-mod workers;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -16,8 +15,10 @@ use std::sync::{Mutex, PoisonError};
 
 use l4_common::{one_level, until, within};
 use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
-use t3dd_tasks::{Counter, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec};
-use workers::workers;
+use t3dd_tasks::test_support::DOES_NOTHING;
+use t3dd_tasks::{
+    Counter, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
+};
 
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;
@@ -43,7 +44,7 @@ fn settled(scheduler: &Scheduler) -> bool {
 #[test]
 fn no_timer_costs_no_wake() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
         assert!(settled(&scheduler));
         let before = scheduler.status().counter(Counter::WakesReceived);
         let sleeps = scheduler.status().counter(Counter::Sleeps);
@@ -106,7 +107,7 @@ const LATE: u64 = 250 * MS;
 /// whether each left in its window — never before its due, never after its window but by a
 /// lateness of the system — in the order of its dues.
 fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
-    let mut config = workers(1, 2);
+    let mut config = SchedulerConfig::for_tests(1, 2);
     config.timers.tolerance_fraction = fraction;
     let scheduler = Scheduler::start(&config, &one_level(4))?;
     let clock = keep_clock(0, &scheduler);
@@ -200,7 +201,7 @@ static ONE_SHOT_KIND: TaskKind = TaskKind {
 #[test]
 fn timer_never_fires_before_due_nor_after_window() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         let clock = keep_clock(1, &scheduler);
         // A wide window and a narrow one that overlaps it: both leave together, at the end
         // of the narrow one, after both dues.
@@ -268,7 +269,7 @@ static PERIODIC_KIND: TaskKind = TaskKind {
 #[test]
 fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.periodic",
@@ -302,13 +303,6 @@ fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
-
-static NOTHING: TaskKind = TaskKind {
-    name: "test.nothing",
-    run: nothing,
-};
-
 /// The period of the timer that counts the wakes, and how long it runs.
 const COUNTED_PERIOD: u64 = 20 * MS;
 const COUNTED_FOR: Duration = Duration::from_millis(1_000);
@@ -317,7 +311,7 @@ const COUNTED_FOR: Duration = Duration::from_millis(1_000);
 /// begun over that second — each ends in one wake — and the wakes one participant gave
 /// another, against the rounds of the table.
 fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
-    let scheduler = Scheduler::start(&workers(1, service), &one_level(6))?;
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, service), &one_level(6))?;
     // The workers settled asleep first.
     std::thread::sleep(Duration::from_millis(100));
     let sleeps = scheduler.status().counter(Counter::Sleeps);
@@ -327,7 +321,7 @@ fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
     let handle = scheduler.arm_timer(TimerSpec {
         name: "test.counted",
         module: ModuleName("test"),
-        kind: &NOTHING,
+        kind: &DOES_NOTHING,
         payload: TaskPayload::default(),
         first_due: Nanos(now + COUNTED_PERIOD),
         period: Some(NanoDuration(COUNTED_PERIOD)),
@@ -379,7 +373,7 @@ static DEADLINE_KIND: TaskKind = TaskKind {
 #[test]
 fn wake_service_at_goes_through_the_table() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         let now = scheduler.clock().now().0;
         scheduler.wake_service_at(
             Nanos(now + 10_000 * MS),
@@ -427,7 +421,7 @@ fn wake_service_at_goes_through_the_table() {
 #[test]
 fn the_table_of_the_timers_refuses_when_full() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.timers.max_timers = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let far = scheduler
@@ -476,7 +470,7 @@ static SHORT_KIND: TaskKind = TaskKind {
 #[test]
 fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.short",
@@ -540,7 +534,7 @@ static AGAIN_KIND: TaskKind = TaskKind {
 #[test]
 fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 2), &one_level(6))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(6))?;
         let clock = keep_clock(2, &scheduler);
         assert!(settled(&scheduler));
         let sleeps = scheduler.status().counter(Counter::Sleeps);
@@ -599,7 +593,7 @@ static PHASED_KIND: TaskKind = TaskKind {
 #[test]
 fn a_periodic_timer_keeps_its_phase_over_a_second() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         // A thousand periods: a timer that drifts by a lateness of tens of microseconds a
         // period loses tens of periods.
         let period = MS;
@@ -634,7 +628,7 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
 #[test]
 fn a_period_of_zero_is_refused() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spec = TimerSpec {
             name: "test.zero",
             module: ModuleName("test"),

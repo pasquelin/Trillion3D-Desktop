@@ -1905,25 +1905,16 @@ mod tests {
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
 
-    /// No worker, no probe.
-    fn alone() -> SchedulerConfig {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        config
-    }
-
     /// A handle of control applies what the scheduler applies, from another thread; once the
     /// scheduler stops, it applies nothing and says the stop.
     #[test]
     fn control_applies_like_the_scheduler() {
-        let scheduler = quiet(&alone());
+        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let control = scheduler.control();
-        let mut config = alone();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         let before = scheduler.worker_counts().blocking_allowed;
         let wanted = before.saturating_add(2);
         config.max_blocking = Count::Set(wanted);
@@ -1956,7 +1947,7 @@ mod tests {
     /// and no step of a job is cut; the period given, they do.
     #[test]
     fn no_frame_period_waits_nothing() {
-        let scheduler = quiet(&alone());
+        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
         let shared = &scheduler.shared;
         let tunables = &shared.tunables;
         // A wake that costs, as a calibration finds: only the period keeps the spinning off.
@@ -2022,7 +2013,7 @@ mod tests {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(
-            &alone(),
+            &SchedulerConfig::for_tests(0, 0),
             &topology,
             Box::new(CountedThreads(Arc::clone(&running))),
         ) {
@@ -2045,7 +2036,7 @@ mod tests {
     /// the value it gave, read from outside and in `task.status`.
     #[test]
     fn the_wake_cost_is_read_once_calibrated() {
-        let scheduler = quiet(&alone());
+        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
         // No worker: no calibration ran.
         assert_eq!(scheduler.wake_cost(), None);
         assert_eq!(crate::diagnostics::status_of(&scheduler).wake_cost_ns, None);
@@ -2062,7 +2053,7 @@ mod tests {
     /// Each role of a dedicated thread is made with its own class.
     #[test]
     fn each_dedicated_role_has_its_class() {
-        let mut config = alone();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         config.dedicated_class = ThreadClass::Prompt;
         config.peripheral_class = ThreadClass::Economy;
         config.peripheral_clock_class = ThreadClass::Critical;
@@ -2083,7 +2074,7 @@ mod tests {
     /// stack, never the one of the link.
     #[test]
     fn each_dedicated_role_has_its_stack() {
-        let mut config = alone();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         let least = crate::commands::TaskDedicatedStackSettings::LINK_RANGE.start();
         let stack = |times: u64| usize::try_from(least * times).unwrap_or(usize::MAX);
         config.stack_bytes_dedicated = stack(1);
@@ -2106,7 +2097,7 @@ mod tests {
     fn threads_held(per_place: u32) -> (usize, crate::participant::TaskError) {
         let config = SchedulerConfig {
             threads_per_place: per_place,
-            ..alone()
+            ..SchedulerConfig::for_tests(0, 0)
         };
         let scheduler = quiet(&config);
         let record = || crate::threads::ThreadRecord {
@@ -2150,7 +2141,7 @@ mod tests {
     /// the entry of its next wait once it moved, as a worker does at its rest.
     #[test]
     fn an_attached_thread_takes_the_turns_again_when_they_move() {
-        let config = alone();
+        let config = SchedulerConfig::for_tests(0, 0);
         let scheduler = quiet(&config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
@@ -2183,7 +2174,7 @@ mod tests {
     /// scheduler when it attaches, and a new one at the entry of its next wait, not before.
     #[test]
     fn the_arena_of_an_attached_thread_follows_the_policy() {
-        let mut config = alone();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         let scheduler = quiet(&config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
@@ -2222,7 +2213,7 @@ mod tests {
         let attach = |spins| {
             quiet(&SchedulerConfig {
                 spins_before_yield: spins,
-                ..alone()
+                ..SchedulerConfig::for_tests(0, 0)
             })
         };
         let (one, two) = (attach(first), attach(second));
@@ -2269,7 +2260,7 @@ mod tests {
         for on in [false, true] {
             let config = SchedulerConfig {
                 perf_hint: on,
-                ..alone()
+                ..SchedulerConfig::for_tests(0, 0)
             };
             let scheduler = quiet(&config);
             scheduler.set_target_frame_period(IMAGE_PERIOD);
@@ -2286,20 +2277,23 @@ mod tests {
     #[test]
     fn the_reserves_follow_their_rules_within_their_ranges() {
         type T = crate::commands::TaskSettings;
-        let per = |per_participant: u32| SchedulerConfig {
-            global_queue_rule: crate::participant::ReserveRule {
-                per_participant,
-                ..alone().global_queue_rule
-            },
-            jobs: crate::job::JobConfig {
-                job_slots_rule: crate::participant::ReserveRule {
+        let per = |per_participant: u32| {
+            let base = SchedulerConfig::for_tests(0, 0);
+            SchedulerConfig {
+                global_queue_rule: crate::participant::ReserveRule {
                     per_participant,
-                    ..alone().jobs.job_slots_rule
+                    ..base.global_queue_rule
                 },
-                ..alone().jobs
-            },
-            boxed_task_slots: Count::Set(*T::BOXED_TASK_SLOTS_RANGE.start()),
-            ..alone()
+                jobs: crate::job::JobConfig {
+                    job_slots_rule: crate::participant::ReserveRule {
+                        per_participant,
+                        ..base.jobs.job_slots_rule
+                    },
+                    ..base.jobs
+                },
+                boxed_task_slots: Count::Set(*T::BOXED_TASK_SLOTS_RANGE.start()),
+                ..base
+            }
         };
         // A thousand per participant: past the least of each.
         let status = quiet(&per(1_000)).status();
@@ -2327,9 +2321,7 @@ mod tests {
     /// reads at its rest; the same policy moves nothing.
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
-        let mut config = alone();
-        config.frame_workers = Count::Set(2);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(2, 1);
         let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
@@ -2387,8 +2379,7 @@ mod tests {
     /// `stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores`, below.
     #[test]
     fn the_stop_waits_for_no_worker_of_service_asleep() {
-        let mut config = alone();
-        config.frame_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 0);
         let (scheduler, service) = one_worker_of_service(config);
         let shared = &scheduler.shared;
         let Some(frame) = (0..shared.worker_places)
@@ -2415,7 +2406,7 @@ mod tests {
     /// test fills by hand, on a scheduler without threads.
     #[test]
     fn the_stop_leaves_a_worker_of_service_back_at_rest() {
-        let scheduler = quiet(&alone());
+        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
         let shared = &scheduler.shared;
         let Some(slot) = shared.slots.first().filter(|_| shared.worker_places > 0) else {
             panic!("no place of worker");
@@ -2675,7 +2666,7 @@ mod tests {
     /// it back to its work, then to its next rest, where it is held: no order of the two
     /// threads lets it pass the point unheld after the ask.
     fn stopped_while_held_at_rest(meanwhile: impl FnOnce(&Scheduler)) {
-        let mut config = alone();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         config.initial_frame_period = Some(IMAGE_PERIOD);
         let (scheduler, place) = one_worker_of_service(config);
         let shared = Arc::clone(&scheduler.shared);
@@ -2784,8 +2775,7 @@ mod tests {
     /// the first. The test takes the turn of the first stop by hand, and never wakes a worker.
     #[test]
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
-        let mut config = alone();
-        config.frame_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 0);
         let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
@@ -2848,8 +2838,10 @@ mod tests {
     /// due by then — sees the stop as it goes back to work, and leaves without firing it.
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it_without_timekeeper() {
-        let (scheduler, place) =
-            one_worker_of_service_on(alone(), Box::new(crate::test_support::WithoutTimekeeper));
+        let (scheduler, place) = one_worker_of_service_on(
+            SchedulerConfig::for_tests(0, 0),
+            Box::new(crate::test_support::WithoutTimekeeper),
+        );
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);
@@ -2908,7 +2900,7 @@ mod tests {
     /// go and leaves; the stop returns, the place of the timekeeper given back, nothing fired.
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it() {
-        let (scheduler, _) = one_worker_of_service(alone());
+        let (scheduler, _) = one_worker_of_service(SchedulerConfig::for_tests(0, 0));
         let shared = Arc::clone(&scheduler.shared);
         assert!(
             until(|| shared.sleep.timekeeper_place().is_some()),
@@ -2957,12 +2949,15 @@ mod tests {
     /// look at the stop before the stop came starts no worker after it, and says the stop.
     #[test]
     fn grow_starts_no_worker_once_the_stop_is_written() {
-        let mut config = alone();
-        config.service_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(0, 1);
         let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
-        let scheduler = match Scheduler::start_with(&alone(), &topology, Box::new(NativeThreads)) {
+        let scheduler = match Scheduler::start_with(
+            &SchedulerConfig::for_tests(0, 0),
+            &topology,
+            Box::new(NativeThreads),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("no scheduler: {error}"),
         };
@@ -2995,8 +2990,7 @@ mod tests {
     /// left.
     #[test]
     fn stop_here_waits_for_a_task_under_way() {
-        let mut config = alone();
-        config.frame_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 0);
         let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
@@ -3101,8 +3095,7 @@ mod tests {
     /// started ends.
     #[test]
     fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
-        let mut config = alone();
-        config.frame_workers = Count::Set(2);
+        let config = SchedulerConfig::for_tests(2, 0);
         let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };

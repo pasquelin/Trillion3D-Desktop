@@ -2,7 +2,7 @@
 //! threads a host gives, and `GateHost`, the gate of a registry in the same process, over a real
 //! registry whose main track a boundary of the tests applies.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -13,13 +13,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
-use t3dd_command::test_support::{ResourceList, listen};
+use t3dd_command::test_support::{HeldJobs, ResourceList, listen};
 use t3dd_command::{
-    AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
-    CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds,
-    HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments, OutboundWaker,
-    PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, TrackCommands, command_args,
-    command_result, command_set,
+    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
+    CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds, HistoryStore, HostFacts,
+    MAIN_TRACK, OpenDocuments, OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    TrackCommands, command_args, command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -146,21 +145,8 @@ fn registry_with(
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
     let boundary = Boundary::open(&registry)?;
-    registry.set_runner(Box::new(HeldJobs(Arc::clone(&boundary.jobs))));
+    registry.set_runner(Box::new(Arc::clone(&boundary.jobs)));
     Ok((registry, boundary))
-}
-
-/// The runner of the jobs of the tests: it keeps them for the test to step.
-struct HeldJobs(Arc<Mutex<VecDeque<JobTask>>>);
-
-impl BackgroundRunner for HeldJobs {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(job);
-        Ok(())
-    }
 }
 
 /// The world of the main track: what its boundary reads.
@@ -176,7 +162,7 @@ struct Boundary {
     budget: BoundaryBudget,
     tick: u64,
     /// The jobs the registry started, for the test to step.
-    jobs: Arc<Mutex<VecDeque<JobTask>>>,
+    jobs: Arc<HeldJobs>,
 }
 
 impl Boundary {
@@ -214,20 +200,10 @@ impl Boundary {
         })
     }
 
-    /// Steps every job started until it is over.
+    /// Steps every job started until it is over, those their steps start too.
     fn run_jobs(&self, registry: &Registry) {
-        loop {
-            let next = self
-                .jobs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop_front();
-            let Some(mut task) = next else {
-                return;
-            };
-            while let JobPoll::Continue(again) = registry.step_job(task) {
-                task = again;
-            }
+        while self.jobs.held() > 0 {
+            self.jobs.finish(registry);
         }
     }
 

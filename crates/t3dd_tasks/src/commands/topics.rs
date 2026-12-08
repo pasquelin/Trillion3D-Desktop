@@ -552,7 +552,9 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 mod tests {
     use super::{STATE_TOPICS, StateTopic, TaskEvents, state_words};
     use crate::diagnostics::{PanicSource, Signal, name_head};
-    use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{Family, TaskError};
+    use crate::test_support::start_without_workers;
+    use crate::threads::NativeThreads;
     use t3dd_topology::CpuTopology;
 
     /// Two panics caught on two places cross: the event of the first, its words read after the
@@ -560,11 +562,7 @@ mod tests {
     #[test]
     fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
             0,
@@ -595,11 +593,7 @@ mod tests {
     #[test]
     fn worker_panics_reads_the_count_with_its_words() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         // As the last `observe` left it: nothing seen.
         let events = TaskEvents {
             topics: [None; STATE_TOPICS.len()],

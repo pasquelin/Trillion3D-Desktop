@@ -217,8 +217,8 @@ mod tests {
     use crate::participant::until;
     use crate::threads::priming_tests::{PLAY_NOTHING, module_of};
     use crate::{
-        Band, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler, SchedulerConfig,
-        TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
+        Band, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler, SchedulerConfig, TaskContext,
+        TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
     };
 
     /// Whether the fixed task the opener posted ran.
@@ -273,10 +273,7 @@ mod tests {
     /// scheduler refuses, and is refused once the scheduler stopped.
     #[test]
     fn task_opener_opens_like_the_scheduler() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
 
@@ -365,10 +362,7 @@ mod tests {
     /// module of its spec, and leaves it when dropped; once the scheduler stopped, it refuses.
     #[test]
     fn task_opener_enlists_like_the_scheduler() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {

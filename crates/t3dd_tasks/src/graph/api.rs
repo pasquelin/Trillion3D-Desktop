@@ -446,41 +446,25 @@ mod tests {
     use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind,
-        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
+        FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunOutcome,
+        TaskFault, VersionBase, WorkPlan,
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
+    use crate::test_support::{FinishingNode, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
-
-    /// An exclusive node that finishes.
-    struct Finishes;
-
-    impl ExclusiveTask for Finishes {
-        fn run(
-            &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn RunInput,
-        ) -> Result<ExclusiveOutcome, TaskFault> {
-            Ok(ExclusiveOutcome::Finish)
-        }
-    }
 
     /// A slot emptied keeps its place; its run
     /// is refused until a graph is installed in it again, and the graph comes back.
     #[test]
     fn a_cleared_slot_keeps_its_place() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
             panic!("no scheduler");
         };
         let Ok(mut me) = scheduler
@@ -493,7 +477,7 @@ mod tests {
             vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Finishes)),
+                NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         );
         let (Ok(slot), Ok(compiled)) = (
@@ -531,14 +515,10 @@ mod tests {
     /// in the cache of the participant).
     #[test]
     fn graph_count_steady() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
             panic!("no scheduler");
         };
         let Ok(mut me) = scheduler
@@ -551,7 +531,7 @@ mod tests {
             vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Finishes)),
+                NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         );
         let Ok(slot) = scheduler.reserve_graph_slot() else {
@@ -596,12 +576,7 @@ mod tests {
     /// cores (none at all for 0), the probe off, and the calling thread attached as a
     /// participant.
     fn started(frame: u32) -> (Scheduler, AttachedThread) {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(frame);
-        config.service_workers = Count::Set(u32::from(frame > 0));
-        config.stack_bytes_frame = 256 << 10;
-        config.stack_bytes_service = 256 << 10;
+        let config = SchedulerConfig::for_tests(frame, u32::from(frame > 0));
         let cores = u16::try_from(frame + 1).unwrap_or(u16::MAX);
         let Ok(topology) = CpuTopology::given_one_level(cores) else {
             panic!("no topology");
@@ -660,7 +635,7 @@ mod tests {
                 NodeSpec::new(
                     "finishes",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Exclusive(Box::new(Finishes)),
+                    NodeKind::Exclusive(Box::new(FinishingNode)),
                 ),
             ],
         )
@@ -673,7 +648,7 @@ mod tests {
             vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Finishes)),
+                NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         )
     }
@@ -1015,23 +990,13 @@ mod tests {
         }
     }
 
-    fn nothing(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {}
-
-    static NOTHING: crate::fixed::TaskKind = crate::fixed::TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
-
     /// The global shelf small and full: the attached thread runs the start of its run here, and the
     /// start posts its halves in its own queue, which a worker then empties. The thread only reads
     /// `is_done`: at its next launch, the bit of its queue leaves the mask. Its flag of a bit left
     /// rises with the halves posted, and falls at that launch; a post then leaves it down.
     #[test]
     fn a_start_run_here_leaves_no_bit_after_the_next_launch() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let mut config = SchedulerConfig::for_tests(1, 0);
         config.global_queue_slots =
             Count::Set(*crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
         let Ok(topology) = CpuTopology::given_one_level(2) else {
@@ -1062,9 +1027,11 @@ mod tests {
         };
         wait_until(&|| HELD.load(Ordering::Acquire) == 1, "the worker is held");
         for _ in 0..scheduler.status().global_queue_slots {
-            let Ok(()) =
-                scheduler.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
-            else {
+            let Ok(()) = scheduler.spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                crate::fixed::TaskPayload::default(),
+                Band::Frame,
+            ) else {
                 panic!("posted");
             };
         }
@@ -1094,8 +1061,11 @@ mod tests {
         );
         assert!(!me.bits_left(), "the flag falls at the launch");
         // A post on the shelf, room on it again: the flag stays down.
-        let Ok(()) = me.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
-        else {
+        let Ok(()) = me.spawn_fixed(
+            &crate::test_support::DOES_NOTHING,
+            crate::fixed::TaskPayload::default(),
+            Band::Frame,
+        ) else {
             panic!("posted");
         };
         assert!(!me.bits_left(), "a post leaves the flag down");
@@ -1247,12 +1217,8 @@ mod tests {
     /// frame, on a machine of two cores, the probe off, and the calling thread attached as a
     /// participant: the thread alone takes the tasks of a frame, and never a task of service.
     fn alone_on_the_frame() -> (Scheduler, AttachedThread) {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::Off;
-        config.stack_bytes_service = 256 << 10;
         let Ok(topology) = CpuTopology::given_one_level(2) else {
             panic!("no topology");
         };
@@ -1271,7 +1237,11 @@ mod tests {
     /// body of `leaves_a_task` and of `LEAVES`.
     fn leaves(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
         if ctx
-            .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+            .spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                crate::fixed::TaskPayload::default(),
+                Band::Frame,
+            )
             .is_err()
         {
             LEFT_REFUSED.fetch_add(1, Ordering::AcqRel);

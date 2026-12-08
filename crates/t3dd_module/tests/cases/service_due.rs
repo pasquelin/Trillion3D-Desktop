@@ -27,10 +27,8 @@ use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
-    TaskContext, TaskFault,
-};
+use t3dd_tasks::test_support::FinishingNode;
+use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, Scheduler};
 
 /// Fixed (structure): the delay of a due the test waits to pass, short against any wait.
 const SHORT: NanoDuration = NanoDuration(1_000_000);
@@ -541,22 +539,14 @@ const MAIN_NAME: &str = "test.main";
 /// no step, any rate does.
 const MAIN_HZ: u32 = 60;
 
-/// The node of the graph of steps of the tests: it does nothing.
-struct IdleStep;
-
-impl ExclusiveTask for IdleStep {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        Ok(ExclusiveOutcome::Finish)
-    }
-}
-
 /// A graph of steps of one node that does nothing, bound on `scheduler`.
 fn idle_steps(scheduler: &Scheduler) -> BoundGraph {
-    t3dd_tasks::test_support::one_node_graph(scheduler, IDLE_STEPS, IDLE_OWNER, Box::new(IdleStep))
+    t3dd_tasks::test_support::one_node_graph(
+        scheduler,
+        IDLE_STEPS,
+        IDLE_OWNER,
+        Box::new(FinishingNode),
+    )
 }
 
 /// The facade of the tests: it asks one lot of service of the main track when asked to, lends

@@ -12,7 +12,6 @@
 mod bound;
 mod l4_common;
 mod poll;
-mod workers;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -23,11 +22,10 @@ use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    Band, JobTraits, LaneSpec, Scheduler, SteppedJob, SteppedJobState, TaskContext, TaskError,
-    TaskKind, TaskPayload, TimerSpec,
+    Band, JobTraits, LaneSpec, Scheduler, SchedulerConfig, SteppedJob, SteppedJobState,
+    TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
-use workers::workers;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -142,7 +140,7 @@ fn ticking(scheduler: &Scheduler) -> TimerSpec {
 /// The first phase: a periodic timer of 1 ms, tolerance 0, and nothing else; the departures in
 /// the window and the bytes allocated there.
 fn timers_only() -> Result<(u64, usize), TaskError> {
-    let mut config = workers(1, 2);
+    let mut config = SchedulerConfig::for_tests(1, 2);
     config.arena_initial_bytes = Some(SMALL_ARENA);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
     let timer = scheduler.arm_timer(ticking(&scheduler))?;
@@ -161,9 +159,7 @@ fn timers_only() -> Result<(u64, usize), TaskError> {
 
 /// The second phase: the bytes allocated by the process during the counted rounds.
 fn steps_and_lanes() -> Result<usize, TaskError> {
-    let mut config = workers(2, 2);
-    config.arena_initial_bytes = Some(64 << 10);
-    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
     let spawner = scheduler.job_spawner();
     let lane = scheduler.open_lane(LaneSpec {
         name: "test.lane",

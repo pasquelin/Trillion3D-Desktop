@@ -7,7 +7,6 @@ mod journal_lines;
 mod l2_common;
 mod poll;
 mod released;
-mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -18,6 +17,7 @@ use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
+use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, FrameTask,
     GraphError, GraphSpec, JobTraits, NativeThreads, NoThreads, NodeKind, NodeOrigin, NodeSpec,
@@ -26,7 +26,6 @@ use t3dd_tasks::{
     TaskFault, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec,
     VersionBase, WaitReport, WorkPlan, graph_codes,
 };
-use workers::workers;
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
 /// journal that such a stop writes, and counts its own only.
@@ -129,14 +128,6 @@ fn stop_lines() -> usize {
     journal_lines(None, "stops from one of its threads or from a task")
 }
 
-/// A task that does nothing.
-fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
-
-static NOTHING: TaskKind = TaskKind {
-    name: "test.nothing",
-    run: nothing,
-};
-
 /// CR1: the last handle of the scheduler dropped by a task on one of its workers — the stop
 /// runs on that worker, waits for no worker, and returns; each thread of the scheduler then
 /// ends, the worker that stopped it included.
@@ -144,7 +135,7 @@ static NOTHING: TaskKind = TaskKind {
 fn last_scheduler_dropped_on_a_worker_returns() {
     within(|| {
         let _alone = alone();
-        let (scheduler, bodies) = counted(&workers(1, 0))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let (release, released) = mpsc::channel::<()>();
         let passed = Arc::new(AtomicBool::new(false));
         let held = Arc::clone(&scheduler);
@@ -176,7 +167,7 @@ fn last_scheduler_dropped_on_a_worker_returns() {
 fn stop_called_inside_a_task_returns() {
     within(|| {
         let _alone = alone();
-        let (scheduler, bodies) = counted(&workers(1, 0))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let (release, released) = mpsc::channel::<()>();
         let left = Arc::new(Mutex::new(None));
         let held = Arc::clone(&scheduler);
@@ -287,7 +278,7 @@ fn holder(began: &Arc<AtomicBool>, release: &Arc<AtomicBool>) -> Body {
 fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
     within(|| {
         let _alone = alone();
-        let (scheduler, bodies) = counted(&workers(1, 0))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let began = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
@@ -337,7 +328,8 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
 fn held_until_the_stop(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     HELD_BEGAN.store(true, Ordering::Release);
     let _ = until(|| {
-        ctx.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame) == Err(TaskError::Stopping)
+        ctx.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)
+            == Err(TaskError::Stopping)
     });
 }
 
@@ -355,7 +347,7 @@ static HELD_UNTIL_THE_STOP: TaskKind = TaskKind {
 #[test]
 fn stop_from_a_thread_outside_tasks_still_waits() {
     within(|| {
-        let (scheduler, bodies) = counted(&workers(1, 0))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         scheduler.spawn_fixed(&HELD_UNTIL_THE_STOP, TaskPayload::default(), Band::Frame)?;
         assert!(until(|| HELD_BEGAN.load(Ordering::Acquire)));
         let Ok(owned) = Arc::try_unwrap(scheduler) else {
@@ -376,7 +368,7 @@ fn a_stop_without_wait_says_it_once() {
     within(|| {
         let _alone = alone();
         let before = stop_lines();
-        let (scheduler, bodies) = counted(&workers(1, 0))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let passed = Arc::new(AtomicBool::new(false));
         let held = Arc::clone(&scheduler);
         let noted = Arc::clone(&passed);
@@ -466,14 +458,21 @@ fn a_start_without_wait_says_it_once() {
     within(|| {
         let _alone = alone();
         let before = start_lines();
-        let (first, bodies) = counted(&workers(1, 0))?;
+        // The worker that starts the second scheduler keeps the stacks of a worker of a game: the
+        // default ones, not the small ones of the tests.
+        let defaults = SchedulerConfig::default();
+        let (first, bodies) = counted(&SchedulerConfig {
+            stack_bytes_frame: defaults.stack_bytes_frame,
+            stack_bytes_service: defaults.stack_bytes_service,
+            ..SchedulerConfig::for_tests(1, 0)
+        })?;
         let started = Arc::new(Mutex::new(None));
         let noted = Arc::clone(&started);
         first.spawn_boxed(
             Band::Frame,
             TaskTraits::default(),
             Box::new(move |_| {
-                let second = Scheduler::start(&workers(2, 0), &one_level(8));
+                let second = Scheduler::start(&SchedulerConfig::for_tests(2, 0), &one_level(8));
                 if let Ok(mut started) = noted.lock() {
                     *started = Some(second.map(|second| second.worker_counts().frame));
                 }
@@ -522,7 +521,7 @@ fn pump_caught(me: &mut AttachedThread) -> bool {
 #[test]
 fn a_task_that_panics_out_of_pump_gives_its_slot_back() {
     within(|| {
-        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        let (scheduler, mut me) = threadless(&SchedulerConfig::for_tests(0, 0))?;
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
         assert!(pump_caught(&mut me), "the task did not panic");
         assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
@@ -537,7 +536,7 @@ const SLOTS: u32 = *TaskSettings::BOXED_TASK_SLOTS_RANGE.start();
 
 /// Settings without a worker, with the fewest boxed slots.
 fn smallest_reserve() -> SchedulerConfig {
-    let mut config = workers(0, 0);
+    let mut config = SchedulerConfig::for_tests(0, 0);
     config.boxed_task_slots = Count::Set(SLOTS);
     config
 }
@@ -644,7 +643,7 @@ static PANIC_INSIDE: TaskKind = TaskKind {
 #[test]
 fn a_task_run_inline_that_panics_gives_its_slot_back() {
     within(|| {
-        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        let (scheduler, mut me) = threadless(&SchedulerConfig::for_tests(0, 0))?;
         scheduler.spawn_boxed(
             Band::Frame,
             TaskTraits::default(),
@@ -736,7 +735,7 @@ impl FrameTask for FillsThenPanics {
 #[test]
 fn a_child_run_now_that_panics_gives_its_slot_back() {
     within(|| {
-        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        let (scheduler, mut me) = threadless(&SchedulerConfig::for_tests(0, 0))?;
         let mut node = NodeSpec::new(
             "fills_then_panics",
             ModuleName("test"),
@@ -815,7 +814,7 @@ fn noting(noted: &Arc<Mutex<Option<ParticipantIndex>>>) -> Body {
 #[test]
 fn a_task_that_panics_on_a_worker_ends_and_its_waiter_reads_task_panicked() {
     within(|| {
-        let (scheduler, _bodies, mut me) = on_workers(&workers(1, 0))?;
+        let (scheduler, _bodies, mut me) = on_workers(&SchedulerConfig::for_tests(1, 0))?;
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
         assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
         assert!(until(|| scheduler.status().pool_in_use == 0));
@@ -829,7 +828,7 @@ fn a_task_that_panics_on_a_worker_ends_and_its_waiter_reads_task_panicked() {
 #[test]
 fn a_blocking_task_that_panics_gives_its_blocking_place_back() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.max_blocking = Count::Set(1);
         let (scheduler, _bodies, mut me) = on_workers(&config)?;
         let blocking = TaskTraits {
@@ -850,7 +849,7 @@ fn a_blocking_task_that_panics_gives_its_blocking_place_back() {
 #[test]
 fn a_worker_survives_a_panicking_task_and_keeps_its_place() {
     within(|| {
-        let (scheduler, bodies, mut me) = on_workers(&workers(1, 0))?;
+        let (scheduler, bodies, mut me) = on_workers(&SchedulerConfig::for_tests(1, 0))?;
         let before = Arc::new(Mutex::new(None));
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), noting(&before))?;
         assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
@@ -877,7 +876,7 @@ fn a_worker_survives_a_panicking_task_and_keeps_its_place() {
 #[test]
 fn stop_after_a_caught_panic_returns() {
     within(|| {
-        let (scheduler, bodies, mut me) = on_workers(&workers(1, 0))?;
+        let (scheduler, bodies, mut me) = on_workers(&SchedulerConfig::for_tests(1, 0))?;
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
         assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
         drop(me);
@@ -934,7 +933,7 @@ const FRAME_PERIOD: NanoDuration = NanoDuration(16_666_667);
 /// The settings of the tests of the performance hint: `frame` workers of frame and `service` of
 /// service, the hint on, a period known.
 fn with_hint(frame: u32, service: u32) -> SchedulerConfig {
-    let mut config = workers(frame, service);
+    let mut config = SchedulerConfig::for_tests(frame, service);
     config.perf_hint = true;
     config.initial_frame_period = Some(FRAME_PERIOD);
     config
@@ -1254,7 +1253,7 @@ fn service_asleep(scheduler: &Scheduler) -> u32 {
 #[test]
 fn a_panic_out_of_a_wait_gives_its_search_back() {
     within(|| {
-        let (scheduler, _bodies) = counted(&workers(2, 0))?;
+        let (scheduler, _bodies) = counted(&SchedulerConfig::for_tests(2, 0))?;
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
         let (began, also_began) = (
@@ -1355,7 +1354,7 @@ impl Drop for HeldStep {
 fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
     within(|| {
         let _alone = alone();
-        let (scheduler, bodies) = counted(&workers(1, 1))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 1))?;
         let (began, release, dropped) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -1463,7 +1462,7 @@ fn timer(scheduler: &Scheduler, kind: &'static TaskKind, periodic: bool) -> Time
 #[test]
 fn a_timer_that_panics_leaves_time_kept() {
     within(|| {
-        let (scheduler, bodies) = counted(&workers(1, 1))?;
+        let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 1))?;
         scheduler.arm_timer(timer(&scheduler, &PANICS_ONCE, true))?;
         scheduler.arm_timer(timer(&scheduler, &KEEPS_TIME, true))?;
         assert!(until(|| TIMER_PANICKED.load(Ordering::Acquire)));
@@ -1499,7 +1498,7 @@ static ONE_SHOT_PANICS: TaskKind = TaskKind {
 #[test]
 fn a_one_shot_timer_that_panics_gives_its_place_back() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.timers.max_timers = 2;
         let (scheduler, _bodies) = counted(&config)?;
         scheduler.arm_timer(timer(&scheduler, &ONE_SHOT_PANICS, false))?;
@@ -1510,7 +1509,7 @@ fn a_one_shot_timer_that_panics_gives_its_place_back() {
         );
         // Timers that count nothing: the rounds of `KEEPS_TIME` are another test's measure.
         for _ in 0..config.timers.max_timers {
-            scheduler.arm_timer(timer(&scheduler, &NOTHING, true))?;
+            scheduler.arm_timer(timer(&scheduler, &DOES_NOTHING, true))?;
         }
         Ok::<(), TaskError>(())
     })
@@ -1523,7 +1522,7 @@ fn a_one_shot_timer_that_panics_gives_its_place_back() {
 #[test]
 fn a_panic_of_the_application_is_taken_up_without_capture() {
     within(|| {
-        let mut config = workers(1, 0);
+        let mut config = SchedulerConfig::for_tests(1, 0);
         config.graph.capture_backtrace = false;
         let (scheduler, bodies, mut me) = on_workers(&config)?;
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
@@ -1587,8 +1586,16 @@ static BOUND_TO_B: TaskKind = TaskKind {
 #[test]
 fn pump_inside_a_task_is_refused_at_once() {
     within(|| {
-        let first = Scheduler::start_with(&workers(0, 0), &one_level(4), Box::new(NoThreads))?;
-        let second = Scheduler::start_with(&workers(0, 0), &one_level(4), Box::new(NoThreads))?;
+        let first = Scheduler::start_with(
+            &SchedulerConfig::for_tests(0, 0),
+            &one_level(4),
+            Box::new(NoThreads),
+        )?;
+        let second = Scheduler::start_with(
+            &SchedulerConfig::for_tests(0, 0),
+            &one_level(4),
+            Box::new(NoThreads),
+        )?;
         let mut a = first.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let b = second.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let (Some(a_id), Some(b_id)) = (a.id(), b.id()) else {

@@ -51,9 +51,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
+use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    BackgroundRunner, CallRequest, CallSource, CallTicket, InvocationId, JobPoll, JobTask,
-    Registry, ServiceWaker, SpawnRefused, Status, command_args, command_result, command_set,
+    CallRequest, CallSource, CallTicket, InvocationId, JobPoll, Registry, ServiceWaker, Status,
+    command_args, command_result, command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TypeRegistry, World};
@@ -175,20 +176,6 @@ static DIRECTORY: &[KnownModule] = &[
         hosts: HostSet::of(&HostKind::ALL),
     },
 ];
-
-/// The jobs the test holds: started by node S2, never run until the test ends one.
-#[derive(Default)]
-struct HeldJobs(Mutex<Vec<JobTask>>);
-
-/// The runner of the registry of the tests: it holds every job it is given.
-struct Holder(Arc<HeldJobs>);
-
-impl BackgroundRunner for Holder {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        locked(&self.0.0).push(job);
-        Ok(())
-    }
-}
 
 /// What wakes the conductor when work comes for its service: its own handle.
 struct ConductorWake(WakeHandle);
@@ -328,18 +315,16 @@ impl Outside {
 
     /// The jobs the runner holds.
     fn held(&self) -> usize {
-        locked(&self.jobs.0).len()
+        self.jobs.held()
     }
 
     /// Ends the oldest job held, as a worker would: its end enters the global queue.
     fn end_a_job(&self) {
-        let task = {
-            let mut jobs = locked(&self.jobs.0);
-            assert!(!jobs.is_empty(), "no job held");
-            jobs.remove(0)
+        let Some(task) = self.jobs.take_first() else {
+            panic!("no job held");
         };
         if let JobPoll::Continue(task) = self.registry.step_job(task) {
-            locked(&self.jobs.0).push(task);
+            self.jobs.hold(task);
         }
     }
 }
@@ -476,7 +461,7 @@ impl Bench {
             &[&tally::calls::SET, &jobs::SET],
         ));
         let jobs = Arc::new(HeldJobs::default());
-        assert!(registry.set_runner(Box::new(Holder(Arc::clone(&jobs)))));
+        assert!(registry.set_runner(Box::new(Arc::clone(&jobs))));
         let wake = rig.conductor.wake_handle();
         assert!(registry.set_service_waker(Box::new(ConductorWake(wake.clone()))));
         let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);

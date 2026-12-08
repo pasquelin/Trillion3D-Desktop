@@ -24,8 +24,8 @@ use t3dd_ecs::{
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BindRefused, BoundGraph, CompiledGraph, CoreOccupancy,
-    Count, ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput,
-    RunOutcome, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput, RunOutcome,
+    Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
 
 /// The bound of time of a lot.
@@ -41,14 +41,7 @@ pub const MODULE: ModuleName = ModuleName("test");
 /// everything, no worker of service either), the probe off, small stacks so that 64 workers
 /// fit, the order of the tasks ready together mixed by `seed`.
 fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config.frame_workers = Count::Set(workers);
-    config.service_workers = Count::Set(u32::from(workers > 0));
-    config.max_participants = Count::Set(workers + 2);
-    config.stack_bytes_frame = 256 << 10;
-    config.stack_bytes_service = 256 << 10;
-    config.arena_initial_bytes = Some(64 << 10);
+    let mut config = SchedulerConfig::for_tests(workers, u32::from(workers > 0));
     config.graph.shuffle_seed = seed;
     config
 }

@@ -2,15 +2,13 @@
 //! itself; a call whose answer has the length the test asks; a call whose answer cannot be
 //! written; a call that waits for a person; a game action, queued for the boundary of its track.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_command::HostFacts;
+use std::sync::Arc;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+pub(super) use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    BackgroundRunner, CommandSettingsValues, JobId, JobPoll, JobTask, Registry, RegistryBuilder,
-    SpawnRefused, command_args, command_result, command_set,
+    CommandSettingsValues, HostFacts, Registry, RegistryBuilder, command_args, command_result,
+    command_set,
 };
 
 use t3dd_settings::commands::{SETTING_COMMANDS, SettingsCatalog};
@@ -132,58 +130,6 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
     hosts: HostSet::of(&HostKind::ALL),
 }];
 
-/// The runner of the jobs of the tests: it keeps each job for the test to step, and counts the
-/// jobs it was given — each one a call applied.
-#[derive(Default)]
-pub(super) struct HeldJobs {
-    held: Mutex<VecDeque<JobTask>>,
-    given: AtomicUsize,
-}
-
-impl HeldJobs {
-    /// The jobs given so far.
-    pub(super) fn given(&self) -> usize {
-        self.given.load(Ordering::Acquire)
-    }
-
-    /// The job held first, when one is.
-    pub(super) fn first(&self) -> Option<JobId> {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .front()
-            .map(JobTask::id)
-    }
-
-    /// Steps every job held to its end; their envelopes go to the outbound queue.
-    pub(super) fn finish(&self, registry: &Registry) {
-        let mut held =
-            std::mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner));
-        while let Some(task) = held.pop_front() {
-            if let JobPoll::Continue(task) = registry.step_job(task) {
-                held.push_back(task);
-            }
-        }
-    }
-}
-
-/// The runner the registry holds, sharing the jobs with the test.
-struct SharedJobs(Arc<HeldJobs>);
-
-impl BackgroundRunner for SharedJobs {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        // Held before it is counted: a test that sees it given, on another thread, finds it to
-        // step.
-        self.0
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(job);
-        self.0.given.fetch_add(1, Ordering::Release);
-        Ok(())
-    }
-}
-
 /// A registry of the foundation and of `probe`, its jobs held for the test.
 pub(super) fn registry() -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
     registry_with(&command_settings())
@@ -220,7 +166,7 @@ fn registry_built(
     more(&mut builder)?;
     let registry = Arc::new(builder.freeze()?);
     let jobs = Arc::new(HeldJobs::default());
-    if !registry.set_runner(Box::new(SharedJobs(Arc::clone(&jobs)))) {
+    if !registry.set_runner(Box::new(Arc::clone(&jobs))) {
         return Err("the registry of the test has a runner already".into());
     }
     Ok((registry, jobs))

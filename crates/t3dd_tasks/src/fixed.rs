@@ -362,15 +362,7 @@ mod tests {
 
     use t3dd_alloc::CacheAligned;
 
-    use super::{PoolSlot, PooledTask, TaskKind, TaskPayload, TaskPool, WaitFor};
-    use crate::participant::TaskContext;
-
-    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
-
-    static NOTHING: TaskKind = TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
+    use super::{PoolSlot, PooledTask, TaskPayload, TaskPool, WaitFor};
 
     /// The mark of a panic lives in the margin of the line of a slot: a slot is still one line.
     #[test]
@@ -385,7 +377,7 @@ mod tests {
     fn the_reserve_refuses_when_full_and_generations_move() {
         let pool = TaskPool::new(NonZeroUsize::MIN, NonZeroUsize::MIN);
         let fixed = || PooledTask::Fixed {
-            kind: &NOTHING,
+            kind: &crate::test_support::DOES_NOTHING,
             payload: TaskPayload([1, 2, 3, 4]),
         };
         let posted = pool.put(fixed()).ok();
@@ -433,7 +425,7 @@ mod tests {
             panic!("a boxed slot is free");
         };
         let Ok(fixed) = pool.put(PooledTask::Fixed {
-            kind: &NOTHING,
+            kind: &crate::test_support::DOES_NOTHING,
             payload: TaskPayload([0; 4]),
         }) else {
             panic!("a fixed slot is free");

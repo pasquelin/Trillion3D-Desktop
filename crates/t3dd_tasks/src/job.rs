@@ -1823,7 +1823,7 @@ pub(crate) mod panic_tests {
 
     use t3dd_command::BackgroundRunner;
 
-    use crate::participant::{Count, Scheduler, SchedulerConfig};
+    use crate::test_support::start_without_workers;
     use crate::threads::NoThreads;
 
     /// This thread taken off the capture of stacks when it drops, even past a panic.
@@ -1850,14 +1850,10 @@ pub(crate) mod panic_tests {
     /// stack the hook kept for that panic is let go, not kept until the next panic.
     #[test]
     fn a_stack_the_registry_caught_is_let_go() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
             panic!("no scheduler");
         };
         let runner = scheduler.job_runner(std::sync::Weak::new());

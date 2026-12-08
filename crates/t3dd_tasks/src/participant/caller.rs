@@ -413,8 +413,7 @@ mod tests {
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        let config = SchedulerConfig::for_tests(0, 0);
         let scheduler = match Scheduler::start_with(&config, &topology, Box::new(NoThreads)) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("no scheduler: {error}"),

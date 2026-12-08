@@ -18,14 +18,14 @@ use std::sync::Arc;
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
 use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
+use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
     LaneSpec, MOST_BLOCKS, MOST_ROWS, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput,
-    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind,
-    TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList,
-    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
-    task_codes,
+    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskPayload,
+    TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
+    TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
 use t3dd_topology::{
     AbsentFact, CpuTopology, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel,
@@ -34,9 +34,10 @@ use t3dd_topology::{
 
 use l5_calls::{call, result, source};
 use l5_common::bound::{LIMIT, within};
-use l5_common::{one_level, quiet, registry, start};
+use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
+use t3dd_tasks::test_support::test_config;
 
 /// The topology of `description`.
 fn given(description: TopologyDescription) -> CpuTopology {
@@ -56,13 +57,6 @@ fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command
 fn until(done: impl FnMut() -> bool) -> bool {
     poll::until_within(LIMIT, done)
 }
-
-fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
-
-static NOTHING: TaskKind = TaskKind {
-    name: "test.nothing",
-    run: nothing,
-};
 
 /// The shared nudge (`probe_nudge`), waiting under the bound of this file.
 fn nudge(scheduler: &Scheduler) -> bool {
@@ -119,7 +113,7 @@ fn commands_without_a_scheduler_say_so() {
         let envelope = call(&none, CallRequest::json("task.status", "{}"));
         assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
         // The scheduler gone (the facade stopped it), the commands are told it stops.
-        let scheduler = start(&quiet(), &one_level(2));
+        let scheduler = start(&test_config(), &one_level(2));
         let published = registry(Some(&scheduler));
         drop(scheduler);
         let envelope = call(&published, CallRequest::json("task.topology.get", "{}"));
@@ -133,7 +127,7 @@ fn commands_without_a_scheduler_say_so() {
 #[test]
 fn status_reports_the_scheduler() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let counts = scheduler.worker_counts();
         let status: StatusReport = result(&registry, "task.status", "{}");
@@ -158,7 +152,7 @@ fn status_reports_the_scheduler() {
         let mut posted = 0_u64;
         assert!(until(|| {
             if scheduler
-                .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+                .spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)
                 .is_ok()
             {
                 posted += 1;
@@ -201,7 +195,7 @@ fn absent_facts_are_reported() {
             fact: TopologyFact::LowPowerMode,
             reason: "the system does not say its energy mode",
         });
-        let mut config = quiet();
+        let mut config = test_config();
         // A rule other than the declared one: the report gives the rule in force.
         config.worker_rules.frame_min_share =
             *t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
@@ -272,7 +266,7 @@ fn topology_get_gives_the_energy_and_the_mask() {
     within(|| {
         let machine = one_level(4);
         let permitted: Vec<u32> = machine.permitted_units().iter().map(u32::from).collect();
-        let scheduler = start(&quiet(), &machine);
+        let scheduler = start(&test_config(), &machine);
         let registry = registry(Some(&scheduler));
         let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
         // The mask of the units the process may use.
@@ -321,7 +315,7 @@ fn a_clock_too_coarse_stays_the_reason() {
     within(|| {
         // A loop that cannot last long enough for the clock: the calibration blocks the probe.
         // The shortest loop the setting admits, on a clock of a second.
-        let mut config = quiet();
+        let mut config = test_config();
         config.throttle.probe = true;
         let shortest = *t3dd_tasks::TaskThrottleSettings::PROBE_ITERATIONS_RANGE.start();
         config.throttle.least_iterations = shortest;
@@ -349,7 +343,7 @@ fn a_clock_too_coarse_stays_the_reason() {
 fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
     within(|| {
         // A threshold of return posed empty: the probe is blocked, and why.
-        let mut config = quiet();
+        let mut config = test_config();
         config.throttle.probe = true;
         config.throttle.release_factor = ProbeValue::Empty;
         let scheduler = start(&config, &one_level(2));
@@ -381,7 +375,7 @@ fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
 #[test]
 fn topology_get_reports_probe_age() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         config.throttle.probe = true;
         config.throttle.interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL;
         let scheduler = start(&config, &one_level(4));
@@ -412,7 +406,7 @@ fn topology_get_reports_probe_age() {
 #[test]
 fn no_main_thread_service_point_reported() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         config.throttle.probe = true;
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
@@ -487,7 +481,7 @@ const MODULE: ModuleName = ModuleName("test");
 #[test]
 fn suspended_system_listed_and_resumed() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let mut me = participant(&scheduler);
         let slot = slot(&scheduler);
@@ -552,7 +546,7 @@ fn suspended_system_listed_and_resumed() {
 #[test]
 fn worker_list_tells_asleep_from_awake() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let me = participant(&scheduler);
         let listed = || -> WorkerList { result(&registry, "task.worker.list", "{}") };
@@ -579,7 +573,7 @@ fn worker_list_tells_asleep_from_awake() {
 #[test]
 fn workers_threads_lanes_and_timers_are_listed() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let frame: WorkerList = result(&registry, "task.worker.list", r#"{"family":"frame"}"#);
         assert_eq!(
@@ -620,7 +614,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
         let timer = match scheduler.arm_timer(TimerSpec {
             name: "test.timer",
             module: MODULE,
-            kind: &NOTHING,
+            kind: &DOES_NOTHING,
             payload: TaskPayload::default(),
             first_due: scheduler
                 .clock()
@@ -724,7 +718,7 @@ fn throttle_events_follow_the_fact() {
 #[test]
 fn editor_lowers_its_class_while_child_plays() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
         let sets = TaskSettingSets::default();
@@ -824,7 +818,7 @@ fn topology_simulate_plays_the_rule() {
 #[test]
 fn topology_reread_asks_the_facade() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(2));
+        let scheduler = start(&test_config(), &one_level(2));
         let registry = registry(Some(&scheduler));
         // A dry run reads the machine here and asks nothing.
         let plan = call(
@@ -844,7 +838,7 @@ fn topology_reread_asks_the_facade() {
 #[test]
 fn realtime_audio_refusal_is_visible() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(2));
+        let scheduler = start(&test_config(), &one_level(2));
         let registry = registry(Some(&scheduler));
         let (heard, mut sorter) =
             listen(&registry, &["task.thread.class_refused"], SourceId::live(9))
@@ -947,7 +941,7 @@ fn install_panicking(
 #[test]
 fn state_topics_follow_the_scheduler() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
         let (topics, mut sorter) = listen(
@@ -1071,7 +1065,7 @@ fn listed_slot(registry: &Registry, name: &str) -> String {
 #[test]
 fn graph_get_gives_the_plan_and_the_time_of_each_node() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         config.graph.node_timing = true;
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
@@ -1139,7 +1133,7 @@ const FOUR_BLOCKS: WorkPlan = WorkPlan {
 #[test]
 fn a_system_suspended_shows_no_plan_of_a_run_gone() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let mut me = participant(&scheduler);
         let slot = slot(&scheduler);
@@ -1216,7 +1210,7 @@ impl ExclusiveTask for Held {
 #[test]
 fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         config.graph.node_timing = false;
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
@@ -1360,7 +1354,7 @@ fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u
 fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
     for mode in [PANICS_IN_PLAN, PLANS_TOO_MANY, PLANS_TOO_MANY_ROWS] {
         within(move || {
-            let scheduler = start(&quiet(), &one_level(4));
+            let scheduler = start(&test_config(), &one_level(4));
             let registry = registry(Some(&scheduler));
             let mut me = participant(&scheduler);
             let slot = slot(&scheduler);
@@ -1409,7 +1403,7 @@ fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
 #[test]
 fn a_run_ended_early_shows_no_plan_for_the_nodes_it_never_reached() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let mut me = participant(&scheduler);
         let slot = slot(&scheduler);
@@ -1472,7 +1466,7 @@ impl ExclusiveTask for RepeatsOnce {
 #[test]
 fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
     within(|| {
-        let scheduler = start(&quiet(), &one_level(4));
+        let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let mut me = participant(&scheduler);
         let slot = slot(&scheduler);
@@ -1520,7 +1514,7 @@ fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
 #[test]
 fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
     within(|| {
-        let mut config = quiet();
+        let mut config = test_config();
         config.graph.node_timing = true;
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));

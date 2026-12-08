@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::FixedRecord;
+use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, RunInput,
-    Scheduler, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
+    SchedulerConfig, TaskContext, TaskFault,
 };
 use t3dd_topology::CpuTopology;
 
@@ -73,19 +74,6 @@ impl ExclusiveTask for PlaySteps {
     }
 }
 
-/// The node of a graph of service that does nothing.
-struct Idle;
-
-impl ExclusiveTask for Idle {
-    fn run(
-        &self,
-        _: &TaskContext<'_>,
-        _: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        Ok(ExclusiveOutcome::Finish)
-    }
-}
-
 /// A graph of one exclusive node `task`, compiled and bound.
 fn graph_of(scheduler: &Scheduler, name: &'static str, task: Box<dyn ExclusiveTask>) -> BoundGraph {
     t3dd_tasks::test_support::one_node_graph(scheduler, name, MODULE, task)
@@ -107,10 +95,7 @@ impl Rig {
 
     /// The rig of `new`, its conductor driven as `drive`.
     fn driven(drive: ConductorDrive) -> Outcome<Self> {
-        let mut config = t3dd_tasks::test_support::test_config();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.max_participants = Count::Set(3);
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(2)?)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
@@ -134,7 +119,11 @@ impl Rig {
         let graphs = TrackGraphs {
             step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps)),
             service: ServiceGraph {
-                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle)),
+                graph: graph_of(
+                    &self.scheduler,
+                    "board_test.service",
+                    Box::new(FinishingNode),
+                ),
                 main: true,
             },
             more: Vec::new(),

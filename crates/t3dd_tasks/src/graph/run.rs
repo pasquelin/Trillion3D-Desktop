@@ -1893,7 +1893,7 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use super::{Exec, GraphWork, NO_NODE, RunOutcome};
-    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::fixed::TaskPayload;
     use crate::graph::{
         FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, TaskFault, VersionBase, WorkPlan,
     };
@@ -1919,13 +1919,6 @@ mod tests {
         }
     }
 
-    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
-
-    static NOTHING: TaskKind = TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
-
     /// The fewest places of a global shelf its setting admits: the tests fill it soon.
     const FEWEST_GLOBAL: u32 = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
 
@@ -1933,22 +1926,8 @@ mod tests {
     /// release, never by the virtual source (amendment 14 point 10).
     #[test]
     fn a_release_refused_names_its_first_successor() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        config.global_queue_slots = Count::Set(FEWEST_GLOBAL);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
-        let Ok(mut me) = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        else {
-            panic!("not attached");
-        };
+        let (scheduler, mut me) =
+            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let node = |name| {
             NodeSpec::new(
                 name,
@@ -1974,11 +1953,19 @@ mod tests {
         };
         // The global shelf full: a task posted from outside is refused.
         while scheduler
-            .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+            .spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                TaskPayload::default(),
+                Band::Frame,
+            )
             .is_ok()
         {}
         assert_eq!(
-            scheduler.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame),
+            scheduler.spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                TaskPayload::default(),
+                Band::Frame
+            ),
             Err(TaskError::QueueFull)
         );
         let shared = &scheduler.shared;
@@ -2041,25 +2028,19 @@ mod tests {
         crate::participant::AttachedThread,
         crate::graph::GraphSlot,
     ) {
-        let config = SchedulerConfig {
-            global_queue_slots: Count::Set(FEWEST_GLOBAL),
-            ..SchedulerConfig::default()
-        };
-        with_config(config, before)
+        with_config(
+            |config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL),
+            before,
+        )
     }
 
-    /// `with_graph`, with the settings `config`: no worker, the probe off.
-    fn with_config(
-        mut config: SchedulerConfig,
-        before: Vec<NodeSpec>,
-    ) -> (
-        Scheduler,
-        crate::participant::AttachedThread,
-        crate::graph::GraphSlot,
-    ) {
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
+    /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)` changed by
+    /// `change`, on a machine of one core, and the test thread attached to it.
+    fn attached_alone(
+        change: impl FnOnce(&mut SchedulerConfig),
+    ) -> (Scheduler, crate::participant::AttachedThread) {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        change(&mut config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
@@ -2071,6 +2052,20 @@ mod tests {
         else {
             panic!("not attached");
         };
+        (scheduler, me)
+    }
+
+    /// `with_graph` with the global shelf by default, and the settings `change` makes: the
+    /// scheduler of `attached_alone`, a graph of `before` then the milestone `loaded`, installed.
+    fn with_config(
+        change: impl FnOnce(&mut SchedulerConfig),
+        before: Vec<NodeSpec>,
+    ) -> (
+        Scheduler,
+        crate::participant::AttachedThread,
+        crate::graph::GraphSlot,
+    ) {
+        let (scheduler, me) = attached_alone(change);
         let mut nodes = before;
         nodes.push(NodeSpec::new(
             "loaded",
@@ -2098,7 +2093,11 @@ mod tests {
         let (scheduler, _me, slot) = with_milestone();
         let shared = &scheduler.shared;
         while scheduler
-            .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+            .spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                TaskPayload::default(),
+                Band::Frame,
+            )
             .is_ok()
         {}
         let Some(state) = shared.graphs.slot(slot.index) else {
@@ -2261,7 +2260,11 @@ mod tests {
             panic!("no state");
         };
         while scheduler
-            .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+            .spawn_fixed(
+                &crate::test_support::DOES_NOTHING,
+                TaskPayload::default(),
+                Band::Frame,
+            )
             .is_ok()
         {}
         let start = super::RunStart {
@@ -2456,9 +2459,8 @@ mod tests {
     /// (amendment 20 point 6).
     #[test]
     fn an_installation_past_the_retired_ones_is_refused() {
-        let mut config = SchedulerConfig::default();
-        config.graph.graphs_limit = 2;
-        let (scheduler, _me, slot) = with_config(config, Vec::new());
+        let (scheduler, _me, slot) =
+            with_config(|config| config.graph.graphs_limit = 2, Vec::new());
         let graph = || {
             let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
                 "test",
@@ -2528,10 +2530,8 @@ mod tests {
     fn a_panicking_step_mark_lets_its_stack_go() {
         // The capture turned on, whatever its default: with it off, no stack is kept and the
         // test proves nothing.
-        let mut config = SchedulerConfig::default();
-        config.graph.capture_backtrace = true;
         let (scheduler, mut me, slot) = with_config(
-            config,
+            |config| config.graph.capture_backtrace = true,
             vec![
                 NodeSpec::new(
                     "failing",
