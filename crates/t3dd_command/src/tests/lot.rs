@@ -13,9 +13,7 @@ use crate::envelope::Status;
 use crate::events::TopicId;
 use crate::gate::{CallRequest, CallTicket};
 use crate::history::StepSink;
-use crate::ids::{
-    Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId, StepGroup, StepScope,
-};
+use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId, StepGroup, StepScope};
 use crate::jobs::JobState;
 use crate::persist::{MemoryStorage, StoragePath};
 
@@ -852,28 +850,13 @@ impl UndoEntry for SlowSet {
     }
 }
 
-fn scope_of(seq: u32) -> StepScope {
-    StepScope {
-        invocation: InvocationId {
-            source: SourceId::live(1),
-            seq,
-        },
-        group: StepGroup::Call,
-        label: "demo.set_value",
-        author: Author {
-            kind: AuthorKind::Person,
-            id: AuthorId(0),
-        },
-    }
-}
-
 #[test]
 fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 10)?;
     track.history.record(
-        &scope_of(1),
+        &super::history::scope(1, StepGroup::Call),
         doc(),
         Box::new(SlowSet {
             before: 0,
@@ -893,7 +876,7 @@ fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
     // A new step is refused until the undo ends (`INVALID_STATE`): the engine says it.
     assert!(track.history.is_sliced(doc()));
     let refused = track.history.record(
-        &scope_of(2),
+        &super::history::scope(2, StepGroup::Call),
         doc(),
         Box::new(SlowSet {
             before: 5,
@@ -936,7 +919,7 @@ fn sliced_undo_finishes_alone() -> Outcome {
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 10)?;
     track.history.record(
-        &scope_of(1),
+        &super::history::scope(1, StepGroup::Call),
         doc(),
         Box::new(SlowSet {
             before: 0,
@@ -2943,7 +2926,7 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
         + 1;
     let batch = StepScope {
         group: StepGroup::Batch(crate::ids::BatchId(number)),
-        ..scope_of(2)
+        ..super::history::scope(2, StepGroup::Call)
     };
     track.history.record(
         &batch,
@@ -2954,7 +2937,7 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
         }),
     )?;
     track.history.record(
-        &scope_of(1),
+        &super::history::scope(1, StepGroup::Call),
         second,
         Box::new(SetValue {
             before: 0,

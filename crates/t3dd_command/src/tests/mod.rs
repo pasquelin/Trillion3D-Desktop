@@ -904,9 +904,14 @@ pub(crate) fn interface() -> CallSource {
 
 /// An agent's source linked through the tool, every class granted.
 pub(crate) fn linked_agent(number: u32) -> CallSource {
+    agent_source(number, crate::ids::CallOrigin::Link)
+}
+
+/// The source `number` of an agent of every grant, come by `origin`.
+pub(crate) fn agent_source(number: u32, origin: crate::ids::CallOrigin) -> CallSource {
     CallSource::new(
         number,
-        crate::ids::CallOrigin::Link,
+        origin,
         crate::endpoint::Grants::NONE.grant_all(),
         (crate::ids::AuthorKind::Agent, 1),
         false,
