@@ -21,7 +21,7 @@ use crate::document::store::{
     TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::renumber;
+use crate::document::walk::{each_handle_at, renumber_held};
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};
@@ -303,9 +303,13 @@ impl Document {
     }
 
     /// Gives `slot` the component `value`, of a type of `types`: added, or in place of the one
-    /// it has. Its bounds are checked. The blocks of the same type kept as they were, and the
-    /// unknown fields that lay inside the old value, are taken away into `replaced` (emptied
-    /// first, its capacity kept).
+    /// it has. Its bounds are checked, and, for a type that can hold a reference, its
+    /// references read once, before anything changes: a reference deeper than a path can name
+    /// refuses the value (`reflect.path_too_long`), the document as it was, so that every walk
+    /// of a value a document holds takes it (`walk::each_held_handle`); the identities the
+    /// reading met are those the index of who refers to whom counts, without a second walk.
+    /// The blocks of the same type kept as they were, and the unknown fields that lay inside
+    /// the old value, are taken away into `replaced` (emptied first, its capacity kept).
     pub fn set_component(
         &mut self,
         slot: ObjectSlot,
@@ -316,6 +320,56 @@ impl Document {
         replaced.clear();
         let at = self.writable(slot)?;
         let key = types.type_by_name(value.type_desc().stable_name)?;
+        let mut named = core::mem::take(&mut self.work.named);
+        named.clear();
+        let set = self
+            .read_named(types.may_hold_references(key), value, &mut named)
+            .and_then(|()| self.put_component((at, key), types, value, &named));
+        self.work.named = named;
+        set?;
+        self.drop_kept(at, value.type_desc().stable_name, replaced);
+        self.drop_unknown(at, key, Within::Value, replaced);
+        self.touch(at);
+        self.compact_if_wasteful();
+        Ok(())
+    }
+
+    /// Reads the references of `value`, given whole, when its type can hold one (`holds`):
+    /// the identities they name pushed in `named`, once each time they are met. Fresh verdicts:
+    /// this walk refuses exactly what the walks of a document would refuse.
+    fn read_named(
+        &mut self,
+        holds: bool,
+        value: &dyn Reflect,
+        named: &mut Vec<StableId>,
+    ) -> Result<(), DocumentError> {
+        if !holds {
+            return Ok(());
+        }
+        let Self {
+            references, work, ..
+        } = self;
+        each_handle_at(
+            value,
+            (&mut ReferenceJudgments::new(), &mut work.walk_path),
+            &mut |handle, _| {
+                if let Some(target) = references.id_of_handle(handle) {
+                    named.push(target);
+                }
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Puts `value` as the component `key` of the record `at`, in place of the one it has; the
+    /// identities it names, `named`, counted in the index of who refers to whom.
+    fn put_component(
+        &mut self,
+        (at, key): (u32, ComponentKey),
+        types: &FrozenTypes,
+        value: &dyn Reflect,
+        named: &[StableId],
+    ) -> Result<(), DocumentError> {
         let existing = self
             .records
             .get(at as usize)
@@ -327,18 +381,15 @@ impl Document {
                 // The new value takes the row of the old one: no row of another object moves.
                 self.forget(at, key);
                 self.column_mut(types, key)?.values.swap_remove(old)?;
-                self.refer(at, key, old);
             }
             None => {
                 self.column_mut(types, key)?.owners.push(at);
                 self.push_link(at, Link { key, row });
-                self.refer(at, key, row);
             }
         }
-        self.drop_kept(at, value.type_desc().stable_name, replaced);
-        self.drop_unknown(at, key, Within::Value, replaced);
-        self.touch(at);
-        self.compact_if_wasteful();
+        for &target in named {
+            self.referrers.add(target, at, key);
+        }
         Ok(())
     }
 
@@ -1345,7 +1396,7 @@ impl Document {
         column.values.copy_rows_to(&[link.row], &mut **holder)?;
         let references = &mut self.references;
         if let Some(value) = holder.row_mut(0) {
-            renumber(value, holding, &mut |handle: RawHandle| match references
+            renumber_held(value, holding, &mut |handle: RawHandle| match references
                 .id_of_handle(handle)
                 .and_then(|id| new_ids.get(&id))
             {
@@ -2288,6 +2339,128 @@ pub(crate) mod tests {
             .and_then(t3dd_reflect::value_as::<Strand>)
             .ok_or("the strand copied")?;
         assert_eq!(read.samples, expected, "the numbers intact");
+        Ok(())
+    }
+
+    /// A chain of values, each holding the next in a list, the last naming an object: a
+    /// reference at the end of a path of chosen length.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.chained")]
+    struct Chained {
+        next: Vec<Chained>,
+        target: Option<RawHandle>,
+    }
+
+    impl Component for Chained {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Chained>().with_role(Role::Authored);
+    }
+
+    static CHAINED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Holder::DECL, Chained::DECL],
+    };
+
+    /// A chain whose reference to `target` sits `depth` values down: each a field and the
+    /// rank 0 of a list, two bytes of a path, then the field `target`, one more.
+    fn chained(depth: u32, target: RawHandle) -> Chained {
+        let mut value = Chained {
+            next: Vec::new(),
+            target: Some(target),
+        };
+        for _ in 0..depth {
+            value = Chained {
+                next: vec![value],
+                target: None,
+            };
+        }
+        value
+    }
+
+    /// The refusal of a value whose reference lies deeper than a path can name.
+    fn too_deep() -> DocumentError {
+        DocumentError::Ecs(EcsError::Reflect(t3dd_reflect::ReflectError::PathTooLong))
+    }
+
+    /// A value whose reference lies deeper than a path can name is refused whole by
+    /// `set_component`, before anything changes (`ecs.md` amendment 34 point 13): 16 values
+    /// down, 33 bytes, refused, the object without the component; 15 values down, 31 bytes,
+    /// taken, and its reference counted in the index.
+    #[test]
+    fn set_component_refuses_a_value_deeper_than_a_path() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let types = types_of(&[&CHAINED])?;
+        let (mut document, _, roots) = rooted(2, 65)?;
+        let (holder, target) = (
+            *roots.first().ok_or("a root")?,
+            *roots.get(1).ok_or("a second root")?,
+        );
+        let target_id = document.id(target).ok_or("the target")?;
+        let handle = document.reference_to(target_id);
+        let key = types.key_of::<Chained>().ok_or("the chain")?;
+        let refused = document.set_component(
+            holder,
+            &types,
+            &chained(16, handle),
+            &mut Replaced::default(),
+        );
+        assert_eq!(refused.err(), Some(too_deep()));
+        assert!(document.component(holder, key).is_none());
+        assert_eq!(document.referrers.named(), 0);
+        document.set_component(
+            holder,
+            &types,
+            &chained(15, handle),
+            &mut Replaced::default(),
+        )?;
+        assert!(document.component(holder, key).is_some());
+        assert_eq!(document.referrers.named(), 1);
+        Ok(())
+    }
+
+    /// A retargeting reads every value it would change before it writes one (`ecs.md`
+    /// amendment 34 point 13, the promise of `retarget_references`): a value whose reference
+    /// lies deeper than a path can name, put in the document past `set_component` between two
+    /// values that name the same target (so that one of them comes first, in whatever order
+    /// the index gives them), refuses the whole retargeting, and both still name the target.
+    #[test]
+    fn a_retargeting_reads_every_value_before_it_writes_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = types_of(&[&CHAINED])?;
+        let (mut document, _, roots) = rooted(4, 66)?;
+        let (first, deep, last, target) = (
+            *roots.first().ok_or("a root")?,
+            *roots.get(1).ok_or("a second root")?,
+            *roots.get(2).ok_or("a third root")?,
+            *roots.get(3).ok_or("a fourth root")?,
+        );
+        let target_id = document.id(target).ok_or("the target")?;
+        let handle = document.reference_to(target_id);
+        let holder = Holder {
+            held: Some(t3dd_ecs::EntityHandle::from_raw(handle)),
+        };
+        document.set_component(first, &types, &holder, &mut Replaced::default())?;
+        // The deep value, put as no change of the document would.
+        let key = types.key_of::<Chained>().ok_or("the chain")?;
+        let owner = deep.raw().index();
+        let column = document.column_mut(&types, key)?;
+        let row = column.values.push_reflected(&chained(16, handle))?;
+        column.owners.push(owner);
+        document.push_link(owner, Link { key, row });
+        document.referrers.add(target_id, owner, key);
+        document.set_component(last, &types, &holder, &mut Replaced::default())?;
+        let elsewhere = StableId::from_parts(9, 9);
+        let refused = document.retarget_references(target_id, elsewhere);
+        assert_eq!(refused.err(), Some(too_deep()));
+        let holder = types.key_of::<Holder>().ok_or("the holder")?;
+        for slot in [first, last] {
+            let held = document
+                .component(slot, holder)
+                .and_then(t3dd_reflect::value_as::<Holder>)
+                .and_then(|value| value.held)
+                .ok_or("the handle held")?;
+            assert_eq!(document.referenced(held.raw()), Some(target_id));
+        }
         Ok(())
     }
 }

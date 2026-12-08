@@ -308,6 +308,9 @@ pub struct World {
     /// The types each node of the graph of a step writes, for `written_in`.
     pub(crate) node_writes: NodeWrites,
     identities_refused: u64,
+    /// The extractions refused for a value whose reference lies deeper than a path can name:
+    /// with those of the plan and of the batches, `WorldStatus::values_refused`.
+    pub(crate) values_refused: u64,
     trim_kept_bytes: u64,
     /// The types met in the bundle being walked, to refuse one given twice.
     seen: BitSet,
@@ -394,6 +397,10 @@ pub struct WorldStatus {
     pub identities: u64,
     /// The identities refused since the world was made.
     pub identities_refused: u64,
+    /// The changes refused since the world was made for a value whose reference to an entity
+    /// lies deeper than a path to a field can name: records of the deferred changes, rows of
+    /// the creation batches, extractions (docs/design/ecs.md amendment 34 point 13).
+    pub values_refused: u64,
     /// The shares of the storage held by nodes (`storage_shares`).
     pub storage_shares: u32,
     /// Whether a binding of the storage is open (`storage_binding_open`, 0 or 1).
@@ -605,6 +612,7 @@ impl World {
             dropped_in_row: 0,
             node_writes: NodeWrites::default(),
             identities_refused: 0,
+            values_refused: 0,
             trim_kept_bytes: 0,
             seen: BitSet::with_capacity(types.len()),
             // A bundle stages each type once at most: room for all of them, made once.
@@ -1839,6 +1847,10 @@ impl World {
                 .identities_refused
                 .saturating_add(self.apply.counters.identities_refused)
                 .saturating_add(self.batch_counters.identities_refused),
+            values_refused: self
+                .values_refused
+                .saturating_add(self.apply.counters.values_refused)
+                .saturating_add(self.batch_counters.values_refused),
             storage_shares: cells.shares_alive(),
             storage_binding_open: cells.bindings.load(Ordering::Relaxed).min(1),
             trim_kept_bytes: self.trim_kept_bytes,

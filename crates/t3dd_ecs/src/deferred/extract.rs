@@ -15,11 +15,11 @@ use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
 use t3dd_collections::{BitSet, FastMap, FastSet};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, ReflectError};
 
 use crate::deferred::batch::{CreationBatch, SectionId};
 use crate::deferred::lanes::local_handle;
-use crate::deferred::values::map_entity_references;
+use crate::deferred::reference_table::ReferenceTable;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
@@ -362,6 +362,14 @@ impl World {
         );
         self.live_relations = relations;
         self.live_keyed = keyed;
+        if matches!(outcome, Err(EcsError::Reflect(ReflectError::PathTooLong))) {
+            self.values_refused = self.values_refused.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "world.value_refused: a value of an extraction holds a reference to an entity deeper than a path to a field can name; the extraction was refused"
+            );
+        }
         // One notice for the whole passage, the lists back in the world first: an observer may
         // destroy, or give the types new keys, and finds them there.
         if !records.is_empty() {
@@ -622,6 +630,14 @@ impl World {
             }
             // One change for the whole passage: every entity moved, never copied.
             ExtractMode::Move => {
+                // Nothing leaves before every value that may hold a reference is read: one too
+                // deep refuses the passage, the world intact.
+                check_values(
+                    &self.cells,
+                    &live_keyed,
+                    (&placed, &types),
+                    out.types().reference_table(),
+                )?;
                 // The entities leave with their keyed values: their stores are given back, their
                 // keys kept to ask them again.
                 moved_keyed.extend(live_keyed.iter().map(|(key, _)| *key));
@@ -1008,7 +1024,11 @@ impl RowTarget for MoveAll<'_> {
 /// Replaces the references of the last row of `section` of `out`: to an entity of the
 /// selection, by the local reference of its row in the batch; to another entity, by
 /// `EntityHandle::DANGLING`, counted. Only the types of `entries` judged to hold references
-/// are looked at. Whether one was made local.
+/// are looked at, through the table of the world of arrival, by their keys there
+/// (docs/design/ecs.md amendment 34 point 12). Whether one was made local. A value the walk
+/// refuses (a reference deeper than a path can name, point 13) is the refusal of a value by
+/// the batch: the extraction stops with it; in `Move`, `check_values` read it first, before
+/// anything left.
 fn localize_row(
     section: SectionId,
     entries: &[SectionType],
@@ -1018,12 +1038,12 @@ fn localize_row(
 ) -> Result<bool, EcsError> {
     let mut localized = false;
     for entry in entries.iter().filter(|entry| entry.references) {
-        let column = out.column(section, entry.there)?;
+        let (column, references) = out.column_and_references(section, entry.there)?;
         let row = column.len().saturating_sub(1);
         let Some(value) = column.row_mut(row) else {
             continue;
         };
-        map_entity_references(value, &mut |handle| {
+        references.map_references(entry.there, value, &mut |handle| {
             if handle == EntityHandle::DANGLING {
                 return handle;
             }
@@ -1039,9 +1059,51 @@ fn localize_row(
                     EntityHandle::DANGLING
                 }
             }
-        });
+        })?;
     }
     Ok(localized)
+}
+
+/// Reads, before the first entity of a passage in `Move` leaves, each value of `placed` that
+/// may hold a reference, through `references`, the table of the world of arrival (the same
+/// types, by their keys there): a value whose reference lies deeper than a path can name
+/// refuses the passage before anything moves, the world intact, as in `Copy`
+/// (docs/design/ecs.md amendment 42 point (e)). One read more, of these values only.
+fn check_values(
+    cells: &WorldCells,
+    keyed: &KeyedStores<'_>,
+    (placed, types): (&[Placed], &SectionTypes),
+    references: &ReferenceTable,
+) -> Result<(), EcsError> {
+    // No section with a type that may hold a reference: nothing to read.
+    if !types.entries.iter().any(|entry| entry.references) {
+        return Ok(());
+    }
+    for placed in placed {
+        let (_, entries, _) = types.of(placed.section)?;
+        for entry in entries.iter().filter(|entry| entry.references) {
+            match entry.source {
+                Source::Column => {
+                    let mut checked = Ok(());
+                    cells.stores.read(
+                        entry.key,
+                        placed.location.archetype,
+                        placed.location.row,
+                        &mut |value| checked = references.check_references(entry.there, value),
+                    )?;
+                    checked?;
+                }
+                Source::Marker => {}
+                Source::Keyed(rank) => {
+                    let (_, store) = keyed.get(rank).ok_or(EcsError::NoComponent)?;
+                    if let Some(value) = store.value(placed.entity) {
+                        references.check_references(entry.there, value)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What the tests of the extraction count, on the thread that extracts.

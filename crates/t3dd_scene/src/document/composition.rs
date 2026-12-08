@@ -7,7 +7,7 @@
 //! ownership of scene-L2, amendment 14).
 
 use t3dd_base::{RawHandle, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_ecs::ComponentKey;
+use t3dd_ecs::{ComponentKey, EcsError, ReferenceJudgments};
 
 use crate::document::compact::WithTexts;
 use crate::document::error::DocumentError;
@@ -18,7 +18,7 @@ use crate::document::syntax_copy::{
     Replacement, copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing,
     shape_of,
 };
-use crate::document::walk::renumber;
+use crate::document::walk::{each_handle_at, renumber, unexpected_refusal};
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
@@ -660,12 +660,14 @@ impl Document {
     }
 
     /// Makes every value of the document that names the object `from` name `to` instead,
-    /// in place: found by the index of who refers to whom, never by a walk. The count of
-    /// values changed. All or nothing: refused before any change when one of them is read
-    /// only; past that, every value takes `to`, a reference written from a reference, which
-    /// the walk of the references never refuses (amendment 23 point 3). Giving `to` back to
-    /// `from` undoes it, as long as nothing else named `to` — which a detachment never meets:
-    /// its copies have identities newly drawn.
+    /// in place: found by the index of who refers to whom. The count of values changed. All or
+    /// nothing: refused before any change when one of them is read only, or when the walk of
+    /// the references refuses one (a reference deeper than a path can name, `ecs.md`
+    /// amendment 34 point 13; never a value the document took, `walk::each_held_handle`):
+    /// every value is read first, with fresh verdicts, which refuses exactly what the walk that
+    /// writes refuses; past that, every value takes `to`, a reference written from a reference
+    /// (amendment 23 point 3). Giving `to` back to `from` undoes it, as long as nothing else
+    /// named `to` — which a detachment never meets: its copies have identities newly drawn.
     pub fn retarget_references(
         &mut self,
         from: StableId,
@@ -688,13 +690,19 @@ impl Document {
                 Ok(0)
             };
         }
+        if let Err(error) = self.read_references_of(&referring) {
+            self.work.referring = referring;
+            return Err(error.into());
+        }
         let target = self.references.handle_of_id(to);
         let mut changed = 0_u32;
         for &(owner, key) in &referring {
             let Some(row) = self.reference_row(owner, key) else {
                 continue;
             };
-            self.map_reference(key, row, (from, target));
+            // Read above with fresh verdicts, which refuse exactly what this walk refuses:
+            // never refused here, so nothing is left half written.
+            unexpected_refusal(self.map_reference(key, row, (from, target)));
             self.forget(owner, key);
             self.refer(owner, key, row);
             self.touch(owner);
@@ -702,6 +710,29 @@ impl Document {
         }
         self.work.referring = referring;
         Ok(changed)
+    }
+
+    /// Reads the references of the value of each of `referring`, each with fresh verdicts, as
+    /// `map_reference` would walk it: the refusal of the first one the walk refuses, before
+    /// anything is written.
+    fn read_references_of(&mut self, referring: &[(u32, ComponentKey)]) -> Result<(), EcsError> {
+        let mut path = core::mem::take(&mut self.work.walk_path);
+        let read = referring.iter().try_for_each(|&(owner, key)| {
+            let value = self.reference_row(owner, key).and_then(|row| {
+                self.column(key)
+                    .filter(|column| column.holds_references)
+                    .and_then(|column| column.values.row(row))
+            });
+            value.map_or(Ok(()), |value| {
+                each_handle_at(
+                    value,
+                    (&mut ReferenceJudgments::new(), &mut path),
+                    &mut |_, _| {},
+                )
+            })
+        });
+        self.work.walk_path = path;
+        read
     }
 
     /// The row of the value of type `key` of the object at `owner`.
@@ -714,8 +745,14 @@ impl Document {
     }
 
     /// Makes the value of type `key` at `row` name `to` (a handle) where it names `from`. A
-    /// reference is written from a reference: nothing is refused.
-    fn map_reference(&mut self, key: ComponentKey, row: u32, (from, to): (StableId, RawHandle)) {
+    /// reference is written from a reference; refused only as the walk of the references
+    /// refuses a value, which `retarget_references` reads first.
+    fn map_reference(
+        &mut self,
+        key: ComponentKey,
+        row: u32,
+        (from, to): (StableId, RawHandle),
+    ) -> Result<(), EcsError> {
         let Self {
             columns,
             references,
@@ -725,11 +762,11 @@ impl Document {
             .get_mut(usize::from(key.raw()))
             .and_then(Option::as_mut)
         else {
-            return;
+            return Ok(());
         };
         let holds = column.holds_references;
         let Some(value) = column.values.row_mut(row) else {
-            return;
+            return Ok(());
         };
         renumber(value, holds, &mut |handle| {
             if references.id_of_handle(handle) == Some(from) {
@@ -737,6 +774,6 @@ impl Document {
             } else {
                 handle
             }
-        });
+        })
     }
 }

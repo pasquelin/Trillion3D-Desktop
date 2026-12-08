@@ -31,20 +31,21 @@ use crate::registry::rules::{
 
 // ----- the build setting of the walk for references ----------------------------------------
 
-/// Setting default (ecs.deferred.reference_depth): the deepest a description is walked for a
-/// reference to an entity when the build says nothing.
+/// Setting default (ecs.deferred.reference_depth): the bound of the walks of the references to
+/// entities when the build says nothing.
 pub const REFERENCE_DEPTH_DEFAULT: u64 = 16;
 
-/// Setting bound (ecs.deferred.reference_depth): the shallowest walk, one level.
+/// Setting bound (ecs.deferred.reference_depth): the shallowest bound, one level.
 pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
-/// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk answers each
-/// description once, so its cost grows with the count of distinct types. The depth bounds three
-/// things: the depth of the walk of the descriptions at the end of the freeze of the types (once
-/// per freeze, never at the creation of a world nor at a rekey: amendment 35 point 3), and,
-/// during a step, the composites a judgment enters and the chain of containers it follows;
-/// past it, a part « may hold one »: a walk more, never a wrong answer (docs/design/ecs.md
-/// amendment 25 points 23 and 27, amendment 34 point 10).
+/// Setting bound (ecs.deferred.reference_depth): the deepest bound. The depth bounds three
+/// things of the walks of the references (the table of a freeze, made at its end, is exact and
+/// bounded by nothing but its types: docs/design/ecs.md amendment 34 point 12): in a walk out
+/// of a step (a document, a composition), the composites a judgment enters and the chain of
+/// containers it follows, past which a part « may hold one », a walk more, never a wrong
+/// answer (amendment 25 points 23 and 27, amendment 34 point 10); and, in every walk, the
+/// values entered one inside the other, at most `FIELD_PATH_BYTES` × (1 + the depth), past
+/// which the value is refused, never a stack worn out (amendment 34 point 13).
 pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.
@@ -73,8 +74,8 @@ pub const JUDGED_ROOM_LEAST: u64 = 1;
 /// for each description judged, and holds 16 bytes of the stack: 1 KiB at this bound.
 pub const JUDGED_ROOM_MOST: u64 = 64;
 
-/// The build setting `ecs.deferred.judged_room`, read once, at compile time: the replacement
-/// of the references sizes the verdicts it keeps by it (`deferred::values::JUDGED_ROOM`).
+/// The build setting `ecs.deferred.judged_room`, read once, at compile time: the walks of the
+/// references out of a step size the verdicts they keep by it (`deferred::values::JUDGED_ROOM`).
 pub(crate) const JUDGED_ROOM_SETTING: BuildSetting = build_setting!(
     "ecs.deferred.judged_room",
     "T3DD_ECS_DEFERRED_JUDGED_ROOM",
@@ -492,22 +493,25 @@ pub struct EcsChangeSettings {
 #[reflect(name = "ecs.deferred_settings", version = 1, default)]
 #[settings(domain = "ecs.deferred", group = none)]
 pub struct EcsDeferredSettings {
-    /// The deepest a description is walked for a reference to an entity, at the end of the
-    /// freeze of the types (once per freeze, never at the creation of a world); and, during a
-    /// step, the most composites a judgment enters and the longest chain of containers it
-    /// follows. Past it, a type or a part is said to hold one and its values are walked: never a
-    /// wrong answer, only a walk more.
+    /// The bound of the walks of the references to entities: in a walk out of a step (a
+    /// document, a composition), the most composites a judgment enters and the longest chain
+    /// of containers it follows, past which a part is said to hold one and is walked (never a
+    /// wrong answer, only a walk more); in every walk, the values entered one inside the other,
+    /// at most the bytes a path holds × (1 + this depth), past which the value is refused. The
+    /// table of a freeze, which the plan, a creation batch and an extraction read, is exact
+    /// whatever the depth.
     #[reflect(range(REFERENCE_DEPTH_LEAST..=REFERENCE_DEPTH_MOST), unit = "count(levels)")]
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
-              origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more",
+              origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more; a walk of the references refuses a value past 31 × (1 + this depth) values nested, 527 at 16",
               writer = author,
-              takes_effect = build(reason = "the walk of the descriptions reads the depth compiled in, never a setting of a world"))]
+              takes_effect = build(reason = "the walks of the references read the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,
-    /// How many verdicts a judgment of a value keeps, during a step, for the descriptions it
-    /// already judged: too small, a judgment more, never a wrong answer.
+    /// How many verdicts a judgment of a value keeps, in a walk of the references out of a
+    /// step, for the descriptions it already judged: too small, a judgment more, never a wrong
+    /// answer.
     #[reflect(range(JUDGED_ROOM_LEAST..=JUDGED_ROOM_MOST), unit = "count(verdicts)")]
     #[setting(default = JUDGED_ROOM_DEFAULT, machine = none,
-              origin = "to_measure: bench/ecs-structure (the case of wide fields: 10^5 creations per step of a type of 10, 20 and 40 fields of which one handle, a room of 4, 16 and 64, in ns per value placed); the room of today at the default of ecs.deferred.reference_depth, so nothing changes at the default; it holds the tests of 10 and 11 fields; it goes with the judgment during a step if a table of verdicts made with the world replaces it",
+              origin = "to_measure: bench/ecs-structure (the case of wide fields, on the walks out of a step: the references of 10^5 values of a type of 10, 20 and 40 fields of which one handle, read by each_entity_reference, a room of 4, 16 and 64, in ns per value); the room of today at the default of ecs.deferred.reference_depth, so nothing changes at the default; it holds the tests of 10 and 11 fields; the judgment left the step for the table of the freeze and stays for the walks out of a step",
               writer = author,
               takes_effect = build(reason = "the room is an array of a fixed size on the stack of the replacement; a size read at run time would put it on the heap or at the most bound, a cost at each value"))]
     pub judged_room: u64,

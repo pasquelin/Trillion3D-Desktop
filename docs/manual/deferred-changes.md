@@ -114,11 +114,32 @@ applied. Within the same block, a pending entity can be the target of `insert`, 
 `set_ref`; the world replaces it with the real handle, in a field typed as an `EntityHandle`
 or as a raw handle alike. A pending entity used in another block is refused and counted.
 
+The world finds the references of a value through a table made once, when the types are
+frozen: for each type, the parts of it that can hold a reference. A part that cannot (a list
+of numbers, a structure of numbers) is never looked at, whatever its length. A value whose
+reference lies deeper than a path to a field can name (31 bytes of ranks: a field, an item
+of a list or a variant and its field take one byte each, two past rank 127; an optional value
+takes none), or whose walk would enter more values nested one in another than the bound
+admits (31 × (1 + `ecs.deferred.reference_depth`), 527 at the default: the bound of the
+stack of a walk), is refused whole and counted in `refused` and in
+`world.status().values_refused`, its pending handle given back, with a `world.value_refused`
+warning in the journal: no change by a path (`set_ref`, a save, the replication) could ever
+name that reference. The count is one per record: a `create_n` whose model is refused
+counts once in `refused` and once in `values_refused`, whatever its count of entities, every
+pending handle of it given back. A change the check of the records refuses is refused by it
+first, and counted once. A reference to an entity created in the same block whose creation is refused
+afterwards keeps the handle given back: a stale handle, as that of an entity destroyed. A
+type whose reference lies that deep by the shape of its types alone (a chain of 32 nested
+structures, say) is refused when the types are frozen.
+
 `map_entity_references(&mut value, &mut map)` rewrites every reference to an entity a value
-holds, at any depth, by what `map` gives for it: the walk the world uses for the pending
-entities, which never enters a part of the value that holds no reference (a list of numbers
-costs one look, whatever its length). Ask `types.may_hold_references(key)` first: a type that
-holds none need not be walked at all.
+holds, at any depth, by what `map` gives for it, for a value outside the world (a document, a
+copy): it never enters a part of the value that holds no reference (a list of numbers costs
+one look, whatever its length). Ask `types.may_hold_references(key)` first: a type that holds
+none need not be walked at all. It refuses the value deeper than a path can name
+(`reflect.path_too_long`), after rewriting the references it met before: when you must change
+all or nothing, read every value first with `each_entity_reference` and fresh
+`ReferenceJudgments`, which refuses exactly the same values.
 
 ### When changes are visible
 
@@ -259,8 +280,9 @@ refused. From then on the batch takes nothing more: no section, value (`column`)
 rows (`rows`), group, link, reference or handle given in advance (`use_reserved`) is added
 (`ecs.busy`). Before it, a section of entities without a component says its count of rows
 with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is no
-longer reserved is refused and counted (`handles_refused`). A loading cancelled half way
-gives back the handles it reserved with `world.cancel_creation_batch(&mut batch)`.
+longer reserved is refused and counted (`handles_refused`); so is a row holding a reference
+deeper than a path can name (`values_refused`), its handle given back. A loading cancelled
+half way gives back the handles it reserved with `world.cancel_creation_batch(&mut batch)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
@@ -284,7 +306,11 @@ while !destination.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() 
 - The selection is a list of entities or a filter, closed by the links you name: here the
   ship leaves with every entity that is `PartOf` it.
 - References and links inside the selection are kept; those to entities left behind become
-  dangling, and are counted in `dangling_refs`.
+  dangling, and are counted in `dangling_refs`. A value whose reference lies deeper than a
+  path can name (one placed at once, never walked) refuses the passage with
+  `reflect.path_too_long`, counted in `world.status().values_refused`, and the source is left
+  as it was, in `Move` as in `Copy`: in `Move`, every value that may hold a reference is read
+  before the first entity leaves.
 - A component the destination does not know is left out and named in
   `batch.types_absent()`, never dropped in silence.
 - `Move` moves the values out of the source world, without a copy, and takes with them the
