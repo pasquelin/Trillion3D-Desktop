@@ -63,11 +63,11 @@ static OUTPUTS: [VariantOutput; parts::PARTS.len()] = [
 
 /// The result file of the part `part`.
 fn result_file_of(part: &str) -> &'static VariantOutput {
-    let at = parts::PARTS
+    OUTPUTS
         .iter()
-        .position(|(name, _)| *name == part)
-        .unwrap_or(0);
-    OUTPUTS.get(at).unwrap_or(&OUTPUTS[0])
+        .zip(parts::PARTS)
+        .find(|(_, (name, _))| *name == part)
+        .map_or(&OUTPUTS[0], |(output, _)| output)
 }
 
 #[derive(Default)]

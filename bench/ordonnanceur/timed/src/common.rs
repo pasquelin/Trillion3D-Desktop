@@ -1,7 +1,7 @@
-//! What the parts « bound », « grain », « steal » and « retake » share (README.md of the bench):
-//! the counters each participant writes alone, the lot refused, the settings of the part read
-//! from `--params`, the base settings of a scheduler of the bench, the checks of a scheduler
-//! started, and the reading of a path as the command reads it.
+//! What the parts of the bench share (README.md of the bench): the topology of the machine, the
+//! lot refused, the path as the command reads it, the base settings of a scheduler of the bench;
+//! and, for « bound », « grain », « steal » and « retake », the counters each participant writes
+//! alone, the settings of the part read from `--params` and the checks of a scheduler started.
 //!
 //! A task of the bench counts itself on the counter of the participant that runs it: a line of its
 //! own, written by that participant only, one relaxed read and one relaxed write, never a
@@ -152,6 +152,7 @@ impl Lots {
 
 /// What a path gave, as the command reads it (`rules.rs`): `units` is N, the units one lot's time
 /// is divided by.
+#[derive(Debug)]
 pub struct Played {
     /// N.
     pub units: u64,
@@ -202,6 +203,22 @@ pub fn config(frame: u32) -> SchedulerConfig {
         },
         ..defaults
     }
+}
+
+/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
+/// the engine reads: the line read, else the alignment the engine is compiled with.
+pub fn machine() -> Result<CpuTopology, String> {
+    let memory =
+        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+    let line = memory
+        .cache_line_bytes
+        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
+    t3dd_topology::read_topology(
+        line,
+        memory.page_bytes,
+        SchedulerConfig::default().same_level_ratio,
+    )
+    .map_err(|e| format!("the topology of the machine: {e}"))
 }
 
 /// The units of the machine `topology` lets the process run on.

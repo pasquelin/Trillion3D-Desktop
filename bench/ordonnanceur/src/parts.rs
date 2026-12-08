@@ -165,6 +165,8 @@ pub struct PartSettings {
     pub part: String,
     /// The paths played, in the order the measured program plays them.
     pub paths: Vec<String>,
+    /// Whether every path of the part is played: when not, the variant names its paths.
+    pub all_paths: bool,
     /// N of each path played: the units one lot's time is divided by.
     pub units: Vec<(String, u64)>,
     /// What the measured program is given for the part, but the lots and the changes of the
@@ -288,7 +290,7 @@ pub fn read() -> Result<AllParts, Stop> {
             .map(|(_, _, short)| *short)
             .collect()
     };
-    let played = match part.as_str() {
+    let mut played = match part.as_str() {
         "fire" => PartSettings {
             units: fire_paths
                 .iter()
@@ -307,6 +309,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 (period_ns, DEFAULT_PERIOD_NS, "period"),
                 (tolerance_ns, DEFAULT_TOLERANCE_NS, "tolerance"),
             ]),
+            all_paths: fire_paths.len() == FIRE.len(),
             paths: fire_paths,
             part,
         },
@@ -335,6 +338,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 (bound_rounds, DEFAULT_BOUND_ROUNDS, "rounds"),
                 (bound_posts, DEFAULT_BOUND_POSTS, "posts"),
             ]),
+            all_paths: bound_paths.len() == BOUND.len(),
             paths: bound_paths,
             part,
         },
@@ -356,6 +360,8 @@ pub fn read() -> Result<AllParts, Stop> {
                     (grain_blocks, DEFAULT_GRAIN_BLOCKS, "blocks"),
                     (grain_rounds, DEFAULT_GRAIN_ROUNDS, "rounds"),
                 ]),
+                // Its one path.
+                all_paths: true,
                 paths: grain_paths,
                 part,
             }
@@ -374,6 +380,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 (workers, DEFAULT_WORKERS, "workers"),
                 (steal_tasks, DEFAULT_STEAL_TASKS, "tasks"),
             ]),
+            all_paths: steal_paths.len() == STEAL.len(),
             paths: steal_paths,
             part,
         },
@@ -397,6 +404,8 @@ pub fn read() -> Result<AllParts, Stop> {
                     "chain": retake_chain,
                 }),
                 differing,
+                // Its posters, which a differing setting names.
+                all_paths: true,
                 paths: retake_paths,
                 part,
             }
@@ -419,25 +428,12 @@ pub fn read() -> Result<AllParts, Stop> {
         "retake_chain": DEFAULT_RETAKE_CHAIN,
         "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
     });
-    let mut played = played;
     played.params["wait_limit_ms"] = json!(wait_limit_ms);
     Ok(AllParts {
         by_variable,
         defaults,
         played,
     })
-}
-
-/// Whether the part `part` plays every path it has with the settings given: when not, the
-/// variant names its paths.
-pub fn all_paths(part: &str, paths: &[String]) -> bool {
-    match part {
-        "fire" => paths.len() == FIRE.len(),
-        "bound" => paths.len() == BOUND.len(),
-        "steal" => paths.len() == STEAL.len(),
-        // Its one path, or its posters, which a differing setting names.
-        _ => true,
-    }
 }
 
 #[cfg(test)]

@@ -108,16 +108,14 @@ fn stop_on(error: String) {
     }
 }
 
+/// What a poster gives: its time of each lot, and, for poster 0, what each lot counted.
+type PosterLots = (Vec<Duration>, Vec<u64>);
+
 /// One poster, on its own thread: each lot, its first link put in its own inbox, then the
 /// barrier, then its chain played by one call of `pump`, timed; then the barrier again, after
 /// which poster 0 reads what the lot counted. It gives its time of each lot, and poster 0 what
 /// each lot counted.
-fn poster(
-    scheduler: &Scheduler,
-    rank: u32,
-    retake: &Retake,
-    barrier: &Barrier,
-) -> (Vec<Duration>, Vec<u64>) {
+fn poster(scheduler: &Scheduler, rank: u32, retake: &Retake, barrier: &Barrier) -> PosterLots {
     let mut times = Vec::new();
     let mut counts = Vec::new();
     let mut attached = scheduler
@@ -131,7 +129,8 @@ fn poster(
     let places = scheduler.participant_slots();
     let first = TaskPayload([retake.chain.saturating_sub(1), 0, 0, 0]);
     for _ in 0..retake.lots.all() {
-        let before = counted(places).0;
+        // Read by poster 0 alone, which alone reads the count after.
+        let before = (rank == 0).then(|| counted(places).0);
         if let Some(me) = attached.as_ref().and_then(|a| a.id())
             && !STOPPED.load(Ordering::Acquire)
             && let Err(e) = scheduler.spawn_fixed_to(me, &LINK, first, Band::Frame)
@@ -148,7 +147,7 @@ fn poster(
         }
         times.push(start.elapsed());
         barrier.wait();
-        if rank == 0 {
+        if let Some(before) = before {
             counts.push(counted(places).0.wrapping_sub(before));
         }
     }
@@ -179,7 +178,7 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
         *first = None;
     }
     let barrier = Barrier::new(usize::try_from(posters).unwrap_or(usize::MAX));
-    let threads: Vec<(Vec<Duration>, Vec<u64>)> = std::thread::scope(|scope| {
+    let threads: Result<Vec<PosterLots>, String> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..posters)
             .map(|rank| {
                 let (scheduler, barrier) = (&scheduler, &barrier);
@@ -188,20 +187,18 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or_default())
+            .map(|h| h.join().map_err(|_| format!("{path}: a poster panicked")))
             .collect()
     });
     scheduler.stop();
     if let Some(error) = FIRST_ERROR.lock().ok().and_then(|first| first.clone()) {
         return Err(format!("{path}: {error}"));
     }
-    if threads.len() != posters as usize {
-        return Err(format!("{path}: a poster panicked"));
-    }
-    let counts = threads.first().map(|t| t.1.clone()).unwrap_or_default();
+    let threads = threads?;
+    let counts = threads.first().map_or(&[][..], |t| t.1.as_slice());
     let mut values = Vec::new();
     let mut refused = None;
-    for (lot, counted) in (0_u64..).zip(&counts) {
+    for (lot, counted) in (0_u64..).zip(counts) {
         if let Some(lot) = refused_lot(lot, units, *counted) {
             refused = Some(lot);
             break;
@@ -242,7 +239,7 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         lots: Lots::read(params)?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
-    let topology = crate::fire::machine()?;
+    let topology = common::machine()?;
     let mut played = Vec::new();
     for p in posters {
         played.push(play(p, &retake, &topology)?.written(&name(p)));
@@ -258,7 +255,7 @@ mod tests {
     #[test]
     fn every_count_of_posters_plays_its_lots_whole() {
         let _turn = crate::one_at_a_time();
-        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let topology = common::machine().unwrap_or_else(|e| panic!("{e}"));
         let small = Retake {
             chain: 256,
             lots: Lots {

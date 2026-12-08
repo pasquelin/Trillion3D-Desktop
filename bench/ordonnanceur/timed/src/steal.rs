@@ -221,7 +221,7 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         tasks: common::narrow(params, "tasks")?,
         lots: Lots::read(params)?,
     };
-    let topology = crate::fire::machine()?;
+    let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
         played.push(play(path, &steal, &topology)?.written(path.name()));
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn every_path_plays_its_lots_whole() {
         let _turn = crate::one_at_a_time();
-        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let topology = common::machine().unwrap_or_else(|e| panic!("{e}"));
         let small = Steal {
             workers: 2,
             tasks: 256,

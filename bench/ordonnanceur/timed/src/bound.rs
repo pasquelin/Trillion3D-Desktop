@@ -450,7 +450,7 @@ pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
         lots: Lots::read(params)?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
-    let topology = crate::fire::machine()?;
+    let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
         played.push(play(path, &bound, &topology)?.written(path.name()));
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn every_path_plays_its_lots_whole() {
         let _turn = crate::one_at_a_time();
-        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let topology = common::machine().unwrap_or_else(|e| panic!("{e}"));
         for &path in Path::ALL {
             let played = play(path, &small(), &topology).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(played.refused, None, "{}", path.name());

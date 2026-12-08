@@ -256,12 +256,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     }
 
     let same_crate = head.tasks_tree == reference.tasks_tree;
-    let variant = variant_parts(
-        parts::all_paths(&part.part, &part.paths),
-        &part.paths,
-        &part.differing,
-        same_crate,
-    );
+    let variant = variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
     let mut params = part.params.clone();
     params["part"] = json!(part.part);
     params["lots"] = json!(lots);

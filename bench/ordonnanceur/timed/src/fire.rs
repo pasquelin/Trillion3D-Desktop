@@ -21,15 +21,16 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, CoreOccupancy, Count, Scheduler, SchedulerConfig, TaskContext, TaskKind,
-    TaskPayload, ThrottleConfig, TimerConfig, TimerHandle, TimerSpec,
+    AttachedRole, CoreOccupancy, Scheduler, SchedulerConfig, TaskContext, TaskKind, TaskPayload,
+    TimerHandle, TimerSpec,
 };
 use t3dd_topology::CpuTopology;
 
 use bench_runner::ParamsReader;
 
+use crate::common::{self, MODULE, Played, per_unit, refused_lot};
 use crate::pump::PumpOutcome as _;
 
 /// The fires of the bench's timers, each counted by its timer: one relaxed atomic addition, the
@@ -47,8 +48,6 @@ static COUNT_FIRE: TaskKind = TaskKind {
     run: count_fire,
 };
 
-/// The module the bench's timers belong to.
-const MODULE: ModuleName = ModuleName("bench.ordonnanceur");
 /// The name of the bench's timers, as `task.timer.list` would show them.
 const TIMER_NAME: &str = "bench.ordonnanceur.fire";
 /// The name of the attached thread that keeps the time.
@@ -113,77 +112,13 @@ pub struct Fire {
     pub pump_budget_ns: u64,
 }
 
-/// A lot whose fires were not all there.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RefusedLot {
-    /// Its rank among the lots of the path, the warm-up first.
-    pub lot: u64,
-    /// The fires it should have played.
-    pub expected: u64,
-    /// The fires its timers counted.
-    pub fired: u64,
-}
-
-/// What a path gave.
-#[derive(Clone, Debug)]
-pub struct Played {
-    /// N: the fires of a lot.
-    pub fires_per_lot: u64,
-    /// The value of each lot kept, in its order: its time in ns divided by N.
-    pub values: Vec<f64>,
-    /// The lot refused, when one was: the path stopped on it.
-    pub refused: Option<RefusedLot>,
-    /// What the table counted, read after the path: its rounds, its fires and the periods it
-    /// skipped.
-    pub table: Value,
-    /// The settings in force of the scheduler the path ran on, every one, those the bench
-    /// changes and those at the default of the crate built: its `Debug` form.
-    pub scheduler_config: String,
-}
-
-/// The lot of rank `lot` refused when its timers counted `fired` fires and not `expected`.
-fn refused_lot(lot: u64, expected: u64, fired: u64) -> Option<RefusedLot> {
-    (fired != expected).then_some(RefusedLot {
-        lot,
-        expected,
-        fired,
-    })
-}
-
 /// The settings of the bench's scheduler: no worker of frame nor of service, so that the
 /// attached thread keeps the time; the probe off; a table of `timers` cases. The rest at the
 /// declared defaults.
 fn config(timers: u32) -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
-    SchedulerConfig {
-        frame_workers: Count::Set(0),
-        service_workers: Count::Set(0),
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        timers: TimerConfig {
-            max_timers: timers,
-            ..defaults.timers
-        },
-        ..defaults
-    }
-}
-
-/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
-/// the engine reads: the line read, else the alignment the engine is compiled with.
-pub fn machine() -> Result<CpuTopology, String> {
-    let memory =
-        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
-    let line = memory
-        .cache_line_bytes
-        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    t3dd_topology::read_topology(
-        line,
-        memory.page_bytes,
-        SchedulerConfig::default().same_level_ratio,
-    )
-    .map_err(|e| format!("the topology of the machine: {e}"))
+    let mut config = common::config(0);
+    config.timers.max_timers = timers;
+    config
 }
 
 /// Arms the `timers` timers of `path`, due now, their handles put in `handles` in place of those
@@ -270,8 +205,7 @@ fn play_on(
             break;
         }
         if lot >= fire.warmup_lots {
-            // Exact as long as a lot lasts under 2⁵³ ns, about 104 days.
-            values.push(elapsed.as_nanos() as f64 / fires_per_lot as f64);
+            values.push(per_unit(elapsed, fires_per_lot));
         }
     }
     // A timer of one due that fired is free already: its disarm refuses its old generation.
@@ -281,7 +215,7 @@ fn play_on(
     drop(keeper);
     let table = scheduler.status().timers;
     Ok(Played {
-        fires_per_lot,
+        units: fires_per_lot,
         values,
         refused,
         table: json!({
@@ -296,11 +230,7 @@ fn play_on(
 /// The part: the paths named in `params`, in the order of [`Path::ALL`], then the step of the
 /// clock read once, outside any lot.
 pub fn run(params: &ParamsReader) -> Result<Value, String> {
-    let names = params.texts("paths")?;
-    let mut paths = Vec::new();
-    for name in &names {
-        paths.push(Path::named(name).ok_or_else(|| format!("unknown path '{name}'"))?);
-    }
+    let paths = common::paths_of(params, Path::ALL, Path::named)?;
     let fire = Fire {
         timers: u32::try_from(params.whole("timers")?)
             .map_err(|_| "--params: 'timers' is past 32 bits".to_owned())?,
@@ -313,24 +243,13 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
     };
     // Read with the others: a malformed field stops the launch before any lot.
     let clock_step_changes = params.whole("clock_step_changes")?;
-    let topology = machine()?;
+    let topology = common::machine()?;
     let mut played = Vec::new();
-    for &path in Path::ALL.iter().filter(|p| paths.contains(p)) {
-        let one = play(path, &fire, &topology)?;
-        played.push(json!({
-            "path": path.name(),
-            "rounds": path.rounds(fire.rounds),
-            "timers": fire.timers,
-            "fires_per_lot": one.fires_per_lot,
-            "values": one.values,
-            "refused": one.refused.map(|r| json!({
-                "lot": r.lot,
-                "expected": r.expected,
-                "fired": r.fired,
-            })),
-            "table": one.table,
-            "scheduler_config": one.scheduler_config,
-        }));
+    for path in paths {
+        let mut one = play(path, &fire, &topology)?.written(path.name());
+        one["rounds"] = json!(path.rounds(fire.rounds));
+        one["timers"] = json!(fire.timers);
+        played.push(one);
     }
     let step = bench_runner::clock_step_ns(clock_step_changes)
         .ok_or("the step of the clock was not read: no change asked")?;
@@ -354,7 +273,7 @@ mod tests {
     }
 
     fn topology() -> CpuTopology {
-        machine().unwrap_or_else(|e| panic!("{e}"))
+        common::machine().unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Every path plays its lots whole: N fires each, counted by the timers.
@@ -366,7 +285,7 @@ mod tests {
             let played = play(path, &small(1), &topology).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(played.refused, None, "{}", path.name());
             assert_eq!(played.values.len(), 3, "{}", path.name());
-            assert_eq!(played.fires_per_lot, path.rounds(4) * 16);
+            assert_eq!(played.units, path.rounds(4) * 16);
             assert!(played.values.iter().all(|v| *v > 0.0), "{played:?}");
             // The settings in force are written, those the bench changes among them.
             let written = &played.scheduler_config;
@@ -392,27 +311,13 @@ mod tests {
         let played = play(Path::PeriodicGiven, &long, &topology).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             played.refused,
-            Some(RefusedLot {
+            Some(common::RefusedLot {
                 lot: 0,
                 expected: 4 * 16,
-                fired: 16,
+                counted: 16,
             })
         );
         assert!(played.values.is_empty());
-    }
-
-    #[test]
-    fn a_lot_is_refused_unless_every_fire_is_counted() {
-        assert_eq!(refused_lot(2, 8, 8), None);
-        assert_eq!(
-            refused_lot(2, 8, 7),
-            Some(RefusedLot {
-                lot: 2,
-                expected: 8,
-                fired: 7
-            })
-        );
-        assert!(refused_lot(0, 8, 9).is_some());
     }
 
     #[test]

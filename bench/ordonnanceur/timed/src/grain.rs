@@ -164,19 +164,18 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
 
 /// The part: `fine-grain`, when `params` names it.
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
-    let names = params.texts("paths")?;
-    if let Some(unknown) = names.iter().find(|n| n.as_str() != FINE_GRAIN) {
-        return Err(format!("unknown path '{unknown}'"));
-    }
+    let paths = common::paths_of(params, &[FINE_GRAIN], |name| {
+        (name == FINE_GRAIN).then_some(FINE_GRAIN)
+    })?;
     let grain = Grain {
         workers: common::narrow(params, "workers")?,
         blocks: common::narrow(params, "blocks")?,
         rounds: params.whole("rounds")?,
         lots: Lots::read(params)?,
     };
-    let topology = crate::fire::machine()?;
+    let topology = common::machine()?;
     let mut played = Vec::new();
-    if !names.is_empty() {
+    if !paths.is_empty() {
         played.push(play(&grain, &topology)?.written(FINE_GRAIN));
     }
     common::result(params, played)
@@ -204,7 +203,7 @@ mod tests {
     #[test]
     fn the_path_plays_its_lots_whole() {
         let _turn = crate::one_at_a_time();
-        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let topology = common::machine().unwrap_or_else(|e| panic!("{e}"));
         let played = play(&small(64), &topology).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(played.refused, None);
         assert_eq!(played.values.len(), 3);
@@ -215,7 +214,7 @@ mod tests {
     /// block: refused before anything runs.
     #[test]
     fn batches_of_more_than_one_block_are_refused() {
-        let topology = crate::fire::machine().unwrap_or_else(|e| panic!("{e}"));
+        let topology = common::machine().unwrap_or_else(|e| panic!("{e}"));
         let too_many = 2 * most_batches() + 1;
         assert!(play(&small(too_many), &topology).is_err());
     }
