@@ -1718,16 +1718,7 @@ impl Listener {
         commands.sort_events(&mut self.sorter);
         let read = commands.read_events(&self.topics, self.after, usize::MAX);
         self.after = read.last;
-        read.events
-            .iter()
-            .filter_map(|event| {
-                let rank = self
-                    .topics
-                    .iter()
-                    .position(|topic| topic.0 == event.topic)?;
-                Some((rank, event.payload))
-            })
-            .collect()
+        t3dd_command::test_support::ranked_events(&self.topics, &read)
     }
 }
 

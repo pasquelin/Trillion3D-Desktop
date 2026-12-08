@@ -973,16 +973,7 @@ impl Heard {
             read.events.len() <= EVENTS_READ_AT_MOST,
             "a test heard more than {EVENTS_READ_AT_MOST} events: they would be cut"
         );
-        read.events
-            .iter()
-            .filter_map(|event| {
-                let rank = self
-                    .topics
-                    .iter()
-                    .position(|topic| topic.0 == event.topic)?;
-                Some((rank, event.payload))
-            })
-            .collect()
+        t3dd_command::test_support::ranked_events(&self.topics, &read)
     }
 }
 
