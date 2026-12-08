@@ -186,13 +186,73 @@ fn retry_args(retry_after_ms: u64) -> MessageArgs {
 /// (no call again can be joined without one) or without a wait. Read before the gate, off every
 /// lock, and parsed only for a call by name that names a key.
 fn asked_wait_ms(call: &HostCall<'_>) -> u32 {
-    if call.name != t3dd_command::CALL_BY_NAME || !call.args.contains("request_key") {
+    if call.name != t3dd_command::CALL_BY_NAME
+        || !call.args.contains(t3dd_command::CALL_BY_NAME_KEY_FIELD)
+    {
         return 0;
     }
-    serde_json::from_str::<serde_json::Value>(call.args)
+    serde_json::from_str::<AskedWait>(call.args)
         .ok()
-        .and_then(|args| args.get("wait_ms").and_then(serde_json::Value::as_u64))
+        .and_then(|asked| asked.0)
         .map_or(0, t3dd_base::noise::saturated_u32_of)
+}
+
+/// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
+/// skipped, no tree of values is made, and no name is copied.
+struct AskedWait(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for AskedWait {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(AskedWaitVisitor)
+    }
+}
+
+/// Reads [`AskedWait`] from the object of the arguments.
+struct AskedWaitVisitor;
+
+impl<'de> serde::de::Visitor<'de> for AskedWaitVisitor {
+    type Value = AskedWait;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the arguments of command.call, an object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AskedWait, A::Error> {
+        let mut wait = None;
+        while let Some(WaitField(found)) = map.next_key()? {
+            if found {
+                wait = map.next_value::<Option<u64>>()?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(AskedWait(wait))
+    }
+}
+
+/// A name of a field of the arguments of `command.call`: whether it is
+/// `t3dd_command::CALL_BY_NAME_WAIT_FIELD`, compared where it is read, never copied.
+struct WaitField(bool);
+
+impl<'de> serde::Deserialize<'de> for WaitField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_identifier(WaitFieldVisitor)
+    }
+}
+
+/// Reads [`WaitField`].
+struct WaitFieldVisitor;
+
+impl serde::de::Visitor<'_> for WaitFieldVisitor {
+    type Value = WaitField;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the name of a field")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WaitField, E> {
+        Ok(WaitField(name == t3dd_command::CALL_BY_NAME_WAIT_FIELD))
+    }
 }
 
 /// A refusal the gate makes of the call `invocation`, with `code` and the text of `template`
@@ -1427,6 +1487,53 @@ mod tests {
         // `GateHost::left`, once the wait left the source.
         answers.free(&mut answers.table(), 0);
         assert!(!awaited(&answers.table(), invocation));
+    }
+
+    /// What a key keeps of an answer `pending` that does not hold in its bound: a short
+    /// `pending` of the same invocation and key, without error, which the end replaces; of an
+    /// answer of end, its refusal, not worth retrying.
+    #[test]
+    fn a_short_envelope_kept_in_place_keeps_pending_or_says_the_call_ran() {
+        let mut pending = Envelope::link_interrupted(InvocationId::NONE);
+        pending.status = Status::Pending;
+        pending.error = None;
+        pending.request_key = Some("key".to_owned());
+        let short = in_place_of(&pending, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
+        assert_eq!(short.status, Status::Pending);
+        assert!(short.error.is_none());
+        assert_eq!(short.request_key.as_deref(), Some("key"));
+        let mut ended = pending.duplicate();
+        ended.status = Status::Done;
+        let refused = in_place_of(&ended, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
+        assert_eq!(refused.error_code(), Some(codes::ANSWER_TOO_LARGE));
+        assert!(
+            refused
+                .error
+                .as_ref()
+                .is_some_and(|error| !error.0.retryable)
+        );
+    }
+
+    /// The wait a call by name asks is read alone, whatever comes around it; nothing for a call
+    /// without a key, or without a wait.
+    #[test]
+    fn the_wait_of_a_call_by_name_is_read_alone() {
+        let by_name =
+            |args: &'static str| asked_wait_ms(&HostCall::new(t3dd_command::CALL_BY_NAME, args));
+        assert_eq!(
+            by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
+            40
+        );
+        assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
+        assert_eq!(by_name(r#"{"name":"a.b.get","wait_ms":40}"#), 0);
+        assert_eq!(by_name(r#"{"wait_ms":null,"request_key":"k"}"#), 0);
+        assert_eq!(
+            asked_wait_ms(&HostCall::new(
+                "job.wait",
+                r#"{"wait_ms":40,"request_key":"k"}"#
+            )),
+            0
+        );
     }
 
     /// A call again joined under its key whose own wait runs out gives its place back, and

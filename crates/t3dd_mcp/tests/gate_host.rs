@@ -57,12 +57,51 @@ pub struct Relayed {
     pub value: u32,
 }
 
+/// A text given back.
+#[command_result]
+#[reflect(name = "relay.text", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text {
+    /// The text.
+    pub text: String,
+}
+
+/// A number given back.
+#[command_result]
+#[reflect(name = "relay.number", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Number {
+    /// The number.
+    pub number: f64,
+}
+
 /// The module `relay`: a value given back at once, and one given back at the boundary.
 #[command_set(module = "relay")]
 pub mod relay {
+    use std::sync::atomic::Ordering;
+
     use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan};
 
-    use super::{Relayed, ValueArgs};
+    use super::{Number, Relayed, Text, ValueArgs};
+
+    /// Give back a text of `value` bytes, at once.
+    #[command(name = "relay.text.get", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
+        super::TEXT_RUNS.fetch_add(1, Ordering::Relaxed);
+        let bytes = usize::try_from(args.value).unwrap_or(usize::MAX);
+        Ok(Text {
+            text: "t".repeat(bytes),
+        })
+    }
+
+    /// Give back a number that is not finite, at once: an answer without JSON.
+    #[command(name = "relay.number.get", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
+        super::NUMBER_RUNS.fetch_add(1, Ordering::Relaxed);
+        Ok(Number { number: f64::NAN })
+    }
 
     /// Give the value back at once.
     #[command(name = "relay.value.get", effect = observe, phase = immediate,
@@ -117,6 +156,12 @@ pub mod relay {
         Ok(JobStep::Done)
     }
 }
+
+/// The runs of `relay.text.get`: one test only calls it.
+static TEXT_RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// The runs of `relay.number.get`: one test only calls it.
+static NUMBER_RUNS: AtomicU32 = AtomicU32::new(0);
 
 /// What holds the next call of `relay.gate.wait` in the gate: it says it is inside, then waits
 /// for the word of the test. One test only sets it.
@@ -2506,5 +2551,74 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     let kept = called_by_name(&gate, &keyed_args("relay.value.set", 8, key))?;
     assert_eq!(kept["invocation"], answer["invocation"], "{kept}");
     assert_eq!(boundary.step(&registry), 0);
+    Ok(())
+}
+
+/// A gate over `registry` whose answers kept under keys take the least bytes
+/// `mcp.request_keys_bytes` admits: what it admits, and the gate.
+fn gate_keeping_the_least_bytes(
+    registry: &Arc<Registry>,
+) -> Result<(u64, GateHost), Box<dyn std::error::Error>> {
+    use t3dd_settings::{SettingSetValue, SettingValue};
+    let least = least_unsigned(McpSettings::REQUEST_KEYS_BYTES)?;
+    let mut settings = McpSettings::default();
+    settings
+        .write(
+            McpSettings::REQUEST_KEYS_BYTES.field,
+            &SettingValue::Unsigned(least),
+        )
+        .map_err(|mismatch| format!("mcp.request_keys_bytes written: {mismatch:?}"))?;
+    let gate = GateHost::new(
+        Arc::clone(registry),
+        agent_source(7, false),
+        &settings,
+        &StdThreads,
+    )?;
+    Ok((least, gate))
+}
+
+#[test]
+fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let (least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    // An answer longer than what a key keeps: written whole, kept as its refusal.
+    let args = keyed_args("relay.text.get", u32::try_from(least)?, "long");
+    let first = called_by_name(&gate, &args)?;
+    assert_eq!(first["status"], "done", "{first}");
+    let length = first["result"]["text"].as_str().map_or(0, str::len);
+    assert_eq!(u64::try_from(length)?, least);
+    let runs = TEXT_RUNS.load(Ordering::Relaxed);
+    // Called again by its key: the refusal kept, which says the call was applied; not worth
+    // retrying, and nothing run again.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(
+        again["error"]["code"], "command.answer_too_large",
+        "{again}"
+    );
+    assert_ne!(again["error"]["retryable"], true, "{again}");
+    assert_eq!(again["invocation"], first["invocation"], "{again}");
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("too long to keep under its key")),
+        "{again}"
+    );
+    assert_eq!(TEXT_RUNS.load(Ordering::Relaxed), runs);
+    Ok(())
+}
+
+#[test]
+fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let (_least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let args = keyed_args("relay.number.get", 1, "not-finite");
+    // Its answer cannot be written: no text for it.
+    let _first = gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args));
+    let runs = NUMBER_RUNS.load(Ordering::Relaxed);
+    // Called again by its key: the short refusal that says the call ran; nothing run again.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(again["error"]["code"], "command.io_failed", "{again}");
+    assert_ne!(again["error"]["retryable"], true, "{again}");
+    assert_eq!(NUMBER_RUNS.load(Ordering::Relaxed), runs);
     Ok(())
 }

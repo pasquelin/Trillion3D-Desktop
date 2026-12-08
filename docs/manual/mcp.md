@@ -165,8 +165,12 @@ refusal `command.answer_too_large`, which says the call was applied: do not call
 its result again in smaller parts. An answer that cannot be written is kept as `command.io_failed`,
 which says the call ran. At `mcp.request_keys_kept` 0, no key is kept, and a call again runs.
 
-The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys the same
-way, under `link.request_keys_kept` and `link.request_keys_bytes`.
+The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys too, under
+`link.request_keys_kept` and `link.request_keys_bytes`, with three differences for now: an answer
+too long for its key is kept there as `link.answer_too_large`, not `command.answer_too_large`;
+the refusal `command.busy` of a call again whose first call waits gives no delay to wait; and a
+call again joined to a first call nobody waits for waits there until that call answers, without
+the bound of its own `wait_ms`. A later version brings the two ways into one.
 
 ## Writes that always wait for a person
 

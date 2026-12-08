@@ -918,3 +918,18 @@ fn key_taking_says_whether_the_table_keeps_an_answer() -> Outcome {
     assert!(!keeps(&source, &again));
     Ok(())
 }
+
+/// The names of the fields of `command.call` a host reads before the gate are those of its
+/// arguments, written once.
+#[test]
+fn the_fields_a_host_reads_of_a_call_by_name_are_its_own() {
+    let desc = <crate::batch::CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC;
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_KEY_FIELD)
+            .is_some()
+    );
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_WAIT_FIELD)
+            .is_some()
+    );
+}
