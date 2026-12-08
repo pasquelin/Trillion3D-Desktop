@@ -1,9 +1,9 @@
 //! The control « A against A » of a session: a run whose two builds hold the same crates (every
-//! crate of the frame, each of the same tree on both sides), read by
-//! the same rule, which must read no gap beyond the noise on any path; and the conditions under
-//! which its result serves a measure (`bench/shared/README.md`, « Les treize conditions d'un
-//! contrôle »; docs/design/ordonnanceur.md, amendment 34, point 36). Each condition only
-//! refuses more: at worst a session played again, never a wrong verdict.
+//! crate of the frame, each of the same tree on both sides), read by the same rule, which must
+//! read no gap beyond the noise on any path; and the conditions under which its result serves a
+//! measure (`bench/shared/README.md`, « Les treize conditions d'un contrôle »;
+//! docs/design/ordonnanceur.md, amendment 34, point 36). Each condition only refuses more: at
+//! worst a session played again, never a wrong verdict.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -320,8 +320,8 @@ fn read_json(file: &Path) -> Result<Value, String> {
 }
 
 /// The control of a run of `frame`: this run when its two builds hold the same crates, every
-/// crate of the frame (`same_crate`), else the file `named` read and judged (`read`). A measure without a passed
-/// control is warned of at once: it will decide nothing.
+/// crate of the frame (`same_crate`), else the file `named` read and judged (`read`). A measure
+/// without a passed control is warned of at once: it will decide nothing.
 pub fn of_the_run(
     frame: &Frame,
     same_crate: bool,

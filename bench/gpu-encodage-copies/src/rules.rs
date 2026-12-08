@@ -71,11 +71,12 @@ pub fn noise_rule() -> String {
          launches wrote, times the readings of the clock that value sums (the calls of the parts \
          of an image for an encoding path; for a turn of the surface, its calls of `link_update` \
          until the update, the sleep between them never timed, and the interval of its \
-         acquisition and its present, the most one turn of the launch made); an encoding path is read in ns per image, its figure per command given beside \
-         it, never decided on; the head is first, the reference second; at p50, the median of \
-         all the values of a build with their interquartile range; at p99, the median of the \
-         99th percentiles of the executions of a build, each from its own lots, with the \
-         interquartile range of those percentiles; no relative threshold (DEC-130)",
+         acquisition and its present, the most one turn of the launch made); an encoding path \
+         is read in ns per image, its figure per command given beside it, never decided on; the \
+         head is first, the reference second; at p50, the median of all the values of a build \
+         with their interquartile range; at p99, the median of the 99th percentiles of the \
+         executions of a build, each from its own lots, with the interquartile range of those \
+         percentiles; no relative threshold (DEC-130)",
         noise_rule_text_with_the_clock()
     )
 }

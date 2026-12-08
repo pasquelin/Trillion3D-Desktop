@@ -127,25 +127,24 @@ impl Frame {
         if self.crates.is_empty() {
             return Some("no crate".to_owned());
         }
+        let name = |dir: &'static str| dir.rsplit('/').next().unwrap_or(dir);
+        let nested = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
         for (rank, dir) in self.crates.iter().enumerate() {
             if dir.is_empty() || dir.ends_with('/') {
                 return Some(format!("the folder '{dir}' is empty or ends with '/'"));
             }
-            let name = dir.rsplit('/').next().unwrap_or(dir);
             for other in self.crates.iter().skip(rank + 1) {
-                let other_name = other.rsplit('/').next().unwrap_or(other);
-                let nested = |outer: &str, inner: &str| {
-                    inner
-                        .strip_prefix(outer)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                };
                 if dir == other {
                     return Some(format!("'{dir}' named twice"));
                 }
                 if nested(dir, other) || nested(other, dir) {
                     return Some(format!("'{dir}' and '{other}' are one inside the other"));
                 }
-                if name == other_name {
+                if name(dir) == name(other) {
                     return Some(format!("'{dir}' and '{other}' end with the same name"));
                 }
             }
@@ -406,7 +405,6 @@ impl Pair {
             session.reference.commit.as_str(),
         );
         let work: &Resolved = &session.work;
-        frame.check_crates()?;
         still_the_bench_commit(commits.0, &bench_commit(root)?)?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.

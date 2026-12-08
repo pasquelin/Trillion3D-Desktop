@@ -94,16 +94,14 @@ impl HasDisplayHandle for ShownWindow {
 
 impl SurfaceWindow for ShownWindow {}
 
-/// What the thread of presentation gives: the values of the lots kept, the most readings of the
-/// clock a turn summed, the lot refused when one was, and what the surface says at the end.
+/// What the thread of presentation gives: its lots, and what the surface says at the end.
 struct Played {
-    values: Vec<f64>,
-    most_readings: u64,
-    refused: Option<Value>,
+    lots: Lots,
     table: Value,
 }
 
-/// The lots of the surface as the thread plays them.
+/// The lots of the surface as the thread plays them: the values of the lots kept, the most
+/// readings of the clock a turn summed, the lot refused when one was.
 #[derive(Default)]
 struct Lots {
     values: Vec<f64>,
@@ -132,12 +130,13 @@ impl Presenter {
         loop {
             let start = Instant::now();
             let update = surface.link_update();
-            ns = ns.saturating_add(timed_gpu::nanos(start.elapsed()));
+            let end = Instant::now();
+            ns = ns.saturating_add(timed_gpu::nanos(end.duration_since(start)));
             calls = calls.saturating_add(1);
             if update.is_some() {
                 return (true, ns, calls);
             }
-            let left = until.saturating_duration_since(Instant::now());
+            let left = until.saturating_duration_since(end);
             if left.is_zero() || self.stop.load(Ordering::Acquire) {
                 return (false, ns, calls);
             }
@@ -254,12 +253,7 @@ impl Presenter {
             "link_latency": self.setup.link_latency,
             "adapter": format!("{:?}", self.device.identity()),
         });
-        Ok(Played {
-            values: lots.values,
-            most_readings: lots.most_readings,
-            refused: lots.refused,
-            table,
-        })
+        Ok(Played { lots, table })
     }
 }
 
@@ -443,21 +437,21 @@ pub fn play(setup: &Setup) -> Result<Value, String> {
     event_loop
         .run_app(&mut on_main)
         .map_err(|e| format!("the event loop: {e}"))?;
-    let played = on_main
+    let Played { lots, table } = on_main
         .ran
         .ok_or("the event loop ended before the turns")??;
-    let readings = if played.values.is_empty() {
+    let readings = if lots.values.is_empty() {
         Value::Null
     } else {
-        json!(played.most_readings)
+        json!(lots.most_readings)
     };
     Ok(json!({
         "path": Shape::Surface.path(),
         "units_per_lot": setup.turns,
-        "values": played.values,
+        "values": lots.values,
         "readings_per_unit": readings,
         "commands_per_unit": Value::Null,
-        "refused": played.refused,
-        "table": played.table,
+        "refused": lots.refused,
+        "table": table,
     }))
 }

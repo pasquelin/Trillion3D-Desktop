@@ -237,6 +237,11 @@ fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
     Ok(value)
 }
 
+/// A whole setting `name`, its default `default` when unset, from `least` to `most`.
+fn bounded_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, Stop> {
+    at_most(name, whole_setting(name, default, least)?, most)
+}
+
 /// Refuses more commands in an image, the bands times the copies, than a count of 32 bits holds:
 /// they are the rows of the texture of the shape `rows`.
 fn rows_fit(bands: u64, copies: u64) -> Result<(), Stop> {
@@ -288,16 +293,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .filter(|name| given.iter().any(|g| g == *name))
         .map(|name| (*name).to_owned())
         .collect();
-    let bands = at_most(
-        BANDS,
-        whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?,
-        MOST_COUNT,
-    )?;
-    let copies = at_most(
-        COPIES,
-        whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES)?,
-        MOST_COUNT,
-    )?;
+    let bands = bounded_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS, MOST_COUNT)?;
+    let copies = bounded_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
     rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
     parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
@@ -306,11 +303,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         DEFAULT_COPY_BYTES,
         LEAST_COPY_BYTES,
     )?)?;
-    let row_texels = at_most(
-        ROW_TEXELS,
-        whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS)?,
-        MOST_COUNT,
-    )?;
+    let row_texels = bounded_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
@@ -325,19 +318,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         trial,
     )?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
-    let side = at_most(
-        SIDE,
-        whole_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE)?,
-        MOST_COUNT,
-    )?;
-    let rate_hz = at_most(
-        RATE_HZ,
-        whole_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ)?,
-        MOST_RATE_HZ,
-    )?;
-    let link_latency = at_most(
+    let side = bounded_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE, MOST_COUNT)?;
+    let rate_hz = bounded_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ, MOST_RATE_HZ)?;
+    let link_latency = bounded_setting(
         LINK_LATENCY,
-        whole_setting(LINK_LATENCY, DEFAULT_LINK_LATENCY, LEAST_LINK_LATENCY)?,
+        DEFAULT_LINK_LATENCY,
+        LEAST_LINK_LATENCY,
         MOST_LINK_LATENCY,
     )?;
     let update_limit_ms = whole_setting(
