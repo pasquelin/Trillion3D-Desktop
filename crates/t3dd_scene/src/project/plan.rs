@@ -20,7 +20,7 @@ use t3dd_collections::{FastMap, NameId};
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{
-    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity,
+    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -107,6 +107,8 @@ pub struct ProjectionPlan {
     keys: Vec<ComponentKey>,
     /// The stamp of the freeze of the types the plan was made under.
     stamp: u64,
+    /// Whether every row carries its identity (`StableIdentity`).
+    identities: bool,
     /// The objects of the resolution, by final identity, whose reference is planned: their
     /// rank in the plan.
     by_id: FastMap<StableId, u32>,
@@ -119,6 +121,8 @@ pub struct ProjectionPlan {
     next_place: Vec<u32>,
     /// The rank in the resolution of each object planned, in the order of the plan.
     places: Vec<u32>,
+    /// The objects at the top of a partial projection, sorted: found without a walk.
+    roots: Vec<StableId>,
 }
 
 impl ProjectionPlan {
@@ -143,6 +147,19 @@ impl ProjectionPlan {
         self.objects.iter().map(|object| object.id)
     }
 
+    /// The objects planned whose entity `world` holds once their batch is applied, with it
+    /// (`handles`, one per object, in its order): a row refused holds none.
+    pub(crate) fn live_rows(
+        &self,
+        world: &World,
+        handles: &[EntityHandle],
+    ) -> Vec<(StableId, EntityHandle)> {
+        self.ids()
+            .zip(handles.iter().copied())
+            .filter(|(_, entity)| world.contains(*entity))
+            .collect()
+    }
+
     /// Plans the projection of `resolution` (its documents in `sources`) for a world of
     /// `types`, after emptying the plan: each object projected (all, or those under
     /// `options.roots`, less those already projected), in groups, parents first.
@@ -160,6 +177,14 @@ impl ProjectionPlan {
         self.clear();
         self.stamp = types.stamp();
         let derived = DerivedKeys::of(types);
+        self.identities =
+            matches!(options.identities, StableIds::Keep) && derived.identity.is_some();
+        self.roots.clear();
+        if let Some(roots) = options.roots {
+            self.roots.extend_from_slice(roots);
+            self.roots.sort_unstable();
+        }
+        let partial = options.roots.is_some();
         let count = resolution.len();
         // The group of each object of the resolution: the rank of its top, NONE when it is
         // not planned. Parents come before their children, so a parent is known first.
@@ -179,7 +204,7 @@ impl ProjectionPlan {
                 NONE
             } else if parent_top != NONE {
                 parent_top
-            } else if options.roots.is_none_or(|roots| roots.contains(&id)) {
+            } else if !partial || self.roots.binary_search(&id).is_ok() {
                 groups += 1;
                 index
             } else {
@@ -222,9 +247,9 @@ impl ProjectionPlan {
         // Each object planned, in the order of its group.
         let places = core::mem::take(&mut self.places);
         self.objects.reserve(places.len());
-        let planned = places.iter().try_for_each(|&index| {
-            self.plan_object(index, resolution, sources, types, &derived, options)
-        });
+        let planned = places
+            .iter()
+            .try_for_each(|&index| self.plan_object(index, resolution, sources, types, &derived));
         self.places = places;
         planned
     }
@@ -238,7 +263,6 @@ impl ProjectionPlan {
         sources: &dyn CompositionSources,
         types: &FrozenTypes,
         derived: &DerivedKeys,
-        options: PlanOptions<'_>,
     ) -> Result<(), ProjectionError> {
         let object = resolution
             .object(index)
@@ -270,9 +294,8 @@ impl ProjectionPlan {
                 .get(start as usize..end as usize)
                 .unwrap_or_default(),
         );
-        let identity = matches!(options.identities, StableIds::Keep);
         for (wanted, key) in [
-            (identity, derived.identity),
+            (self.identities, derived.identity),
             (name.is_some(), derived.name),
             (parent_id.is_some(), derived.parent),
         ] {
@@ -563,7 +586,7 @@ impl BatchFill {
             )?;
             batch.column(section, key)?.push_reflected(&**value)?;
         }
-        if let (Some(key), true) = (derived.identity, has(plan, object, derived.identity)) {
+        if let (Some(key), true) = (derived.identity, plan.identities) {
             batch
                 .column(section, key)?
                 .push_reflected(&StableIdentity(object.id))?;
@@ -588,13 +611,4 @@ impl BatchFill {
         }
         Ok(())
     }
-}
-
-/// Whether the section of `object` holds the type `key`.
-fn has(plan: &ProjectionPlan, object: &PlannedObject, key: Option<ComponentKey>) -> bool {
-    key.is_some_and(|key| {
-        plan.sections
-            .get(object.section as usize)
-            .is_some_and(|keys| keys.binary_search(&key).is_ok())
-    })
 }

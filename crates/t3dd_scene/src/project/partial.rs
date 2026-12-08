@@ -19,7 +19,7 @@ use crate::migrate::MigrationRegistry;
 use crate::project::error::ProjectionError;
 use crate::project::plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
 use crate::project::reserve::HandleReservation;
-use crate::project::resource::SceneWorld;
+use crate::project::resource::{Projected, SceneWorld};
 use crate::settings::StableIds;
 
 /// What `scene.projection.add` asks of the node of the edit track of a document.
@@ -72,21 +72,20 @@ impl Adding {
     ) -> Result<Option<Box<Self>>, ProjectionError> {
         let types = world.types().clone();
         let mut state = world.resource_mut::<SceneWorld>()?;
-        let Some(projected) = state.find_mut(request.document) else {
+        let Some(Projected {
+            sources: Some(sources),
+            expanded,
+            map,
+            ..
+        }) = state.find_mut(request.document)
+        else {
             return Ok(None);
         };
-        if projected.sources.is_none() {
-            return Ok(None);
-        }
         for id in &request.objects {
-            if !projected.expanded.contains(id) {
-                projected.expanded.push(*id);
+            if !expanded.contains(id) {
+                expanded.push(*id);
             }
         }
-        let projected = &*projected;
-        let Some(sources) = projected.sources.as_ref() else {
-            return Ok(None);
-        };
         let mut resolution = Resolution::new();
         Resolver::new().resolve(
             request.document,
@@ -95,7 +94,7 @@ impl Adding {
                 types: &types,
                 migrations: &request.migrations,
                 limits: request.limits,
-                expanded: &projected.expanded,
+                expanded,
             },
             &mut resolution,
         )?;
@@ -107,7 +106,7 @@ impl Adding {
             PlanOptions {
                 identities: StableIds::Keep,
                 roots: Some(&request.objects),
-                projected: Some(&projected.map),
+                projected: Some(map),
             },
         )?;
         if plan.is_empty() {
@@ -151,12 +150,12 @@ impl Adding {
         }
         if !self.filled {
             let state = world.resource::<SceneWorld>()?;
-            let Some(projected) = state.find(self.document) else {
-                return Err(ProjectionError::Compose(
-                    crate::compose::ComposeError::DocumentNotFound(self.document),
-                ));
-            };
-            let Some(sources) = projected.sources.as_ref() else {
+            let Some(Projected {
+                sources: Some(sources),
+                map,
+                ..
+            }) = state.find(self.document)
+            else {
                 return Err(ProjectionError::Compose(
                     crate::compose::ComposeError::DocumentNotFound(self.document),
                 ));
@@ -166,7 +165,7 @@ impl Adding {
                 handles: &self.handles,
                 resolution: &self.resolution,
                 sources,
-                projected: Some(&projected.map),
+                projected: Some(map),
             };
             let Some(batch) = self.batch.as_mut() else {
                 return Ok(AddStep::Stopped);
@@ -189,11 +188,7 @@ impl Adding {
             handles,
             ..
         } = *self;
-        let live: Vec<(StableId, EntityHandle)> = plan
-            .ids()
-            .zip(handles.iter().copied())
-            .filter(|(_, entity)| world.contains(*entity))
-            .collect();
+        let live = plan.live_rows(world, &handles);
         let made = t3dd_base::noise::saturated_u32(live.len());
         let mut state = world.resource_mut::<SceneWorld>()?;
         if let Some(projected) = state.find_mut(document) {

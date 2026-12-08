@@ -27,13 +27,11 @@ impl ProjectionSources {
     /// replaces nothing and is dropped.
     pub fn push(&mut self, document: Document) {
         let rank = self.documents.len();
+        // An identity already held keeps its rank, below the one offered.
         if let Some(key) = document.key()
-            && self.by_key.contains_key(&key.0)
+            && *self.by_key.entry(key.0).or_insert(rank) != rank
         {
             return;
-        }
-        if let Some(key) = document.key() {
-            self.by_key.insert(key.0, rank);
         }
         self.documents.push(document);
     }

@@ -13,6 +13,7 @@ use t3dd_ecs::{BatchOrigin, CreationBatch, EntityHandle, World};
 use crate::document::DocumentKey;
 use crate::load::LoadReport;
 use crate::project::error::ProjectionError;
+use crate::project::map::ProjectionMap;
 use crate::project::partial::{AddStep, Adding};
 use crate::project::reserve::HandleReservation;
 use crate::project::resource::{
@@ -71,6 +72,22 @@ pub struct ProjectionFinished {
     pub cancelled: bool,
 }
 
+impl ProjectionFinished {
+    /// The finish of a projection of `document` in `mode`, before anything is applied.
+    fn begun(document: DocumentKey, mode: ProjectionMode) -> Self {
+        Self {
+            document,
+            mode,
+            entities: 0,
+            identities_refused: 0,
+            dangling: 0,
+            resume: false,
+            reveal_downgraded: false,
+            cancelled: false,
+        }
+    }
+}
+
 /// What one passage of the node did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ApplyProgress {
@@ -116,9 +133,11 @@ pub(crate) enum UnderWay {
         finished: ProjectionFinished,
         at_once: bool,
     },
-    /// Entities being destroyed: an unloading, a cancellation, a removal.
+    /// Entities being destroyed: an unloading (its map, emptied as it goes), a cancellation,
+    /// a removal.
     Removing {
         entities: Vec<EntityHandle>,
+        unloaded: ProjectionMap,
         finished: Option<ProjectionFinished>,
     },
     /// Deferred objects being projected, at the node, into the world of their document.
@@ -265,16 +284,7 @@ fn answers(work: &TrackWork, document: DocumentKey) -> bool {
 
 /// The finish of a projection, before it is applied.
 fn finish_of(prepared: &PreparedProjection) -> ProjectionFinished {
-    ProjectionFinished {
-        document: prepared.document,
-        mode: prepared.options.mode,
-        entities: 0,
-        identities_refused: 0,
-        dangling: 0,
-        resume: false,
-        reveal_downgraded: false,
-        cancelled: false,
-    }
+    ProjectionFinished::begun(prepared.document, prepared.options.mode)
 }
 
 /// The work under way that `work`, taken from the inbox with nothing under way, begins.
@@ -301,24 +311,28 @@ fn start(world: &mut World, work: TrackWork) -> Result<Option<UnderWay>, Project
                 .projected
                 .iter()
                 .position(|found| found.key == document);
-            at.map(|at| {
-                let mut projected = state.projected.swap_remove(at);
-                let entities = core::iter::from_fn(|| projected.map.pop())
-                    .map(|(_, entity)| entity)
-                    .collect();
-                UnderWay::Removing {
-                    entities,
-                    finished: None,
-                }
+            // Its map is destroyed by slices at the node, never walked here.
+            at.map(|at| UnderWay::Removing {
+                entities: Vec::new(),
+                unloaded: state.projected.swap_remove(at).map,
+                finished: None,
             })
         }
-        TrackWork::Remove { document, objects } => {
+        TrackWork::Remove {
+            document,
+            mut objects,
+        } => {
+            // Sorted, the objects named are found without a walk.
+            objects.sort_unstable();
             let mut state = world.resource_mut::<SceneWorld>()?;
             state.find_mut(document).map(|projected| {
                 // Taken out, they are deferred again: the next resolution leaves them out.
-                projected.expanded.retain(|id| !objects.contains(id));
+                projected
+                    .expanded
+                    .retain(|id| objects.binary_search(id).is_err());
                 UnderWay::Removing {
                     entities: take_subtrees(projected, &objects),
+                    unloaded: ProjectionMap::new(),
                     finished: None,
                 }
             })
@@ -327,16 +341,7 @@ fn start(world: &mut World, work: TrackWork) -> Result<Option<UnderWay>, Project
             let document = request.document;
             Adding::begin(world, *request)?.map(|adding| UnderWay::Adding {
                 adding,
-                finished: ProjectionFinished {
-                    document,
-                    mode: ProjectionMode::Edit,
-                    entities: 0,
-                    identities_refused: 0,
-                    dangling: 0,
-                    resume: false,
-                    reveal_downgraded: false,
-                    cancelled: false,
-                },
+                finished: ProjectionFinished::begun(document, ProjectionMode::Edit),
             })
         }
     })
@@ -366,7 +371,7 @@ fn applying(filled: Box<FilledProjection>) -> UnderWay {
 
 /// The projected objects `objects` and everything under them, taken out of the map of
 /// `projected`: their entities. Under them by the resolution kept with the document; a document
-/// played keeps none, and only the objects named go.
+/// played keeps none, and only the objects named, sorted, go.
 fn take_subtrees(projected: &mut Projected, objects: &[StableId]) -> Vec<EntityHandle> {
     let resolution = &projected.resolution;
     let mut gone = vec![false; resolution.len()];
@@ -375,7 +380,7 @@ fn take_subtrees(projected: &mut Projected, objects: &[StableId]) -> Vec<EntityH
         let under = object
             .parent_index()
             .is_some_and(|parent| gone.get(parent as usize).copied().unwrap_or(false));
-        if (under || objects.contains(&object.id()))
+        if (under || objects.binary_search(&object.id()).is_ok())
             && let Some(slot) = gone.get_mut(index)
         {
             *slot = true;
@@ -457,6 +462,7 @@ fn answer(
             finished.cancelled = true;
             Ok(Some(UnderWay::Removing {
                 entities: made,
+                unloaded: ProjectionMap::new(),
                 finished: Some(finished),
             }))
         }
@@ -471,6 +477,7 @@ fn cancelled_removing(prepared: &PreparedProjection, entities: Vec<EntityHandle>
     finished.cancelled = true;
     UnderWay::Removing {
         entities,
+        unloaded: ProjectionMap::new(),
         finished: Some(finished),
     }
 }
@@ -513,7 +520,7 @@ fn advance(
             if prepared.plan.is_empty() {
                 // Nothing to make: the document is installed, the projection ended.
                 let finished = finish_of(&prepared);
-                let report = install(world, prepared)?;
+                let report = install(world, prepared, Vec::new())?;
                 end(track, (finished, &report), passage, service);
                 return Ok(Next::Go(None));
             }
@@ -556,9 +563,7 @@ fn advance(
                 // never left in the world without a map.
                 Err(error) => {
                     let made = adding.cancel(world)?;
-                    for entity in made {
-                        world.destroy_now(entity)?;
-                    }
+                    destroy_made(world, &made)?;
                     return Err(error);
                 }
             }
@@ -585,23 +590,11 @@ fn advance(
                 // never left in the world without a map.
                 Err(error) => {
                     world.cancel_creation_batch(&mut filled.batch)?;
-                    for &entity in &filled.handles {
-                        if world.contains(entity) {
-                            world.destroy_now(entity)?;
-                        }
-                    }
+                    destroy_made(world, &filled.handles)?;
                     return Err(error);
                 }
             }
             said_collisions(&finished);
-            // Made entities are counted by what the world holds: a refused row holds none.
-            finished.entities = t3dd_base::noise::saturated_u32(
-                filled
-                    .handles
-                    .iter()
-                    .filter(|entity| world.contains(**entity))
-                    .count(),
-            );
             let options = filled.prepared.options;
             finished.resume = options.made_for_it
                 && matches!(options.mode, ProjectionMode::Play)
@@ -609,22 +602,33 @@ fn advance(
             let FilledProjection {
                 prepared, handles, ..
             } = *filled;
-            let report = install_with(world, prepared, &handles)?;
+            // Made entities are counted by what the world holds: a refused row holds none.
+            let live = prepared.plan.live_rows(world, &handles);
+            finished.entities = t3dd_base::noise::saturated_u32(live.len());
+            let report = install(world, prepared, live)?;
             end(track, (finished, &report), passage, service);
             Ok(Next::Go(None))
         }
         UnderWay::Removing {
             mut entities,
+            mut unloaded,
             finished,
         } => {
-            while let Some(entity) = entities.pop() {
+            while let Some(entity) = entities
+                .pop()
+                .or_else(|| unloaded.pop().map(|(_, entity)| entity))
+            {
                 // An entity already gone (destroyed by the game) is skipped.
                 if world.contains(entity) {
                     world.destroy_now(entity)?;
                     passage.progress.destroyed = passage.progress.destroyed.saturating_add(1);
                 }
-                if passage.spent() && !entities.is_empty() {
-                    return Ok(Next::Stop(Some(UnderWay::Removing { entities, finished })));
+                if passage.spent() && !(entities.is_empty() && unloaded.is_empty()) {
+                    return Ok(Next::Stop(Some(UnderWay::Removing {
+                        entities,
+                        unloaded,
+                        finished,
+                    })));
                 }
             }
             if let Some(finished) = finished {
@@ -668,6 +672,17 @@ fn apply_groups(
     }
 }
 
+/// Destroys the entities of `handles` the world still holds: what a projection in fault had
+/// made, never left in the world without a map.
+fn destroy_made(world: &mut World, handles: &[EntityHandle]) -> Result<(), ProjectionError> {
+    for &entity in handles {
+        if world.contains(entity) {
+            world.destroy_now(entity)?;
+        }
+    }
+    Ok(())
+}
+
 /// Says the objects a projection did not make because the world already held their identity.
 fn said_collisions(finished: &ProjectionFinished) {
     if finished.identities_refused > 0 {
@@ -692,39 +707,25 @@ fn end(
     service.finished(track, &finished, report);
 }
 
-/// Installs a projection without an object: the document edited, with an empty map. What its
-/// loading reported.
+/// Installs the projection `prepared` in the state of the world: `live`, its objects whose
+/// entity the world holds, in its map; its document and its resolution when it is edited
+/// here. A projection of objects of a document already projected (`scene.projection.add`)
+/// adds to its map. What its loading reported.
 fn install(
     world: &mut World,
     prepared: Box<PreparedProjection>,
-) -> Result<LoadReport, ProjectionError> {
-    install_with(world, prepared, &[])
-}
-
-/// Installs the projection `prepared` in the state of the world: its entities, those of
-/// `handles` the world holds, in its map; its document and its resolution when it is edited
-/// here. A projection of objects of a document already projected (`scene.projection.add`)
-/// adds to its map. What its loading reported.
-fn install_with(
-    world: &mut World,
-    prepared: Box<PreparedProjection>,
-    handles: &[EntityHandle],
+    live: Vec<(StableId, EntityHandle)>,
 ) -> Result<LoadReport, ProjectionError> {
     let PreparedProjection {
         document,
         sources,
         resolution,
-        plan,
+        plan: _,
         types: _,
         options,
         roots,
         report,
     } = *prepared;
-    let live: Vec<(StableId, EntityHandle)> = plan
-        .ids()
-        .zip(handles.iter().copied())
-        .filter(|(_, entity)| world.contains(*entity))
-        .collect();
     let mut state = world.resource_mut::<SceneWorld>()?;
     let edited = matches!(options.mode, ProjectionMode::Edit);
     if !roots.is_empty()
@@ -746,7 +747,7 @@ fn install_with(
         } else {
             Default::default()
         },
-        map: crate::project::map::ProjectionMap::new(),
+        map: ProjectionMap::new(),
         expanded: Vec::new(),
     };
     for (id, entity) in live {

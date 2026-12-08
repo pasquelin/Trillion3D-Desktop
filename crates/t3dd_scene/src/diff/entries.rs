@@ -211,17 +211,13 @@ impl DiffWindow {
     ///
     /// A limit out of the range of `scene.diff.max_entries` (`setting.out_of_range`).
     pub fn new(skip: u64, limit: u64) -> Result<Self, SettingOutOfRange> {
-        SettingOutOfRange::check_wide(
+        SettingOutOfRange::check(
             SceneDiffSettings::MAX_ENTRIES,
             limit,
             &SceneDiffSettings::MAX_ENTRIES_RANGE,
         )?;
-        let limit = NonZeroU64::new(limit).ok_or(SettingOutOfRange {
-            setting: SceneDiffSettings::MAX_ENTRIES.name(),
-            value: 0,
-            least: *SceneDiffSettings::MAX_ENTRIES_RANGE.start(),
-            most: *SceneDiffSettings::MAX_ENTRIES_RANGE.end(),
-        })?;
+        // The range of the setting starts above zero: a limit it admits is never zero.
+        let limit = NonZeroU64::new(limit).unwrap_or(NonZeroU64::MIN);
         Ok(Self { skip, limit })
     }
 

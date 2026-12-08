@@ -185,40 +185,19 @@ impl SettingOutOfRange {
     /// # Errors
     ///
     /// The refusal, with the range.
-    pub(crate) fn check(
+    pub(crate) fn check<T: Copy + PartialOrd + Into<u64>>(
         setting: SettingRef,
-        value: u32,
-        range: &RangeInclusive<u32>,
+        value: T,
+        range: &RangeInclusive<T>,
     ) -> Result<(), Self> {
         if range.contains(&value) {
             return Ok(());
         }
         Err(Self {
             setting: setting.name(),
-            value: u64::from(value),
-            least: u64::from(*range.start()),
-            most: u64::from(*range.end()),
-        })
-    }
-
-    /// `check` for a setting of 64 bits.
-    ///
-    /// # Errors
-    ///
-    /// The refusal, with the range.
-    pub(crate) fn check_wide(
-        setting: SettingRef,
-        value: u64,
-        range: &RangeInclusive<u64>,
-    ) -> Result<(), Self> {
-        if range.contains(&value) {
-            return Ok(());
-        }
-        Err(Self {
-            setting: setting.name(),
-            value,
-            least: *range.start(),
-            most: *range.end(),
+            value: value.into(),
+            least: (*range.start()).into(),
+            most: (*range.end()).into(),
         })
     }
 }
