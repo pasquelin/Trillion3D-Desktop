@@ -4909,7 +4909,7 @@ mod tests {
         config.attached_participants_max = 0;
         config.max_participants =
             t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-        let topology = t3dd_topology::CpuTopology::given_one_level(4)?;
+        let topology = t3dd_topology::test_support::one_level_machine(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;

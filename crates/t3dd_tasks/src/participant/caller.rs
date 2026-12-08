@@ -399,6 +399,7 @@ pub(crate) fn refuse_wait(asking: Option<u64>) -> Result<(), TaskError> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use t3dd_topology::CpuTopology;
 
     use super::{ATTACHMENTS, Attachment, CallingThread, WORKER_AT, WorkerAt, calling_thread};
     use crate::participant::{Family, Scheduler, SchedulerConfig};
@@ -409,7 +410,7 @@ mod tests {
     /// posed on it without its plain mark — a state the scheduler never makes — is not seen.
     #[test]
     fn a_thread_neither_worker_nor_attached_reads_no_mark_with_a_destructor() {
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let mut config = SchedulerConfig::default();

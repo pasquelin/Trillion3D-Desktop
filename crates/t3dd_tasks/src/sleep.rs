@@ -1232,6 +1232,7 @@ mod calibration_tests {
     use core::sync::atomic::Ordering;
     use core::time::Duration;
     use std::sync::mpsc;
+    use t3dd_topology::CpuTopology;
 
     use super::{
         BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger, unpark_participant,
@@ -1259,7 +1260,7 @@ mod calibration_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
+            &CpuTopology::given_one_level(2)?,
             Box::new(NoThreads),
         )?;
         let shared = &scheduler.shared;
@@ -1301,7 +1302,7 @@ mod calibration_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
+            &CpuTopology::given_one_level(2)?,
             Box::new(NoThreads),
         )?;
         let pinger = scheduler
@@ -1364,6 +1365,7 @@ mod calibration_tests {
 #[cfg(test)]
 mod rule_tests {
     use core::sync::atomic::Ordering;
+    use t3dd_topology::CpuTopology;
 
     use super::{Sleep, StopSearch, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
@@ -1385,7 +1387,7 @@ mod rule_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
+            &CpuTopology::given_one_level(4)?,
             Box::new(NoThreads),
         )?;
         scheduler.shared.tunables.wanted[Family::Frame.index()].store(2, Ordering::Relaxed);

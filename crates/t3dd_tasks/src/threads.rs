@@ -889,6 +889,7 @@ mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+    use t3dd_topology::CpuTopology;
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a
@@ -902,10 +903,7 @@ mod stop_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
@@ -963,6 +961,7 @@ mod stop_tests {
 pub(crate) mod priming_tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::{ErrorCode, ModuleName};
 
@@ -1048,10 +1047,7 @@ pub(crate) mod priming_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(FRAME_WORKERS);
         config.service_workers = Count::Set(SERVICE_WORKERS);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
             instance: 1,

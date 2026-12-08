@@ -1890,6 +1890,7 @@ fn mix(value: u64) -> u64 {
 mod tests {
     use core::ops::Range;
     use core::sync::atomic::Ordering;
+    use t3dd_topology::CpuTopology;
 
     use super::{Exec, GraphWork, NO_NODE, RunOutcome};
     use crate::fixed::{TaskKind, TaskPayload};
@@ -1937,7 +1938,7 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
         config.global_queue_slots = Count::Set(FEWEST_GLOBAL);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -2059,7 +2060,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {

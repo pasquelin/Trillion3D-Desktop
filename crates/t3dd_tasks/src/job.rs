@@ -1830,6 +1830,7 @@ mod energy_tests {
 #[cfg(test)]
 pub(crate) mod panic_tests {
     use std::backtrace::Backtrace;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_command::BackgroundRunner;
 
@@ -1864,7 +1865,7 @@ pub(crate) mod panic_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {

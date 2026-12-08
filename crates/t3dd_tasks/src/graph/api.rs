@@ -440,6 +440,7 @@ pub(crate) fn spawn_child(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use t3dd_topology::CpuTopology;
 
     use core::ops::Range;
     use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -476,7 +477,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -534,7 +535,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -602,8 +603,7 @@ mod tests {
         config.stack_bytes_frame = 256 << 10;
         config.stack_bytes_service = 256 << 10;
         let cores = u16::try_from(frame + 1).unwrap_or(u16::MAX);
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", cores)])
-        else {
+        let Ok(topology) = CpuTopology::given_one_level(cores) else {
             panic!("no topology");
         };
         let scheduler = if frame == 0 {
@@ -1034,7 +1034,7 @@ mod tests {
         config.service_workers = Count::Set(0);
         config.global_queue_slots =
             Count::Set(*crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(2) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start(&config, &topology) else {
@@ -1253,7 +1253,7 @@ mod tests {
         config.service_workers = Count::Set(1);
         config.service_helps_frame = crate::participant::Choice::Off;
         config.stack_bytes_service = 256 << 10;
-        let Ok(topology) = t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(2) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start(&config, &topology) else {

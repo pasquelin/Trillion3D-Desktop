@@ -2032,7 +2032,7 @@ mod tests {
     /// counts them on that worker, and `task.status` sums them, the counters off or not.
     #[test]
     fn worker_panics_are_listed() -> Result<(), crate::participant::TaskError> {
-        let topology = t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?;
+        let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.counters = false;

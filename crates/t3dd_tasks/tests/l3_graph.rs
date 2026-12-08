@@ -6,6 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
+use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
 mod l3_common;
@@ -2469,7 +2470,7 @@ fn tail_config() -> t3dd_tasks::SchedulerConfig {
 /// itself — a configuration may not force it, `task.tail_fast_only` offers `auto` and `off`
 /// only.
 fn tail_machine() -> t3dd_topology::CpuTopology {
-    t3dd_topology::CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])
+    CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])
         .unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 

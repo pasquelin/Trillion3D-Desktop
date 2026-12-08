@@ -190,6 +190,7 @@ impl<'t> TaskContext<'t> {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
 
@@ -291,7 +292,7 @@ mod tests {
         config.local_queue_slots = LOCAL;
         let scheduler = Scheduler::start_with(
             &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 2)])?,
+            &CpuTopology::given_one_level(2)?,
             Box::new(NoThreads),
         )?;
         let mut me = scheduler

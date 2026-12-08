@@ -210,6 +210,7 @@ mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
@@ -261,7 +262,7 @@ mod tests {
             module: ModuleName("test"),
             kind: &NEVER,
             payload: TaskPayload([0; 4]),
-            first_due: now.saturating_add(t3dd_base::NanoDuration(FAR_AHEAD_NS)),
+            first_due: now.saturating_add(NanoDuration(FAR_AHEAD_NS)),
             period,
             tolerance_ns: None,
         }
@@ -276,10 +277,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
@@ -371,10 +369,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(
-            &config,
-            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
-        )?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {
             kind: &PLAY_NOTHING,

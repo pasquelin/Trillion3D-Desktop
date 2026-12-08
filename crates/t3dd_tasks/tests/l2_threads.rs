@@ -17,7 +17,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::test_support::WithoutTimekeeper;
@@ -1068,7 +1068,7 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
 /// service of the standard class: these tests watch the slow helper sleep and run, which the
 /// lowest class may keep off the cores of a loaded machine.
 fn tail_machine() -> t3dd_topology::CpuTopology {
-    levels(&[("Performance", 2), ("Efficiency", 2)])
+    t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)])
 }
 
 #[test]
