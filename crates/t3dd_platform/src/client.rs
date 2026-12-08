@@ -15,6 +15,7 @@ use crate::backend::{LoopWaker, PAIR, WindowError};
 use crate::codes;
 use crate::cursor::CursorMode;
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::settings::ClosePolicy;
 use crate::window::{SlotState, WindowBoard};
 
 define_handle! {
@@ -194,12 +195,26 @@ impl PumpShared {
     /// the wake posted. Before the loop runs, the request waits in its queue, which the loop reads
     /// as it starts.
     pub(crate) fn wake(&self) {
-        if self.wake_posted.swap(true, Ordering::AcqRel) {
-            return;
+        if !self.wake_posted.swap(true, Ordering::AcqRel) {
+            self.wake_now();
         }
+    }
+
+    /// Wakes the loop once it set its waker; before, nothing: the loop reads the queue and the
+    /// flags as it starts.
+    fn wake_now(&self) {
         if let Some(waker) = self.waker.get() {
             waker.wake();
         }
+    }
+
+    /// Applies `window.close_policy` and `window.initial_size_permille`, as the module last read
+    /// them: by the loop as it is made, by the module when the settings change.
+    pub(crate) fn apply_base(&self, close_policy: ClosePolicy, initial_size_permille: u16) {
+        self.close_stops
+            .store(close_policy == ClosePolicy::Stop, Ordering::Relaxed);
+        self.size_permille
+            .store(u32::from(initial_size_permille), Ordering::Relaxed);
     }
 
     /// Asks the loop to leave, from any thread: the flag first, then the wake. A loop that has
@@ -207,18 +222,14 @@ impl PumpShared {
     /// (d)): it sets its waker before it reads the flag, so one of the two sides sees the other.
     pub(crate) fn ask_leave(&self) {
         self.leave.store(true, Ordering::SeqCst);
-        if let Some(waker) = self.waker.get() {
-            waker.wake();
-        }
+        self.wake_now();
     }
 
     /// Asks the loop to close every window, from any thread, never waiting: the module stops.
     pub(crate) fn ask_close_all(&self) {
         self.close_all.store(true, Ordering::Release);
         self.wake_posted.store(true, Ordering::Release);
-        if let Some(waker) = self.waker.get() {
-            waker.wake();
-        }
+        self.wake_now();
     }
 
     /// Pushes `request` and wakes the loop.

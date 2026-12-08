@@ -236,8 +236,7 @@ impl WindowBoard {
         cell.cursor
             .store(described.cursor.number(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
-        cell.seq
-            .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
+        cell.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
     /// What the commands read of the window `id`, in at most `tries` reads.

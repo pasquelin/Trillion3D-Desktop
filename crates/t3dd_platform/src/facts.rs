@@ -7,7 +7,7 @@ use t3dd_settings::FactValue;
 
 use crate::backend::PAIR;
 use crate::client::WindowId;
-use crate::display::DisplayInfo;
+use crate::display::{DisplayInfo, pack};
 
 /// Fixed (format): `display.count`, the displays read.
 pub(crate) const DISPLAY_COUNT: &str = "display.count";
@@ -53,8 +53,8 @@ pub(crate) fn display_facts(
     ]
 }
 
-/// Fixed (math): a thousandth.
-pub(crate) const PERMILLE: u64 = 1_000;
+/// The thousandths of a whole, read from the units of the engine.
+pub(crate) use t3dd_base::PERMILLE;
 
 /// An event of the windows: its rank among the emitters, in the order of the topics the set of
 /// commands declares (`commands::TOPICS`).
@@ -103,12 +103,9 @@ pub(crate) fn count_words(changed: u32, now: usize) -> Words {
     words
 }
 
-/// Fixed (math): the bits of a 32-bit half of a word.
-const HALF_BITS: u32 = 32;
-
 /// Two 32-bit numbers in one word, the first high.
 pub(crate) fn pair(pair: [u32; PAIR]) -> u64 {
-    (u64::from(pair[0]) << HALF_BITS) | u64::from(pair[1])
+    pack(pair[0], pair[1])
 }
 
 #[cfg(test)]

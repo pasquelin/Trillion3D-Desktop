@@ -217,13 +217,7 @@ impl PumpCore {
         clock: MonotonicClock,
     ) -> Self {
         shared.displays.set_read_retries(settings.read_retries);
-        shared.close_stops.store(
-            settings.close_policy == ClosePolicy::Stop,
-            Ordering::Relaxed,
-        );
-        shared
-            .size_permille
-            .store(u32::from(settings.initial_size_permille), Ordering::Relaxed);
+        shared.apply_base(settings.close_policy, settings.initial_size_permille);
         Self {
             table: WindowTable::new(settings.max),
             displays: DisplayKeeper::new(settings.display_max),
@@ -269,8 +263,7 @@ impl PumpCore {
         let (slot, id) = self.table.find(native)?;
         let described = self.table.described_mut(slot)?;
         change(described);
-        let written = *described;
-        self.shared.board.describe(slot, &written);
+        self.shared.board.describe(slot, described);
         Some((slot, id))
     }
 
@@ -380,11 +373,7 @@ impl PumpCore {
             }
             PlatformEvent::Occluded { window, occluded } => {
                 if let Some((_, id)) = self.describe(window, |described| {
-                    if occluded {
-                        described.flags |= flag::OCCLUDED;
-                    } else {
-                        described.flags &= !flag::OCCLUDED;
-                    }
+                    set_flag(&mut described.flags, flag::OCCLUDED, occluded);
                 }) {
                     self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
                 }
@@ -423,8 +412,7 @@ impl PumpCore {
         };
         let any = self.table.set_focus(slot, focused);
         if let Some(described) = self.table.described_mut(slot) {
-            let written = *described;
-            self.shared.board.describe(slot, &written);
+            self.shared.board.describe(slot, described);
         }
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
@@ -632,16 +620,10 @@ impl PumpCore {
 
     /// Closes every window: the module `window` stops.
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
-        let mut open = Vec::with_capacity(self.table_len());
-        open.extend(self.table.open_ids());
+        let open: Vec<WindowId> = self.table.open_ids().collect();
         for id in open {
             self.close(id, out);
         }
-    }
-
-    /// The slots of the table.
-    fn table_len(&self) -> usize {
-        self.shared.board.len()
     }
 }
 

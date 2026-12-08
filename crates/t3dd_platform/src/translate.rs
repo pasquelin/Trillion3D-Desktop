@@ -12,7 +12,7 @@
 //!   written by this one: one kind, one producer (§3.9).
 
 use t3dd_base::Nanos;
-use t3dd_collections::{NameId, intern};
+use t3dd_collections::intern;
 use t3dd_input::{
     AttachedDevice, DeviceKind, EventTime, InputKind, InputPath, ProducerRing, TouchPhase,
 };
@@ -45,12 +45,6 @@ pub(crate) struct Translator {
     accepts: bool,
 }
 
-/// A name of a device, interned: `None` when the table of the names refuses it, the device then
-/// attached without a name.
-fn name_of(text: &str) -> Option<NameId> {
-    intern(text).ok()
-}
-
 impl Translator {
     /// Attaches the devices of the window on `ring`, at `now`, off any image: the names interned
     /// once. Without a ring (the module `input` gave none), nothing is written.
@@ -63,7 +57,7 @@ impl Translator {
         };
         let time = EventTime::received(now);
         let mut attach = |kind, name: &str| {
-            let name = name_of(name)?;
+            let name = intern(name).ok()?;
             ring.attach(
                 kind,
                 InputPath::WindowEvents,

@@ -281,11 +281,11 @@ impl crate::pump::TurnWriter for CountingWriter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(now);
-        let left = self.remaining.load(Ordering::Relaxed);
-        if left == 0 {
-            return None;
-        }
-        self.remaining.store(left - 1, Ordering::Relaxed);
+        self.remaining
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .ok()?;
         Some(now.saturating_add(TURN_GAP))
     }
 }
@@ -314,7 +314,7 @@ mod tests {
         TURN_LATE_LIMIT,
     };
     use crate::backend::{NativeWindowId, PlatformEvent, PumpHost};
-    use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::client::{WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::pump::{
         PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
     };
@@ -357,9 +357,7 @@ mod tests {
     }
 
     fn client() -> WindowClient {
-        WindowClient {
-            shared: Arc::new(PumpShared::new(sized(4), sized(16), sized(2))),
-        }
+        super::test_client(sized(4), sized(16), sized(2))
     }
 
     /// The rings of the input, and the ring of the window opened.

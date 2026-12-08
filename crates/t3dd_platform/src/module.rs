@@ -35,14 +35,14 @@ use crate::codes;
 use crate::commands::{self, STATE_RESOURCE, TOPICS, WINDOW_RESOURCES, WindowState};
 use crate::facts::FACTS;
 use crate::pump::{PumpOutlets, PumpProducers, WindowSettings};
-use crate::settings::{ClosePolicy, WindowBaseSettings, WindowDisplaySettings};
+use crate::settings::{WindowBaseSettings, WindowDisplaySettings};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_platform`).
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("window");
 
-/// Fixed (format): the module whose offer the window takes, and the offer.
-const INPUT_MODULE: &str = "input";
+/// The module whose offer the window takes: the name its own crate gives it.
+const INPUT_MODULE: &str = t3dd_input::MODULE_NAME.0;
 
 /// Fixed (format): the capability a module of the window misses without the door of the main
 /// thread.
@@ -300,14 +300,7 @@ impl RunningModule for Running {
     ) {
         let shared = &self.client.shared;
         if let Some(base) = value_as::<WindowBaseSettings>(values) {
-            shared.close_stops.store(
-                base.close_policy == ClosePolicy::Stop,
-                core::sync::atomic::Ordering::Relaxed,
-            );
-            shared.size_permille.store(
-                u32::from(base.initial_size_permille),
-                core::sync::atomic::Ordering::Relaxed,
-            );
+            shared.apply_base(base.close_policy, base.initial_size_permille);
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
                 state.initial_mode = base.initial_mode;
                 state.ime_default = base.ime_default;

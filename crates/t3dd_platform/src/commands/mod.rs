@@ -21,6 +21,7 @@ mod set {
         SetAsked, WindowCreated, WindowDestroyed, WindowEntry, WindowList, WindowSetResult,
         WindowState, WindowStatus, id_text, mode_of, refused, spec_of, window_of,
     };
+    use crate::client::{WindowChange, WindowSpec};
     use crate::codes::{BUSY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY};
     use crate::display::DisplayKey;
 
@@ -106,6 +107,26 @@ mod set {
         pub ime: Option<bool>,
     }
 
+    impl CreateArgs {
+        /// The spec these arguments ask, the defaults read from `state`.
+        fn spec(&self, state: &WindowState) -> Result<WindowSpec, CommandError> {
+            let display = self.display.map(DisplayKey);
+            let mode = self
+                .mode
+                .as_deref()
+                .map(|name| mode_of(name, display))
+                .transpose()?;
+            spec_of(
+                state,
+                self.title.as_deref(),
+                self.size_px.as_deref(),
+                mode,
+                self.decorations,
+                self.ime,
+            )
+        }
+    }
+
     /// Ask a window: created by the main thread at its next turn.
     ///
     /// Its slot is reserved now and its identifier given; the main thread creates the window at
@@ -123,21 +144,8 @@ mod set {
         result: &mut WindowCreated,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let display = args.display.map(DisplayKey);
-        let mode = args
-            .mode
-            .as_deref()
-            .map(|name| mode_of(name, display))
-            .transpose()?;
         let id = ctx.with_module_state::<WindowState, _>(|state| {
-            let spec = spec_of(
-                state,
-                args.title.as_deref(),
-                args.size_px.as_deref(),
-                mode,
-                args.decorations,
-                args.ime,
-            )?;
+            let spec = args.spec(state)?;
             state.client.request_create(&spec).map_err(refused)
         })??;
         result.id = id_text(id);
@@ -147,22 +155,7 @@ mod set {
     /// What `window.create` would ask: the arguments checked, no slot reserved.
     #[plan]
     fn window_create_plan(args: &CreateArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let display = args.display.map(DisplayKey);
-        let mode = args
-            .mode
-            .as_deref()
-            .map(|name| mode_of(name, display))
-            .transpose()?;
-        ctx.with_module_state::<WindowState, _>(|state| {
-            spec_of(
-                state,
-                args.title.as_deref(),
-                args.size_px.as_deref(),
-                mode,
-                args.decorations,
-                args.ime,
-            )
-        })??;
+        ctx.with_module_state::<WindowState, _>(|state| args.spec(state))??;
         Ok(Plan {
             summary: "a window would be asked of the loop".to_owned(),
             ..Plan::default()
@@ -209,6 +202,32 @@ mod set {
         pub attention: Option<String>,
     }
 
+    impl SetArgs {
+        /// Every change these arguments ask, checked before any is sent.
+        fn changes(&self) -> Result<Vec<WindowChange>, CommandError> {
+            let display = self.display.map(DisplayKey);
+            SetAsked {
+                title: self.title.as_deref(),
+                size_px: self.size_px.as_deref(),
+                position_px: self.position_px.as_deref(),
+                mode: self
+                    .mode
+                    .as_deref()
+                    .map(|name| mode_of(name, display))
+                    .transpose()?,
+                cursor: self.cursor.as_deref(),
+                ime: self.ime,
+                decorations: self.decorations,
+                visible: self.visible,
+                minimized: self.minimized,
+                maximized: self.maximized,
+                focus: self.focus.unwrap_or(false),
+                attention: self.attention.as_deref(),
+            }
+            .changes()
+        }
+    }
+
     /// Change a window: applied by the main thread at its next turn.
     ///
     /// Every change is checked before any is sent; the system may adjust or refuse, and
@@ -226,26 +245,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let id = window_of(&args.id)?;
-        let display = args.display.map(DisplayKey);
-        let asked = SetAsked {
-            title: args.title.as_deref(),
-            size_px: args.size_px.as_deref(),
-            position_px: args.position_px.as_deref(),
-            mode: args
-                .mode
-                .as_deref()
-                .map(|name| mode_of(name, display))
-                .transpose()?,
-            cursor: args.cursor.as_deref(),
-            ime: args.ime,
-            decorations: args.decorations,
-            visible: args.visible,
-            minimized: args.minimized,
-            maximized: args.maximized,
-            focus: args.focus.unwrap_or(false),
-            attention: args.attention.as_deref(),
-        };
-        let changes = asked.changes()?;
+        let changes = args.changes()?;
         ctx.with_module_state::<WindowState, _>(|state| {
             for change in &changes {
                 state.client.request_change(id, change).map_err(refused)?;
@@ -260,26 +260,7 @@ mod set {
     #[plan]
     fn window_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let id = window_of(&args.id)?;
-        let display = args.display.map(DisplayKey);
-        let asked = SetAsked {
-            title: args.title.as_deref(),
-            size_px: args.size_px.as_deref(),
-            position_px: args.position_px.as_deref(),
-            mode: args
-                .mode
-                .as_deref()
-                .map(|name| mode_of(name, display))
-                .transpose()?,
-            cursor: args.cursor.as_deref(),
-            ime: args.ime,
-            decorations: args.decorations,
-            visible: args.visible,
-            minimized: args.minimized,
-            maximized: args.maximized,
-            focus: args.focus.unwrap_or(false),
-            attention: args.attention.as_deref(),
-        };
-        let changes = asked.changes()?;
+        let changes = args.changes()?;
         ctx.with_module_state::<WindowState, _>(|state| state.client.window(id).map_err(refused))??;
         Ok(Plan {
             summary: format!("{} changes would be asked of the loop", changes.len()),

@@ -10,7 +10,7 @@
 //! previous list, kept beside, and says so.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_collections::NameId;
@@ -248,7 +248,7 @@ pub(crate) struct DisplayBoard {
     /// The reads that gave the previous list.
     stale_reads: AtomicU64,
     /// Whether the system notifies a change of the displays, as the realisation said.
-    notified: core::sync::atomic::AtomicBool,
+    notified: AtomicBool,
 }
 
 impl DisplayBoard {
@@ -262,7 +262,7 @@ impl DisplayBoard {
             current: AtomicU8::new(0),
             read_retries: AtomicU32::new(1),
             stale_reads: AtomicU64::new(0),
-            notified: core::sync::atomic::AtomicBool::new(false),
+            notified: AtomicBool::new(false),
         }
     }
 
@@ -305,19 +305,21 @@ impl DisplayBoard {
             cell.name
                 .store(display.name.map_or(0, NameId::raw), Ordering::Relaxed);
             cell.position.store(
-                (u64::from(display.position_px[0].cast_unsigned()) << HALF_BITS)
-                    | u64::from(display.position_px[1].cast_unsigned()),
+                pack(
+                    display.position_px[0].cast_unsigned(),
+                    display.position_px[1].cast_unsigned(),
+                ),
                 Ordering::Relaxed,
             );
             cell.size.store(
-                (u64::from(display.size_px[0]) << HALF_BITS) | u64::from(display.size_px[1]),
+                pack(display.size_px[0], display.size_px[1]),
                 Ordering::Relaxed,
             );
             cell.scale.store(display.scale.to_bits(), Ordering::Relaxed);
             cell.nominal.store(
-                display.nominal.map_or(0, |rate| {
-                    (u64::from(rate.num()) << HALF_BITS) | u64::from(rate.den())
-                }),
+                display
+                    .nominal
+                    .map_or(0, |rate| pack(rate.num(), rate.den())),
                 Ordering::Relaxed,
             );
             let (least, most) = display
@@ -336,8 +338,7 @@ impl DisplayBoard {
             u32::try_from(written).unwrap_or(u32::MAX),
             Ordering::Relaxed,
         );
-        copy.seq
-            .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
+        copy.seq.store(seq.wrapping_add(2), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.
         self.current.store(next as u8, Ordering::Release);
     }
@@ -381,6 +382,11 @@ impl DisplayBoard {
     pub(crate) fn view(&self) -> DisplayListView<'_> {
         DisplayListView { board: self }
     }
+}
+
+/// Two 32-bit numbers in one word, the first high.
+pub(crate) fn pack(high: u32, low: u32) -> u64 {
+    (u64::from(high) << HALF_BITS) | u64::from(low)
 }
 
 /// The two halves of a word.

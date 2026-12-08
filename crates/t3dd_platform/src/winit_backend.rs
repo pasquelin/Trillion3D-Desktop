@@ -42,16 +42,6 @@ const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
 /// Fixed (math): the centre of a side, half of it.
 const CENTRE: f64 = 0.5;
 
-/// Fixed (format): the buttons of the mouse winit names, in the order of their positions, 0 the
-/// first; a button past them is its number.
-const BUTTONS: &[MouseButton] = &[
-    MouseButton::Left,
-    MouseButton::Right,
-    MouseButton::Middle,
-    MouseButton::Back,
-    MouseButton::Forward,
-];
-
 /// What wakes the loop of winit: its proxy, which posts an event of ours.
 struct ProxyWaker(EventLoopProxy<()>);
 
@@ -173,6 +163,11 @@ struct App<'a> {
 /// The window of the system of a window of winit.
 fn native(id: winit::window::WindowId) -> NativeWindowId {
     NativeWindowId(u64::from(id))
+}
+
+/// The window of winit of a window of the system: the key of `Windows`.
+fn winit_id(id: NativeWindowId) -> winit::window::WindowId {
+    winit::window::WindowId::from(id.0)
 }
 
 impl App<'_> {
@@ -376,16 +371,17 @@ fn recenter(window: &Window, at: PhysicalPosition<f64>) {
     }
 }
 
-/// The button of the mouse by its position.
+/// The button of the mouse by its position. Fixed (format): the buttons winit names, 0 the first;
+/// a button past them is its number.
 fn button_of(button: MouseButton) -> u8 {
-    if let MouseButton::Other(n) = button {
-        return u8::try_from(n).unwrap_or(u8::MAX);
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        MouseButton::Other(n) => u8::try_from(n).unwrap_or(u8::MAX),
     }
-    BUTTONS
-        .iter()
-        .position(|named| *named == button)
-        .and_then(|at| u8::try_from(at).ok())
-        .unwrap_or(u8::MAX)
 }
 
 /// The windows of winit, lent to the shared code for a batch of requests.
@@ -456,23 +452,15 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        let key = winit_id(id);
         let fullscreen = match *change {
-            WindowChange::Mode(mode) => Some(
-                self.fullscreen(
-                    mode,
-                    self.windows
-                        .values()
-                        .find(|entry| native(entry.window.id()) == id)
-                        .map(|entry| entry.window.as_ref()),
-                ),
+            WindowChange::Mode(mode) => self.fullscreen(
+                mode,
+                self.windows.get(&key).map(|entry| entry.window.as_ref()),
             ),
             _ => None,
         };
-        let Some(entry) = self
-            .windows
-            .values_mut()
-            .find(|entry| native(entry.window.id()) == id)
-        else {
+        let Some(entry) = self.windows.get_mut(&key) else {
             return Ok(());
         };
         let window = &entry.window;
@@ -485,7 +473,7 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Position([x, y]) => {
                 window.set_outer_position(PhysicalPosition::new(x, y))
             }
-            WindowChange::Mode(_) => window.set_fullscreen(fullscreen.flatten()),
+            WindowChange::Mode(_) => window.set_fullscreen(fullscreen),
             WindowChange::Cursor(mode) => entry.recenter = set_cursor(window, mode)?,
             WindowChange::Ime(on) => window.set_ime_allowed(on),
             WindowChange::Decorations(on) => window.set_decorations(on),
@@ -503,8 +491,7 @@ impl NativeWindows for Natives<'_> {
 
     fn destroy(&mut self, id: NativeWindowId) {
         // The main thread's hold dropped here, on the main thread.
-        self.windows
-            .retain(|_, entry| native(entry.window.id()) != id);
+        self.windows.remove(&winit_id(id));
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -597,170 +584,165 @@ fn info_of(monitor: &MonitorHandle) -> DisplayInfo {
     }
 }
 
-/// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
-/// position, the code of its records; a key without a usage there is not written.
-const USAGES: &[(KeyCode, u16)] = &[
-    (KeyCode::KeyA, 0x04),
-    (KeyCode::KeyB, 0x05),
-    (KeyCode::KeyC, 0x06),
-    (KeyCode::KeyD, 0x07),
-    (KeyCode::KeyE, 0x08),
-    (KeyCode::KeyF, 0x09),
-    (KeyCode::KeyG, 0x0A),
-    (KeyCode::KeyH, 0x0B),
-    (KeyCode::KeyI, 0x0C),
-    (KeyCode::KeyJ, 0x0D),
-    (KeyCode::KeyK, 0x0E),
-    (KeyCode::KeyL, 0x0F),
-    (KeyCode::KeyM, 0x10),
-    (KeyCode::KeyN, 0x11),
-    (KeyCode::KeyO, 0x12),
-    (KeyCode::KeyP, 0x13),
-    (KeyCode::KeyQ, 0x14),
-    (KeyCode::KeyR, 0x15),
-    (KeyCode::KeyS, 0x16),
-    (KeyCode::KeyT, 0x17),
-    (KeyCode::KeyU, 0x18),
-    (KeyCode::KeyV, 0x19),
-    (KeyCode::KeyW, 0x1A),
-    (KeyCode::KeyX, 0x1B),
-    (KeyCode::KeyY, 0x1C),
-    (KeyCode::KeyZ, 0x1D),
-    (KeyCode::Digit1, 0x1E),
-    (KeyCode::Digit2, 0x1F),
-    (KeyCode::Digit3, 0x20),
-    (KeyCode::Digit4, 0x21),
-    (KeyCode::Digit5, 0x22),
-    (KeyCode::Digit6, 0x23),
-    (KeyCode::Digit7, 0x24),
-    (KeyCode::Digit8, 0x25),
-    (KeyCode::Digit9, 0x26),
-    (KeyCode::Digit0, 0x27),
-    (KeyCode::Enter, 0x28),
-    (KeyCode::Escape, 0x29),
-    (KeyCode::Backspace, 0x2A),
-    (KeyCode::Tab, 0x2B),
-    (KeyCode::Space, 0x2C),
-    (KeyCode::Minus, 0x2D),
-    (KeyCode::Equal, 0x2E),
-    (KeyCode::BracketLeft, 0x2F),
-    (KeyCode::BracketRight, 0x30),
-    (KeyCode::Backslash, 0x31),
-    (KeyCode::Semicolon, 0x33),
-    (KeyCode::Quote, 0x34),
-    (KeyCode::Backquote, 0x35),
-    (KeyCode::Comma, 0x36),
-    (KeyCode::Period, 0x37),
-    (KeyCode::Slash, 0x38),
-    (KeyCode::CapsLock, 0x39),
-    (KeyCode::F1, 0x3A),
-    (KeyCode::F2, 0x3B),
-    (KeyCode::F3, 0x3C),
-    (KeyCode::F4, 0x3D),
-    (KeyCode::F5, 0x3E),
-    (KeyCode::F6, 0x3F),
-    (KeyCode::F7, 0x40),
-    (KeyCode::F8, 0x41),
-    (KeyCode::F9, 0x42),
-    (KeyCode::F10, 0x43),
-    (KeyCode::F11, 0x44),
-    (KeyCode::F12, 0x45),
-    (KeyCode::PrintScreen, 0x46),
-    (KeyCode::ScrollLock, 0x47),
-    (KeyCode::Pause, 0x48),
-    (KeyCode::Insert, 0x49),
-    (KeyCode::Home, 0x4A),
-    (KeyCode::PageUp, 0x4B),
-    (KeyCode::Delete, 0x4C),
-    (KeyCode::End, 0x4D),
-    (KeyCode::PageDown, 0x4E),
-    (KeyCode::ArrowRight, 0x4F),
-    (KeyCode::ArrowLeft, 0x50),
-    (KeyCode::ArrowDown, 0x51),
-    (KeyCode::ArrowUp, 0x52),
-    (KeyCode::NumLock, 0x53),
-    (KeyCode::NumpadDivide, 0x54),
-    (KeyCode::NumpadMultiply, 0x55),
-    (KeyCode::NumpadStar, 0x55),
-    (KeyCode::NumpadSubtract, 0x56),
-    (KeyCode::NumpadAdd, 0x57),
-    (KeyCode::NumpadEnter, 0x58),
-    (KeyCode::Numpad1, 0x59),
-    (KeyCode::Numpad2, 0x5A),
-    (KeyCode::Numpad3, 0x5B),
-    (KeyCode::Numpad4, 0x5C),
-    (KeyCode::Numpad5, 0x5D),
-    (KeyCode::Numpad6, 0x5E),
-    (KeyCode::Numpad7, 0x5F),
-    (KeyCode::Numpad8, 0x60),
-    (KeyCode::Numpad9, 0x61),
-    (KeyCode::Numpad0, 0x62),
-    (KeyCode::NumpadDecimal, 0x63),
-    (KeyCode::IntlBackslash, 0x64),
-    (KeyCode::ContextMenu, 0x65),
-    (KeyCode::Power, 0x66),
-    (KeyCode::NumpadEqual, 0x67),
-    (KeyCode::F13, 0x68),
-    (KeyCode::F14, 0x69),
-    (KeyCode::F15, 0x6A),
-    (KeyCode::F16, 0x6B),
-    (KeyCode::F17, 0x6C),
-    (KeyCode::F18, 0x6D),
-    (KeyCode::F19, 0x6E),
-    (KeyCode::F20, 0x6F),
-    (KeyCode::F21, 0x70),
-    (KeyCode::F22, 0x71),
-    (KeyCode::F23, 0x72),
-    (KeyCode::F24, 0x73),
-    (KeyCode::Help, 0x75),
-    (KeyCode::Select, 0x77),
-    (KeyCode::Again, 0x79),
-    (KeyCode::Undo, 0x7A),
-    (KeyCode::Cut, 0x7B),
-    (KeyCode::Copy, 0x7C),
-    (KeyCode::Paste, 0x7D),
-    (KeyCode::Find, 0x7E),
-    (KeyCode::AudioVolumeMute, 0x7F),
-    (KeyCode::AudioVolumeUp, 0x80),
-    (KeyCode::AudioVolumeDown, 0x81),
-    (KeyCode::NumpadComma, 0x85),
-    (KeyCode::IntlRo, 0x87),
-    (KeyCode::KanaMode, 0x88),
-    (KeyCode::IntlYen, 0x89),
-    (KeyCode::Convert, 0x8A),
-    (KeyCode::NonConvert, 0x8B),
-    (KeyCode::Lang1, 0x90),
-    (KeyCode::Lang2, 0x91),
-    (KeyCode::Lang3, 0x92),
-    (KeyCode::Lang4, 0x93),
-    (KeyCode::Lang5, 0x94),
-    (KeyCode::NumpadParenLeft, 0xB6),
-    (KeyCode::NumpadParenRight, 0xB7),
-    (KeyCode::NumpadBackspace, 0xBB),
-    (KeyCode::NumpadHash, 0xCC),
-    (KeyCode::NumpadMemoryStore, 0xD0),
-    (KeyCode::NumpadMemoryRecall, 0xD1),
-    (KeyCode::NumpadMemoryClear, 0xD2),
-    (KeyCode::NumpadMemoryAdd, 0xD3),
-    (KeyCode::NumpadMemorySubtract, 0xD4),
-    (KeyCode::NumpadClear, 0xD8),
-    (KeyCode::NumpadClearEntry, 0xD9),
-    (KeyCode::ControlLeft, 0xE0),
-    (KeyCode::ShiftLeft, 0xE1),
-    (KeyCode::AltLeft, 0xE2),
-    (KeyCode::SuperLeft, 0xE3),
-    (KeyCode::ControlRight, 0xE4),
-    (KeyCode::ShiftRight, 0xE5),
-    (KeyCode::AltRight, 0xE6),
-    (KeyCode::SuperRight, 0xE7),
-];
-
-/// The usage of a key on the page of the keyboard of HID: a search of the table, at a key only.
-fn usage_of(key: KeyCode) -> Option<u16> {
-    USAGES
-        .iter()
-        .find(|(named, _)| *named == key)
-        .map(|(_, usage)| *usage)
+/// The usage of a key on the page of the keyboard of HID (0x07), its physical position, the code
+/// of its records; a key without a usage there is not written. Fixed (format): each usage.
+const fn usage_of(key: KeyCode) -> Option<u16> {
+    Some(match key {
+        KeyCode::KeyA => 0x04,
+        KeyCode::KeyB => 0x05,
+        KeyCode::KeyC => 0x06,
+        KeyCode::KeyD => 0x07,
+        KeyCode::KeyE => 0x08,
+        KeyCode::KeyF => 0x09,
+        KeyCode::KeyG => 0x0A,
+        KeyCode::KeyH => 0x0B,
+        KeyCode::KeyI => 0x0C,
+        KeyCode::KeyJ => 0x0D,
+        KeyCode::KeyK => 0x0E,
+        KeyCode::KeyL => 0x0F,
+        KeyCode::KeyM => 0x10,
+        KeyCode::KeyN => 0x11,
+        KeyCode::KeyO => 0x12,
+        KeyCode::KeyP => 0x13,
+        KeyCode::KeyQ => 0x14,
+        KeyCode::KeyR => 0x15,
+        KeyCode::KeyS => 0x16,
+        KeyCode::KeyT => 0x17,
+        KeyCode::KeyU => 0x18,
+        KeyCode::KeyV => 0x19,
+        KeyCode::KeyW => 0x1A,
+        KeyCode::KeyX => 0x1B,
+        KeyCode::KeyY => 0x1C,
+        KeyCode::KeyZ => 0x1D,
+        KeyCode::Digit1 => 0x1E,
+        KeyCode::Digit2 => 0x1F,
+        KeyCode::Digit3 => 0x20,
+        KeyCode::Digit4 => 0x21,
+        KeyCode::Digit5 => 0x22,
+        KeyCode::Digit6 => 0x23,
+        KeyCode::Digit7 => 0x24,
+        KeyCode::Digit8 => 0x25,
+        KeyCode::Digit9 => 0x26,
+        KeyCode::Digit0 => 0x27,
+        KeyCode::Enter => 0x28,
+        KeyCode::Escape => 0x29,
+        KeyCode::Backspace => 0x2A,
+        KeyCode::Tab => 0x2B,
+        KeyCode::Space => 0x2C,
+        KeyCode::Minus => 0x2D,
+        KeyCode::Equal => 0x2E,
+        KeyCode::BracketLeft => 0x2F,
+        KeyCode::BracketRight => 0x30,
+        KeyCode::Backslash => 0x31,
+        KeyCode::Semicolon => 0x33,
+        KeyCode::Quote => 0x34,
+        KeyCode::Backquote => 0x35,
+        KeyCode::Comma => 0x36,
+        KeyCode::Period => 0x37,
+        KeyCode::Slash => 0x38,
+        KeyCode::CapsLock => 0x39,
+        KeyCode::F1 => 0x3A,
+        KeyCode::F2 => 0x3B,
+        KeyCode::F3 => 0x3C,
+        KeyCode::F4 => 0x3D,
+        KeyCode::F5 => 0x3E,
+        KeyCode::F6 => 0x3F,
+        KeyCode::F7 => 0x40,
+        KeyCode::F8 => 0x41,
+        KeyCode::F9 => 0x42,
+        KeyCode::F10 => 0x43,
+        KeyCode::F11 => 0x44,
+        KeyCode::F12 => 0x45,
+        KeyCode::PrintScreen => 0x46,
+        KeyCode::ScrollLock => 0x47,
+        KeyCode::Pause => 0x48,
+        KeyCode::Insert => 0x49,
+        KeyCode::Home => 0x4A,
+        KeyCode::PageUp => 0x4B,
+        KeyCode::Delete => 0x4C,
+        KeyCode::End => 0x4D,
+        KeyCode::PageDown => 0x4E,
+        KeyCode::ArrowRight => 0x4F,
+        KeyCode::ArrowLeft => 0x50,
+        KeyCode::ArrowDown => 0x51,
+        KeyCode::ArrowUp => 0x52,
+        KeyCode::NumLock => 0x53,
+        KeyCode::NumpadDivide => 0x54,
+        KeyCode::NumpadMultiply => 0x55,
+        KeyCode::NumpadStar => 0x55,
+        KeyCode::NumpadSubtract => 0x56,
+        KeyCode::NumpadAdd => 0x57,
+        KeyCode::NumpadEnter => 0x58,
+        KeyCode::Numpad1 => 0x59,
+        KeyCode::Numpad2 => 0x5A,
+        KeyCode::Numpad3 => 0x5B,
+        KeyCode::Numpad4 => 0x5C,
+        KeyCode::Numpad5 => 0x5D,
+        KeyCode::Numpad6 => 0x5E,
+        KeyCode::Numpad7 => 0x5F,
+        KeyCode::Numpad8 => 0x60,
+        KeyCode::Numpad9 => 0x61,
+        KeyCode::Numpad0 => 0x62,
+        KeyCode::NumpadDecimal => 0x63,
+        KeyCode::IntlBackslash => 0x64,
+        KeyCode::ContextMenu => 0x65,
+        KeyCode::Power => 0x66,
+        KeyCode::NumpadEqual => 0x67,
+        KeyCode::F13 => 0x68,
+        KeyCode::F14 => 0x69,
+        KeyCode::F15 => 0x6A,
+        KeyCode::F16 => 0x6B,
+        KeyCode::F17 => 0x6C,
+        KeyCode::F18 => 0x6D,
+        KeyCode::F19 => 0x6E,
+        KeyCode::F20 => 0x6F,
+        KeyCode::F21 => 0x70,
+        KeyCode::F22 => 0x71,
+        KeyCode::F23 => 0x72,
+        KeyCode::F24 => 0x73,
+        KeyCode::Help => 0x75,
+        KeyCode::Select => 0x77,
+        KeyCode::Again => 0x79,
+        KeyCode::Undo => 0x7A,
+        KeyCode::Cut => 0x7B,
+        KeyCode::Copy => 0x7C,
+        KeyCode::Paste => 0x7D,
+        KeyCode::Find => 0x7E,
+        KeyCode::AudioVolumeMute => 0x7F,
+        KeyCode::AudioVolumeUp => 0x80,
+        KeyCode::AudioVolumeDown => 0x81,
+        KeyCode::NumpadComma => 0x85,
+        KeyCode::IntlRo => 0x87,
+        KeyCode::KanaMode => 0x88,
+        KeyCode::IntlYen => 0x89,
+        KeyCode::Convert => 0x8A,
+        KeyCode::NonConvert => 0x8B,
+        KeyCode::Lang1 => 0x90,
+        KeyCode::Lang2 => 0x91,
+        KeyCode::Lang3 => 0x92,
+        KeyCode::Lang4 => 0x93,
+        KeyCode::Lang5 => 0x94,
+        KeyCode::NumpadParenLeft => 0xB6,
+        KeyCode::NumpadParenRight => 0xB7,
+        KeyCode::NumpadBackspace => 0xBB,
+        KeyCode::NumpadHash => 0xCC,
+        KeyCode::NumpadMemoryStore => 0xD0,
+        KeyCode::NumpadMemoryRecall => 0xD1,
+        KeyCode::NumpadMemoryClear => 0xD2,
+        KeyCode::NumpadMemoryAdd => 0xD3,
+        KeyCode::NumpadMemorySubtract => 0xD4,
+        KeyCode::NumpadClear => 0xD8,
+        KeyCode::NumpadClearEntry => 0xD9,
+        KeyCode::ControlLeft => 0xE0,
+        KeyCode::ShiftLeft => 0xE1,
+        KeyCode::AltLeft => 0xE2,
+        KeyCode::SuperLeft => 0xE3,
+        KeyCode::ControlRight => 0xE4,
+        KeyCode::ShiftRight => 0xE5,
+        KeyCode::AltRight => 0xE6,
+        KeyCode::SuperRight => 0xE7,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
