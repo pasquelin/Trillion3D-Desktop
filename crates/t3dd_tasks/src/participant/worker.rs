@@ -3840,4 +3840,25 @@ mod waited_tests {
         assert_eq!(absent(&scheduler), "");
         Ok(())
     }
+
+    /// A step past the budget of a job on the waited workers and past the budget of a step at
+    /// once: its job is counted sent back to the service, whatever its overruns did (amendment
+    /// 46 point 12).
+    #[test]
+    fn a_step_past_both_budgets_is_counted_sent_back() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.waited_job_budget_ms = 1;
+            config.initial_frame_period = Some(t3dd_base::NanoDuration::from_millis(1));
+            config.jobs.step_overruns_before_demotion = 1;
+        })?;
+        let log = Log::default();
+        let mut probe = Probe::new("test.both", 2, &log);
+        probe.lasts = Duration::from_millis(2);
+        let job = spawn_command_steps(&scheduler, Box::new(probe), JobPriority::Interactive)?;
+        assert!(until(|| ended(&scheduler, job)));
+        let jobs = scheduler.status().jobs;
+        assert!(jobs.demotions >= 1, "{jobs:?}");
+        assert_eq!(jobs.waited_jobs_demoted, 1, "{jobs:?}");
+        Ok(())
+    }
 }
