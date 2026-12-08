@@ -2907,7 +2907,7 @@ Ce que le code de `levee-exemples` (amendements 24 point 2 et 26) fait dire à c
 4. **Les constantes `Setting default` des exemples et des bancs** (décision de l'agent qui conduit, tour 1 de la relecture) : ce sont les défauts d'options de ligne de commande de programmes hors du jeu, pas des réglages du registre. Le point 3 de `dev.settings_coverage.check` les laisse « non vérifiées » par règle (`p0_profilage.*`, `p2_image_d_essai.*`, `bench.ordonnanceur.*`, `bench.gpu_copies.*`…) ; le lot de l'outil `t3dd`, quand il lira les déclarations du jeu, les retire du champ de la jointure : les exemples et les bancs ne sont pas des modules du jeu.
 5. Les tables du §15.12 et de `reglages.md` §9 prennent le défaut final et le réglage neuf à la fusion du lot (amendement 26 point 5) : écrites par l'agent qui conduit.
 
-### Amendement 38 (2026-12-08 ; BROUILLON, écrit par l'implémenteur de `build-aux-bornes` à la demande de l'agent qui conduit, après la conformité du lot ; à valider par l'agent qui conduit (DEC-233) ; amendement de précision : aucune promesse retirée (DEC-264), aucun réglage nouveau, aucun `unsafe`)
+### Amendement 38 (2026-12-08 ; écrit par l'implémenteur de `build-aux-bornes` à la demande de l'agent qui conduit, après la conformité du lot ; **validé par l'agent qui conduit le 2026-12-08 (DEC-233), après lecture du code et de ses essais** ; amendement de précision : aucune promesse retirée (DEC-264), aucun réglage nouveau, aucun `unsafe`)
 
 Ce que le code de `build-aux-bornes` (amendement 22 point 3, amendement 25 point 2) et ses trois tours de relecture font dire à ce design. Lot : `build-aux-bornes`.
 
