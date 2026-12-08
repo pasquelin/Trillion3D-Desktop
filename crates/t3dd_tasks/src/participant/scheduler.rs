@@ -2277,20 +2277,23 @@ mod tests {
     #[test]
     fn the_reserves_follow_their_rules_within_their_ranges() {
         type T = crate::commands::TaskSettings;
-        let per = |per_participant: u32| SchedulerConfig {
-            global_queue_rule: crate::participant::ReserveRule {
-                per_participant,
-                ..SchedulerConfig::for_tests(0, 0).global_queue_rule
-            },
-            jobs: crate::job::JobConfig {
-                job_slots_rule: crate::participant::ReserveRule {
+        let per = |per_participant: u32| {
+            let base = SchedulerConfig::for_tests(0, 0);
+            SchedulerConfig {
+                global_queue_rule: crate::participant::ReserveRule {
                     per_participant,
-                    ..SchedulerConfig::for_tests(0, 0).jobs.job_slots_rule
+                    ..base.global_queue_rule
                 },
-                ..SchedulerConfig::for_tests(0, 0).jobs
-            },
-            boxed_task_slots: Count::Set(*T::BOXED_TASK_SLOTS_RANGE.start()),
-            ..SchedulerConfig::for_tests(0, 0)
+                jobs: crate::job::JobConfig {
+                    job_slots_rule: crate::participant::ReserveRule {
+                        per_participant,
+                        ..base.jobs.job_slots_rule
+                    },
+                    ..base.jobs
+                },
+                boxed_task_slots: Count::Set(*T::BOXED_TASK_SLOTS_RANGE.start()),
+                ..base
+            }
         };
         // A thousand per participant: past the least of each.
         let status = quiet(&per(1_000)).status();

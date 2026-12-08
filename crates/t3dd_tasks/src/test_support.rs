@@ -9,8 +9,9 @@
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the module is
 //! declared under `cfg(any(test, feature = "test-support"))` alone, and
 //! [`SchedulerConfig::for_tests`] with the constants it reads has only that condition, because
-//! the tests of `t3dd_gpu_metal` build their configuration by it under the profile
-//! `bridge-alloc`, which turns the debug assertions off to count the allocations. Every other
+//! the tests of `t3dd_gpu_metal` will build their configuration by it under the profile
+//! `bridge-alloc`, which turns the debug assertions off to count the allocations, once they
+//! build the graph of the images themselves (docs/design/gpu.md amendment 34 line 4). Every other
 //! aid lives in `aids`, declared under the two barriers of the rule, and is re-exported here.
 
 use crate::{Count, SchedulerConfig, TaskSettings};
@@ -32,12 +33,14 @@ const TEST_ARENA_BYTES: usize = 64 << 10;
 
 // Exception (1) of the rule (ordonnanceur.md amendment 40 point 1): under the barrier of the
 // module alone, for the profile `bridge-alloc`, without debug assertions, under which the tests
-// of `t3dd_gpu_metal` build their scheduler by it.
+// of `t3dd_gpu_metal` will build their scheduler by it (gpu.md amendment 34 line 4).
 impl SchedulerConfig {
     /// The configuration of a scheduler of the tests: the speed probe off, `frame` workers of
     /// frame and `service` of service, as many places as they and one more thread take (never
     /// fewer than the lowest bound of `task.max_participants`), small stacks and arenas. A test
-    /// that needs another field changes it on the value given back.
+    /// that needs another field changes it on the value given back. The places of participant
+    /// never grow once the scheduler started: a test that grows a family in play foresees its
+    /// places at the start (`test_support::growing`).
     pub fn for_tests(frame: u32, service: u32) -> SchedulerConfig {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(frame),

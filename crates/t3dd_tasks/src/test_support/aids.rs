@@ -9,7 +9,7 @@ use t3dd_collections::BoundedQueue;
 use t3dd_topology::CpuTopology;
 
 use crate::{
-    BoundGraph, CompletionPort, ExclusiveOutcome, ExclusiveTask, GraphSlot, GraphSpec,
+    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot, GraphSpec,
     NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
     TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider,
 };
@@ -31,6 +31,17 @@ pub fn test_scheduler(topology: &CpuTopology) -> Result<Scheduler, String> {
 /// (`SchedulerConfig { service_workers: Count::Set(2), ..test_config() }`).
 pub fn test_config() -> SchedulerConfig {
     SchedulerConfig::for_tests(HOST_FRAME_WORKERS, HOST_SERVICE_WORKERS)
+}
+
+/// The configuration of a test that grows its families in play: [`SchedulerConfig::for_tests`]
+/// with the places of `most` workers of frame and of service — the places of participant never
+/// grow once the scheduler started — and `start` of each at the start.
+pub fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
+    SchedulerConfig {
+        frame_workers: Count::Set(start.0),
+        service_workers: Count::Set(start.1),
+        ..SchedulerConfig::for_tests(most.0, most.1)
+    }
 }
 
 /// A scheduler without workers, on [`SchedulerConfig::for_tests`]`(0, 0)`, on the machine
@@ -107,10 +118,13 @@ type WholeRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveO
     + Send
     + Sync;
 
-/// An exclusive node of a closure.
-struct WholeNode(Box<WholeRun>);
+/// The exclusive task of a closure (docs/design/ordonnanceur.md amendment 40 point 2 (c)): it
+/// runs its closure and gives back what the closure gives back. [`exclusive_task`] and
+/// [`exclusive_node`] make one; a test that builds its task itself writes
+/// `ExclusiveClosure(Box::new(|ctx, input| …))`.
+pub struct ExclusiveClosure(pub Box<WholeRun>);
 
-impl ExclusiveTask for WholeNode {
+impl ExclusiveTask for ExclusiveClosure {
     fn run(
         &self,
         ctx: &TaskContext<'_>,
@@ -127,7 +141,7 @@ pub fn exclusive_task(
     + Sync
     + 'static,
 ) -> Box<dyn ExclusiveTask> {
-    Box::new(WholeNode(Box::new(run)))
+    Box::new(ExclusiveClosure(Box::new(run)))
 }
 
 /// The exclusive node `name` of the module `module`, which runs `run`.

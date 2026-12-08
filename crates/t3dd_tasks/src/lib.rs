@@ -99,7 +99,8 @@ pub use sleep::WAKE_CALIBRATION_THREADS;
 // The aids the tests of the crates that run work on a scheduler share. Exception (1) of the rule
 // of the aids of tests (docs/regles/07-conventions-rust.md; ordonnanceur.md amendment 40 point
 // 1): declared under the option `test-support` alone, for `SchedulerConfig::for_tests`, which the
-// tests of `t3dd_gpu_metal` call under the profile `bridge-alloc`, without the debug assertions;
+// tests of `t3dd_gpu_metal` will call under the profile `bridge-alloc`, without the debug
+// assertions, once they build the graph of the images themselves (gpu.md amendment 34 line 4);
 // every other item of the module carries the two barriers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

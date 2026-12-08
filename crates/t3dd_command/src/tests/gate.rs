@@ -774,7 +774,7 @@ fn a_call_again_with_a_key_in_flight_joins_the_first() -> Outcome {
 #[test]
 fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut source = keeping();
     let run = || {
         CallRequest::json("demo.run", "{}")
@@ -1100,7 +1100,7 @@ fn a_key_of_another_command_is_refused() -> Outcome {
 #[test]
 fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut agent = agent_under_confirmation();
     agent.set_grants(agent.grants().grant(Effect::Control));
     // A call waiting for a person, a read waiting for events, a job waited for: each under a

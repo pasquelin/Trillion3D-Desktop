@@ -1961,7 +1961,7 @@ fn ends_registry() -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     Ok((registry, runner))
 }
 
@@ -2536,7 +2536,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
 #[test]
 fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut source = interface();
     moved(&registry, &mut source, 0)?;
@@ -2606,7 +2606,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     main.world.resources.resources.push(Box::new(ToolSlot {
         tool: None,

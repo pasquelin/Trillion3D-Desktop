@@ -799,7 +799,7 @@ pub(crate) fn call_on_track(
 }
 
 /// A runner that keeps the jobs of `registry` for the test to run.
-pub(crate) fn recording_runner(registry: &Registry) -> std::sync::Arc<HeldJobs> {
+pub(crate) fn held_jobs(registry: &Registry) -> std::sync::Arc<HeldJobs> {
     let runner = std::sync::Arc::new(HeldJobs::default());
     registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
     runner

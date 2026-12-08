@@ -1732,11 +1732,8 @@ pub(super) mod tests {
     #[test]
     fn no_priming_reads_nothing() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(8)?;
-        // Places for the families grown at half the rounds, two workers of frame and one of
-        // service at the start.
-        let mut config = SchedulerConfig::for_tests(4, 2);
-        config.frame_workers = Count::Set(2);
-        config.service_workers = Count::Set(1);
+        // Places for the families grown at half the rounds.
+        let mut config = crate::test_support::growing((2, 1), (4, 2));
         let scheduler = Scheduler::start(&config, &topology)?;
         let asleep = |scheduler: &Scheduler| {
             until(|| {

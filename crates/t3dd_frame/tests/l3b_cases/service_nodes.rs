@@ -16,14 +16,16 @@ use super::boundary::tally_world;
 use super::tally::tally_commands;
 use super::trial::node_names;
 use crate::l2_common::{Rig, within};
-use t3dd_tasks::test_support::exclusive_task;
+use t3dd_tasks::test_support::ExclusiveClosure;
 
 /// The owner of the nodes the tests add.
 const ADDER: ModuleName = ModuleName("adder");
 
 /// An exclusive node that does nothing.
 fn idle() -> Box<dyn t3dd_tasks::ExclusiveTask> {
-    exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue))
+    Box::new(ExclusiveClosure(Box::new(|_, _| {
+        Ok(ExclusiveOutcome::Continue)
+    })))
 }
 
 /// The template `template` with four nodes added, out of the order of their places.

@@ -1888,25 +1888,37 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 #[derive(Default)]
 pub struct MemoryStorage {
     files: Mutex<BTreeMap<StoragePath, Vec<u8>>>,
+    /// The locks held as another writer would (`hold_lock`), a lever of the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     locked: Mutex<Vec<StoragePath>>,
     /// Locks as some systems take them: held until dropped, refusing another lock and any
     /// reading of their file (`exclusive_locks`).
     exclusive: AtomicBool,
     /// The files whose lock is held, in that mode.
     taken: std::sync::Arc<Mutex<Vec<StoragePath>>>,
+    /// The writes after which every write fails (`fail_writes_after`), a lever of the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_writes_after: AtomicU64,
+    /// The writes counted against that limit.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     writes: AtomicU64,
     later: AtomicBool,
     /// An operation that answers later is applied when its answer is released, not when it
     /// is begun: the order the tests see is the order of the answers.
     at_release: AtomicBool,
-    /// The operations begun, all modes.
+    /// The operations begun, all modes; a count of the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     begun: AtomicU64,
-    /// The lists of the folder of the resume records (`pending/`), all modes.
+    /// The lists of the folder of the resume records (`pending/`), all modes; a count of the
+    /// tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pending_lists: AtomicU64,
-    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart.
+    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart; a count
+    /// of the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     locks_tried: AtomicU64,
-    /// The removals of the files whose names end so fail (`""` for all).
+    /// The removals of the files whose names end so fail (`""` for all), a lever of the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_removes: Mutex<Option<String>>,
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
@@ -2044,6 +2056,7 @@ impl MemoryStorage {
 
     /// Writes a file, now.
     pub fn write(&self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         self.count_write(path)?;
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
         files.insert(path.clone(), bytes.to_vec());
@@ -2052,12 +2065,8 @@ impl MemoryStorage {
 
     /// Removes a file, now.
     pub fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
-        let fails = self.fail_removes.lock().is_ok_and(|ending| {
-            ending
-                .as_ref()
-                .is_some_and(|ending| path.relative.ends_with(ending.as_str()))
-        });
-        if fails {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self.removal_fails(path) {
             return Err(StorageError::failed(path, "failure of test".to_owned()));
         }
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
@@ -2141,6 +2150,7 @@ impl MemoryStorage {
                 self.write(path, bytes).map(|()| StorageAnswer::Done)
             }
             StorageOp::Rename { from, to } => {
+                #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                 self.count_write(to)?;
                 let mut files = self.files.lock().map_err(|_| Self::poisoned(from))?;
                 let bytes = files.remove(from).ok_or_else(|| not_found(from))?;
@@ -2152,6 +2162,7 @@ impl MemoryStorage {
             // Every root of a storage in memory is there: it holds its files, no folder.
             StorageOp::RootExists(_) => Ok(StorageAnswer::Flag(true)),
             StorageOp::List(folder) => {
+                #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                 if folder.root == StorageRoot::Backup && folder.relative == PENDING_FOLDER {
                     self.pending_lists.fetch_add(1, Ordering::Relaxed);
                 }
@@ -2177,6 +2188,18 @@ impl MemoryStorage {
         }
     }
 
+    /// Whether the removal of `path` fails, as `fail_removes_ending` asked.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn removal_fails(&self, path: &StoragePath) -> bool {
+        self.fail_removes.lock().is_ok_and(|ending| {
+            ending
+                .as_ref()
+                .is_some_and(|ending| path.relative.ends_with(ending.as_str()))
+        })
+    }
+
+    /// Counts a write against the limit of `fail_writes_after`: past it, the write fails.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn count_write(&self, path: &StoragePath) -> Result<(), StorageError> {
         let limit = self.fail_writes_after.load(Ordering::Relaxed);
         let done = self.writes.fetch_add(1, Ordering::Relaxed);
@@ -2188,8 +2211,13 @@ impl MemoryStorage {
 
     /// Takes the lock of `path`: `None` when another holder has it.
     fn lock_file(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        let locked = self.locked.lock().map_err(|_| Self::poisoned(path))?;
-        if locked.contains(path) {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self
+            .locked
+            .lock()
+            .map_err(|_| Self::poisoned(path))?
+            .contains(path)
+        {
             return Ok(None);
         }
         if !self.exclusive.load(Ordering::Relaxed) {
@@ -2335,6 +2363,7 @@ impl OwnedOp {
 
 impl StorageBackend for MemoryStorage {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         self.begun.fetch_add(1, Ordering::Relaxed);
         if !self.later.load(Ordering::Relaxed) {
             return StorageStart::Ready(self.apply(op));
@@ -2383,6 +2412,7 @@ impl StorageBackend for MemoryStorage {
     }
 
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         self.locks_tried.fetch_add(1, Ordering::Relaxed);
         self.lock_file(path)
     }

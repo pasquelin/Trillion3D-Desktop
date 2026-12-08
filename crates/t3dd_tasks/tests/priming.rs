@@ -26,7 +26,7 @@ use l5_calls::result;
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
-use t3dd_tasks::test_support::test_config;
+use t3dd_tasks::test_support::{growing, test_config};
 
 t3dd_base::error_code!(
     /// The fault the failing priming task of the tests gives.
@@ -221,16 +221,6 @@ fn each_worker_plays_a_priming_once_and_only_once() {
             "a task ran on a thread that had not played"
         );
     });
-}
-
-/// The settings of a test that grows its families in play: places for `most` workers of frame
-/// and of service, the places of participant never growing, and `start` of each at the start.
-fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
-    SchedulerConfig {
-        frame_workers: Count::Set(start.0),
-        service_workers: Count::Set(start.1),
-        ..SchedulerConfig::for_tests(most.0, most.1)
-    }
 }
 
 #[test]

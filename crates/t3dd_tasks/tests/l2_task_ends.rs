@@ -458,7 +458,14 @@ fn a_start_without_wait_says_it_once() {
     within(|| {
         let _alone = alone();
         let before = start_lines();
-        let (first, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
+        // The worker that starts the second scheduler keeps the stacks of a worker of a game: the
+        // default ones, not the small ones of the tests.
+        let defaults = SchedulerConfig::default();
+        let (first, bodies) = counted(&SchedulerConfig {
+            stack_bytes_frame: defaults.stack_bytes_frame,
+            stack_bytes_service: defaults.stack_bytes_service,
+            ..SchedulerConfig::for_tests(1, 0)
+        })?;
         let started = Arc::new(Mutex::new(None));
         let noted = Arc::clone(&started);
         first.spawn_boxed(

@@ -2039,22 +2039,23 @@ mod tests {
         crate::participant::AttachedThread,
         crate::graph::GraphSlot,
     ) {
-        let config = SchedulerConfig {
-            global_queue_slots: Count::Set(FEWEST_GLOBAL),
-            ..SchedulerConfig::for_tests(0, 0)
-        };
-        with_config(config, before)
+        with_config(
+            |config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL),
+            before,
+        )
     }
 
-    /// `with_graph`, with the settings `config`, made on `SchedulerConfig::for_tests(0, 0)`.
+    /// `with_graph`, on `SchedulerConfig::for_tests(0, 0)` — no worker — changed by `change`.
     fn with_config(
-        config: SchedulerConfig,
+        change: impl FnOnce(&mut SchedulerConfig),
         before: Vec<NodeSpec>,
     ) -> (
         Scheduler,
         crate::participant::AttachedThread,
         crate::graph::GraphSlot,
     ) {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        change(&mut config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
@@ -2459,9 +2460,8 @@ mod tests {
     /// (amendment 20 point 6).
     #[test]
     fn an_installation_past_the_retired_ones_is_refused() {
-        let mut config = SchedulerConfig::for_tests(0, 0);
-        config.graph.graphs_limit = 2;
-        let (scheduler, _me, slot) = with_config(config, Vec::new());
+        let (scheduler, _me, slot) =
+            with_config(|config| config.graph.graphs_limit = 2, Vec::new());
         let graph = || {
             let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
                 "test",
@@ -2531,10 +2531,8 @@ mod tests {
     fn a_panicking_step_mark_lets_its_stack_go() {
         // The capture turned on, whatever its default: with it off, no stack is kept and the
         // test proves nothing.
-        let mut config = SchedulerConfig::for_tests(0, 0);
-        config.graph.capture_backtrace = true;
         let (scheduler, mut me, slot) = with_config(
-            config,
+            |config| config.graph.capture_backtrace = true,
             vec![
                 NodeSpec::new(
                     "failing",

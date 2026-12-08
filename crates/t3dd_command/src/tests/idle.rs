@@ -410,7 +410,7 @@ fn registry_of_places(
     values.job_finished_kept = 0;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     assert_eq!(registry.jobs.places().get(), usize::try_from(places)?);
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     Ok((registry, runner))
 }
 
@@ -422,7 +422,7 @@ fn place_of(job: crate::ids::JobId) -> u32 {
 #[test]
 fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
@@ -459,7 +459,7 @@ fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
 #[test]
 fn a_job_asleep_put_back_keeps_its_step() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
@@ -495,7 +495,7 @@ fn a_boundary_touches_only_its_sleepers_due() -> Outcome {
     /// How many steps later they sleep.
     const AHEAD: u64 = 4;
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
@@ -544,7 +544,7 @@ fn a_track_takes_its_sleepers_at_its_opening() -> Outcome {
     /// The jobs asleep on the track not born.
     const LATER: u64 = 3;
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut source = interface();
     let late = TrackId::from_raw(3);
     // Asleep until the steps 1, 2 and 3 of a track not born.
@@ -570,7 +570,7 @@ fn a_track_takes_its_sleepers_at_its_opening() -> Outcome {
 #[test]
 fn a_track_opened_again_keeps_its_sleepers() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let now = paused_job(&registry, &runner, &mut source)?;
@@ -600,7 +600,7 @@ fn a_track_opened_again_keeps_its_sleepers() -> Outcome {
 #[test]
 fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut source = interface();
     let job = paused_job(&registry, &runner, &mut source)?;
     assert_eq!(runner.held(), 0);
@@ -759,7 +759,7 @@ fn a_job_moving_between_tracks_lists_once_per_track() -> Outcome {
 #[test]
 fn a_job_woken_otherwise_is_not_woken_again_at_its_old_step() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let now = paused_job(&registry, &runner, &mut source)?;
@@ -1017,7 +1017,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake_under_load() -> Outcome {
 /// step at once: every one is woken by the boundary of its step, every round.
 fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let tracks = [MAIN, TrackId::from_raw(1)];
     let mut stepping = [
         Track::open(&registry, tracks[0])?,

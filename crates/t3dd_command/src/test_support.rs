@@ -455,7 +455,8 @@ struct HeldQueue {
 /// The runner of the background jobs of the tests (docs/design/commandes.md amendment 50 point
 /// 2 (c)): it keeps each job given for the test to step, notes its command and its band, and
 /// counts the panics of handlers it is told. The registry holds it behind an `Arc` the test
-/// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`).
+/// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`). A cancel wakes nothing here: a
+/// job held is stepped by the test, whose next step reads the cancel and ends it.
 #[derive(Default)]
 pub struct HeldJobs {
     /// The jobs and what was given, under one lock: a test that sees a job given, on another
@@ -509,8 +510,8 @@ impl HeldJobs {
         self.locked().waiting.push_back(task);
     }
 
-    /// Room for `more` jobs given without growing: a test that counts the allocations of the
-    /// jobs its boundaries wake makes it first.
+    /// Room for `more` jobs given without growing: to call before any counted span that gives
+    /// jobs, so that a test of the allocations counts none of the runner's.
     pub fn reserve(&self, more: usize) {
         let mut held = self.locked();
         held.waiting.reserve(more);
@@ -558,11 +559,6 @@ impl BackgroundRunner for HeldJobs {
         held.given.push((job.command(), job.priority()));
         held.waiting.push_back(job);
         Ok(())
-    }
-
-    fn cancelled(&self, _job: JobId) {
-        // A job held here is stepped by the test, whose next step reads the cancel and ends
-        // it: nothing to wake.
     }
 
     fn handler_panicked(&self) {
