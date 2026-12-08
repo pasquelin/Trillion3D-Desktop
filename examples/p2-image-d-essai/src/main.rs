@@ -87,6 +87,21 @@ const BLUE_AT: usize = 2;
 const SIDES: usize = 2;
 /// The width and the height of an image, in texels.
 pub(crate) type Extent = [u32; SIDES];
+
+/// A place in an image, in texels from its top left corner: a type of its own, so that a size
+/// never passes for a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Corner {
+    /// Texels from the left side.
+    x: u32,
+    /// Texels from the top side.
+    y: u32,
+}
+
+impl Corner {
+    /// The top left corner of an image.
+    const ORIGIN: Self = Self { x: 0, y: 0 };
+}
 /// Fixed (structure): the number of the pass that sends the test pattern into the image, the
 /// first of the passes of the example.
 const UPLOAD_PASS: u32 = 1;
@@ -466,15 +481,15 @@ fn test_pattern([width, height]: Extent) -> Vec<u8> {
 }
 
 /// The part of an image of `[width, height]` the render pass clears: its corner and its size.
-fn cleared_part([width, height]: Extent) -> (Extent, Extent) {
+fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
     let size = [
         (width / CLEARED_SHARE).max(1),
         (height / CLEARED_SHARE).max(1),
     ];
-    let corner = [
-        (width - size[0]) / CENTRED_MARGINS,
-        (height - size[1]) / CENTRED_MARGINS,
-    ];
+    let corner = Corner {
+        x: (width - size[0]) / CENTRED_MARGINS,
+        y: (height - size[1]) / CENTRED_MARGINS,
+    };
     (corner, size)
 }
 
@@ -906,7 +921,7 @@ fn draw_step(
         )?,
         None,
     )?;
-    let at = |texture, [x, y]: Extent| TextureRegion {
+    let at = |texture, Corner { x, y }: Corner| TextureRegion {
         texture,
         mip: 0,
         layer: 0,
@@ -931,13 +946,13 @@ fn draw_step(
                 .checked_mul(TEXEL_BYTES)
                 .ok_or("a row of the test pattern passes four gigabytes")?,
         },
-        to: at(image, [0, 0]),
+        to: at(image, Corner::ORIGIN),
         extent: size,
     });
     let sent = sent.finish()?;
     // A part cleared, then copied into the middle of the image.
     let colors = [ColorAttachment {
-        target: at(cleared, [0, 0]),
+        target: at(cleared, Corner::ORIGIN),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::Store,
     }];
@@ -967,7 +982,7 @@ fn draw_step(
     // which it writes over: a backend that runs passes side by side (Metal) orders them so.
     copied.cuts(&[CLEARED_THEN_COPIED, COPIED_THEN_COPIED]);
     copied.copy_texture(&TextureCopy::TextureToTexture {
-        from: at(cleared, [0, 0]),
+        from: at(cleared, Corner::ORIGIN),
         to: at(image, corner),
         extent: part,
     });

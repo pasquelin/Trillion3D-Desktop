@@ -19,7 +19,7 @@ const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
 /// The texels the file holds: the test pattern of `size`, its middle part cleared.
 fn expected(size: [u32; 2]) -> Vec<u8> {
     let mut texels = test_pattern(size);
-    let ([left, top], [width, height]) = cleared_part(size);
+    let (Corner { x: left, y: top }, [width, height]) = cleared_part(size);
     for y in top..top + height {
         for x in left..left + width {
             let at = usize::try_from((y * size[0] + x) * TEXEL_BYTES).unwrap_or(usize::MAX);

@@ -538,6 +538,18 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
         let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{args}");
     }
+    // The dry run names the folders left out only when there are some.
+    let summary = |args: &str| -> Result<String> {
+        let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
+        Ok(json(&planned.to_json(&tool.registry))?["result"]["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    };
+    let none = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": []}"#)?;
+    assert!(!none.contains("but under"), "{none}");
+    let some = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": ["bench/prep-ecs"]}"#)?;
+    assert!(some.contains(", but under bench/prep-ecs,"), "{some}");
     Ok(())
 }
 

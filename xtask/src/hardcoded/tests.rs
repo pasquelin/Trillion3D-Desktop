@@ -629,15 +629,15 @@ fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
     Ok(())
 }
 
-/// A folder of `dev.hardcoded.excluded_paths` that no longer exists, one with a wildcard and
-/// one outside the repository are refused: the list keeps nothing dead, and leaves out only
+/// A folder of `dev.hardcoded.excluded_paths` that no longer exists, one with a wildcard, the root
+/// and one outside the repository are refused: the list keeps nothing dead, and leaves out only
 /// what it names.
 #[test]
 fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
     let directory = TemporaryDirectory::create("hardcoded-excluded-refused")?;
     directory.write("bench/new/src/main.rs", "fn c() {}\n")?;
     let paths = ["bench/*/src".to_owned()];
-    for refused in ["bench/gone", "bench/*", "../bench", "/bench", ""] {
+    for refused in ["bench/gone", "bench/*", "../bench", "/bench", "", ".", "./"] {
         let listed = listed_files(directory.path(), &paths, &[refused.to_owned()]);
         assert!(matches!(listed, Err(Error::Usage(_))), "{refused}");
     }
@@ -646,6 +646,14 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
         matches!(&gone, Err(Error::Usage(message)) if message.contains("take it out of the list")),
         "{gone:?}"
     );
+    // The root itself would leave everything out, and the check would read nothing.
+    for root in [".", "./"] {
+        let whole = listed_files(directory.path(), &paths, &[root.to_owned()]);
+        assert!(
+            matches!(&whole, Err(Error::Usage(message)) if message.contains("names the root")),
+            "{whole:?}"
+        );
+    }
     Ok(())
 }
 

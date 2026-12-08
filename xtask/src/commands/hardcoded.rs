@@ -293,13 +293,18 @@ pub mod commands {
         let options = options(&resolved);
         let files = crate::hardcoded::listed_files(&root, &options.paths, &options.excluded_paths)
             .map_err(|error| command_error(&error, READ_FAILED))?;
+        // The folders left out are said only when there are some.
+        let left_out = if options.excluded_paths.is_empty() {
+            String::new()
+        } else {
+            format!(", but under {}", options.excluded_paths.join(", "))
+        };
         Ok(Plan {
             summary: format!(
-                "reads the {} files of Rust under {}, but under {}, the modules of tests among \
-                 them left out, and refuses the literals outside {:?}; changes nothing",
+                "reads the {} files of Rust under {}{left_out}, the modules of tests among them \
+                 left out, and refuses the literals outside {:?}; changes nothing",
                 files.len(),
                 options.paths.join(", "),
-                options.excluded_paths.join(", "),
                 options.allowed_literals
             ),
             ..Plan::default()

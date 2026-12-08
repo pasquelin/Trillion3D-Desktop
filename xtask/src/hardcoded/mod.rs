@@ -596,6 +596,14 @@ fn excluded_folders(root: &Path, excluded: &[String]) -> Result<HashSet<PathBuf>
             )));
         }
         let parts = pattern_parts(folder, EXCLUDED_SETTING)?;
+        // `.` or `./` would leave the whole repository out, and the check would pass reading
+        // nothing.
+        if parts.is_empty() {
+            return Err(Error::Usage(format!(
+                "`{folder}` in {EXCLUDED_SETTING} names the root of the repository: each folder \
+                 left out lies inside it"
+            )));
+        }
         let place = matching_places(root, &parts)?
             .into_iter()
             .next()

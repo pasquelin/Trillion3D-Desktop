@@ -144,8 +144,17 @@ enum Request {
 #[derive(Debug, PartialEq, Eq)]
 enum UsageError {
     UnknownOption(String),
-    MissingValue { option: &'static str },
-    InvalidValue { option: &'static str, value: String },
+    MissingValue {
+        option: &'static str,
+    },
+    InvalidValue {
+        option: &'static str,
+        value: String,
+    },
+    /// A pause of zero between two looks: the wait would turn a core without rest.
+    NoPause {
+        option: &'static str,
+    },
 }
 
 impl fmt::Display for UsageError {
@@ -167,6 +176,10 @@ impl fmt::Display for UsageError {
                 formatter,
                 "`{value}` is not a value for `{option}`: give a whole number from 0 to {}",
                 u32::MAX,
+            ),
+            Self::NoPause { option } => write!(
+                formatter,
+                "`{option}` takes at least 1: with none, the wait turns a core without rest"
             ),
         }
     }
@@ -215,6 +228,11 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
             value: value.clone(),
         })?;
     }
+    if settings.profiler_poll_millis == 0 {
+        return Err(UsageError::NoPause {
+            option: PROFILER_POLL_OPTION,
+        });
+    }
     Ok(Request::Run(settings))
 }
 
@@ -250,7 +268,7 @@ fn help() -> String {
         ),
         option_line(
             PROFILER_POLL_OPTION,
-            "pause between two looks for it, in ms",
+            "pause between looks for it, ms, at least 1",
             defaults.profiler_poll_millis,
         ),
     ]
@@ -664,6 +682,22 @@ mod tests {
                 }),
             );
         }
+    }
+
+    #[test]
+    fn a_pause_of_zero_between_two_looks_is_refused() {
+        let command_line = arguments(&[PROFILER_POLL_OPTION, "0"]);
+        assert_eq!(
+            parse_request(&command_line),
+            Err(UsageError::NoPause {
+                option: PROFILER_POLL_OPTION
+            }),
+        );
+        let said = UsageError::NoPause {
+            option: PROFILER_POLL_OPTION,
+        }
+        .to_string();
+        assert!(said.contains("at least 1"), "{said}");
     }
 
     #[test]
