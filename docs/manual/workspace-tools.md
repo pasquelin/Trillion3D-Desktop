@@ -937,8 +937,8 @@ The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`,
 never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
 too. For each crate, the list also names the options of the crate (Cargo features) behind
 which such code sits: after the pass with the default options, a second pass compiles, then
-analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
-the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+analyses, those crates with their options on (the list says which). When that pass fails
+first, `failed_options` names its options in the result.
 
 `apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
 that does not depend on it is compiled and analysed all the same, and every step of both passes
@@ -966,7 +966,11 @@ does not turn on fails it too, and so does an option of the list that is none of
 The options of a module are read in the condition written before each `mod <name>` of it, or
 of a module that holds it (back to the item before), and in the inner attributes at the head
 of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
-and gates nothing. The crates of the tools are left out: they never run on a phone. Apple TV
+and gates nothing. Nor does an option inside an `any(…)` that holds `test` among its own
+operands, at any depth (`any(test, all(feature = "x", debug_assertions))`, the condition of the
+aids of a crate's tests): the pass with the default options compiles every target, the tests
+among them, so it compiles that code already. Under `all(test, feature = "x")`, or alone, the
+option still gates. The crates of the tools are left out: they never run on a phone. Apple TV
 and Apple Vision Pro are not compiled by this selection for now.
 
 The test reads the code as text, not as the compiler does. What it does not see:
@@ -990,16 +994,19 @@ The test reads the code as text, not as the compiler does. What it does not see:
 - an option that turns on another one: only the option written in the condition is asked for;
 - a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
   there and lost;
-- two modules of the same name in one crate: each lends its condition to the other's file.
+- two modules of the same name in one crate: each lends its condition to the other's file;
+- code under an option inside an `any(…)` that holds `test` (`any(test, all(feature = "x",
+  debug_assertions))`): the option is not asked for, so that code is compiled for iOS only in
+  the form where `test` holds, with the tests, never in a library build with `x` on.
 
 What it refuses, or asks for, that the compiler would not:
 
-- a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
-  before a marked module asks for `x`, though the pass with the default options compiles that
-  module already: add the option to the crate in the list to lift the refusal;
+- a condition such as `any(target_os = "ios", feature = "x")` before a marked module asks for
+  `x`, though the pass with the default options compiles that module already: add the option
+  to the crate in the list to lift the refusal;
 - an option named in any inner attribute at the head of a marked file, not only in
   `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
-  of the file and asked for;
+  of the file and asked for, unless it sits under an `any(…)` that holds `test`;
 - a mark in a comment or a string of a Rust file, or a target named in a comment of a
   manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
 - `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
