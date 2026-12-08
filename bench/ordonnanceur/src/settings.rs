@@ -2,7 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, PairSettings, Session};
+use bench_runner::pair::{self, PairSettings, Revision, Session};
 use bench_runner::{
     ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, git, given_folder,
     setting_text, text, whole_setting,
@@ -10,8 +10,8 @@ use bench_runner::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-use crate::copies::FRAME;
-use crate::parts::{self, Part};
+use crate::copies::{FRAME, TASKS_CRATE};
+use crate::parts::{self, PROGRAM_PART, Part};
 
 /// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
 pub const HEAD: &str = "T3DD_ORDONNANCEUR_HEAD";
@@ -34,6 +34,12 @@ pub const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
 const PUMP_BUDGET_NS: &str = "T3DD_ORDONNANCEUR_PUMP_BUDGET_NS";
 /// The frequency of one cycle (bench.ordonnanceur.cycle_mhz).
 const CYCLE_MHZ: &str = "T3DD_ORDONNANCEUR_CYCLE_MHZ";
+/// Fixed (provenance): the commit that merged the lot tasks-fin-sans-blocage into develop, whose
+/// crate the head of `task-end` holds (amendment 34 point 34 (b): the two commits are fixed).
+pub const TASK_END_HEAD: &str = "1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f";
+/// Fixed (provenance): its first parent, the develop before the merge, whose crate the reference
+/// of `task-end` holds (the same point).
+pub const TASK_END_REFERENCE: &str = "11f3678b787a3f274c449886e2e9c315a6e5e34f";
 /// The bench's own folder in it.
 pub const WORK_FOLDER: &str = "t3dd-ordonnanceur";
 /// Setting default (bench.ordonnanceur.mainline): the branch the lots of the engine start from
@@ -165,14 +171,13 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     }
 
     let same_crate = head.tree == reference.tree;
-    if part.part == Part::TaskEnd && !same_crate {
-        let first_parent = git(
-            root,
-            &["rev-parse", "--verify", &format!("{}^1", head.commit)],
-        )
-        .map_err(|e| Stop::Usage(format!("{HEAD}: its first parent is not read: {e}")))?;
-        task_end_reference(&head.commit, &reference.commit, &first_parent)?;
-    }
+    check_task_end(
+        root,
+        part.part,
+        (&head, &reference),
+        setting_text(REFERENCE)?.is_some(),
+        trial,
+    )?;
     let mut differing = part.differing.clone();
     differing.extend(pair::differing(&[
         ("lots", lots, DEFAULT_LOTS),
@@ -181,7 +186,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     ]));
     let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
-    params["part"] = json!(part.part.timed());
+    // The part as the result names it, and the part of the measured program that plays it, apart:
+    // `task-end` plays the chain of `retake`.
+    params["part"] = json!(part.part.name());
+    params[PROGRAM_PART] = json!(part.part.timed());
     params["lots"] = json!(lots);
     params["warmup_lots"] = json!(warmup_lots);
     params["pump_budget_ns"] = json!(pump_budget_ns);
@@ -281,19 +289,143 @@ pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, 
     })
 }
 
-/// Refuses a measure of `task-end` whose reference `reference` is not `first_parent`, the first
-/// parent of its head `head`: the head is the commit that merged the lot into `develop`, its
-/// reference the `develop` before that merge (amendment 34 point 34 (b)). The default reference,
-/// the merge base of the head and `develop`, would be the head itself once merged: a control,
-/// not this measure.
-fn task_end_reference(head: &str, reference: &str, first_parent: &str) -> Result<(), Stop> {
-    if reference == first_parent {
+/// What a run checks of its two builds before any build, by its part, whether its two builds hold
+/// the same crate, whether the reference was given, and whether it is a trial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TaskEndCheck {
+    /// Not `task-end`: nothing of its own.
+    NotThisPart,
+    /// A measure or a control of `task-end` whose reference is not given: refused. The default
+    /// reference, the merge base of the head and `develop`, is the head itself once it is merged:
+    /// a control that would not say it. A trial, which decides nothing, is not refused.
+    MissingReference,
+    /// The control « A against A » of `task-end`: the head is the merge, its crate that of it.
+    Control,
+    /// The measure of `task-end`: the head as for the control, the reference's crate that of
+    /// the `develop` before the merge.
+    Measure,
+}
+
+/// The check of a run (amendment 34 point 34 (b)).
+fn task_end_check(
+    part: Part,
+    same_crate: bool,
+    reference_given: bool,
+    trial: bool,
+) -> TaskEndCheck {
+    if part != Part::TaskEnd {
+        TaskEndCheck::NotThisPart
+    } else if !reference_given && !trial {
+        TaskEndCheck::MissingReference
+    } else if same_crate {
+        TaskEndCheck::Control
+    } else {
+        TaskEndCheck::Measure
+    }
+}
+
+/// The trees of `crates/t3dd_tasks` a run of `task-end` holds and must hold.
+struct TaskEndTrees<'a> {
+    /// The head's.
+    head: &'a str,
+    /// The reference's.
+    reference: &'a str,
+    /// At the merge of the lot, [`TASK_END_HEAD`].
+    merged: &'a str,
+    /// At the `develop` before it, [`TASK_END_REFERENCE`].
+    before: &'a str,
+}
+
+/// Why the builds of a run of `task-end` are refused, all the reasons: the head is not a merge
+/// (it has no second parent); its crate is not that of the merge of the lot; for the measure, the
+/// reference's crate is not that of the `develop` before it. Empty when they are the ones point
+/// 34 (b) fixes; a check other than `Control` or `Measure` asks nothing.
+fn task_end_refusals(
+    check: TaskEndCheck,
+    head_is_a_merge: bool,
+    trees: &TaskEndTrees<'_>,
+) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if !matches!(check, TaskEndCheck::Control | TaskEndCheck::Measure) {
+        return refusals;
+    }
+    if !head_is_a_merge {
+        refusals.push(format!("{HEAD} has no second parent: it is not a merge"));
+    }
+    if trees.head != trees.merged {
+        refusals.push(format!(
+            "the crate of {HEAD} is not that of the merge of tasks-fin-sans-blocage, \
+             {TASK_END_HEAD}"
+        ));
+    }
+    if check == TaskEndCheck::Measure && trees.reference != trees.before {
+        refusals.push(format!(
+            "the crate of {REFERENCE} is not that of the develop before the merge, \
+             {TASK_END_REFERENCE}"
+        ));
+    }
+    refusals
+}
+
+/// Refuses a run of `task-end` whose builds are not those amendment 34 point 34 (b) fixes,
+/// before any build: the reference not given (but in a trial), the head not the merge of the lot,
+/// the reference's crate not that of the `develop` before it.
+fn check_task_end(
+    root: &Path,
+    part: Part,
+    (head, reference): (&Revision, &Revision),
+    reference_given: bool,
+    trial: bool,
+) -> Result<(), Stop> {
+    let check = task_end_check(part, head.tree == reference.tree, reference_given, trial);
+    match check {
+        TaskEndCheck::NotThisPart => return Ok(()),
+        TaskEndCheck::MissingReference => {
+            return Err(Stop::Usage(format!(
+                "{REFERENCE} must be given for the part `task-end` (amendment 34 point 34 (b)): \
+                 {TASK_END_HEAD} for the control « A against A », {TASK_END_REFERENCE} for the \
+                 measure; its default, the merge base of the head and develop, is the head once \
+                 merged"
+            )));
+        }
+        TaskEndCheck::Control | TaskEndCheck::Measure => {}
+    }
+    let head_is_a_merge = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{}^2", head.commit),
+        ],
+    )
+    .is_ok();
+    let tree_at = |commit: &str| {
+        git(
+            root,
+            &["rev-parse", "--verify", &format!("{commit}:{TASKS_CRATE}")],
+        )
+        .map_err(|e| Stop::Usage(format!("{commit}: its {TASKS_CRATE} is not read: {e}")))
+    };
+    let (merged, before) = (tree_at(TASK_END_HEAD)?, tree_at(TASK_END_REFERENCE)?);
+    let first = |revision: &Revision| revision.tree.first().cloned().unwrap_or_default();
+    let (head_tree, reference_tree) = (first(head), first(reference));
+    let refusals = task_end_refusals(
+        check,
+        head_is_a_merge,
+        &TaskEndTrees {
+            head: &head_tree,
+            reference: &reference_tree,
+            merged: &merged,
+            before: &before,
+        },
+    );
+    if refusals.is_empty() {
         return Ok(());
     }
     Err(Stop::Usage(format!(
-        "{REFERENCE} must be the first parent of {HEAD} for the part `task-end` (amendment 34 \
-         point 34 (b): the head is the merge of the lot into develop, the reference the develop \
-         before it); the first parent of {head} is {first_parent}, not {reference}"
+        "the builds of the part `task-end` are not those amendment 34 point 34 (b) fixes: {}",
+        refusals.join("; ")
     )))
 }
 
@@ -350,15 +482,55 @@ mod tests {
         assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
     }
 
-    /// A measure of `task-end` takes for reference the first parent of its head, and nothing else.
+    /// The check of a run of `task-end` by its part, its crates, its reference given and a
+    /// trial: a measure or a control without a reference given is refused, never played as a
+    /// control that would not say it; a trial is not.
     #[test]
-    fn the_end_of_a_task_is_measured_against_the_first_parent() {
-        assert!(task_end_reference("m", "p", "p").is_ok());
-        let said = match task_end_reference("m", "b", "p") {
-            Err(Stop::Usage(message)) => message,
-            _ => String::new(),
+    fn the_check_of_the_end_of_a_task_follows_the_run() {
+        use TaskEndCheck::{Control, Measure, MissingReference, NotThisPart};
+        for (same_crate, given, trial) in [(true, true, false), (false, false, true)] {
+            assert_eq!(
+                task_end_check(Part::Retake, same_crate, given, trial),
+                NotThisPart
+            );
+        }
+        assert_eq!(
+            task_end_check(Part::TaskEnd, true, false, false),
+            MissingReference
+        );
+        assert_eq!(
+            task_end_check(Part::TaskEnd, false, false, false),
+            MissingReference
+        );
+        assert_eq!(task_end_check(Part::TaskEnd, true, false, true), Control);
+        assert_eq!(task_end_check(Part::TaskEnd, true, true, false), Control);
+        assert_eq!(task_end_check(Part::TaskEnd, false, true, false), Measure);
+    }
+
+    /// The builds of `task-end` are those point 34 (b) fixes, every reason said; the control
+    /// does not read the reference.
+    #[test]
+    fn the_end_of_a_task_is_measured_on_its_fixed_crates() {
+        let trees = |head, reference| TaskEndTrees {
+            head,
+            reference,
+            merged: "m",
+            before: "b",
         };
-        assert!(said.contains("the first parent of m is p, not b"), "{said}");
+        assert!(task_end_refusals(TaskEndCheck::Measure, true, &trees("m", "b")).is_empty());
+        assert!(task_end_refusals(TaskEndCheck::Control, true, &trees("m", "m")).is_empty());
+        assert!(task_end_refusals(TaskEndCheck::NotThisPart, false, &trees("x", "y")).is_empty());
+        assert_eq!(
+            task_end_refusals(TaskEndCheck::Measure, false, &trees("x", "y")).len(),
+            3
+        );
+        let one = task_end_refusals(TaskEndCheck::Measure, true, &trees("m", "m"));
+        assert!(one.len() == 1 && one[0].contains(REFERENCE), "{one:?}");
+        let head = task_end_refusals(TaskEndCheck::Control, true, &trees("b", "b"));
+        assert!(
+            head.len() == 1 && head[0].contains(TASK_END_HEAD),
+            "{head:?}"
+        );
     }
 
     /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the

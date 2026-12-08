@@ -14,7 +14,7 @@ use bench_runner::pair::{
 };
 use serde_json::{Value, json};
 
-use crate::parts::Part;
+use crate::parts::{Cost, Gain, Part, Reading};
 
 /// The first path of a contrast against the second.
 const FIRST_AGAINST_SECOND: Sides = Sides {
@@ -78,56 +78,69 @@ pub fn words(part: Part) -> Words {
 
 /// The words of issue 2 for the part `part`, the head slower on `slower`.
 fn loss_words(part: Part, slower: &[String]) -> String {
-    match part.change() {
-        None => format!(
-            "issue {SLOWER}: the head is slower beyond the noise on {}: a loss; the lot does not \
-             merge, its fire is restructured, its machine code read again, and the bench run \
-             again (point 30 (e))",
-            slower.join(", ")
+    let slower = slower.join(", ");
+    match part.reading() {
+        Reading::Fire => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: a loss; the lot does \
+             not merge, its fire is restructured, its machine code read again, and the bench run \
+             again (point 30 (e))"
         ),
-        Some(change) => format!(
-            "issue {SLOWER}: the head is slower beyond the noise on {}: {change} is a loss there \
-             (DEC-080); {}",
-            slower.join(", "),
-            part.after_a_loss()
+        Reading::Gain(Gain { change, .. }) => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: {change} is a loss \
+             there (DEC-080); it is not kept as it is: the head is read again, and the bench run \
+             again"
+        ),
+        Reading::Cost(Cost {
+            change,
+            after_a_loss,
+            ..
+        }) => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: {change} is a loss \
+             there (DEC-080); {after_a_loss}"
         ),
     }
 }
 
-/// The words of issue 1 for the part `part`, the head faster on `faster`: its change pays only
-/// when one of the paths that prove it (`Part::proves`) is among them; a part that checks a cost
-/// rather than a gain (`Part::not_slower_reading`) says its own reading.
+/// The words of issue 1 for the part `part`, the head faster on `faster`: a gain pays only when
+/// one of the paths that prove it is among them; a cost checked says its own reading.
 fn not_slower_words(part: Part, faster: &[String]) -> String {
-    if let Some(reading) = part.not_slower_reading() {
-        return format!(
-            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
-             at p99 (in the noise, or faster): {reading}"
-        );
-    }
-    let proving: Vec<&String> = faster.iter().filter(|p| part.proves(p)).collect();
-    match part.change() {
-        None => format!(
-            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
-             at p99 (in the noise, or faster): for the fire of a timer, « the same instructions \
-             on return » reads « not slower, measured » (point 30 (e))"
-        ),
-        Some(change) if !proving.is_empty() => format!(
+    let gain = match part.reading() {
+        Reading::Fire => {
+            return format!(
+                "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 \
+                 nor at p99 (in the noise, or faster): for the fire of a timer, « the same \
+                 instructions on return » reads « not slower, measured » (point 30 (e))"
+            );
+        }
+        Reading::Cost(Cost { not_slower, .. }) => {
+            return format!(
+                "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 \
+                 nor at p99 (in the noise, or faster): {not_slower}"
+            );
+        }
+        Reading::Gain(gain) => gain,
+    };
+    let change = gain.change;
+    if faster.iter().any(|p| (gain.proves)(p)) {
+        format!(
             "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
              at p99, and faster beyond it on {}: {change} pays, measured on this machine",
             faster.join(", ")
-        ),
-        Some(change) if !faster.is_empty() => format!(
+        )
+    } else if !faster.is_empty() {
+        format!(
             "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
              at p99, and faster on {}, which does not tell whether {change} pays: no path that \
              proves it is faster ({})",
             faster.join(", "),
-            part.proving_paths()
-        ),
-        Some(change) => format!(
+            (gain.proving_paths)()
+        )
+    } else {
+        format!(
             "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
              path, at p50 nor at p99: {change} gains nothing measured on this machine; {}",
-            part.no_gain()
-        ),
+            gain.no_gain
+        )
     }
 }
 

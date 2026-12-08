@@ -847,7 +847,10 @@ refus depuis une tâche (point 24) se divise par N, et le pas de l'horloge aussi
 (`resolution_at_the_start` : 1,5 pas ÷ 16 384, environ 0,004 ns, sous un cycle de 0,271 ns). Le
 seul écart d'interface des deux crates (le retour de `pump`) se comble par le trait privé de
 `timed/src/pump.rs`. Le nombre de poseurs n'est pas un réglage de cette partie : « un participant
-seul » est la forme que le point 10 (2) écrit. Avec un seul poseur, la barrière de « poser puis
+seul » est la forme que le point 10 (2) écrit ; `T3DD_ORDONNANCEUR_RETAKE_POSTERS` n'y est ni lu
+ni écrit dans les réglages du résultat (`settings_by_variable`). Le résultat nomme la partie
+`task-end` (`params.part`, `decision.part`) ; le programme mesuré reçoit à part la partie qu'il
+joue (`params.program_part`, `retake`). Avec un seul poseur, la barrière de « poser puis
 reprendre » ne fait rien attendre, et aucun maillon n'est joué hors de sa chaîne
 (`table.foreign_links` vaut `[0]`).
 
@@ -856,10 +859,21 @@ fusion de `tasks-fin-sans-blocage` dans `develop`, `1f911d2d9e00f16cb9bb3d25e9c5
 **la référence**, au premier parent de ce commit (le `develop` d'avant la fusion),
 `11f3678b787a3f274c449886e2e9c315a6e5e34f`. Un lot fusionné ensuite qui touche `t3dd_tasks` ne
 change rien à cette mesure, qui juge ce lot seul ; les autres crates sont celles du commit du
-banc, dans les deux bâtis. **Le banc refuse** (sortie 2, avant tout build) une mesure de
-`task-end` dont la référence n'est pas le premier parent de la tête : la référence par défaut,
-la base commune de la tête et de `develop`, serait la tête elle-même une fois fusionnée, et la
-mesure serait un contrôle. Les deux crates se bâtissent avec les autres crates de `develop` du
+banc, dans les deux bâtis. **Le banc refuse** (sortie 2, avant le verrou et tout build), avec
+toutes les raisons à la fois :
+- un lancement de `task-end` sans `T3DD_ORDONNANCEUR_REFERENCE` donnée, contrôle comme mesure
+  (un essai à blanc excepté) : la référence par défaut, la base commune de la tête et de
+  `develop`, serait la tête elle-même une fois fusionnée, et la mesure deviendrait un contrôle
+  sans le dire ;
+- une tête qui n'est pas une fusion (sans second parent) ;
+- une tête dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
+  `1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f` ;
+- pour la mesure, une référence dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
+  `11f3678b787a3f274c449886e2e9c315a6e5e34f`.
+
+Ces deux commits sont écrits dans le banc (`TASK_END_HEAD`, `TASK_END_REFERENCE`,
+`src/settings.rs`), avec leur provenance : le point 34 (b) les fixe. Un résultat sous le nom
+publié ne peut donc venir que de ces deux crates. Les deux crates se bâtissent avec les autres crates de `develop` du
 2026-12-08 (`2d5ce452d`) : vérifié par l'essai à blanc du lot, qui a bâti et joué les deux.
 
 **La règle qui décide** : celle du banc (« La règle qui décide »), sur `retake-1` : au p50, la
