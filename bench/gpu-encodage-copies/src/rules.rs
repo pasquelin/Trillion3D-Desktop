@@ -84,110 +84,42 @@ pub fn per_command(launches: &[Launch], paths: &[&str], commands: u64) -> Value 
 mod tests {
     use super::*;
     use crate::copies::FRAME;
-    use bench_runner::pair::{self, Build, Control, NOT_SLOWER, SLOWER, UNDECIDED};
+    use bench_runner::pair::test_support::{PathShape, run_of, spread_lots};
+    use bench_runner::pair::{self, Control, UNDECIDED};
 
-    /// The decision over the paths read and the launches, in this bench's words.
-    fn decide(paths: &[Value], launches: &[Launch], control: &Control) -> Value {
-        pair::decide(&FRAME, paths, launches, control, &words())
-    }
-
-    /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
-    const STEP: f64 = 41.67;
-    /// Fixed (test): the images of a lot.
-    const IMAGES: u64 = 16;
-    /// Fixed (test): the launches of each build.
-    const EXECUTIONS: u64 = 10;
     /// Fixed (test): the middle of the lots, in ns per image.
     const MIDDLE: f64 = 50_000.0;
     /// Fixed (test): the step between the ten levels of the middle of the lots.
     const LEVEL: f64 = 5.0;
-    /// Fixed (test): the path of the tests.
-    const PATH: &str = "buffer-encode";
     /// Fixed (test): the commands of an image.
     const COMMANDS: u64 = 512;
+    /// Fixed (test): the path of the tests.
+    const PATH: &str = "buffer-encode";
 
-    /// A launch of `build` that played `PATH` with `values`, one reading of the clock a value.
-    fn launch(rank: u64, build: Build, values: &[f64]) -> Launch {
-        Launch {
-            rank,
-            build,
-            output: json!({ "result": {
-                "clock_step_ns": STEP,
-                "paths": [{
-                    "path": PATH,
-                    "units_per_lot": IMAGES,
-                    "resolution_ns": STEP,
-                    "readings_per_unit": 1,
-                    "commands_per_unit": COMMANDS,
-                    "values": values,
-                    "refused": Value::Null,
-                    "table": {},
-                }],
-            }}),
-            not_at_rest: Vec::new(),
+    /// The path of the tests: 16 images a lot, one reading of the clock a value, `COMMANDS`
+    /// commands an image.
+    fn path() -> PathShape {
+        PathShape {
+            path: PATH,
+            units: 16,
+            readings: json!(1),
+            commands: json!(COMMANDS),
         }
     }
 
-    /// The 100 lots of the launch `e` of a build: the middle at `around`, on ten levels, moved
-    /// by `e` levels, so that the 99th percentiles of the launches spread too.
-    fn lots(around: f64, e: u64) -> Vec<f64> {
-        (0..100)
-            .map(|i| around + LEVEL * (f64::from(i % 10) + e as f64))
-            .collect()
-    }
-
-    /// The launches of both builds in turn, `EXECUTIONS` of each.
-    fn run(head: f64, reference: f64) -> Vec<Launch> {
-        let mut launches = Vec::new();
-        for e in 0..EXECUTIONS {
-            launches.push(launch(2 * e, Build::Reference, &lots(reference, e)));
-            launches.push(launch(2 * e + 1, Build::Head, &lots(head, e)));
-        }
-        launches
-    }
-
-    fn passed() -> Control {
-        Control::Passed {
-            file: "control.json".to_owned(),
-            kept: json!({}),
-        }
-    }
-
-    fn decided(launches: &[Launch], control: &Control) -> Value {
-        let paths = vec![read_path(launches, PATH, RULE)];
-        decide(&paths, launches, control)
-    }
-
-    #[test]
-    fn the_same_figures_on_both_sides_are_issue_1() {
-        let decision = decided(&run(MIDDLE, MIDDLE), &passed());
-        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
-        assert_eq!(decision["head_faster_on"], json!([]));
-    }
-
-    #[test]
-    fn a_faster_head_is_issue_1_and_says_where() {
-        let decision = decided(&run(MIDDLE - 10_000.0, MIDDLE), &passed());
-        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
-        assert_eq!(decision["head_faster_on"], json!([PATH]));
-    }
-
-    #[test]
-    fn a_slower_head_is_issue_2() {
-        let decision = decided(&run(MIDDLE + 10_000.0, MIDDLE), &passed());
-        assert_eq!(decision["issue"], json!(SLOWER));
-        assert!(
-            decision["words"]
-                .as_str()
-                .is_some_and(|w| w.contains("DEC-080"))
-        );
+    /// The launches of both builds, the same lots on both sides.
+    fn same() -> Vec<Launch> {
+        let lots = |e| spread_lots(MIDDLE, LEVEL, e);
+        run_of(&path(), lots, lots)
     }
 
     /// The same crates on both sides are a control, which decides nothing and names every crate
     /// the frame puts back.
     #[test]
     fn a_control_names_every_crate_put_back() {
-        let decision = decided(&run(MIDDLE, MIDDLE), &Control::ThisRun);
+        let launches = same();
+        let paths = vec![read_path(&launches, PATH, RULE)];
+        let decision = pair::decide(&FRAME, &paths, &launches, &Control::ThisRun, &words());
         assert_eq!(decision["issue"], json!(UNDECIDED));
         let words = decision["words"].as_str().unwrap_or_default();
         for name in ["t3dd_gpu", "t3dd_gpu_metal", "t3dd_metal_bridge"] {
@@ -198,7 +130,7 @@ mod tests {
     /// The figure per command is the median per image divided by the commands of an image.
     #[test]
     fn the_figure_per_command_divides_the_median_per_image() {
-        let launches = run(MIDDLE, MIDDLE);
+        let launches = same();
         let figures = per_command(&launches, &[PATH], COMMANDS);
         let read = read_path(&launches, PATH, RULE);
         let median = read["head"]["p50_ns"].as_f64().unwrap_or(f64::NAN);

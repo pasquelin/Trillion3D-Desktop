@@ -225,6 +225,52 @@ pub(crate) mod tests {
         decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
     }
 
+    /// The words of a bench that cites no point (`Words::plain`): issue 1 says no gain, or where
+    /// the head is faster; issue 2 says the loss and DEC-080.
+    #[test]
+    fn the_plain_words_say_each_issue() {
+        let plain = |launches: &[Launch]| {
+            let paths = vec![read_path(launches, "one-shot", TickRule::DividedByUnits)];
+            decide(&FRAME, &paths, launches, &passed(), &Words::plain())
+        };
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let decision = plain(&same);
+        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("no gain measured")),
+            "{decision}"
+        );
+        let faster = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+        );
+        let decision = plain(&faster);
+        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("faster beyond it on one-shot")),
+            "{decision}"
+        );
+        let slower = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let decision = plain(&slower);
+        assert_eq!(decision["issue"], json!(SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("DEC-080")),
+            "{decision}"
+        );
+    }
+
     /// The words of a control name the crate of the frame; the bench's fields stand between
     /// `control` and `head_faster_on`.
     #[test]
