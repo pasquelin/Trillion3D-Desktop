@@ -710,9 +710,10 @@ impl Waiting {
     /// its side of the protocol (docs/design/commandes.md, amendment 44 point 2 (b)): counted
     /// among the waits of the sorter and among the readers of its topics, then the fence; the
     /// level it looked up to is read after (`EndingWait::looked`), and only then the outcome.
-    fn ending(registry: &Registry, deadline_ns: u64, wait: EndingWait) -> Self {
+    fn ending(registry: &Registry, deadline_ns: u64, mut wait: EndingWait) -> Self {
         let counted = WaitCounts::enter(&registry.events.waited, wait.topics());
         registry.count_ending_reader(wait.topics());
+        wait.looked = registry.events_level();
         Self {
             invocation: wait.ending.invocation,
             deadline_ns,
@@ -3680,14 +3681,11 @@ impl Registry {
             ending_decl.answer.ended(self, &ending);
             return EndingStart::Pending(ending_decl.after_pending);
         };
-        let mut waiting = Waiting::ending(
+        let waiting = Waiting::ending(
             self,
             deadline,
             EndingWait::new(command, decl, ending, topics),
         );
-        if let WaitOn::Ending(wait) = &mut waiting.on {
-            wait.looked = self.events_level();
-        }
         if ending_decl.answer.answered(self, &ending) {
             let (outcome, result) = self.answer_ending(decl, &ending, None);
             drop(waiting);

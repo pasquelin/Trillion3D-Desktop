@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use t3dd_base::ModuleName;
 use t3dd_collections::ContentHash;
-use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
+use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, Registry};
 
 use crate::host::{
     ChangeCause, Direction, ModuleBoard, ModuleChange, RecordedState, SwitchDecision, SwitchFound,
@@ -34,12 +34,6 @@ fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
                 t3dd_base::message!("this host publishes no board of modules"),
             )
         })
-}
-
-/// The number of `invocation`, as the history keeps it: its source and its rank, packed, the
-/// number the help of an answer `pending` names (`InvocationId::number`).
-fn invocation_number(invocation: InvocationId) -> u64 {
-    invocation.number()
 }
 
 /// The number of the command that caused a change, as the history keeps it; 0 for none.
@@ -436,7 +430,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
+    use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_of};
     use crate::codes::BLOCKED as MODULE_BLOCKED;
     use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
     use crate::host::{Switch, SwitchSense};
@@ -822,7 +816,7 @@ mod set {
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let invocation = invocation_number(ctx.site().invocation());
+        let invocation = ctx.site().invocation().number();
         let board = board_of(ctx.registry())?;
         let switch = Switch {
             sense,

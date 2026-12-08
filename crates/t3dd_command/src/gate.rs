@@ -1597,13 +1597,13 @@ impl Registry {
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 answer_follows = follows(&outcome, &ctx.site);
                 if let crate::context::EndingSlot::Noted(ending) = ctx.site.ending {
-                    ending_start = Some(self.start_ending(
+                    ending_start = self.start_ending(
                         (command, decl),
                         ending,
                         &outcome,
                         ctx.site.source.as_deref_mut(),
                         wait_ms,
-                    ));
+                    );
                 }
                 outcome
             }
@@ -1626,19 +1626,19 @@ impl Registry {
         self.free_reserved(spawned);
         envelope.result = Some(result);
         match ending_start {
-            Some(Some(crate::jobs::EndingStart::Answered(outcome, result))) => {
+            Some(crate::jobs::EndingStart::Answered(outcome, result)) => {
                 envelope.result = result;
                 finish(envelope, outcome);
             }
-            Some(Some(crate::jobs::EndingStart::Waits)) => {
+            Some(crate::jobs::EndingStart::Waits) => {
                 envelope.status = Status::Pending;
                 envelope.answer_follows = true;
             }
-            Some(Some(crate::jobs::EndingStart::Pending(reader))) => {
+            Some(crate::jobs::EndingStart::Pending(reader)) => {
                 envelope.status = Status::Pending;
                 envelope.after_pending = Some(reader);
             }
-            Some(None) | None => {
+            None => {
                 finish(envelope, outcome);
                 envelope.answer_follows = answer_follows;
             }

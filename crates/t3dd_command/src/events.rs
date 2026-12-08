@@ -108,6 +108,14 @@ pub(crate) struct TopicState {
     marks: AtomicU64,
 }
 
+impl TopicState {
+    /// Makes its queue, of `places`, at its first reader; a later reader finds it made.
+    fn open_queue(&self, places: NonZeroUsize) {
+        self.queue
+            .get_or_init(|| (BoundedQueue::new(places), places));
+    }
+}
+
 /// The topics of a registry.
 pub(crate) struct EventHub {
     pub(crate) topics: Box<[TopicState]>,
@@ -637,9 +645,7 @@ impl Registry {
         if let Some(places) = capacity(LiveSettings::get(&self.live.event_ring_capacity)) {
             for topic in topics {
                 if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                    state
-                        .queue
-                        .get_or_init(|| (BoundedQueue::new(places), places));
+                    state.open_queue(places);
                 }
             }
         }
@@ -701,9 +707,7 @@ impl Registry {
         let mut marks = Vec::with_capacity(topics.len());
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                state
-                    .queue
-                    .get_or_init(|| (BoundedQueue::new(places), places));
+                state.open_queue(places);
                 state.subscriptions.fetch_add(1, Ordering::AcqRel);
                 if let Some(count) = self.events.readers_of(*topic) {
                     count.fetch_add(1, Ordering::AcqRel);
