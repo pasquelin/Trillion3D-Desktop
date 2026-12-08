@@ -38,7 +38,7 @@ use crate::backend::{
 };
 use crate::client::{AttentionKind, WindowChange, WindowMode, WindowSpec};
 use crate::codes;
-use crate::cursor::{CursorGrab, CursorMode, CursorPlan, cursor_plan};
+use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan};
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable, HdrCaps,
 };
@@ -636,24 +636,47 @@ impl Natives<'_> {
     }
 
     /// The full screen of `mode`, on its display or that of `window`.
-    fn fullscreen(&self, mode: WindowMode, window: Option<&Window>) -> Option<Fullscreen> {
+    ///
+    /// # Errors
+    ///
+    /// `window.unknown_display`: no display of the system has the key named.
+    /// `window.system_refused`: an exclusive mode without a video mode of the size of its
+    /// display, or without a display at all; never a window left windowed and said exclusive.
+    fn fullscreen(
+        &self,
+        mode: WindowMode,
+        window: Option<&Window>,
+    ) -> Result<Option<Fullscreen>, WindowError> {
+        let named = |key: DisplayKey| {
+            self.monitor(Some(key)).ok_or_else(|| {
+                WindowError::new(
+                    codes::UNKNOWN_DISPLAY,
+                    t3dd_base::message!("no display of the system has the key named";
+                        hint_command = "window.display.list"),
+                )
+            })
+        };
         let own = || window.and_then(Window::current_monitor);
         match mode {
-            WindowMode::Windowed => None,
-            WindowMode::Borderless { display } => Some(Fullscreen::Borderless(
-                display.and_then(|key| self.monitor(Some(key))).or_else(own),
-            )),
+            WindowMode::Windowed => Ok(None),
+            WindowMode::Borderless { display } => {
+                let monitor = display.map(named).transpose()?.or_else(own);
+                Ok(Some(Fullscreen::Borderless(monitor)))
+            }
             WindowMode::Exclusive { display } => {
                 let monitor = display
-                    .and_then(|key| self.monitor(Some(key)))
+                    .map(named)
+                    .transpose()?
                     .or_else(own)
-                    .or_else(|| self.monitor(None))?;
+                    .or_else(|| self.monitor(None))
+                    .ok_or_else(|| system_refused(&"no display takes the exclusive mode"))?;
                 let size = monitor.size();
                 monitor
                     .video_modes()
                     .filter(|video| video.size() == size)
                     .max_by_key(winit::monitor::VideoModeHandle::refresh_rate_millihertz)
-                    .map(Fullscreen::Exclusive)
+                    .map(|video| Some(Fullscreen::Exclusive(video)))
+                    .ok_or_else(|| system_refused(&"the display has no video mode of its own size"))
             }
         }
     }
@@ -667,7 +690,7 @@ impl NativeWindows for Natives<'_> {
         if let Some([width, height]) = spec.size_px {
             attributes = attributes.with_inner_size(PhysicalSize::new(width, height));
         }
-        attributes = attributes.with_fullscreen(self.fullscreen(spec.mode, None));
+        attributes = attributes.with_fullscreen(self.fullscreen(spec.mode, None)?);
         let window = self
             .event_loop
             .create_window(attributes)
@@ -706,7 +729,7 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Mode(mode) => self.fullscreen(
                 mode,
                 self.windows.get(&key).map(|entry| entry.window.as_ref()),
-            ),
+            )?,
             _ => None,
         };
         let Some(entry) = self.windows.get_mut(&key) else {
@@ -730,6 +753,7 @@ impl NativeWindows for Natives<'_> {
                 entry.held = set_cursor(window, *mode)?;
                 entry.last_inside = None;
             }
+            WindowChange::CursorIcon(icon) => window.set_cursor(icon_of(*icon)),
             WindowChange::Ime(on) => window.set_ime_allowed(*on),
             WindowChange::Decorations(on) => window.set_decorations(*on),
             WindowChange::Visible(on) => window.set_visible(*on),
@@ -747,6 +771,14 @@ impl NativeWindows for Natives<'_> {
     fn destroy(&mut self, id: NativeWindowId) {
         // The main thread's hold dropped here, on the main thread.
         self.windows.remove(&winit_id(id));
+    }
+
+    fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
+        let entry = self.windows.get(&winit_id(id))?;
+        entry
+            .window
+            .current_monitor()
+            .map(|monitor| key_of(&monitor))
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -806,6 +838,28 @@ fn cursor_steps(
         }
     }
     Some((plan, held_of(&plan, grabbed)))
+}
+
+/// The shape of winit of the shape `icon`.
+fn icon_of(icon: CursorIcon) -> winit::window::CursorIcon {
+    use winit::window::CursorIcon as Shape;
+    match icon {
+        CursorIcon::Default => Shape::Default,
+        CursorIcon::Pointer => Shape::Pointer,
+        CursorIcon::Text => Shape::Text,
+        CursorIcon::Crosshair => Shape::Crosshair,
+        CursorIcon::Move => Shape::Move,
+        CursorIcon::Grab => Shape::Grab,
+        CursorIcon::Grabbing => Shape::Grabbing,
+        CursorIcon::Wait => Shape::Wait,
+        CursorIcon::Progress => Shape::Progress,
+        CursorIcon::NotAllowed => Shape::NotAllowed,
+        CursorIcon::Help => Shape::Help,
+        CursorIcon::EwResize => Shape::EwResize,
+        CursorIcon::NsResize => Shape::NsResize,
+        CursorIcon::NeswResize => Shape::NeswResize,
+        CursorIcon::NwseResize => Shape::NwseResize,
+    }
 }
 
 /// How the engine holds the cursor of the plan `plan`, applied or refused by the system

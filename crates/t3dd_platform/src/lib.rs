@@ -49,7 +49,7 @@ pub use button_plan::{
 pub use client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
-pub use cursor::CursorMode;
+pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplaySource, DisplayTable,
     HdrCaps,
@@ -81,5 +81,8 @@ pub mod codes {
         pub LOOP_FAILED = "window.loop_failed";
         /// No display has the key given: `window.display.list` says which exist.
         pub UNKNOWN_DISPLAY = "window.unknown_display";
+        /// The system does not give the focus to a window hidden or minimised: show it, or give it
+        /// back, in the same call.
+        pub FOCUS_REFUSED = "window.focus_refused";
     }
 }

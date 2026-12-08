@@ -54,6 +54,103 @@ impl CursorMode {
     }
 }
 
+/// The shape of the cursor over a window, drawn by the system: the shapes every desktop system
+/// has.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum CursorIcon {
+    /// The arrow.
+    #[default]
+    Default,
+    /// A hand that points: something to click.
+    Pointer,
+    /// A bar: text to select.
+    Text,
+    /// A cross: a precise place.
+    Crosshair,
+    /// Four arrows: something to move.
+    Move,
+    /// An open hand: something to grab.
+    Grab,
+    /// A closed hand: something grabbed.
+    Grabbing,
+    /// The system is busy.
+    Wait,
+    /// The system works, the window still answers.
+    Progress,
+    /// The action is refused here.
+    NotAllowed,
+    /// Help is available.
+    Help,
+    /// A resize left and right.
+    EwResize,
+    /// A resize up and down.
+    NsResize,
+    /// A resize along the diagonal from the top right.
+    NeswResize,
+    /// A resize along the diagonal from the top left.
+    NwseResize,
+}
+
+impl CursorIcon {
+    /// Every shape, in the order of their names.
+    pub const ALL: &[Self] = &[
+        Self::Default,
+        Self::Pointer,
+        Self::Text,
+        Self::Crosshair,
+        Self::Move,
+        Self::Grab,
+        Self::Grabbing,
+        Self::Wait,
+        Self::Progress,
+        Self::NotAllowed,
+        Self::Help,
+        Self::EwResize,
+        Self::NsResize,
+        Self::NeswResize,
+        Self::NwseResize,
+    ];
+
+    /// Fixed (format): its name in a command, as the style sheets of the web name it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Pointer => "pointer",
+            Self::Text => "text",
+            Self::Crosshair => "crosshair",
+            Self::Move => "move",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::Wait => "wait",
+            Self::Progress => "progress",
+            Self::NotAllowed => "not-allowed",
+            Self::Help => "help",
+            Self::EwResize => "ew-resize",
+            Self::NsResize => "ns-resize",
+            Self::NeswResize => "nesw-resize",
+            Self::NwseResize => "nwse-resize",
+        }
+    }
+
+    /// The shape of its name.
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|icon| icon.name() == name)
+    }
+
+    /// Fixed (format): its number in the table of the windows.
+    pub(crate) const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// The shape of its number.
+    pub(crate) fn of_number(number: u8) -> Self {
+        Self::ALL
+            .get(usize::from(number))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 /// How the cursor is held by the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CursorGrab {
@@ -110,7 +207,16 @@ pub fn cursor_plan(mode: CursorMode, locks: bool) -> CursorPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorGrab, CursorMode, cursor_plan};
+    use super::{CursorGrab, CursorIcon, CursorMode, cursor_plan};
+
+    #[test]
+    fn every_shape_of_the_cursor_reads_back_by_its_name_and_its_number() {
+        for icon in CursorIcon::ALL {
+            assert_eq!(CursorIcon::of_name(icon.name()), Some(*icon));
+            assert_eq!(CursorIcon::of_number(icon.number()), *icon);
+        }
+        assert_eq!(CursorIcon::of_name("pointing"), None);
+    }
 
     /// A lock the system cannot hold is confined, hidden and put back at the centre; the motion
     /// the game reads is the raw motion of the device, which the putting back never writes (the

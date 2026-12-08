@@ -18,7 +18,7 @@ use t3dd_base::{Nanos, RawHandle};
 
 use crate::backend::{NativeWindowId, PAIR};
 use crate::client::{WindowId, WindowMode, WindowView};
-use crate::cursor::CursorMode;
+use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey, pack, split};
 
 /// Fixed (format): the life of a slot, its number in the word of the board.
@@ -65,6 +65,8 @@ pub(crate) mod flag {
     pub(crate) const DECORATED: u32 = 1 << 6;
     /// Fixed (format): its mode names a display.
     pub(crate) const NAMES_DISPLAY: u32 = 1 << 7;
+    /// Fixed (format): the system gives it a display of the list.
+    pub(crate) const ON_DISPLAY: u32 = 1 << 8;
 }
 
 /// Fixed (format): the number of a mode of a window on the board.
@@ -128,8 +130,12 @@ struct BoardSlot {
     mode: AtomicU8,
     /// The display its mode names, when `flag::NAMES_DISPLAY` says one.
     display: AtomicU64,
+    /// The display the system gives it, when `flag::ON_DISPLAY` says one.
+    on_display: AtomicU64,
     /// The number of its cursor mode.
     cursor: AtomicU8,
+    /// The number of the shape of its cursor.
+    cursor_icon: AtomicU8,
     /// The holders of its native window.
     holders: AtomicU32,
 }
@@ -149,7 +155,9 @@ impl BoardSlot {
             flags: AtomicU32::new(0),
             mode: AtomicU8::new(0),
             display: AtomicU64::new(0),
+            on_display: AtomicU64::new(0),
             cursor: AtomicU8::new(0),
+            cursor_icon: AtomicU8::new(0),
             holders: AtomicU32::new(0),
         }
     }
@@ -164,7 +172,9 @@ pub(crate) struct Described {
     pub(crate) flags: u32,
     pub(crate) mode: ModeNumber,
     pub(crate) display: Option<DisplayKey>,
+    pub(crate) on_display: Option<DisplayKey>,
     pub(crate) cursor: CursorMode,
+    pub(crate) cursor_icon: CursorIcon,
     pub(crate) holders: u32,
 }
 
@@ -311,17 +321,25 @@ impl WindowBoard {
         );
         cell.scale
             .store(described.scale.to_bits(), Ordering::Relaxed);
-        let names = if described.display.is_some() {
-            flag::NAMES_DISPLAY
-        } else {
-            0
-        };
-        cell.flags.store(described.flags | names, Ordering::Relaxed);
+        let mut flags = described.flags;
+        if described.display.is_some() {
+            flags |= flag::NAMES_DISPLAY;
+        }
+        if described.on_display.is_some() {
+            flags |= flag::ON_DISPLAY;
+        }
+        cell.flags.store(flags, Ordering::Relaxed);
         cell.mode.store(described.mode as u8, Ordering::Relaxed);
         cell.display
             .store(described.display.map_or(0, |key| key.0), Ordering::Relaxed);
+        cell.on_display.store(
+            described.on_display.map_or(0, |key| key.0),
+            Ordering::Relaxed,
+        );
         cell.cursor
             .store(described.cursor.number(), Ordering::Relaxed);
+        cell.cursor_icon
+            .store(described.cursor_icon.number(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
         cell.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
@@ -374,7 +392,9 @@ impl WindowBoard {
             let flags = cell.flags.load(Ordering::Relaxed);
             let mode = cell.mode.load(Ordering::Relaxed);
             let display = cell.display.load(Ordering::Relaxed);
+            let on_display = cell.on_display.load(Ordering::Relaxed);
             let cursor = CursorMode::of_number(cell.cursor.load(Ordering::Relaxed));
+            let cursor_icon = CursorIcon::of_number(cell.cursor_icon.load(Ordering::Relaxed));
             let holders = cell.holders.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
             // The description and the generation both read again: a slot freed and taken again
@@ -390,6 +410,7 @@ impl WindowBoard {
                 return BoardRead::Stale;
             }
             let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(display));
+            let on_display = (flags & flag::ON_DISPLAY != 0).then_some(DisplayKey(on_display));
             return BoardRead::Read(WindowView {
                 id,
                 created: state != SlotState::Asked,
@@ -404,6 +425,8 @@ impl WindowBoard {
                 maximized: flags & flag::MAXIMIZED != 0,
                 visible: flags & flag::VISIBLE != 0,
                 cursor,
+                cursor_icon,
+                on_display,
                 ime: flags & flag::IME != 0,
                 mode: ModeNumber::mode(mode, display),
                 decorations: flags & flag::DECORATED != 0,
@@ -474,8 +497,10 @@ struct TableSlot {
     id: Option<WindowId>,
     /// What the commands read of it, as last written.
     described: Described,
-    /// The bounds of the display it was on when the displays were last read; `None` when none
-    /// held its centre: on no display, a state of its own, left only for a display of the list.
+    /// The bounds of the display the system gave it when the displays were last read; `None`
+    /// when none of the list: on no display, a state of its own, left only when a display of the
+    /// list holds its centre. Its centre only says when to read the displays again; the display
+    /// is the one the system gives.
     on_display: Option<DisplayBounds>,
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,
@@ -573,13 +598,38 @@ impl WindowTable {
             .map_or(1.0, |kept| kept.described.scale)
     }
 
-    /// Notes for every window the display that holds its centre in `displays`, the list just
-    /// read.
-    pub(crate) fn place_on(&mut self, displays: &[DisplayInfo]) {
-        for slot in self.slots.iter_mut().filter(|slot| slot.id.is_some()) {
-            let centre = centre_of(slot.described.position_px, slot.described.size_px);
-            slot.on_display = display_holding(displays, centre);
-        }
+    /// The window of the system and the handle of the window open in `slot`.
+    pub(crate) fn open_at(&self, slot: usize) -> Option<(NativeWindowId, WindowId)> {
+        let kept = self.slots.get(slot)?;
+        Some((kept.native?, kept.id?))
+    }
+
+    /// The slots of the table.
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Notes `key`, the display the system gives the window of `slot`, against `displays`, the
+    /// list just read: whether it changed.
+    pub(crate) fn set_display(
+        &mut self,
+        slot: usize,
+        key: Option<DisplayKey>,
+        displays: &[DisplayInfo],
+    ) -> bool {
+        let Some(kept) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let key = key.filter(|key| displays.iter().any(|display| display.key == *key));
+        kept.on_display = key.and_then(|key| {
+            displays
+                .iter()
+                .find(|display| display.key == key)
+                .map(DisplayBounds::of)
+        });
+        let changed = kept.described.on_display != key;
+        kept.described.on_display = key;
+        changed
     }
 
     /// Notes the focus of the window of `slot`: whether at least one window has it now.

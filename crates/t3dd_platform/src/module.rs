@@ -39,7 +39,7 @@ use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::backend::{WindowBackend, WindowError};
-use crate::client::{LoopLink, PumpShared, WindowClient, loop_failed};
+use crate::client::{DisplaysSeen, LoopLink, PumpShared, WindowClient, loop_failed};
 use crate::codes;
 use crate::commands::{self, STATE_RESOURCE, TOPICS, WINDOW_RESOURCES, WindowState};
 use crate::facts::FACTS;
@@ -58,6 +58,9 @@ const INPUT_MODULE: &str = t3dd_input::MODULE_NAME.0;
 /// Fixed (format): the capability a module of the window misses without the door of the main
 /// thread.
 const MAIN_THREAD_CAPABILITY: &str = "window.main_thread";
+
+/// Fixed (format): the capability a module of the window misses in a session without a display.
+const DISPLAY_CAPABILITY: &str = "window.display";
 
 /// Fixed (format): the capability a module of the window misses where no library of windows
 /// carries the system.
@@ -197,6 +200,21 @@ impl WindowModule {
         if link.failed.load(Ordering::Acquire) {
             return Err(loop_failed().0);
         }
+        // The loop found no display at its last read: blocked, until it sees one and asks the
+        // service of the module, whose preparation then runs again.
+        if link.displays_seen() == DisplaysSeen::None {
+            let requester = context.opener().service_requester();
+            if link.wait_for_display(Box::new(move || requester.request())) {
+                return Err(context.blocked(
+                    DISPLAY_CAPABILITY,
+                    t3dd_base::message!(
+                        "no display is connected: the module starts when one appears";
+                        hint = "connect a display"
+                    ),
+                    None,
+                ));
+            }
+        }
         let (base, settings) = settings_of(context)?;
         let client = WindowClient {
             shared: Arc::new(PumpShared::new(settings.sizes(), Arc::clone(&link))),
@@ -282,6 +300,16 @@ fn started(
             t3dd_tasks::CoreOccupancy::Sleeping,
         )
         .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
+    let read = match t3dd_topology::current_thread_class() {
+        t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
+            Some(class)
+        }
+        t3dd_topology::ReadBack::NotReadable => None,
+    };
+    life.client
+        .shared
+        .link
+        .note_main_class(life.settings.pump_class.class(), read);
     let backend = make_backend()?;
     // The settings of the life were applied by its preparation, and since by their changes.
     Ok(WindowPump::of_life(Some(attached), backend, life, clock))
@@ -452,7 +480,11 @@ mod tests {
     /// The reference realisation, made on the thread of the loop.
     fn reference() -> Result<Box<dyn WindowBackend>, WindowError> {
         Ok(Box::new(
-            ReferenceBackend::new(NativeLog::default(), Vec::new()).0,
+            ReferenceBackend::new(
+                NativeLog::default(),
+                vec![crate::conformance::one_display()],
+            )
+            .0,
         ))
     }
 
@@ -470,6 +502,19 @@ mod tests {
 
     static ON_REFERENCE_NOTED: WindowModule = WindowModule::new(reference_noted);
 
+    /// Whether the loop of the test of a session without a display made its realisation.
+    static BARE_LOOP_MADE: AtomicBool = AtomicBool::new(false);
+
+    /// The reference realisation without a display, which notes it was made.
+    fn reference_bare() -> Result<Box<dyn WindowBackend>, WindowError> {
+        BARE_LOOP_MADE.store(true, Ordering::SeqCst);
+        Ok(Box::new(
+            ReferenceBackend::new(NativeLog::default(), Vec::new()).0,
+        ))
+    }
+
+    static ON_REFERENCE_BARE: WindowModule = WindowModule::new(reference_bare);
+
     static P_INPUT: PresentModule = present_module(
         "input",
         &[],
@@ -481,6 +526,12 @@ mod tests {
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
+    );
+    static P_WINDOW_BARE: PresentModule = present_module(
+        "window",
+        &["input"],
+        HostSet::of(&[HostKind::Game]),
+        &ON_REFERENCE_BARE,
     );
     static P_WINDOW_NOTED: PresentModule = present_module(
         "window",
@@ -702,7 +753,12 @@ mod tests {
         scheduler: t3dd_tasks::Scheduler,
         title: &str,
     ) -> Outcome {
-        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        let client = {
+            let state = ctx.world.resource::<WindowState>()?;
+            // The class the loop posed on the main thread, as `window.status` says it.
+            assert_eq!(state.status().main_thread_class, "critical");
+            state.client.clone()
+        };
         let spec = WindowSpec {
             title: title.into(),
             size_px: Some([320, 200]),
@@ -765,6 +821,49 @@ mod tests {
             scheduler,
             "after a cancelled start",
         )
+    }
+
+    #[test]
+    fn a_start_without_a_display_is_blocked_by_its_name() -> Outcome {
+        let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_BARE, true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            BARE_LOOP_MADE.load(Ordering::SeqCst)
+        }));
+        // The loop read the displays at its first passage and found none.
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
+        }));
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(
+            &mut host,
+            &mut ctx,
+            "window",
+            ModuleState::Blocked {
+                capability: super::DISPLAY_CAPABILITY
+            }
+        ));
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
     }
 
     #[test]

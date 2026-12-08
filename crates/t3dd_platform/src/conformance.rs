@@ -21,11 +21,11 @@ use std::time::Duration;
 use t3dd_base::{NanoDuration, Nanos};
 
 use crate::backend::{
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost,
     WindowBackend, WindowError,
 };
 use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
-use crate::display::{DisplayInfo, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
 /// `title_bytes` bytes of title, on a link of its own.
@@ -102,6 +102,15 @@ pub struct ReferenceNatives {
     pub refuses_changes: bool,
     /// Whether the system says a window minimised as it makes it; `None`, it does not say.
     pub created_minimized: Option<bool>,
+    /// Where each window is, which gives the display it is on.
+    places: Vec<Place>,
+}
+
+/// Where a window of the reference realisation is.
+struct Place {
+    id: NativeWindowId,
+    position_px: [i32; PAIR],
+    size_px: [u32; PAIR],
 }
 
 impl ReferenceNatives {
@@ -114,7 +123,21 @@ impl ReferenceNatives {
             scale: 1.0,
             refuses_changes: false,
             created_minimized: None,
+            places: Vec::new(),
         }
+    }
+
+    /// Notes that the system moved the window `id` to `position_px`, as an event of the system
+    /// says it: the display it gives it follows.
+    pub fn moved(&mut self, id: NativeWindowId, position_px: [i32; PAIR]) {
+        if let Some(place) = self.places.iter_mut().find(|place| place.id == id) {
+            place.position_px = position_px;
+        }
+    }
+
+    /// Gives `displays` as the displays of the system from now on.
+    pub fn set_displays(&mut self, displays: Vec<DisplayInfo>) {
+        self.displays = displays;
     }
 }
 
@@ -123,6 +146,11 @@ impl NativeWindows for ReferenceNatives {
         let id = NativeWindowId(self.next);
         self.next += 1;
         self.log.write(NativeOp::Created(id));
+        self.places.push(Place {
+            id,
+            position_px: [0, 0],
+            size_px: spec.size_px.unwrap_or_default(),
+        });
         Ok(NativeCreated {
             id,
             size_px: spec.size_px.unwrap_or_default(),
@@ -133,6 +161,13 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        if let Some(place) = self.places.iter_mut().find(|place| place.id == id) {
+            match change {
+                WindowChange::Position(position_px) => place.position_px = *position_px,
+                WindowChange::Size(size_px) => place.size_px = *size_px,
+                _ => {}
+            }
+        }
         if self.refuses_changes {
             return Err(WindowError::new(
                 crate::codes::SYSTEM_REFUSED,
@@ -145,6 +180,16 @@ impl NativeWindows for ReferenceNatives {
 
     fn destroy(&mut self, id: NativeWindowId) {
         self.log.write(NativeOp::Destroyed(id));
+        self.places.retain(|place| place.id != id);
+    }
+
+    fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
+        let place = self.places.iter().find(|place| place.id == id)?;
+        let centre = crate::window::centre_of(place.position_px, place.size_px);
+        self.displays
+            .iter()
+            .find(|display| crate::window::DisplayBounds::of(display).holds(centre))
+            .map(|display| display.key)
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -167,6 +212,21 @@ impl DisplaySource for ReferenceNatives {
 
     fn notifies_changes(&self) -> bool {
         false
+    }
+}
+
+/// A display of 1920 by 1080 pixels at the origin of the desktop, its key 1: the display of the
+/// tests.
+pub fn one_display() -> DisplayInfo {
+    DisplayInfo {
+        key: DisplayKey(1),
+        name: None,
+        position_px: [0, 0],
+        size_px: [1920, 1080],
+        scale: 1.0,
+        nominal: None,
+        variable_range: None,
+        hdr: crate::display::HdrCaps::default(),
     }
 }
 
@@ -361,7 +421,7 @@ mod tests {
     };
     use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::cursor::CursorMode;
-    use crate::display::{DisplayInfo, DisplayKey, HdrCaps};
+    use crate::display::{DisplayInfo, DisplayKey};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
         apply_settings,
@@ -419,16 +479,7 @@ mod tests {
 
     /// A display of 1920 by 1080 pixels at the origin of the desktop.
     fn display() -> DisplayInfo {
-        DisplayInfo {
-            key: DisplayKey(1),
-            name: None,
-            position_px: [0, 0],
-            size_px: [1920, 1080],
-            scale: 1.0,
-            nominal: None,
-            variable_range: None,
-            hdr: HdrCaps::default(),
-        }
+        super::one_display()
     }
 
     /// The rings of the input, and the ring of the window opened.
@@ -500,7 +551,7 @@ mod tests {
     impl Driven {
         /// The loop, its `count` windows created, without a display.
         fn new(count: usize) -> Self {
-            Self::on(count, Vec::new(), 1.0)
+            Self::on(count, vec![display()], 1.0)
         }
 
         /// The loop on `displays`, its `count` windows created at the scale `scale`.
@@ -988,6 +1039,7 @@ mod tests {
         let window = Driven::native(0);
         let before = driven.display_reads();
         let to = |driven: &mut Driven, position_px: [i32; 2]| {
+            driven.natives.moved(window, position_px);
             driven.event(&PlatformEvent::Moved {
                 window,
                 position_px,
@@ -1083,6 +1135,170 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_of_the_cursor_reaches_the_system_and_reads_back() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let shape = WindowChange::CursorIcon(crate::cursor::CursorIcon::Text);
+        assert!(
+            driven
+                .client
+                .request_changes(id, core::slice::from_ref(&shape))
+                .is_ok()
+        );
+        driven.turn();
+        assert!(
+            driven
+                .log
+                .ops()
+                .iter()
+                .any(|(op, _)| *op == NativeOp::Changed(Driven::native(0), shape.clone()))
+        );
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.cursor_icon == crate::cursor::CursorIcon::Text)
+        );
+    }
+
+    #[test]
+    fn without_a_display_a_window_is_refused_and_a_start_waits_for_one() {
+        let mut driven = Driven::on(0, Vec::new(), 1.0);
+        // The first read found none: a window asked now is refused by its name.
+        assert_eq!(
+            driven
+                .client
+                .request_create(&spec())
+                .map_err(|error| error.code()),
+            Err(crate::codes::NO_DISPLAY)
+        );
+        // A start waits for a display; the loop reads the displays at each passage meanwhile.
+        let started = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let told = Arc::clone(&started);
+        assert!(
+            driven
+                .client
+                .shared
+                .link
+                .wait_for_display(Box::new(move || {
+                    told.store(true, Ordering::SeqCst);
+                }))
+        );
+        driven.turn();
+        assert!(!started.load(Ordering::SeqCst));
+        driven.natives.set_displays(vec![display()]);
+        driven.turn();
+        assert!(started.load(Ordering::SeqCst), "the start is asked again");
+        assert!(driven.client.request_create(&spec()).is_ok());
+    }
+
+    #[test]
+    fn a_window_asked_before_the_first_read_without_a_display_is_refused() {
+        let client = client();
+        let Ok(id) = client.request_create(&spec()) else {
+            panic!("the displays are not read yet: asked");
+        };
+        let mut driven = Driven::on(0, Vec::new(), 1.0);
+        driven.client = client.clone();
+        let (_rings, producers) = rings();
+        driven.core = PumpCore::new(life(&client, producers), driven.clock);
+        driven.turn();
+        assert_eq!(
+            client.window(id).map_err(|error| error.code()),
+            Err(crate::codes::STALE_HANDLE)
+        );
+        assert_eq!(client.shared.counts.refused.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_list_goes_on_from_its_cursor_within_its_limit() {
+        let driven = Driven::new(3);
+        let mut views = Vec::new();
+        let next = driven.client.windows_from(0, 2, &mut views);
+        assert_eq!(views.len(), 2);
+        assert_eq!(next, Some(2));
+        let next = driven.client.windows_from(2, 2, &mut views);
+        assert_eq!(views.len(), 1);
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn a_window_says_the_display_the_system_gives_it() {
+        let mut driven = Driven::on(1, vec![display()], 1.0);
+        let id = driven.ids[0];
+        let window = Driven::native(0);
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.on_display == Some(DisplayKey(1)))
+        );
+        driven.natives.moved(window, [3_000, 200]);
+        driven.event(&PlatformEvent::Moved {
+            window,
+            position_px: [3_000, 200],
+        });
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.on_display.is_none())
+        );
+    }
+
+    #[test]
+    fn a_mode_on_a_display_the_list_does_not_have_is_never_written() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let elsewhere = WindowChange::Mode(WindowMode::Exclusive {
+            display: Some(DisplayKey(9)),
+        });
+        assert!(
+            driven
+                .client
+                .request_changes(id, core::slice::from_ref(&elsewhere))
+                .is_ok()
+        );
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.mode == WindowMode::Windowed)
+        );
+        assert!(
+            !driven
+                .log
+                .ops()
+                .iter()
+                .any(|(op, _)| *op == NativeOp::Changed(Driven::native(0), elsewhere.clone()))
+        );
+        // Created on it: refused, the handle stale.
+        let Ok(asked) = driven.client.request_create(&WindowSpec {
+            mode: WindowMode::Borderless {
+                display: Some(DisplayKey(9)),
+            },
+            ..spec()
+        }) else {
+            panic!("a window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            driven.client.window(asked).map_err(|error| error.code()),
+            Err(crate::codes::STALE_HANDLE)
+        );
+    }
+
+    #[test]
+    fn a_read_of_the_displays_keeps_what_it_found() {
+        let driven = Driven::on(0, vec![display()], 1.0);
+        let counts = &driven.client.shared.counts;
+        assert_eq!(counts.last_added.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.last_removed.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn a_title_read_takes_its_length_not_its_bound() {
         let driven = Driven::new(1);
         let Ok(view) = driven.client.window(driven.ids[0]) else {
@@ -1165,7 +1381,7 @@ mod tests {
         let (_rings, producers) = rings();
         let mut core = PumpCore::new(life(&client, producers), MonotonicClock::start());
         let end = CountingEnd::default();
-        let mut natives = ReferenceNatives::new(NativeLog::default(), Vec::new());
+        let mut natives = ReferenceNatives::new(NativeLog::default(), vec![display()]);
         natives.created_minimized = Some(true);
         let Ok(id) = client.request_create(&spec()) else {
             panic!("a window is asked");
@@ -1193,7 +1409,7 @@ mod tests {
         let (ready_send, ready) = std::sync::mpsc::channel();
         let loop_client = client.clone();
         let main = std::thread::spawn(move || {
-            let (backend, _events, passages) = ReferenceBackend::new(log, Vec::new());
+            let (backend, _events, passages) = ReferenceBackend::new(log, vec![display()]);
             let Ok(mut pump) = WindowPump::new(
                 None,
                 Box::new(backend),

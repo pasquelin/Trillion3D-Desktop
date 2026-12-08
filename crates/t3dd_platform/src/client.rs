@@ -10,7 +10,7 @@
 //! wakes the loop, asks it to leave, and says it left on a fault is the same for every life.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::define_handle;
@@ -18,7 +18,7 @@ use t3dd_collections::BoundedQueue;
 
 use crate::backend::{LoopWaker, PAIR, WindowError};
 use crate::codes;
-use crate::cursor::CursorMode;
+use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
 use crate::pump::LifeState;
 use crate::settings::ClosePolicy;
@@ -109,6 +109,8 @@ pub enum WindowChange {
     Mode(WindowMode),
     /// The cursor over it.
     Cursor(CursorMode),
+    /// The shape of the cursor over it.
+    CursorIcon(CursorIcon),
     /// Whether the method of input is open.
     Ime(bool),
     /// Whether the system draws its frame.
@@ -175,7 +177,42 @@ pub(crate) struct PumpCounts {
     pub display_reads: AtomicU64,
     /// Changes of the displays the loop published (facts and events).
     pub display_changes_published: AtomicU64,
+    /// The displays the last read found added.
+    pub last_added: AtomicU32,
+    /// The displays the last read found removed.
+    pub last_removed: AtomicU32,
+    /// The displays the last read found changed.
+    pub last_changed: AtomicU32,
 }
+
+/// Fixed (format): what the loop knows of the displays, its number on the link.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DisplaysSeen {
+    /// Not read yet.
+    Unknown = 0,
+    /// The last read found none: a session without a display.
+    None = 1,
+    /// The last read found at least one.
+    Some = 2,
+}
+
+impl DisplaysSeen {
+    /// The state of its number.
+    fn of(number: u8) -> Self {
+        const NONE: u8 = DisplaysSeen::None as u8;
+        const SOME: u8 = DisplaysSeen::Some as u8;
+        match number {
+            NONE => Self::None,
+            SOME => Self::Some,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// What a start of the module blocked for want of a display runs when one appears: it asks the
+/// service of the module, whose preparation runs again.
+pub(crate) type DisplayWaiter = Box<dyn FnOnce() + Send>;
 
 /// What every life of the module shares with the loop, for the life of the engine: what wakes it,
 /// what asks it to leave, whether it left on a fault, and the state of a next life.
@@ -189,6 +226,16 @@ pub(crate) struct LoopLink {
     /// The state of the next life of the module, waiting for the loop to take it at its next turn:
     /// one place, a newer life replacing an older one not taken yet.
     pub(crate) next: BoundedQueue<Box<LifeState>>,
+    /// What the loop knows of the displays (`DisplaysSeen`).
+    displays_seen: AtomicU8,
+    /// A start blocked for want of a display, waiting for one: one place.
+    display_waiter: BoundedQueue<DisplayWaiter>,
+    /// The class the loop posed on the main thread, its place in `ThreadClass::ALL` plus one; 0
+    /// before it attached it.
+    main_class: AtomicU8,
+    /// The class of the main thread read back from the system, its place plus one; 0 where
+    /// nothing reads it.
+    main_class_read: AtomicU8,
 }
 
 impl LoopLink {
@@ -199,7 +246,78 @@ impl LoopLink {
             leave: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
+            displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
+            display_waiter: BoundedQueue::new(NonZeroUsize::MIN),
+            main_class: AtomicU8::new(0),
+            main_class_read: AtomicU8::new(0),
         }
+    }
+
+    /// What the loop knows of the displays.
+    pub(crate) fn displays_seen(&self) -> DisplaysSeen {
+        DisplaysSeen::of(self.displays_seen.load(Ordering::Acquire))
+    }
+
+    /// Notes what the read of the displays the loop just made found (`any`, at least one), on
+    /// the main thread; a start that waited for a display is asked to run again.
+    pub(crate) fn note_displays(&self, any: bool) {
+        let seen = if any {
+            DisplaysSeen::Some
+        } else {
+            DisplaysSeen::None
+        };
+        self.displays_seen.store(seen as u8, Ordering::Release);
+        if any && let Some(waiter) = self.display_waiter.pop() {
+            waiter();
+        }
+    }
+
+    /// Whether a start waits for a display: the loop reads the displays at each passage then.
+    pub(crate) fn awaits_display(&self) -> bool {
+        !self.display_waiter.is_empty()
+    }
+
+    /// Keeps `waiter` for a start blocked for want of a display: whether the start stays blocked.
+    /// A display seen meanwhile gives the start at once, the waiter dropped.
+    pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> bool {
+        drop(self.display_waiter.pop());
+        if self.display_waiter.push(waiter).is_err() {
+            return false;
+        }
+        self.wake();
+        if self.displays_seen() == DisplaysSeen::None {
+            return true;
+        }
+        drop(self.display_waiter.pop());
+        false
+    }
+
+    /// Notes the class the loop posed on the main thread, and the class read back.
+    pub(crate) fn note_main_class(
+        &self,
+        posed: t3dd_topology::ThreadClass,
+        read: Option<t3dd_topology::ThreadClass>,
+    ) {
+        let number = |class: t3dd_topology::ThreadClass| {
+            t3dd_topology::ThreadClass::ALL
+                .iter()
+                .position(|known| *known == class)
+                .and_then(|at| u8::try_from(at + 1).ok())
+                .unwrap_or(0)
+        };
+        self.main_class.store(number(posed), Ordering::Relaxed);
+        self.main_class_read
+            .store(read.map_or(0, number), Ordering::Relaxed);
+    }
+
+    /// The class the loop posed on the main thread, once attached.
+    pub(crate) fn main_class(&self) -> Option<t3dd_topology::ThreadClass> {
+        class_of_number(self.main_class.load(Ordering::Relaxed))
+    }
+
+    /// The class of the main thread read back, where the system reads it.
+    pub(crate) fn main_class_read(&self) -> Option<t3dd_topology::ThreadClass> {
+        class_of_number(self.main_class_read.load(Ordering::Relaxed))
     }
 
     /// Wakes the loop once it set its waker; before, nothing: the loop reads the queue and the
@@ -230,6 +348,13 @@ impl LoopLink {
         }
         self.wake();
     }
+}
+
+/// The class of its place plus one in `ThreadClass::ALL`; none for 0.
+fn class_of_number(number: u8) -> Option<t3dd_topology::ThreadClass> {
+    usize::from(number)
+        .checked_sub(1)
+        .and_then(|at| t3dd_topology::ThreadClass::ALL.get(at).copied())
 }
 
 /// What the loop and every client of one life share: the table, the displays, the queue of the
@@ -372,6 +497,15 @@ pub(crate) fn table_full() -> WindowError {
     )
 }
 
+/// The refusal of a window asked in a session without a display.
+pub(crate) fn no_display() -> WindowError {
+    WindowError::new(
+        codes::NO_DISPLAY,
+        t3dd_base::message!("no display is connected: no window can be made";
+            hint = "connect a display; window.display.reread reads them again"),
+    )
+}
+
 /// The refusal of a loop that left on a fault.
 pub(crate) fn loop_failed() -> WindowError {
     WindowError::new(
@@ -408,6 +542,10 @@ pub struct WindowView {
     pub visible: bool,
     /// The cursor over it.
     pub cursor: CursorMode,
+    /// The shape of the cursor over it.
+    pub cursor_icon: CursorIcon,
+    /// The display the system gives it, when the list holds it.
+    pub on_display: Option<DisplayKey>,
     /// Whether the method of input is open for it.
     pub ime: bool,
     /// How it takes the screen, and the display it names.
@@ -437,9 +575,13 @@ impl WindowClient {
     ///
     /// # Errors
     ///
-    /// `window.table_full`; `window.busy` (`retryable`); `window.loop_failed`.
+    /// `window.table_full`; `window.no_display` (the last read of the displays found none);
+    /// `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
         self.shared.serving()?;
+        if self.shared.link.displays_seen() == DisplaysSeen::None {
+            return Err(no_display());
+        }
         let id = self.shared.board.claim().ok_or_else(table_full)?;
         let request = Request::Create {
             id,
@@ -534,8 +676,22 @@ impl WindowClient {
     /// Every window of the table that could be read, in the order of the slots: written into
     /// `out`, which is cleared first.
     pub fn windows(&self, out: &mut Vec<WindowView>) {
+        self.windows_from(0, usize::MAX, out);
+    }
+
+    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: the
+    /// slot to read from next when `most` stopped the reading, none at the end of the table.
+    pub fn windows_from(
+        &self,
+        from: usize,
+        most: usize,
+        out: &mut Vec<WindowView>,
+    ) -> Option<usize> {
         out.clear();
-        for slot in 0..self.shared.board.len() {
+        for slot in from..self.shared.board.len() {
+            if out.len() == most {
+                return Some(slot);
+            }
             if let BoardRead::Read(view) = self
                 .shared
                 .board
@@ -544,6 +700,7 @@ impl WindowClient {
                 out.push(view);
             }
         }
+        None
     }
 
     /// Whether the loop serves (`window.loop_failed` first, whatever `id`), then whether `id`

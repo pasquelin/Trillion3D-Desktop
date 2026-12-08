@@ -56,6 +56,7 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
 
 # The loop of the system's events and its windows (docs/design/presentation.md §3.20, §10):
 # winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has

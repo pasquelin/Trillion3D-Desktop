@@ -13,16 +13,19 @@ pub(crate) use window::{STATE_RESOURCE, WINDOW_RESOURCES, WindowState};
 #[t3dd_command::command_set(module = "window")]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
-        SetAsked, WindowCreated, WindowDestroyed, WindowEntry, WindowList, WindowSetResult,
-        WindowState, WindowStatus, id_text, mode_arg, refused, spec_of, window_of,
+        DisplayReread, SetAsked, SetValues, WindowCreated, WindowDestroyed, WindowEntry,
+        WindowList, WindowSetResult, WindowState, WindowStatus, focus_given, id_text, mode_arg,
+        refused, spec_of, unknown_display, window_of,
     };
     use crate::client::{WindowChange, WindowSpec};
-    use crate::codes::{BUSY, LOOP_FAILED, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY};
+    use crate::codes::{
+        BUSY, FOCUS_REFUSED, LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
+    };
     use crate::settings::TITLE_MAX_BYTES_MOST;
 
     /// The module, its windows, its displays and its queue.
@@ -41,18 +44,32 @@ mod set {
         ctx.with_module_state::<WindowState, _>(WindowState::status)
     }
 
-    /// The windows: identifier, title, size, scale, mode, flags, cursor, holders.
+    /// The arguments of `window.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "window.list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ListArgs {
+        /// The slot to read from, as the previous answer's `next_cursor` gives it; the first
+        /// when absent.
+        pub cursor: Option<u32>,
+        /// The most windows to give; all when absent.
+        #[reflect(range(1..=256))]
+        pub limit: Option<u32>,
+    }
+
+    /// The windows: identifier, title, size, scale, mode, displays, flags, cursor, holders.
     ///
-    /// Every window of the table, asked or open, in the order of the slots.
+    /// The windows of the table, asked or open, in the order of the slots, from `cursor`, at most
+    /// `limit` of them; `next_cursor` says where to go on.
     #[command(
         name = "window.list",
         effect = observe,
         scope = global,
         idempotent,
-        example(args = "{}"),
+        example(args = "{\"limit\":8}"),
     )]
-    fn window_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<WindowList, CommandError> {
-        ctx.with_module_state::<WindowState, _>(WindowState::list)
+    fn window_list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<WindowList, CommandError> {
+        ctx.with_module_state::<WindowState, _>(|state| state.list(args.cursor, args.limit))
     }
 
     /// The arguments of the commands that name one window.
@@ -66,6 +83,9 @@ mod set {
     }
 
     /// One window: everything `window.list` says of it.
+    ///
+    /// With its cursor, its input of text, and its safe area: absent, with its reason, until a
+    /// path of the system reads it.
     #[command(
         name = "window.get",
         effect = observe,
@@ -131,7 +151,7 @@ mod set {
         name = "window.create",
         effect = control,
         scope = global,
-        errors(TABLE_FULL, BUSY, LOOP_FAILED),
+        errors(TABLE_FULL, NO_DISPLAY, UNKNOWN_DISPLAY, BUSY, LOOP_FAILED),
         example(args = "{\"title\":\"main\"}"),
     )]
     fn window_create(
@@ -141,6 +161,7 @@ mod set {
     ) -> HandlerResult {
         let id = ctx.with_module_state::<WindowState, _>(|state| {
             let spec = args.spec(state)?;
+            state.known_display(Some(spec.mode))?;
             state.client.request_create(&spec).map_err(refused)
         })??;
         result.id = id_text(id);
@@ -150,7 +171,10 @@ mod set {
     /// What `window.create` would ask: the arguments checked, no slot reserved.
     #[plan]
     fn window_create_plan(args: &CreateArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        ctx.with_module_state::<WindowState, _>(|state| args.spec(state))??;
+        ctx.with_module_state::<WindowState, _>(|state| {
+            let spec = args.spec(state)?;
+            state.known_display(Some(spec.mode))
+        })??;
         Ok(Plan {
             summary: "a window would be asked of the loop".to_owned(),
             ..Plan::default()
@@ -180,6 +204,13 @@ mod set {
         /// `visible`, `hidden`, `confined` or `locked`.
         #[reflect(pattern = "^(visible|hidden|confined|locked)$")]
         pub cursor: Option<String>,
+        /// The shape of the cursor: `default`, `pointer`, `text`, `crosshair`, `move`, `grab`,
+        /// `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`, `ns-resize`,
+        /// `nesw-resize` or `nwse-resize`.
+        #[reflect(
+            pattern = "^(default|pointer|text|crosshair|move|grab|grabbing|wait|progress|not-allowed|help|ew-resize|ns-resize|nesw-resize|nwse-resize)$"
+        )]
+        pub cursor_icon: Option<String>,
         /// Whether the method of input is open.
         pub ime: Option<bool>,
         /// Whether the system draws its frame.
@@ -207,6 +238,7 @@ mod set {
                 position_px: self.position_px.as_deref(),
                 mode: mode_arg(self.mode.as_deref(), self.display)?,
                 cursor: self.cursor.as_deref(),
+                cursor_icon: self.cursor_icon.as_deref(),
                 ime: self.ime,
                 decorations: self.decorations,
                 visible: self.visible,
@@ -222,12 +254,14 @@ mod set {
     /// Change a window: applied by the main thread at its next turn.
     ///
     /// Every change is checked before any is sent, then all go in one request, applied at the
-    /// same turn; the system may adjust or refuse, and `window.get` says what it did.
+    /// same turn; the answer gives the values applied and those of before. The system may adjust
+    /// or refuse, and `window.get` says what it did; it never gives the focus to a window hidden
+    /// or minimised (`window.focus_refused`).
     #[command(
         name = "window.set",
         effect = control,
         scope = global,
-        errors(STALE_HANDLE, BUSY, LOOP_FAILED),
+        errors(STALE_HANDLE, UNKNOWN_DISPLAY, FOCUS_REFUSED, BUSY, LOOP_FAILED),
         example(args = "{\"id\":\"0v1\",\"visible\":false}"),
     )]
     fn window_set(
@@ -236,16 +270,36 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let id = window_of(&args.id)?;
-        let asked = ctx.with_module_state::<WindowState, _>(|state| {
+        *result = ctx.with_module_state::<WindowState, _>(|state| {
+            let view = state.client.window(id).map_err(refused)?;
             let changes = args.changes(state)?;
+            checked(state, &view, &changes)?;
             state
                 .client
                 .request_changes(id, &changes)
                 .map_err(refused)?;
-            Ok::<usize, CommandError>(changes.len())
+            Ok::<WindowSetResult, CommandError>(WindowSetResult {
+                asked: u32::try_from(changes.len()).unwrap_or(u32::MAX),
+                applied: SetValues::of(&changes, None),
+                before: SetValues::of(&changes, Some(&view)),
+            })
         })??;
-        result.asked = u32::try_from(asked).unwrap_or(u32::MAX);
         Ok(Applied::Done)
+    }
+
+    /// The checks of `window.set` that read the window and the displays: a display named that
+    /// the list has, a focus the system gives.
+    fn checked(
+        state: &WindowState,
+        view: &crate::client::WindowView,
+        changes: &[WindowChange],
+    ) -> Result<(), CommandError> {
+        for change in changes {
+            if let WindowChange::Mode(mode) = change {
+                state.known_display(Some(*mode))?;
+            }
+        }
+        focus_given(view, changes)
     }
 
     /// What `window.set` would ask: the changes checked, none sent.
@@ -253,8 +307,10 @@ mod set {
     fn window_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let id = window_of(&args.id)?;
         let changes = ctx.with_module_state::<WindowState, _>(|state| {
-            state.client.window(id).map_err(refused)?;
-            args.changes(state)
+            let view = state.client.window(id).map_err(refused)?;
+            let changes = args.changes(state)?;
+            checked(state, &view, &changes)?;
+            Ok::<Vec<WindowChange>, CommandError>(changes)
         })??;
         Ok(Plan {
             summary: format!("{} changes would be asked of the loop", changes.len()),
@@ -354,20 +410,15 @@ mod set {
                 .iter()
                 .find(|display| display.key.0 == args.key)
                 .map(DisplayEntry::of)
-                .ok_or_else(|| {
-                    CommandError::new(
-                        UNKNOWN_DISPLAY,
-                        t3dd_base::message!("no display has this key; window.display.list says which exist";
-                            hint_command = "window.display.list"),
-                    )
-                })
+                .ok_or_else(unknown_display)
         })?
     }
 
     /// Read the displays again: the main thread reads them at its next turn.
     ///
-    /// A change seen emits `window.display.added`, `window.display.removed` or
-    /// `window.display.changed`, and pushes the facts `display.*`.
+    /// The answer says the reads made so far and what the last of them found added, removed and
+    /// changed; what the read asked finds comes with its events: `window.display.added`,
+    /// `window.display.removed` or `window.display.changed`, and the facts `display.*`.
     #[command(
         name = "window.display.reread",
         effect = control,
@@ -377,11 +428,13 @@ mod set {
     )]
     fn window_display_reread(
         _args: &NoArgs,
-        _result: &mut NoResult,
+        result: &mut DisplayReread,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        ctx.with_module_state::<WindowState, _>(|state| {
-            state.client.request_display_reread().map_err(refused)
+        *result = ctx.with_module_state::<WindowState, _>(|state| {
+            let read = state.display_reread();
+            state.client.request_display_reread().map_err(refused)?;
+            Ok::<DisplayReread, CommandError>(read)
         })??;
         Ok(Applied::Done)
     }
@@ -401,7 +454,8 @@ mod set {
     /// The words of an event of a window: `{slot, generation, value, 0, 0, 0}`, the value being,
     /// for `window.resized`, the width high and the height low; for `window.moved`, x high and y
     /// low; for `window.focus_changed`, `window.occlusion_changed` and
-    /// `window.visibility_changed`, 1 or 0; 0 otherwise. For the events of the displays:
+    /// `window.visibility_changed`, 1 or 0; for `window.display_changed`, the key of the display,
+    /// 0 for none of the list; 0 otherwise. For the events of the displays:
     /// `{changed, displays now, 0, 0, 0, 0}`.
     #[t3dd_command::command_result]
     #[reflect(name = "window.event_words", default)]
@@ -459,6 +513,12 @@ mod set {
     #[event_topic(name = "window.display.changed")]
     pub(crate) type DisplayChanged = WindowEventWords;
 
+    /// The display the system gives a window changed.
+    ///
+    /// Its words carry the key of the new one, 0 for none of the list.
+    #[event_topic(name = "window.display_changed")]
+    pub(crate) type WindowDisplayChanged = WindowEventWords;
+
     /// The topics, in the order of the ranks of `crate::facts::Topic`.
     pub(crate) const TOPICS: &[&str] = &[
         "window.created",
@@ -473,5 +533,6 @@ mod set {
         "window.display.added",
         "window.display.removed",
         "window.display.changed",
+        "window.display_changed",
     ];
 }

@@ -62,6 +62,7 @@ pub(crate) enum Topic {
     DisplayAdded,
     DisplayRemoved,
     DisplayChanged,
+    WindowDisplayChanged,
 }
 
 impl Topic {

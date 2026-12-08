@@ -27,8 +27,10 @@ use crate::backend::{
     NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, PumpReport, WheelUnit,
     WindowBackend, WindowError,
 };
-use crate::client::{PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec};
-use crate::display::{DisplayChanges, DisplayKeeper};
+use crate::client::{
+    PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec,
+};
+use crate::display::{DisplayChanges, DisplayInfo, DisplayKeeper};
 use crate::facts;
 use crate::settings::ClosePolicy;
 use crate::translate::Translator;
@@ -569,6 +571,11 @@ impl PumpCore {
         // reads of the queue below then see. No fence: on the machines of the engine an exchange
         // costs what a sequentially consistent store costs.
         let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
+        // A start blocked for want of a display waits: the displays are read at each passage the
+        // system gives, none being told otherwise under winit.
+        if self.shared.link.awaits_display() {
+            self.displays_dirty = true;
+        }
         let mut applied = false;
         while let Some(request) = self.shared.requests.pop() {
             applied = true;
@@ -621,10 +628,46 @@ impl PumpCore {
             .display_reads
             .fetch_add(1, Ordering::Relaxed);
         let changes = self.displays.reread(out.displays(), &self.shared.displays);
-        self.table.place_on(self.displays.kept());
+        let counts = &self.shared.counts;
+        counts.last_added.store(changes.added, Ordering::Relaxed);
+        counts
+            .last_removed
+            .store(changes.removed, Ordering::Relaxed);
+        counts
+            .last_changed
+            .store(changes.changed, Ordering::Relaxed);
+        for slot in 0..self.table.len() {
+            self.note_display_of(slot, out);
+        }
         if changes.any() {
             self.publish_displays(changes);
         }
+        self.shared
+            .link
+            .note_displays(!self.displays.kept().is_empty());
+    }
+
+    /// Notes the display the system gives the window of `slot`, written and told when it changed.
+    fn note_display_of(&mut self, slot: usize, out: &mut dyn NativeWindows) {
+        let Some((native, id)) = self.table.open_at(slot) else {
+            return;
+        };
+        let key = out.display_of(native);
+        if !self.table.set_display(slot, key, self.displays.kept()) {
+            return;
+        }
+        let on_display = match self.table.described_mut(slot) {
+            Some(described) => {
+                self.shared.board.describe(slot, described, None);
+                described.on_display
+            }
+            None => return,
+        };
+        self.tell(
+            facts::Topic::WindowDisplayChanged,
+            id,
+            on_display.map_or(0, |key| key.0),
+        );
     }
 
     /// (b) of the order of a passage, by the writer of the tests.
@@ -687,7 +730,16 @@ impl PumpCore {
         if spec.size_px.is_none() {
             spec.size_px = self.initial_size();
         }
-        match out.create(&spec) {
+        // No display, or a display named that the list does not have: refused, the slot freed,
+        // its handle read as stale from now on.
+        let refused =
+            self.displays.kept().is_empty() || !known_display(self.displays.kept(), spec.mode);
+        let made = if refused {
+            Err(())
+        } else {
+            out.create(&spec).map_err(drop)
+        };
+        match made {
             Ok(created)
                 if self
                     .shared
@@ -711,15 +763,19 @@ impl PumpCore {
                     created.minimized.unwrap_or(created.size_px == [0, 0]),
                 );
                 described.set_mode(spec.mode);
+                let slot = index_of(id);
                 self.table.open(id, created.id, described);
-                self.shared
-                    .board
-                    .describe(index_of(id), &described, Some(&spec.title));
-                self.table.place_on(self.displays.kept());
+                let key = out.display_of(created.id);
+                self.table.set_display(slot, key, self.displays.kept());
+                if let Some(described) = self.table.described_mut(slot) {
+                    self.shared
+                        .board
+                        .describe(slot, described, Some(&spec.title));
+                }
                 self.tell(facts::Topic::Created, id, 0);
             }
             Ok(created) => out.destroy(created.id),
-            Err(_refused) => {
+            Err(()) => {
                 self.shared.counts.refused.fetch_add(1, Ordering::Relaxed);
                 self.shared.board.free(id);
             }
@@ -742,6 +798,12 @@ impl PumpCore {
         let mut visible = None;
         let mut mode_changed = false;
         for change in changes {
+            // A mode on a display the list does not have is refused here: never written as done.
+            if let WindowChange::Mode(mode) = change
+                && !known_display(self.displays.kept(), *mode)
+            {
+                continue;
+            }
             if out.change(native, change).is_err() {
                 continue;
             }
@@ -749,6 +811,7 @@ impl PumpCore {
             match change {
                 WindowChange::Title(text) => title = Some(&**text),
                 WindowChange::Cursor(mode) => described.cursor = *mode,
+                WindowChange::CursorIcon(icon) => described.cursor_icon = *icon,
                 WindowChange::Ime(on) => set_flag(&mut described.flags, flag::IME, *on),
                 WindowChange::Decorations(on) => {
                     set_flag(&mut described.flags, flag::DECORATED, *on);
@@ -821,6 +884,12 @@ impl PumpCore {
             }
         }
     }
+}
+
+/// Whether `displays`, the list kept, holds the display `mode` names, when it names one.
+fn known_display(displays: &[DisplayInfo], mode: WindowMode) -> bool {
+    mode.display()
+        .is_none_or(|key| displays.iter().any(|display| display.key == key))
 }
 
 /// Applies the settings of a life the loop reads on the board it shares with the commands.
