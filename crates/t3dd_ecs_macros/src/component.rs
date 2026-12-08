@@ -7,6 +7,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, LitStr, Path};
+use t3dd_macro_support::{Words, word_named};
 
 use crate::names::{both, flag, flag_at, refuse_generics, refuse_twice, text_of};
 use crate::same_bits;
@@ -97,13 +98,13 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let mut ordered = None;
     meta.parse_nested_meta(|inner| {
         if inner.path.is_ident("targets") {
-            refuse_twice(&targets, &inner)?;
+            refuse_twice(targets.is_some(), &inner)?;
             targets = Some(word(
                 &inner,
                 &[("one", TargetsKind::One), ("many", TargetsKind::Many)],
             )?);
         } else if inner.path.is_ident("on_target_destroyed") {
-            refuse_twice(&on_target_destroyed, &inner)?;
+            refuse_twice(on_target_destroyed.is_some(), &inner)?;
             on_target_destroyed = Some(word(
                 &inner,
                 &[
@@ -145,20 +146,16 @@ fn companion(meta: &ParseNestedMeta) -> syn::Result<(Path, Span)> {
 }
 
 /// Reads `= "…"` among `words`.
-fn word<T: Copy>(meta: &ParseNestedMeta, words: &[(&str, T)]) -> syn::Result<T> {
+fn word<T: Copy>(meta: &ParseNestedMeta, words: Words<T>) -> syn::Result<T> {
     let text: LitStr = text_of(meta)?;
     let value = text.value();
-    words
-        .iter()
-        .find(|(word, _)| *word == value)
-        .map(|(_, kind)| *kind)
-        .ok_or_else(|| {
-            let allowed: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
-            syn::Error::new(
-                text.span(),
-                format!("`{value}` is not one of {}", allowed.join(", ")),
-            )
-        })
+    word_named(words, &value).ok_or_else(|| {
+        let allowed: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
+        syn::Error::new(
+            text.span(),
+            format!("`{value}` is not one of {}", allowed.join(", ")),
+        )
+    })
 }
 
 impl Attrs {
@@ -171,7 +168,7 @@ impl Attrs {
             }
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("storage") {
-                    refuse_twice(&attrs.storage, &meta)?;
+                    refuse_twice(attrs.storage.is_some(), &meta)?;
                     let span = meta.path.require_ident()?.span();
                     let kind = word(
                         &meta,
@@ -179,7 +176,7 @@ impl Attrs {
                     )?;
                     attrs.storage = Some((kind, span));
                 } else if meta.path.is_ident("tracking") {
-                    refuse_twice(&attrs.tracking, &meta)?;
+                    refuse_twice(attrs.tracking.is_some(), &meta)?;
                     let span = meta.path.require_ident()?.span();
                     let kind = word(
                         &meta,
@@ -190,7 +187,7 @@ impl Attrs {
                     )?;
                     attrs.tracking = Some((kind, span));
                 } else if meta.path.is_ident("role") {
-                    refuse_twice(&attrs.role, &meta)?;
+                    refuse_twice(attrs.role.is_some(), &meta)?;
                     attrs.role_at = Some(meta.path.require_ident()?.span());
                     attrs.role = Some(word(
                         &meta,
@@ -217,12 +214,12 @@ impl Attrs {
                 } else if meta.path.is_ident("group_key") {
                     flag_at(&mut attrs.group_key, &meta)?;
                 } else if meta.path.is_ident("relation") {
-                    refuse_twice(&attrs.relation, &meta)?;
+                    refuse_twice(attrs.relation.is_some(), &meta)?;
                     attrs.relation = Some(relation(&meta)?);
                 } else if meta.path.is_ident("replace_recorded") {
                     flag_at(&mut attrs.replace_recorded, &meta)?;
                 } else if meta.path.is_ident("companion") {
-                    refuse_twice(&attrs.companion, &meta)?;
+                    refuse_twice(attrs.companion.is_some(), &meta)?;
                     attrs.companion = Some(companion(&meta)?);
                 } else {
                     return Err(meta.error(

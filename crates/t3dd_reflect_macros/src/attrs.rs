@@ -7,7 +7,7 @@ use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
-use t3dd_macro_support::{GIVEN_TWICE, doc_of, flag, set_once};
+use t3dd_macro_support::{GIVEN_TWICE, Words, doc_of, flag, refuse_value, set_once, word_named};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -46,7 +46,7 @@ pub(crate) enum Display {
 
 impl Display {
     /// Fixed (structure): every form, one per variant, with its word.
-    const WORDS: [(&'static str, Display); 5] = [
+    const WORDS: Words<Self> = &[
         ("color", Self::Color),
         ("angle", Self::Angle),
         ("length", Self::Length),
@@ -369,18 +369,15 @@ fn editor_value(
             set_once(&mut editor.category, text_value(&inner)?, &inner)
         } else if inner.path.is_ident("display") && not_variant {
             let word = text_value(&inner)?;
-            let display = Display::WORDS
-                .iter()
-                .find(|(text, _)| *text == word.value())
-                .map(|(_, display)| *display)
-                .ok_or_else(|| {
-                    syn::Error::new(
-                        word.span(),
-                        "a display is `color`, `angle`, `length`, `slider` or `hidden`",
-                    )
-                })?;
+            let display = word_named(Display::WORDS, &word.value()).ok_or_else(|| {
+                syn::Error::new(
+                    word.span(),
+                    "a display is `color`, `angle`, `length`, `slider` or `hidden`",
+                )
+            })?;
             set_once(&mut editor.display, display, &inner)
         } else if inner.path.is_ident("hidden") && not_variant {
+            refuse_value(&inner)?;
             set_once(&mut editor.display, Display::Hidden, &inner)
         } else if inner.path.is_ident("group") && field_only {
             set_once(&mut editor.group, text_value(&inner)?, &inner)
@@ -515,9 +512,10 @@ impl FieldAttrs {
         }
     }
 
-    /// Sets where the text of the field comes from, once: the same key twice, or both, is
-    /// refused.
+    /// Sets where the text of the field comes from, once: a value after the key, the same key
+    /// twice, or both keys, is refused.
     fn set_trust(&mut self, trust: Trust, meta: &ParseNestedMeta) -> syn::Result<()> {
+        refuse_value(meta)?;
         match self.trust {
             None => {
                 self.trust = Some(trust);

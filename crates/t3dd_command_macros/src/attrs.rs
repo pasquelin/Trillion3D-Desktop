@@ -8,8 +8,8 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
 
-pub(crate) use t3dd_macro_support::{Words, word_named};
-use t3dd_macro_support::{doc_line, flag_at, pass_over, set_once};
+pub(crate) use t3dd_macro_support::{Words, word_named, word_of};
+use t3dd_macro_support::{doc_line, flag_at, pass_over, set_once, word_value};
 
 /// The class of effect of a command (`docs/design/commandes.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,6 +143,13 @@ pub(crate) struct At<T> {
     pub(crate) span: Span,
 }
 
+impl<T> From<(T, Span)> for At<T> {
+    /// A word read by `word_value`, with where it is written.
+    fn from((value, span): (T, Span)) -> Self {
+        Self { value, span }
+    }
+}
+
 /// An example call: its arguments in JSON, and its result when it is deterministic.
 pub(crate) struct ExampleAttr {
     pub(crate) args: LitStr,
@@ -190,29 +197,6 @@ pub(crate) struct CommandAttrs {
 #[derive(Default)]
 pub(crate) struct TopicAttrs {
     pub(crate) name: Option<LitStr>,
-}
-
-/// The word of `value` among `words`.
-pub(crate) fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
-    words
-        .iter()
-        .find(|(_, known)| *known == value)
-        .map_or("", |(word, _)| word)
-}
-
-/// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
-fn word_value<T: Copy>(
-    meta: &ParseNestedMeta,
-    words: Words<T>,
-    expected: &str,
-) -> syn::Result<At<T>> {
-    let ident: Ident = meta.value()?.parse()?;
-    word_named(words, &ident.to_string())
-        .map(|value| At {
-            value,
-            span: ident.span(),
-        })
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
 }
 
 /// Reads `= "…"`.
@@ -389,27 +373,27 @@ impl CommandAttrs {
                 "a class of effect: `observe`, `control`, `edit`, `persist`, `destroy` or \
                  `external`",
             )?;
-            set_once(&mut self.effect, effect, meta)
+            set_once(&mut self.effect, effect.into(), meta)
         } else if path.is_ident("phase") {
             let phase = word_value(
                 meta,
                 PhaseWord::WORDS,
                 "a phase: `immediate`, `frame_boundary` or `background`",
             )?;
-            set_once(&mut self.phase, phase, meta)
+            set_once(&mut self.phase, phase.into(), meta)
         } else if path.is_ident("scope") {
             let scope = word_value(meta, ScopeWord::WORDS, "a scope: `track` or `global`")?;
-            set_once(&mut self.scope, scope, meta)
+            set_once(&mut self.scope, scope.into(), meta)
         } else if path.is_ident("undo") {
             let undo = word_value(
                 meta,
                 UndoWord::WORDS,
                 "a way of undoing: `none`, `step` or `recoverable`",
             )?;
-            set_once(&mut self.undo, undo, meta)
+            set_once(&mut self.undo, undo.into(), meta)
         } else if path.is_ident("play") {
             let play = word_value(meta, PlayWord::WORDS, "`none` or `input`")?;
-            set_once(&mut self.play, play, meta)
+            set_once(&mut self.play, play.into(), meta)
         } else if path.is_ident("rate") {
             set_once(&mut self.rate, rate_value(meta)?, meta)
         } else if path.is_ident("errors") {
@@ -435,7 +419,7 @@ impl CommandAttrs {
             set_once(&mut self.requires, words_list(meta)?, meta)
         } else if path.is_ident("when_module_off") {
             let rule = word_value(meta, ModuleOffWord::WORDS, "`refuse` or `allow`")?;
-            set_once(&mut self.when_module_off, rule.value, meta)
+            set_once(&mut self.when_module_off, rule.0, meta)
         } else if path.is_ident("admin") {
             flag_at(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
@@ -452,14 +436,14 @@ impl CommandAttrs {
                 PriorityWord::WORDS,
                 "a rank: `interactive`, `normal` or `background`",
             )?;
-            set_once(&mut self.priority, priority, meta)
+            set_once(&mut self.priority, priority.into(), meta)
         } else if path.is_ident("resumable") {
             let resumable = word_value(
                 meta,
                 ResumableWord::WORDS,
                 "`none`, `in_process` or `checkpoint`",
             )?;
-            set_once(&mut self.resumable, resumable, meta)
+            set_once(&mut self.resumable, resumable.into(), meta)
         } else if path.is_ident("since") {
             let since = number_value(meta, 1, "a level of API, one at least")?;
             set_once(&mut self.since, since.value, meta)

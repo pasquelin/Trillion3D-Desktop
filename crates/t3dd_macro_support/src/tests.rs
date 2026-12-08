@@ -74,9 +74,48 @@ fn pass_over_skips_a_value_and_a_list() {
     assert_eq!(keys, ["range", "editor", "skip"]);
 }
 
+/// What another macro reads is passed over without a word, whatever its form: that macro
+/// refuses it once, in its own words. The commas of an expression do not end its key.
+#[test]
+fn pass_over_is_silent_up_to_the_next_key() {
+    let mut keys = Vec::new();
+    let refused = refusals(
+        "skip true, default = Map::<u8, u8>::new(), range = , unit = \"m\" \"s\", next",
+        |meta| {
+            keys.push(meta.path.require_ident()?.to_string());
+            pass_over(&meta)
+        },
+    );
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(keys, ["skip", "default", "range", "unit", "next"]);
+}
+
+const SIDES: Words<i8> = &[("left", -1), ("right", 1)];
+
 #[test]
 fn a_word_names_its_value_among_its_list() {
-    const SIDES: Words<i8> = &[("left", -1), ("right", 1)];
     assert_eq!(word_named(SIDES, "right"), Some(1));
     assert_eq!(word_named(SIDES, "up"), None);
+    assert_eq!(word_of(SIDES, -1), "left");
+    assert_eq!(word_of(SIDES, 0), "");
+}
+
+#[test]
+fn a_word_value_is_read_among_its_list() {
+    let mut read = None;
+    let refused = refusals("side = right", |meta| {
+        read = Some(word_value(&meta, SIDES, "`left` or `right`")?.0);
+        Ok(())
+    });
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(read, Some(1));
+    assert_eq!(
+        refusals("side = up", |meta| word_value(
+            &meta,
+            SIDES,
+            "`left` or `right`"
+        )
+        .map(|_| ())),
+        ["this is `left` or `right`"]
+    );
 }

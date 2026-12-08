@@ -216,7 +216,7 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
 /// in the words of the parser.
 #[test]
 fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 4] = [
+    let cases: [(DeriveInput, &str); 7] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.cache", relation = true)]
@@ -254,6 +254,36 @@ fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
                 }
             },
             "read_only",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted = true)]
+                    name: String,
+                }
+            },
+            "untrusted",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted("engine"))]
+                    name: String,
+                }
+            },
+            "trusted",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden = true))]
+                    name: String,
+                }
+            },
+            "hidden",
         ),
     ];
     for (input, key) in &cases {

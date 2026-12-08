@@ -8,7 +8,9 @@ use syn::meta::ParseNestedMeta;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
-use t3dd_macro_support::{GIVEN_TWICE, Words, doc_line, flag_at, pass_over, set_once, word_named};
+use t3dd_macro_support::{
+    GIVEN_TWICE, Words, doc_line, flag_at, pass_over, set_once, word_named, word_of, word_value,
+};
 
 /// The attribute of a set.
 const SET_ATTRIBUTE: &str = "settings";
@@ -91,10 +93,7 @@ impl SourceWord {
 
     /// The name of the source, in messages.
     pub(crate) fn name(self) -> &'static str {
-        Self::WORDS
-            .iter()
-            .find(|(_, word)| *word == self)
-            .map_or("", |(name, _)| name)
+        word_of(Self::WORDS, self)
     }
 }
 
@@ -221,13 +220,6 @@ pub(crate) struct ReflectFieldAttrs {
     pub(crate) range: Option<BoundExprs>,
     /// The bounds of `length(…)`, likewise.
     pub(crate) length: Option<BoundExprs>,
-}
-
-/// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
-fn word_value<T: Copy>(meta: &ParseNestedMeta, words: Words<T>, expected: &str) -> syn::Result<T> {
-    let ident: Ident = meta.value()?.parse()?;
-    word_named(words, &ident.to_string())
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
 }
 
 /// Reads `= "…"`.
@@ -580,14 +572,15 @@ impl SettingAttrs {
         } else if path.is_ident("sources") {
             set_once(&mut self.sources, sources_value(meta)?, meta)
         } else if path.is_ident("writer") {
-            let writer = word_value(meta, WriterWord::WORDS, "`author` or `player`")?;
+            let writer = word_value(meta, WriterWord::WORDS, "`author` or `player`")?.0;
             set_once(&mut self.writer, writer, meta)
         } else if path.is_ident("scope") {
             let scope = word_value(
                 meta,
                 ScopeWord::WORDS,
                 "a scope: `global`, `track`, `output` or `user`",
-            )?;
+            )?
+            .0;
             set_once(&mut self.scope, At { value: scope, span }, meta)
         } else if path.is_ident("simulation") {
             flag_at(&mut self.simulation, meta)
@@ -612,7 +605,7 @@ impl SettingAttrs {
         } else if path.is_ident("deprecated") {
             set_once(&mut self.deprecated, deprecated_value(meta)?, meta)
         } else if path.is_ident("only_in") {
-            let only_in = word_value(meta, OnlyInWord::WORDS, "`all`, `development` or `test`")?;
+            let only_in = word_value(meta, OnlyInWord::WORDS, "`all`, `development` or `test`")?.0;
             set_once(&mut self.only_in, only_in, meta)
         } else {
             Err(meta.error(

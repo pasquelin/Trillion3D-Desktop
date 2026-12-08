@@ -3,7 +3,7 @@
 //! `///` lines of an item; with one message for each fault of the author, whatever the macro.
 //!
 //! Work package P1, lot `P1-audit-macros`. Design: `docs/design/workspace.md`, amendment 33,
-//! points 1 to 8.
+//! points 1 to 8, and amendment 36.
 //!
 //! A crate of procedural macros exports macros only: what they share lives here, in an
 //! ordinary library. It knows no attribute: each crate of macros keeps its keys, its lists of
@@ -11,18 +11,26 @@
 //! compiles and never enters a program; `dev.crate_graph.check` refuses a game that reaches it
 //! otherwise.
 //!
-//! [`word_named`] and [`set_once`] are generic in a public interface between crates: the rule
-//! that forbids it serves the rebuilds of the engine and of a game, which this crate never
-//! touches; one copy per type of value would multiply the functions for nothing.
+//! [`word_named`], [`word_of`], [`word_value`] and [`set_once`] are generic in a public
+//! interface between crates: the rule that forbids it serves the rebuilds of the engine and of
+//! a game, which this crate never touches; one copy per type of value would multiply the
+//! functions for nothing.
 
 use proc_macro2::{Span, TokenTree};
 use syn::meta::ParseNestedMeta;
+use syn::parse::discouraged::Speculative;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Lit, Token, token};
+use syn::{Attribute, Expr, Ident, Lit, Token};
 
 /// Fixed (format): the refusal of a key given a second time, in every attribute of every
 /// macro.
 pub const GIVEN_TWICE: &str = "this key is given twice";
+
+/// Fixed (format): the refusal of a value after a key that takes none, in every attribute of
+/// every macro: it names the key and the form to write.
+fn takes_no_value(key: &str) -> String {
+    format!("`{key}` takes no value: write `{key}` alone")
+}
 
 /// A word of an attribute, and the value it names.
 pub type Words<T> = &'static [(&'static str, T)];
@@ -35,10 +43,32 @@ pub fn word_named<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
         .map(|(_, value)| *value)
 }
 
-/// Refuses the key of `meta` when `slot` already holds its value; checked before the value
-/// is read, so that a key given twice is refused for that, whatever its second value.
-pub fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
+/// The word of `value` among `words`; empty when the list does not name it.
+pub fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
+    words
+        .iter()
+        .find(|(_, known)| *known == value)
+        .map_or("", |(word, _)| word)
+}
+
+/// Reads `= <word>` among `words`, with where the word is written; refused with the list
+/// `expected` otherwise.
+pub fn word_value<T: Copy>(
+    meta: &ParseNestedMeta,
+    words: Words<T>,
+    expected: &str,
+) -> syn::Result<(T, Span)> {
+    let ident: Ident = meta.value()?.parse()?;
+    word_named(words, &ident.to_string())
+        .map(|value| (value, ident.span()))
+        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
+}
+
+/// Refuses the key of `meta` when it is already `given`. Called before the value is read, it
+/// refuses a key given twice for that, whatever its second value; [`set_once`], which takes a
+/// value already read, refuses a second value that does not read for that first.
+pub fn refuse_twice(given: bool, meta: &ParseNestedMeta) -> syn::Result<()> {
+    if given {
         Err(meta.error(GIVEN_TWICE))
     } else {
         Ok(())
@@ -47,27 +77,26 @@ pub fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::Result<
 
 /// Sets `slot` once; a second time is refused.
 pub fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     *slot = Some(value);
     Ok(())
 }
 
 /// Refuses anything written after a key that takes no value (`admin = true`, `admin("yes")`),
-/// naming the key, rather than leaving the parser refuse the rest in its own words.
-fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
+/// naming the key, rather than leaving the parser refuse the rest in its own words. [`flag`]
+/// and [`flag_at`] call it; a key without value that a macro reads otherwise calls it first.
+pub fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
     if meta.input.is_empty() || meta.input.peek(Token![,]) {
         return Ok(());
     }
     let key = meta.path.require_ident()?;
-    Err(meta.error(format!("`{key}` takes no value: write `{key}` alone")))
+    Err(meta.error(takes_no_value(&key.to_string())))
 }
 
 /// Reads a key without value: refused with a value, then refused a second time.
 pub fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_value(meta)?;
-    if *slot {
-        return Err(meta.error(GIVEN_TWICE));
-    }
+    refuse_twice(*slot, meta)?;
     *slot = true;
     Ok(())
 }
@@ -79,11 +108,17 @@ pub fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<(
     set_once(slot, meta.path.span(), meta)
 }
 
-/// Passes over the value of a key that another attribute reads: `= expression`, or `(…)`.
+/// Passes over, without a word, whatever follows a key that another macro reads, up to the
+/// next key: that macro refuses what is wrong in it, once, in its own words. `= expression` is
+/// read as an expression, whose commas (`Map::<K, V>::new()`) do not end the key.
 pub fn pass_over(meta: &ParseNestedMeta) -> syn::Result<()> {
     if meta.input.peek(Token![=]) {
-        meta.value()?.parse::<Expr>()?;
-    } else if meta.input.peek(token::Paren) {
+        let ahead = meta.input.fork();
+        if ahead.parse::<Token![=]>().is_ok() && ahead.parse::<Expr>().is_ok() {
+            meta.input.advance_to(&ahead);
+        }
+    }
+    while !meta.input.is_empty() && !meta.input.peek(Token![,]) {
         meta.input.parse::<TokenTree>()?;
     }
     Ok(())
