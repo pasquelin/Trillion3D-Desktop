@@ -2941,12 +2941,20 @@ dependencies = [
  "sysctl",
  "sysinfo",
  "t3dd_alloc",
+ "t3dd_apple_pressure_signal",
  "t3dd_base",
 ]
 
 [[package]]
 name = "t3dd_animation"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_apple_pressure_signal"
+version = "0.0.0"
+dependencies = [
+ "dispatch2",
+]
 
 [[package]]
 name = "t3dd_asset"

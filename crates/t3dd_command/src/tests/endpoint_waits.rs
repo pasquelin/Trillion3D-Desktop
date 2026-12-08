@@ -874,3 +874,62 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
     assert!(again.answer_follows, "{again:?}");
     Ok(())
 }
+
+/// What `ticket` answers now; fails for a call queued.
+fn answered_now(ticket: CallTicket) -> Result<Box<Envelope>, String> {
+    match ticket {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(invocation) => Err(format!("an answer now, not {invocation:?} queued")),
+    }
+}
+
+/// Whether the table of `source` keeps `envelope`.
+fn keeps(source: &CallSource, envelope: &Envelope) -> bool {
+    source
+        .key_taking(envelope)
+        .is_some_and(crate::endpoint::KeyTaking::keeps)
+}
+
+#[test]
+fn key_taking_says_whether_the_table_keeps_an_answer() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, u64::MAX);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("read");
+    // A dry run: its key is never noted, its plan never kept.
+    let planned = answered_now(registry.call(&mut source, call().dry_run()))?;
+    assert!(!keeps(&source, &planned));
+    assert!(source.key_taking(&planned).is_none());
+    // A refusal of the gate (arguments wrong): nothing noted.
+    let wrong = CallRequest::json("demo.read", r#"{"seed":1}"#).key("wrong");
+    let refused = answered_now(registry.call(&mut source, wrong))?;
+    assert!(refused.error.is_some());
+    assert!(!keeps(&source, &refused));
+    // The call: its key in flight, its answer kept; read once, applied without a second search.
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let taken = source.key_taking(&first).ok_or("the key in flight")?;
+    assert!(taken.keeps());
+    assert!(keeps(&source, &first));
+    source.remember_taken(taken, &first, 0);
+    // Kept: nothing more to keep of it, nor of the copy given again.
+    assert!(!keeps(&source, &first));
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!keeps(&source, &again));
+    Ok(())
+}
+
+/// The names of the fields of `command.call` a host reads before the gate are those of its
+/// arguments, written once.
+#[test]
+fn the_fields_a_host_reads_of_a_call_by_name_are_its_own() {
+    let desc = <crate::batch::CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC;
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_KEY_FIELD)
+            .is_some()
+    );
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_WAIT_FIELD)
+            .is_some()
+    );
+}

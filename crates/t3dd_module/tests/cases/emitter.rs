@@ -151,6 +151,7 @@ fn a_running_module_emits_its_topic() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
@@ -187,6 +188,7 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
@@ -361,6 +363,7 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let emitter = emitter_of(&UNHEARD_KEPT, 0)?;

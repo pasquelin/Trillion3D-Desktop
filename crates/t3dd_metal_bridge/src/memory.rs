@@ -362,9 +362,11 @@ unsafe impl Sync for SharedBuffer {}
 pub(crate) struct SharedTexture(pub(crate) Retained<ProtocolObject<dyn MTLTexture>>);
 
 // SAFETY: P171 — not verified, as for `SharedBuffer`: the mark covers every texture the boundary
-// holds: those of the table of the native objects, the views of textures, the neutral texture of
-// the table of resources. Each moves to another thread only as an object used there without being
-// changed (its identifier, its size read; passed as an argument).
+// holds: those of the table of the native objects (the textures of the layers its surfaces
+// inscribe among them), the views of textures, the neutral texture of the table of resources, the
+// textures a surface keeps to know its inscriptions again. Each moves to another thread only as an
+// object used there without being changed (its identifier, its size read; passed as an argument;
+// its address compared).
 unsafe impl Send for SharedTexture {}
 // SAFETY: P171 — the same textures: several threads hold one at once only for messages that
 // change nothing.
@@ -428,20 +430,40 @@ pub(crate) enum NativeObject {
     BufferView { case: u32 },
     /// The anchor of a heap: no object, only the count of the resources placed in it.
     HeapAnchor,
+    /// A texture of the layer of a surface on the path `compose`, inscribed by its surface
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): named by a batch as any texture, a render
+    /// target only. The layer makes it and the boundary never destroys it: its slot holds one
+    /// count of it. Counted against no limit of the device, and never in the residency set of the
+    /// device (under Metal 4, the layer's own set holds the images of the layer, P180). No view of
+    /// it is made: a view would name it past the presentation of its image.
+    LayerTexture(TextureObject),
 }
 
 impl NativeObject {
-    /// The kind it is counted as against its limit: a view counts with its resource.
+    /// The kind it is counted as against its limit: a view counts with its resource. A texture of
+    /// a layer is counted against none ([`Self::counted_kind`]).
     pub(crate) fn kind(&self) -> ObjectKind {
         match self {
             Self::Buffer(_) | Self::BufferView { .. } => ObjectKind::Buffer,
-            Self::Texture(_) | Self::TextureView { .. } => ObjectKind::Texture,
+            Self::Texture(_) | Self::TextureView { .. } | Self::LayerTexture(_) => {
+                ObjectKind::Texture
+            }
             Self::HeapAnchor => ObjectKind::Heap,
         }
     }
 
+    /// The kind whose count its release gives back: its [`Self::kind`], but for a texture of a
+    /// layer, whose inscription took no count.
+    pub(crate) fn counted_kind(&self) -> Option<ObjectKind> {
+        match self {
+            Self::LayerTexture(_) => None,
+            _ => Some(self.kind()),
+        }
+    }
+
     /// Whether it holds a native object of its own: a view of a buffer and the anchor of a heap
-    /// hold none.
+    /// hold none; a texture of a layer is its layer's, which the device does not count as kept at
+    /// its destruction (`kept_at_close`).
     pub(crate) fn holds_native(&self) -> bool {
         matches!(
             self,

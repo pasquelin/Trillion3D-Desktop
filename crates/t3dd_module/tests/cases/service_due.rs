@@ -221,6 +221,7 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     AGAIN_SEEN.give(1);
@@ -248,6 +249,7 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let seen = [&CUT_FIRST_SEEN, &CUT_SECOND_SEEN];
@@ -292,6 +294,7 @@ fn a_due_is_served_once() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ONCE_SEEN.give(1);
@@ -344,6 +347,7 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     HELD_SEEN.give(1);
@@ -422,6 +426,7 @@ fn a_due_dies_with_its_life() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ENDED_SEEN.give(1);
@@ -443,6 +448,7 @@ fn a_due_dies_with_its_life() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     STOPPED_SEEN.give(1);
@@ -462,6 +468,7 @@ fn a_due_dies_with_its_life() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     DROPPED_SEEN.give(1);
@@ -497,6 +504,7 @@ fn module_status_says_each_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(dues_said(&said)?, [], "no due before a service");
@@ -623,7 +631,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LENT], true, &scheduler, &commands)?;
-    let track_world = world()?;
+    let mut track_world = world()?;
     let recipe = host.launch_recipe(launch_target(&track_world)?, 0)?;
     let service = recipe
         .compile(
@@ -634,13 +642,14 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         )?
         .service
         .ok_or("the graph of service")?
-        .bind()
+        .bind(&mut track_world)
         .map_err(|refused| refused.error)?;
     host.board().give_recipe_back(recipe);
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     LENT_SEEN.give(1);
