@@ -14,6 +14,10 @@
 //! allocation of the process; one test in this program, so that no other test allocates while
 //! its window is open.
 
+// The levers of the reference this program sets exist only with the debug assertions (the two
+// barriers of the rule of the test aids): without them, as in a release build, it runs nothing.
+#![cfg(debug_assertions)]
+
 #[path = "common/adapter.rs"]
 mod adapter;
 use adapter::vulkan_adapter;
@@ -382,7 +386,10 @@ fn retire_without_allocation() {
         .unwrap_or_else(|| panic!("a device of the reference backend"));
     // Each service point of the realization asks a second one of the device, which finds it
     // running.
-    realization.serve_from_inside_service(Arc::downgrade(&device));
+    assert!(
+        realization.serve_from_inside_service(Arc::downgrade(&device)),
+        "the first device set"
+    );
     let report = device.memory_report();
     let setup = Setup {
         account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),

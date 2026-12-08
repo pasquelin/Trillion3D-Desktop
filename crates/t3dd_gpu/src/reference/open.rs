@@ -246,10 +246,10 @@ impl ReferenceDevice {
     /// For the tests: each service point of this realization first asks one of `device` (the
     /// device opened on it), which finds it running; set once, a second device is not taken.
     /// The realization counts those calls; the test asserts on the count
-    /// (`services_found_running`).
-    pub fn serve_from_inside_service(&self, device: Weak<GpuDevice>) {
+    /// (`services_found_running`). Whether `device` was taken: `false` once one is set.
+    pub fn serve_from_inside_service(&self, device: Weak<GpuDevice>) -> bool {
         // Set once: a second device would not be the one opened on this realization.
-        let _first = self.levers.serve_inside.set(device);
+        self.levers.serve_inside.set(device).is_ok()
     }
 
     /// For the tests: the service points asked from inside a service of this realization that

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveTask, GraphSlot, GraphSpec,
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveTask, GraphSlot, GraphSpec,
     NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
 };
 use t3dd_topology::CpuTopology;
@@ -35,14 +35,19 @@ pub struct TestImages {
 
 impl TestImages {
     /// The graph of the images of `device` on a scheduler of `config` on the machine `topology`;
-    /// its node of submission when `submits` (else the test submits). `config` is the caller's,
-    /// its service set never to help the frame.
+    /// its node of submission when `submits` (else the test submits). `config` is the caller's;
+    /// the caller sets its service never to help the frame (`service_helps_frame` at
+    /// `Choice::Off`), which a debug assertion checks.
     pub fn new(
         device: &Arc<GpuDevice>,
         topology: &CpuTopology,
         config: &SchedulerConfig,
         submits: bool,
     ) -> Self {
+        debug_assert!(
+            matches!(config.service_helps_frame, Choice::Off),
+            "the service of the scheduler of the test images never helps the frame"
+        );
         let scheduler = Scheduler::start_with(config, topology, Box::new(NativeThreads))
             .unwrap_or_else(|error| panic!("a scheduler: {error}"));
         let me = scheduler
@@ -86,7 +91,8 @@ impl TestImages {
             .unwrap_or_else(|error| panic!("a run: {error}"));
         match self.me.wait(ticket) {
             Ok(RunWait::Finished(_)) => {}
-            // Only the conductor is told "not yet"; a participant waits for the end.
+            // Only a participant that may not block is told "not yet"; this one may: it waits
+            // for the end.
             Ok(RunWait::NotYet) => panic!("a participant is told its run is not done"),
             Err(error) => panic!("a wait: {error}"),
         }
