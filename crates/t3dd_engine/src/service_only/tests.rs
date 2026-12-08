@@ -294,7 +294,7 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
 
     use t3dd_base::NanoDuration;
-    use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Status};
+    use t3dd_command::{CallRequest, CallSource, Grants, Status};
 
     let mut test_host = host(&[]);
     let commands = Arc::clone(test_host.host.commands());
@@ -302,10 +302,8 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     source.set_grants(Grants::interface().grant_all());
     // A dry run of a write of the boundary is played as a read of it, after its writes.
     let request = CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
-    let invocation = match commands.call(&mut source, request) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => panic!("a read of the boundary waits for it: {envelope:?}"),
-    };
+    // A read of the boundary waits for it.
+    let invocation = t3dd_command::test_support::queued(commands.call(&mut source, request));
     let answered = || {
         let mut found = false;
         while let Some(envelope) = commands.take_outbound() {

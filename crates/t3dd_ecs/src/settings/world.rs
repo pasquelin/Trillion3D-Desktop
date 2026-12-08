@@ -1872,7 +1872,7 @@ mod tests {
             Ok(())
         };
         // The cache read: the share of it a chunk aims at.
-        let by_rule = EcsRules::with_rules(test_facts());
+        let by_rule = crate::test_support::test_rules();
         let mut world = ring_world_of(&by_rule)?;
         let mut quarter = by_rule;
         quarter.chunk_l1_fraction /= 2.0;
@@ -2238,7 +2238,7 @@ mod tests {
     #[test]
     fn the_chunk_size_resolved_once_is_the_one_the_rule_gives() -> Outcome {
         let given = EcsRules::from_settings(&EcsSettings::default(), test_facts());
-        let by_rule = EcsRules::with_rules(test_facts());
+        let by_rule = crate::test_support::test_rules();
         let unknown = EcsRules::with_rules(EcsFacts {
             l1d_bytes: None,
             ..test_facts()
@@ -2263,7 +2263,7 @@ mod tests {
     /// `RulesApplied` does not name it; a size given stays given (amendment 25 point 34 (d)).
     #[test]
     fn a_chunk_size_left_to_the_rule_stays_so() -> Outcome {
-        let by_rule = EcsRules::with_rules(test_facts());
+        let by_rule = crate::test_support::test_rules();
         assert_eq!(by_rule.chunk_target_bytes, None);
         let mut world = ring_world_of(&by_rule)?;
         // The copies the registry publishes: the chunks as the rule resolves them, the events

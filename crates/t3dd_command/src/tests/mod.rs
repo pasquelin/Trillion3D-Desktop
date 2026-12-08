@@ -619,6 +619,21 @@ pub(crate) fn settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, 8 << 30)
 }
 
+/// A registry over `storage`, of `values`, of the foundation then of `sets` in this order.
+pub(crate) fn registry_on_storage(
+    storage: Box<dyn crate::persist::StorageBackend>,
+    values: &CommandSettingsValues,
+    sets: &[&'static CommandSet],
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
+    builder.with_storage(storage);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    for set in sets {
+        builder.add_set(set)?;
+    }
+    Ok(builder.freeze()?)
+}
+
 /// A registry of the foundation and the module `demo`.
 pub(crate) fn registry() -> Result<Registry, crate::error::RegistrationError> {
     registry_with(&settings(), host(true), |_| Ok(()))
@@ -889,9 +904,14 @@ pub(crate) fn interface() -> CallSource {
 
 /// An agent's source linked through the tool, every class granted.
 pub(crate) fn linked_agent(number: u32) -> CallSource {
+    agent_source(number, crate::ids::CallOrigin::Link)
+}
+
+/// The source `number` of an agent of every grant, come by `origin`.
+pub(crate) fn agent_source(number: u32, origin: crate::ids::CallOrigin) -> CallSource {
     CallSource::new(
         number,
-        crate::ids::CallOrigin::Link,
+        origin,
         crate::endpoint::Grants::NONE.grant_all(),
         (crate::ids::AuthorKind::Agent, 1),
         false,
@@ -951,7 +971,11 @@ pub(crate) fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandEr
         .ok_or_else(crate::context::no_world)
 }
 
-fn gi_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+pub(crate) fn gi_set(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;

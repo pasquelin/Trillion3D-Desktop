@@ -1154,26 +1154,6 @@ mod tests {
         service.open = false;
     }
 
-    /// The waits of `target` the last series said: each world and the value that waits.
-    fn waits_of(
-        service: &SettingsService,
-        target: crate::ReloadTarget,
-    ) -> Vec<(t3dd_base::TrackId, Option<u64>)> {
-        service
-            .pending_reloads(target)
-            .iter()
-            .map(|reload| {
-                (
-                    reload.track,
-                    reload
-                        .value
-                        .as_ref()
-                        .and_then(crate::SettingValue::as_unsigned),
-                )
-            })
-            .collect()
-    }
-
     /// The resource of the ring of `ProbeReloads`.
     const RING: crate::ReloadTarget = crate::ReloadTarget::Resource("probe_ring");
 
@@ -1193,9 +1173,15 @@ mod tests {
                 ("probe.ring@two", 2),
             ],
         );
-        assert_eq!(waits_of(&service, RING), [(ONE, Some(5)), (TWO, None)]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(5)), (TWO, None)]
+        );
         let clock = crate::ReloadTarget::Resource("probe_clock");
-        assert_eq!(waits_of(&service, clock), [(TWO, Some(7))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, clock),
+            [(TWO, Some(7))]
+        );
         let ring = service.pending_reloads(RING);
         assert_eq!(
             ring.first()
@@ -1215,9 +1201,15 @@ mod tests {
     fn a_value_written_then_put_back_ends_its_pending_reload() {
         let mut service = probe_service();
         series(&mut service, &[("probe.ring@one", 5)]);
-        assert_eq!(waits_of(&service, RING), [(ONE, Some(5))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(5))]
+        );
         series(&mut service, &[("probe.ring@one", 2)]);
-        assert_eq!(waits_of(&service, RING), [(ONE, None)]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, None)]
+        );
     }
 
     /// A value that waits, written again while it waits, in the same lot or in a later one:
@@ -1229,12 +1221,18 @@ mod tests {
             &mut service,
             &[("probe.ring@one", 5), ("probe.ring@one", 6)],
         );
-        assert_eq!(waits_of(&service, RING), [(ONE, Some(6))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(6))]
+        );
         series(&mut service, &[("probe.ring@one", 7)]);
-        assert_eq!(waits_of(&service, RING), [(ONE, Some(7))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(7))]
+        );
         // A lot without a write of it says nothing of it.
         series(&mut service, &[("probe.steps@two", 4)]);
-        assert!(waits_of(&service, RING).is_empty());
+        assert!(crate::test_support::reload_waits(&service, RING).is_empty());
     }
 
     #[test]

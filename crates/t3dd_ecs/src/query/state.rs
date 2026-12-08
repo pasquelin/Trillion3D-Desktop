@@ -517,7 +517,6 @@ mod tests {
     use crate::query::{RowsChanged, With};
     use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
-    use crate::registry::rules::{EcsRules, test_facts};
     use crate::test_support::types_of;
 
     /// Marks of the tests, nine of them, each its own type.
@@ -625,11 +624,6 @@ mod tests {
         Ok(())
     }
 
-    /// The rules of a machine of a cache of 128 KiB and pages of 4 KiB.
-    fn rules() -> EcsRules {
-        EcsRules::with_rules(test_facts())
-    }
-
     /// Writes `kept` as the sums of the last plan of `state`, its count of changes left as is.
     fn keep<D: RowAccess, F: RowFilter>(state: &mut QueryState<D, F>, kept: WorkPlan) {
         assert!(state.planned.is_some(), "a plan to keep");
@@ -639,7 +633,7 @@ mod tests {
     #[test]
     fn a_plan_gives_the_sums_of_the_last_while_nothing_changed() -> Result<(), EcsError> {
         let types = types()?;
-        let world = World::new(&types, &rules())?;
+        let world = World::new(&types, &crate::test_support::test_rules())?;
         let mut state = QueryState::<&Gauge0>::new(&types)?;
         let first = state.plan_world(&world)?;
         // Sums no walk of this world gives, kept as those of the last plan.
@@ -651,14 +645,14 @@ mod tests {
         keep(&mut state, kept);
         assert_eq!(state.plan_world(&world)?, kept);
         // A plan that failed (built for other types): the next one sums again.
-        let world_of_other_types = World::new(&self::types()?, &rules())?;
+        let world_of_other_types = World::new(&self::types()?, &crate::test_support::test_rules())?;
         assert_eq!(
             state.plan_world(&world_of_other_types).err(),
             Some(EcsError::TypesChanged)
         );
         assert_eq!(state.plan_world(&world)?, first);
         // Another world, whose layouts changed as many times: its own sums.
-        let other = World::new(&types, &rules())?;
+        let other = World::new(&types, &crate::test_support::test_rules())?;
         assert_eq!(
             other.cells.stores.layout_changes(),
             world.cells.stores.layout_changes()
@@ -674,7 +668,7 @@ mod tests {
             gauge,
             true,
             &types,
-            &rules(),
+            &crate::test_support::test_rules(),
             &mut |_| Ok(()),
         )?;
         assert_eq!(
@@ -687,7 +681,7 @@ mod tests {
     #[test]
     fn a_plan_is_kept_past_a_point_of_application_that_moves_no_row() -> Result<(), EcsError> {
         let types = types()?;
-        let mut world = World::new(&types, &rules())?;
+        let mut world = World::new(&types, &crate::test_support::test_rules())?;
         let gauge = <Gauge0 as crate::Component>::DECL;
         world.create_now(&mut crate::ReflectedValues(&[(gauge, &Gauge0(1))]))?;
         let mut state = QueryState::<&Gauge0>::new(&types)?;

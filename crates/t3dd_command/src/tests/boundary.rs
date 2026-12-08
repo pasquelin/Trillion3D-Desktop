@@ -6,25 +6,12 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::settings::CommandSettingsChanged;
 
-/// A global command: applied in the service lot, on what it lends.
-fn world_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-    let value = value_as::<ValueArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .value;
-    let world = world_of(ctx.world()?)?;
-    world.value = value;
-    value_as_mut::<ValueResult>(out)
-        .ok_or_else(crate::gate::internal)?
-        .value = value;
-    Ok(Applied::Done)
-}
-
 static WORLD_SET: CommandDecl = CommandDecl::new(
     "gi.set",
     "Set the value every track shares.",
     desc!(ValueArgs),
     desc!(ValueResult),
-    Entry::Control(world_set),
+    Entry::Control(super::gi_set),
 )
 .examples(&[Example {
     args: "{\"value\":1}",
