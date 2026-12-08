@@ -356,31 +356,35 @@ pub fn map_entity_references(
     if swap_entity(value, &mut *map).is_some() {
         return Ok(());
     }
-    walk_references(value, map, &mut Judged::new(), (false, Reach::ROOT))
+    let desc = value.type_desc();
+    walk_references(value, map, &mut Judged::new(), (desc, false, Reach::ROOT))
 }
 
-/// Walks the parts of `value`, which is no reference and whose description was judged « may
-/// hold one », or is that of an item of a list judged so, at `reach`. `followed` says whether
+/// Walks the parts of `value`, which is no reference and whose description `desc` was judged
+/// « may hold one », or is that of an item of a list judged so, at `reach`. `desc` is the
+/// description the judgments met (that of the head, then the one each composite names for its
+/// field, and each container for its items), never the one the value gives: the compiler gives
+/// a constant no single address, and the verdicts are kept by address, so the one the value
+/// gives may miss a verdict already made, and judge its description again. `followed` says whether
 /// that judgment followed the whole chain of containers of the description: then the items of
 /// a list or of an optional value share the description judged with it, and are walked without
 /// a judgment of their own, nor a look at their chain; otherwise (the head of the value, judged
 /// by a walk that may stop at its depth alone, or a chain longer than a judgment follows) the
 /// items are judged once first, and that verdict says the same of theirs. Each field of a
 /// composite is judged on its own, once for the whole value (`judged`), on the description its
-/// composite names: the one the judgments meet (the compiler gives a constant no single
-/// address, so not the one the field's value gives).
+/// composite names: the one the judgments meet.
 fn walk_references(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
     judged: &mut Judged,
-    (followed, reach): (bool, Reach),
+    (desc, followed, reach): (&'static TypeDesc, bool, Reach),
 ) -> Result<(), EcsError> {
-    let Some(reach) = reach.entered_judged(value.type_desc(), judged)? else {
+    let Some(reach) = reach.entered_judged(desc, judged)? else {
         return Ok(());
     };
     #[cfg(test)]
     super::reference_table::mark_stack();
-    let Some(parts) = Parts::of(&*value, followed, judged) else {
+    let Some(parts) = Parts::of(&*value, desc, followed, judged) else {
         return Ok(());
     };
     let mut index = 0;
@@ -389,8 +393,8 @@ fn walk_references(
         if let Some(held) = held_entity(&*field) {
             here.named()?;
             write_mapped(field, held, &mut *map);
-        } else if let Some(followed) = parts.walk(index, &*field, judged) {
-            walk_references(field, map, judged, (followed, here))?;
+        } else if let Some((desc, followed)) = parts.walk(index, &*field, judged) {
+            walk_references(field, map, judged, (desc, followed, here))?;
         }
         index += 1;
     }
@@ -426,7 +430,14 @@ pub fn each_entity_reference(
         each(held, path);
         return Ok(());
     }
-    read_references(value, path, each, &mut judgments.0, (false, Reach::ROOT))
+    let desc = value.type_desc();
+    read_references(
+        value,
+        path,
+        each,
+        &mut judgments.0,
+        (desc, false, Reach::ROOT),
+    )
 }
 
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
@@ -457,14 +468,14 @@ fn read_references(
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
     judged: &mut Judged,
-    (followed, reach): (bool, Reach),
+    (desc, followed, reach): (&'static TypeDesc, bool, Reach),
 ) -> Result<(), EcsError> {
-    let Some(reach) = reach.entered_judged(value.type_desc(), judged)? else {
+    let Some(reach) = reach.entered_judged(desc, judged)? else {
         return Ok(());
     };
     #[cfg(test)]
     super::reference_table::mark_stack();
-    let Some(parts) = Parts::of(value, followed, judged) else {
+    let Some(parts) = Parts::of(value, desc, followed, judged) else {
         return Ok(());
     };
     let base = path.len();
@@ -476,9 +487,9 @@ fn read_references(
             parts.push_name(index, base, path);
             each(held, path);
             path.truncate(base);
-        } else if let Some(followed) = parts.walk(index, field, judged) {
+        } else if let Some((desc, followed)) = parts.walk(index, field, judged) {
             parts.push_name(index, base, path);
-            let read = read_references(field, path, each, judged, (followed, here));
+            let read = read_references(field, path, each, judged, (desc, followed, here));
             path.truncate(base);
             read?;
         }
@@ -490,9 +501,10 @@ fn read_references(
 /// What a walk of the references enters of one value: the items of a container, or the
 /// fields its description names. Written once for the walk that writes and the one that reads.
 struct Parts {
-    /// For a container, whether the judgment of its items followed their whole chain
-    /// (`followed` of `walk_references`); `None` for a composite.
-    items: Option<bool>,
+    /// For a container, the description of its items, the one its description names, and
+    /// whether the judgment of its items followed their whole chain (`followed` of
+    /// `walk_references`); `None` for a composite.
+    items: Option<(&'static TypeDesc, bool)>,
     /// The fields the description names: those of the current variant of an enumeration;
     /// none looked up for the items of a container, which are not judged.
     named: &'static [FieldDesc],
@@ -504,20 +516,32 @@ struct Parts {
 }
 
 impl Parts {
-    /// The parts of `value`, judged as `walk_references` says; `None` when its items hold no
-    /// reference: nothing entered. The current variant is asked of a composite only.
-    fn of(value: &dyn Reflect, followed: bool, judged: &mut Judged) -> Option<Self> {
-        let desc = value.type_desc();
-        let item = desc.item();
-        let items_followed = match item {
-            Some(item) if !followed => judged.verdict(item.type_desc()).walk()?,
-            _ => followed,
+    /// The parts of `value`, of the description `desc` the judgments met, judged as
+    /// `walk_references` says; `None` when its items hold no reference: nothing entered. The
+    /// current variant is asked of a composite only.
+    fn of(
+        value: &dyn Reflect,
+        desc: &'static TypeDesc,
+        followed: bool,
+        judged: &mut Judged,
+    ) -> Option<Self> {
+        let items = match desc.item() {
+            Some(item) => {
+                let item = item.type_desc();
+                let followed = if followed {
+                    true
+                } else {
+                    judged.verdict(item).walk()?
+                };
+                Some((item, followed))
+            }
+            None => None,
         };
         #[cfg(test)]
         VISITED.set(VISITED.get().saturating_add(1));
-        Some(match item {
+        Some(match items {
             Some(_) => Self {
-                items: Some(items_followed),
+                items,
                 named: &[],
                 head_bytes: 0,
                 stepped: !matches!(desc.value_kind, ValueKind::Optional),
@@ -552,18 +576,24 @@ impl Parts {
     }
 
     /// Whether the walk enters the part of rank `index`, `field`, which is no reference, and
-    /// how (`followed`): an item shares the verdict of its container; a field is judged on
+    /// how: the description it walks it on, and `followed`. An item shares the verdict of its
+    /// container, on the description the container names for its items; a field is judged on
     /// the description its composite names.
-    fn walk(&self, index: usize, field: &dyn Reflect, judged: &mut Judged) -> Option<bool> {
+    fn walk(
+        &self,
+        index: usize,
+        field: &dyn Reflect,
+        judged: &mut Judged,
+    ) -> Option<(&'static TypeDesc, bool)> {
         match self.items {
-            Some(followed) => Some(followed),
-            None => judged
-                .verdict(
-                    self.named
-                        .get(index)
-                        .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
-                )
-                .walk(),
+            Some(items) => Some(items),
+            None => {
+                let desc = self
+                    .named
+                    .get(index)
+                    .map_or_else(|| field.type_desc(), FieldDesc::type_desc);
+                judged.verdict(desc).walk().map(|followed| (desc, followed))
+            }
         }
     }
 
