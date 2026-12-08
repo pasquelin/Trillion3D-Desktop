@@ -912,14 +912,6 @@ fn class_outcome(
     }
 }
 
-/// A machine given rather than read, for the tests of the crate: one level per `(label, cores)`
-/// ([`CpuTopology::given_levels`]). Kept only for the test modules a lot in progress holds
-/// (`lot/P1-audit-ordonnanceur`); they take `given_levels` once it is merged.
-#[cfg(test)]
-pub(crate) fn given_machine(levels: &[(&str, u16)]) -> Result<CpuTopology, TaskError> {
-    Ok(CpuTopology::given_levels(levels)?)
-}
-
 #[cfg(test)]
 mod class_tests {
     use t3dd_topology::ClassMechanism;

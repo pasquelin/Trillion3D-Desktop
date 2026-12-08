@@ -888,7 +888,6 @@ mod thread_bodies;
 mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
-    use crate::participant::given_machine;
     use crate::{Count, Scheduler, SchedulerConfig, TaskError};
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
@@ -903,7 +902,10 @@ mod stop_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
+        )?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
@@ -967,7 +969,6 @@ pub(crate) mod priming_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::ended;
     use super::until;
-    use crate::participant::given_machine;
     use crate::priming::primings_of;
     use crate::{
         Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
@@ -1047,7 +1048,10 @@ pub(crate) mod priming_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(FRAME_WORKERS);
         config.service_workers = Count::Set(SERVICE_WORKERS);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &t3dd_topology::CpuTopology::given_levels(&[("Performance", 4)])?,
+        )?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
             instance: 1,
