@@ -111,7 +111,7 @@ impl Seeker {
                     .or_else(|| self.blocking(shared, Band::Deferred))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
-            Occupant::AttachedParticipant => self.as_participant(shared, no_service()),
+            Occupant::AttachedParticipant => self.as_participant(shared, no_service),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
             // A waited worker never searches here: it takes the shelf of the waited steps alone,
             // by `take_as_waited` (amendment 42 point 5 (b)).
@@ -120,15 +120,20 @@ impl Seeker {
     }
 
     /// What an attached participant takes: the bands of a frame, then, when it serves the bands
-    /// of the service (`serves_service`: no worker of service exists, or a thread that waits on
-    /// the service plays it meanwhile), those bands and the shelf of steps; otherwise the bands
-    /// of the service its inbox holds alone.
+    /// of the service (`serves_service`, read only once the bands of a frame are empty: no
+    /// worker of service exists, or a thread that waits on the service plays it meanwhile),
+    /// those bands and the shelf of steps; otherwise the bands of the service its inbox holds
+    /// alone.
     #[inline]
-    fn as_participant(&mut self, shared: &Shared, serves_service: bool) -> Option<Found> {
+    fn as_participant(
+        &mut self,
+        shared: &Shared,
+        serves_service: impl FnOnce() -> bool,
+    ) -> Option<Found> {
         self.band(shared, Band::Urgent, false)
             .or_else(|| self.band(shared, Band::Frame, false))
             .or_else(|| {
-                if serves_service {
+                if serves_service() {
                     self.band(shared, Band::Service, false)
                         .or_else(|| self.band(shared, Band::Deferred, false))
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
@@ -152,7 +157,7 @@ impl Seeker {
     #[inline]
     pub(crate) fn find_serving_service(&mut self, shared: &Shared) -> Option<Found> {
         match self.occupant {
-            Occupant::AttachedParticipant => self.as_participant(shared, true),
+            Occupant::AttachedParticipant => self.as_participant(shared, || true),
             _ => self.find(shared),
         }
     }

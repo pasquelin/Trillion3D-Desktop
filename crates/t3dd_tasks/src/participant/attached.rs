@@ -576,7 +576,7 @@ impl AttachedThread {
     /// `task.wait_inside_task` from inside a task this thread runs for another of its
     /// attachments: at once, nothing run — a task never runs other tasks inside it.
     pub fn pump(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
-        self.pump_bands(budget, false)
+        self.pump_bands::<false>(budget)
     }
 
     /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
@@ -589,12 +589,16 @@ impl AttachedThread {
     ///
     /// Those of `pump`.
     pub fn pump_service(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
-        self.pump_bands(budget, true)
+        self.pump_bands::<true>(budget)
     }
 
-    /// The body of `pump` and `pump_service`: `serving` says whether a `Participant` takes the
-    /// bands of the service whatever workers of service exist.
-    fn pump_bands(&mut self, budget: NanoDuration, serving: bool) -> Result<PumpReport, TaskError> {
+    /// The body of `pump` and `pump_service`: `SERVING` says whether a `Participant` takes the
+    /// bands of the service whatever workers of service exist; a constant, so that `pump` pays
+    /// no test for it per task.
+    fn pump_bands<const SERVING: bool>(
+        &mut self,
+        budget: NanoDuration,
+    ) -> Result<PumpReport, TaskError> {
         // From inside a task, never: refused at once, as a wait is.
         super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
@@ -616,7 +620,7 @@ impl AttachedThread {
             if keeps_time(shared, seeker.occupant) && keep_time(shared, place, arena) {
                 ran += 1;
             }
-            let found = if serving {
+            let found = if SERVING {
                 seeker.find_serving_service(shared)
             } else {
                 seeker.find(shared)
