@@ -2,7 +2,9 @@
 
 use core::any::Any;
 #[cfg(test)]
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::AtomicU64;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use core::sync::atomic::Ordering;
 #[cfg(test)]
 use std::sync::{Mutex, PoisonError};
 
@@ -11,6 +13,16 @@ use std::time::Instant;
 
 #[cfg(test)]
 use t3dd_base::NanoDuration;
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use core::sync::atomic::{AtomicBool, AtomicU32};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use std::sync::{OnceLock, Weak};
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::device::GpuDevice;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::retire::ServiceReport;
 
 use crate::backend::objects::ServiceNote;
 #[cfg(test)]
@@ -47,6 +59,56 @@ pub struct ReferenceDevice {
     /// What a test sets it to do otherwise than a plain device.
     #[cfg(test)]
     pub(super) trial: ReferenceTrial,
+    /// What a test of another program of the crate sets it to do otherwise than a plain device.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(super) levers: ReferenceLevers,
+}
+
+/// For the tests of the programs of the crate (`docs/design/gpu.md` amendment 34 line 5): two
+/// paths no realization takes on purpose, a `retire` refused and a service point asked from
+/// inside the service of the realization, set from the outside as `ReferenceTrial` sets the
+/// others. Under the two barriers of the rule of the test aids
+/// (docs/regles/07-conventions-rust.md): a shipped build, without debug assertions, has neither
+/// the fields nor their reads.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[derive(Debug, Default)]
+pub(super) struct ReferenceLevers {
+    /// Whether the next `retire` is refused.
+    refuse_retire: AtomicBool,
+    /// The device each service point serves from inside, once set.
+    serve_inside: OnceLock<Weak<GpuDevice>>,
+    /// The service points asked from inside that found the first one running.
+    found_running: AtomicU32,
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+impl ReferenceLevers {
+    /// Whether this `retire` is refused, the lever then put down: one load, the exchange made
+    /// only when it says so.
+    pub(super) fn retire_refused(&self) -> bool {
+        // Relaxed: a lever set by the thread of the test before the call it refuses.
+        self.refuse_retire.load(Ordering::Relaxed)
+            && self.refuse_retire.swap(false, Ordering::Relaxed)
+    }
+
+    /// Asks a service point of the device set, from inside this one, and counts it when it found
+    /// this one running: everything it says is what a service point says then, the requests
+    /// waiting aside. Nothing when no device is set, or when it is gone.
+    pub(super) fn serve_inside(&self) {
+        let Some(device) = self.serve_inside.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let nested = device.serve_objects();
+        if nested
+            == (ServiceReport {
+                waiting: nested.waiting,
+                ..ServiceReport::default()
+            })
+        {
+            // Relaxed: a count the test reads once the service points are done.
+            self.found_running.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// For the tests: how the reference makes its heaps and what its service point says, set as a
@@ -173,6 +235,31 @@ impl ReferenceDevice {
     }
 }
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+impl ReferenceDevice {
+    /// For the tests: the next `retire` returns `gpu.native_refused` (`a retirement`), once.
+    pub fn refuse_next_retire(&self) {
+        // Relaxed: read by the next `retire`, which the thread of the test calls after it.
+        self.levers.refuse_retire.store(true, Ordering::Relaxed);
+    }
+
+    /// For the tests: each service point of this realization first asks one of `device` (the
+    /// device opened on it), which finds it running; set once, a second device is not taken.
+    /// The realization counts those calls; the test asserts on the count
+    /// (`services_found_running`).
+    pub fn serve_from_inside_service(&self, device: Weak<GpuDevice>) {
+        // Set once: a second device would not be the one opened on this realization.
+        let _first = self.levers.serve_inside.set(device);
+    }
+
+    /// For the tests: the service points asked from inside a service of this realization that
+    /// found it running.
+    pub fn services_found_running(&self) -> u32 {
+        // Relaxed: read once the service points are done, on the thread that ran them.
+        self.levers.found_running.load(Ordering::Relaxed)
+    }
+}
+
 impl DeviceBackend for ReferenceDevice {
     fn as_any(&self) -> &dyn Any {
         self
@@ -212,5 +299,7 @@ pub(super) fn open(
         runtime: options.runtime.clone(),
         #[cfg(test)]
         trial: ReferenceTrial::default(),
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        levers: ReferenceLevers::default(),
     }))
 }

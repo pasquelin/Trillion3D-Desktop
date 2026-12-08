@@ -425,6 +425,12 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self.levers.retire_refused() {
+            return Err(GpuError::NativeRefused {
+                object: "a retirement",
+            });
+        }
         self.execution.retire(slot, &self.objects)
     }
 
@@ -433,6 +439,8 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn service(&self) -> ServiceNote {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.levers.serve_inside();
         self.readback.service(&self.objects);
         self.settle_reserves();
         self.service_note()
