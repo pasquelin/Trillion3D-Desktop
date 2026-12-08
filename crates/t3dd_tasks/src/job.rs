@@ -1114,17 +1114,24 @@ pub(crate) fn drop_left(shared: &Shared) {
 /// first: the walk finds the job, or the step reads the stop and lets the job go itself. Out of
 /// line, so that a task that is no step pays nothing for it in the participant's loop.
 #[inline(never)]
+///
+/// `past_budget`: the name of the job and the time it spent on the waited workers past its
+/// budget — sent back to the service before its post, only when it goes on.
 fn goes_on_unless_stopped(
     shared: &Shared,
     held: &JobPlace,
     place: u32,
     generation: u64,
     by: PostedBy,
+    past_budget: Option<(&'static str, u64)>,
 ) {
     core::sync::atomic::fence(Ordering::SeqCst);
     if shared.stopping.load(Ordering::Relaxed) {
         let_go_at_the_stop(held);
     } else {
+        if let Some((name, spent_ns)) = past_budget {
+            send_back_to_service(shared, held, name, spent_ns);
+        }
         requeue(shared, held, place, generation, by);
     }
 }
@@ -1211,21 +1218,14 @@ fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
     }
 }
 
-/// A step of the job `name` of `held` played on a waited worker, `spent` long (amendment 42
-/// point 5 (e)): counted, and its time added to the job's; past `task.waited_job_budget_ms`,
-/// the job goes back to the service until its end, said once — never when `goes_on` says the
-/// step was its last: nothing would go back. The step is never cut: a job of one long step
-/// passes the budget by one step at most. Two writes of the place, a read of the budget; the
-/// journal once per job.
-fn count_waited_step(
-    shared: &Shared,
-    held: &JobPlace,
-    name: &'static str,
-    spent: NanoDuration,
-    goes_on: bool,
-) {
-    let table = &shared.jobs;
-    table.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+/// A step of the job of `held` played on a waited worker, `spent` long (amendment 42 point 5
+/// (e)): counted, and its time added to the job's. Past `task.waited_job_budget_ms`, the time
+/// the job spent: the caller sends it back to the service (`send_back_to_service`) only once it
+/// knows the job goes on — never after its last step, nor when a stop lets it go. The step is
+/// never cut: a job of one long step passes the budget by one step at most. Two writes of the
+/// place, a read of the budget.
+fn count_waited_step(shared: &Shared, held: &JobPlace, spent: NanoDuration) -> Option<u64> {
+    shared.jobs.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
     let total = held
         .waited_spent_ns
         .load(Ordering::Relaxed)
@@ -1233,9 +1233,15 @@ fn count_waited_step(
     // Only the participant that plays the step writes it: one step of a job at a time.
     held.waited_spent_ns.store(total, Ordering::Relaxed);
     let budget = shared.tunables.waited_budget_ns.load(Ordering::Relaxed);
-    if goes_on && total > budget && !held.demoted.swap(true, Ordering::Relaxed) {
-        table.waited_demotions.fetch_add(1, Ordering::Relaxed);
-        demoted_from_the_waited_workers(name, total);
+    (total > budget).then_some(total)
+}
+
+/// The job `name` of `held`, which goes on, passed its budget on the waited workers with
+/// `spent_ns`: its next steps go back to the service until its end, counted and said once.
+fn send_back_to_service(shared: &Shared, held: &JobPlace, name: &'static str, spent_ns: u64) {
+    if !held.demoted.swap(true, Ordering::Relaxed) {
+        shared.jobs.waited_demotions.fetch_add(1, Ordering::Relaxed);
+        demoted_from_the_waited_workers(name, spent_ns);
     }
 }
 
@@ -1351,10 +1357,15 @@ pub(crate) fn run_step(
             };
             let spent = shared.clock.now().saturating_since(started);
             count_step(shared, name, spent);
-            if waited {
-                count_waited_step(shared, held, name, spent, continues);
-            }
+            let past_budget = if waited {
+                count_waited_step(shared, held, spent)
+            } else {
+                None
+            };
             if continues {
+                if let Some(spent_ns) = past_budget {
+                    send_back_to_service(shared, held, name, spent_ns);
+                }
                 requeue(shared, held, place, generation, by);
             } else {
                 end(shared, place, Ending::Finished);
@@ -1395,14 +1406,16 @@ pub(crate) fn run_step(
             let name = job.name();
             let spent = shared.clock.now().saturating_since(started);
             let overran = count_step(shared, name, spent);
-            if waited {
-                count_waited_step(shared, held, name, spent, step == JobStep::Continue);
-            }
+            let past_budget = if waited {
+                count_waited_step(shared, held, spent).map(|spent_ns| (name, spent_ns))
+            } else {
+                None
+            };
             demote_on_overruns(shared, held, name, overran);
             match step {
                 JobStep::Continue => {
                     put_work(held, Work::Stepped(job));
-                    goes_on_unless_stopped(shared, held, place, generation, by);
+                    goes_on_unless_stopped(shared, held, place, generation, by, past_budget);
                 }
                 JobStep::Done => {
                     drop(job);

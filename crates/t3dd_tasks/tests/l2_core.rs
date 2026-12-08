@@ -60,12 +60,15 @@ fn tasks_of_every_band_run_on_the_workers() {
             );
         }
         let status = scheduler.status();
-        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside.
-        assert_eq!(status.live_workers, 4 + counts.waited);
+        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside, read
+        // now.
+        let now = scheduler.worker_counts();
+        assert_eq!(status.live_workers, 4 + now.waited);
         assert!(status.counters.iter().sum::<u64>() > 0);
         // At most the workers of service are left, those at rest, which leave on their own.
         // The waited workers rest as those of service do (`ordonnanceur.md` amendment 42).
-        assert!(scheduler.stop().workers_left <= counts.service + counts.waited);
+        let now = scheduler.worker_counts();
+        assert!(scheduler.stop().workers_left <= now.service + now.waited);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

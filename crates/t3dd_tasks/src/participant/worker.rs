@@ -555,22 +555,26 @@ fn waited_class_holds(
 /// (f), (g)). Off every image: once per waited worker.
 ///
 /// Its departure is decided first, so that `occupants_staying` no longer counts it and an
-/// application that follows makes a new one; then the reason is written, which an application
-/// that grows nothing keeps (`apply_waited`); then the count applied goes down by one.
+/// application that follows makes a new one. Only a worker that was staying — not one a
+/// reduction asked to leave already, which the count applied no longer holds — lowers the count
+/// applied by one, which `apply_waited` wrote before it made the worker; the last one gone
+/// writes why none runs.
 #[cold]
 fn waited_class_refused(shared: &Shared, place: usize) {
     let state = &shared.slots[place].state;
     // Asked, then decided: a growth that keeps a waited worker asked to leave finds it decided.
-    state.ask_to_leave();
+    let was_staying = state.ask_to_leave();
     state.decide_to_leave();
-    shared.set_waited_absence(WaitedAbsence::ClassRefused);
-    let _lowered =
-        shared
-            .tunables
-            .wanted_waited
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |applied| {
-                Some(applied.saturating_sub(1))
-            });
+    if was_staying {
+        let before = shared.tunables.wanted_waited.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |applied| Some(applied.saturating_sub(1)),
+        );
+        if before.is_ok_and(|applied| applied <= 1) {
+            shared.set_waited_absence(WaitedAbsence::ClassRefused);
+        }
+    }
     t3dd_journal::journal!(
         warn,
         "task",
@@ -648,11 +652,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if !class_holds {
         waited_class_refused(shared, place);
         rests(shared, slot);
-        waited_leaves(shared, false);
-        shared
-            .graphs
-            .at_rest(shared, place, &mut stage.graphs, true);
-        leave(shared, place, start.thread_place);
+        // Never counted free, never searching: it played nothing.
+        let mut marks = Marks::NONE;
+        gives_back_and_leaves(shared, &start, &mut marks, false, &mut stage.graphs);
         return;
     }
     // Born, it plays the priming tasks published before its birth, before its first search: a
@@ -3092,6 +3094,8 @@ mod waited_tests {
         lasts: Duration,
         log: Log,
         running: Option<Arc<(AtomicU32, AtomicU32)>>,
+        /// A task of the band `Frame` its first step posts as it ends, from its worker.
+        then_post: Option<&'static crate::fixed::TaskKind>,
     }
 
     impl Probe {
@@ -3103,12 +3107,13 @@ mod waited_tests {
                 lasts: Duration::ZERO,
                 log: Arc::clone(log),
                 running: None,
+                then_post: None,
             }
         }
     }
 
     impl SteppedJob for Probe {
-        fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
             if let Some(running) = &self.running {
                 let now = running.0.fetch_add(1, Ordering::AcqRel) + 1;
                 running.1.fetch_max(now, Ordering::AcqRel);
@@ -3119,6 +3124,11 @@ mod waited_tests {
                 .push((self.name, role_of_thread()));
             if let Some(latch) = self.latch.take() {
                 let _ = until(|| latch.load(Ordering::Acquire));
+            }
+            if let Some(kind) = self.then_post.take() {
+                let posted =
+                    ctx.spawn_fixed(kind, crate::fixed::TaskPayload::default(), Band::Frame);
+                assert!(posted.is_ok(), "{posted:?}");
             }
             if !self.lasts.is_zero() {
                 std::thread::sleep(self.lasts);
@@ -3713,13 +3723,38 @@ mod waited_tests {
         Ok(())
     }
 
+    /// Held until the test lets go: the task of a frame the worker of service that gives its
+    /// place back in (s) takes first.
+    static FRAME_TASK_HELD: AtomicBool = AtomicBool::new(true);
+
+    fn held_frame_task(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        let _ = until(|| !FRAME_TASK_HELD.load(Ordering::Acquire));
+    }
+
+    static HELD_FRAME_TASK: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.held_frame_task",
+        run: held_frame_task,
+    };
+
     /// (s) The waited worker held by a waited step, the other place of the cap held by a step of
-    /// the background on a worker of service, a second waited step posted: the worker of
-    /// service that gives its place back takes the waited step itself, and wakes no other worker
-    /// of service (amendment 46 point 11).
+    /// the background on a worker of service, a second waited step posted. The worker of service
+    /// that gives its place back takes first a task of a frame of its own queue, which it posted
+    /// at the end of its step (the service helps the frame, the last task left to the fast
+    /// family: nobody else is woken for it): the place given back wakes the other worker of
+    /// service, asleep, which plays the waited step without waiting for that task (amendment 46
+    /// point 11 (a)).
     #[test]
-    fn a_place_given_back_by_a_worker_of_service_wakes_no_other() -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(2, |config| config.max_blocking = Count::Set(2))?;
+    fn a_waited_step_never_waits_for_the_next_task_of_the_worker_that_gives_its_place_back()
+    -> Result<(), TaskError> {
+        // Two levels: the last task of a frame is left to the fast family (`task.tail_fast_only`).
+        let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
+        let mut config = SchedulerConfig::for_tests(0, 2);
+        config.service_class = Some(ThreadClass::Idle);
+        config.waited_workers = 1;
+        config.max_blocking = Count::Set(2);
+        config.service_helps_frame = crate::participant::Choice::On;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        assert!(waited_free_reaches(&scheduler, 1));
         let shared = &scheduler.shared;
         let log = Log::default();
         let held_waited = Arc::new(AtomicBool::new(false));
@@ -3728,7 +3763,17 @@ mod waited_tests {
         let first = spawn_command_steps(&scheduler, Box::new(first), JobPriority::Interactive)?;
         assert!(until(|| roles(&log, "test.first") == ["waited"]));
         let held_cap = Arc::new(AtomicBool::new(false));
-        let holder = hold_the_cap(&scheduler, &log, &held_cap)?;
+        let mut holder = Probe::new("test.holder", 1, &log);
+        holder.latch = Some(Arc::clone(&held_cap));
+        holder.then_post = Some(&HELD_FRAME_TASK);
+        let holder = scheduler.job_spawner().spawn_job(
+            Box::new(holder),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        assert!(until(|| !roles(&log, "test.holder").is_empty()));
         let second = spawn_command_steps(
             &scheduler,
             Box::new(Probe::new("test.second", 1, &log)),
@@ -3738,16 +3783,15 @@ mod waited_tests {
         assert!(until(|| shared.sleep.sleepers[Family::Service.index()]
             .count()
             == 1));
-        let service_wakes = wakes_of(&scheduler, Occupant::ServiceWorker);
+        FRAME_TASK_HELD.store(true, Ordering::Release);
         held_cap.store(true, Ordering::Release);
-        assert!(until(
-            || ended(&scheduler, second) && ended(&scheduler, holder)
-        ));
-        assert_eq!(roles(&log, "test.second"), ["service"]);
-        assert!(until(|| shared.sleep.sleepers[Family::Service.index()]
-            .count()
-            == 2));
-        assert_eq!(wakes_of(&scheduler, Occupant::ServiceWorker), service_wakes);
+        let ran_meanwhile = until(|| ended(&scheduler, second));
+        FRAME_TASK_HELD.store(false, Ordering::Release);
+        assert!(
+            ran_meanwhile,
+            "the waited step waited for the next task of the worker"
+        );
+        assert!(until(|| ended(&scheduler, holder)));
         held_waited.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, first)));
         Ok(())

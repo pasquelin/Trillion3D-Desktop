@@ -410,12 +410,11 @@ fn waited_for_service(shared: &Shared, by: Releaser) -> Option<Found> {
 /// Who gives back a place of the cap of the blocking tasks: what it looks at itself next.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Releaser {
-    /// A waited worker: the shelf of the waited steps, and nothing else.
+    /// A waited worker: the shelf of the waited steps, and nothing else, right after.
     Waited,
-    /// A worker of service: every shelf of the service, that of the waited steps while no
-    /// waited worker is free.
-    Service,
-    /// Another participant: an attached thread that serves the service family without workers.
+    /// Another participant — a worker of service, an attached thread that serves the service
+    /// family without workers —: it may look at other work first (the bands of an image, the
+    /// band `Service`, the shelf of steps), so a waited token is never left to its next look.
     Other,
 }
 
@@ -424,7 +423,6 @@ impl Releaser {
     pub(crate) fn of(occupant: Occupant) -> Self {
         match occupant {
             Occupant::WaitedWorker => Self::Waited,
-            Occupant::ServiceWorker => Self::Service,
             _ => Self::Other,
         }
     }
@@ -435,10 +433,9 @@ impl Releaser {
 /// free waited workers read. A waited token waits and a waited worker is free: one asleep is
 /// woken — one that searches sees the place in the last look of its sleep (S), whose
 /// announcement and R1 the two barriers order —; a waited token waits and no waited worker is
-/// free: a sleeper of service is woken — unless a worker of service gives it back, which looks
-/// itself next and takes the token, the shelf of the waited steps being its while no waited
-/// worker is free: no second worker of service is woken for it (amendment 46 point 11, DEC-080).
-/// A waited worker gives it back: it looks at the shelf of the waited steps itself next, and
+/// free: a sleeper of service is woken, even when a worker of service gives it back — it may
+/// take other work of the service before it looks at the shelf of the waited steps (amendment 46
+/// point 11 (a)). A waited worker gives it back: it looks at the shelf of the waited steps itself next, and
 /// takes no other blocking task: with no waited token, a blocking task that waited for the place
 /// wakes a sleeper of service. At most one wake per place given back; with no waited token and
 /// a worker of service giving it back, the rule before the amendment: it looks itself.
@@ -449,15 +446,8 @@ pub(crate) fn release_blocking_place(shared: &Shared, by: Releaser) {
     fence(Ordering::SeqCst);
     // R3.
     if shared.waited_pending(Ordering::SeqCst) > 0 {
-        match by {
-            Releaser::Waited => {}
-            // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
-            Releaser::Service => {
-                if shared.waited_free.load(Ordering::SeqCst) > 0 {
-                    wake_waited(shared, 0);
-                }
-            }
-            Releaser::Other => wake_for_waited_token(shared, 0),
+        if by == Releaser::Other {
+            wake_for_waited_token(shared, 0);
         }
     } else if by == Releaser::Waited
         && (!shared.globals.is_empty(Shelf::Blocking(Band::Service))

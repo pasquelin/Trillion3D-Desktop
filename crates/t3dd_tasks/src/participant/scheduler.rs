@@ -344,7 +344,8 @@ impl SchedulerControl {
 
     /// Starts `count` more waited workers (amendment 42 point 5 (b)), in free places, after the
     /// workers of the two families: never placed on units, never stealing, so with no domain.
-    fn grow_waited(&self, count: u32) -> Result<(), TaskError> {
+    /// Fails with the number kept or started before the error.
+    fn grow_waited(&self, count: u32) -> Result<(), (u32, TaskError)> {
         let shared = &self.shared;
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
         for place in 0..shared.worker_places {
@@ -356,19 +357,23 @@ impl SchedulerControl {
                 continue;
             }
             if shared.stopping.load(Ordering::Acquire) {
-                return Err(TaskError::Stopping);
+                return Err((started, TaskError::Stopping));
             }
             for mask in shared.domain_masks.iter() {
                 mask.remove(place, Ordering::Relaxed);
             }
             slot.state.domain.store(super::NO_DOMAIN, Ordering::Relaxed);
-            spawn_worker(shared, place, Family::Service, None, true)?;
+            spawn_worker(shared, place, Family::Service, None, true)
+                .map_err(|error| (started, error))?;
             started += 1;
         }
         if started < count {
-            return Err(TaskError::TooManyThreads {
-                places: "the workers (`task.max_participants`)",
-            });
+            return Err((
+                started,
+                TaskError::TooManyThreads {
+                    places: "the workers (`task.max_participants`)",
+                },
+            ));
         }
         Ok(())
     }
@@ -382,51 +387,47 @@ impl SchedulerControl {
     /// none does, written for `task.worker.list` and `WorkerCounts`.
     fn apply_waited(&self, resolved: &Resolved) {
         let shared = &self.shared;
+        let tunables = &shared.tunables;
         let wanted = resolved.counts.waited;
         let have = shared.occupants_staying(Occupant::WaitedWorker);
-        let mut absence = resolved.waited_absence;
-        let mut grew = false;
-        let applied = if wanted > have {
-            if !super::creator_reaches(shared.tunables.waited_class()) {
-                absence = WaitedAbsence::WaitingForAHigherCreator;
-                have
-            } else if let Err(error) = self.grow_waited(wanted - have) {
-                absence = WaitedAbsence::NoThread;
+        if wanted > have {
+            if !super::creator_reaches(tunables.waited_class()) {
+                if have == 0 {
+                    shared.set_waited_absence(WaitedAbsence::WaitingForAHigherCreator);
+                }
+                return;
+            }
+            // The count applied and the reason written before any worker is made: a worker
+            // born that refuses its class lowers a count already there, and writes its reason
+            // after this one (`waited_class_refused`); nothing written after its birth undoes it.
+            tunables.wanted_waited.store(wanted, Ordering::Release);
+            shared.set_waited_absence(WaitedAbsence::None);
+            if let Err((started, error)) = self.grow_waited(wanted - have) {
                 t3dd_journal::journal!(
                     info,
                     "task",
                     "a waited worker was not made ({}): the steps of the commands a person waits for go to the workers of service",
                     t3dd_base::HasErrorCode::code(&error).as_str()
                 );
-                shared.occupants_staying(Occupant::WaitedWorker)
-            } else {
-                grew = true;
-                wanted
+                // The workers not made leave the count; the last place missing says why.
+                let missing = wanted - have - started;
+                let before = tunables.wanted_waited.try_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |applied| Some(applied.saturating_sub(missing)),
+                );
+                if before.is_ok_and(|applied| applied <= missing) {
+                    shared.set_waited_absence(WaitedAbsence::NoThread);
+                }
             }
         } else {
             if wanted < have {
                 self.shrink(Occupant::WaitedWorker, have - wanted);
+                tunables.wanted_waited.store(wanted, Ordering::Release);
             }
-            wanted
-        };
-        shared
-            .tunables
-            .wanted_waited
-            .store(applied, Ordering::Relaxed);
-        if applied == 0 {
-            shared.set_waited_absence(absence);
-        } else if grew {
-            shared.set_waited_absence(WaitedAbsence::None);
-        } else {
-            // Nothing grew: a waited worker that refused its class after `have` was read keeps
-            // its reason, written after its departure (`waited_class_refused`), by one exchange.
-            let _kept =
-                shared
-                    .waited_absence
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
-                        (now != WaitedAbsence::ClassRefused as u8)
-                            .then_some(WaitedAbsence::None as u8)
-                    });
+            if wanted == 0 {
+                shared.set_waited_absence(resolved.waited_absence);
+            }
         }
     }
 
