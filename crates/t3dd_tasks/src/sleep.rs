@@ -1260,8 +1260,7 @@ mod calibration_tests {
     fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
         use crate::commands::TaskSpinCalibrationSettings;
 
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        let config = SchedulerConfig::for_tests(0, 0);
         let scheduler = Scheduler::start_with(
             &config,
             &CpuTopology::given_one_level(2)?,
@@ -1302,8 +1301,7 @@ mod calibration_tests {
     /// answering: the answer never overwrites it, and the ponger always ends.
     #[test]
     fn the_ponger_always_ends_when_the_pinger_stops_at_its_bound() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        let config = SchedulerConfig::for_tests(0, 0);
         let scheduler = Scheduler::start_with(
             &config,
             &CpuTopology::given_one_level(2)?,

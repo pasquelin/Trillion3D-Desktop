@@ -3,12 +3,12 @@
 //! written; a call that waits for a person; a game action, queued for the boundary of its track.
 
 use std::sync::Arc;
-use t3dd_command::HostFacts;
-pub(super) use t3dd_command::test_support::HeldJobs;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+pub(super) use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    CommandSettingsValues, Registry, RegistryBuilder, command_args, command_result, command_set,
+    CommandSettingsValues, HostFacts, Registry, RegistryBuilder, command_args, command_result,
+    command_set,
 };
 
 use t3dd_settings::commands::{SETTING_COMMANDS, SettingsCatalog};

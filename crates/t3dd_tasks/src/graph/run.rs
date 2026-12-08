@@ -1926,19 +1926,8 @@ mod tests {
     /// release, never by the virtual source (amendment 14 point 10).
     #[test]
     fn a_release_refused_names_its_first_successor() {
-        let mut config = SchedulerConfig::for_tests(0, 0);
-        config.global_queue_slots = Count::Set(FEWEST_GLOBAL);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
-        let Ok(mut me) = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        else {
-            panic!("not attached");
-        };
+        let (scheduler, mut me) =
+            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let node = |name| {
             NodeSpec::new(
                 name,
@@ -2045,15 +2034,11 @@ mod tests {
         )
     }
 
-    /// `with_graph`, on `SchedulerConfig::for_tests(0, 0)` — no worker — changed by `change`.
-    fn with_config(
+    /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)` changed by
+    /// `change`, on a machine of one core, and the test thread attached to it.
+    fn attached_alone(
         change: impl FnOnce(&mut SchedulerConfig),
-        before: Vec<NodeSpec>,
-    ) -> (
-        Scheduler,
-        crate::participant::AttachedThread,
-        crate::graph::GraphSlot,
-    ) {
+    ) -> (Scheduler, crate::participant::AttachedThread) {
         let mut config = SchedulerConfig::for_tests(0, 0);
         change(&mut config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
@@ -2067,6 +2052,20 @@ mod tests {
         else {
             panic!("not attached");
         };
+        (scheduler, me)
+    }
+
+    /// `with_graph` with the global shelf by default, and the settings `change` makes: the
+    /// scheduler of `attached_alone`, a graph of `before` then the milestone `loaded`, installed.
+    fn with_config(
+        change: impl FnOnce(&mut SchedulerConfig),
+        before: Vec<NodeSpec>,
+    ) -> (
+        Scheduler,
+        crate::participant::AttachedThread,
+        crate::graph::GraphSlot,
+    ) {
+        let (scheduler, me) = attached_alone(change);
         let mut nodes = before;
         nodes.push(NodeSpec::new(
             "loaded",

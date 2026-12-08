@@ -16,11 +16,12 @@ use std::sync::{Arc, mpsc};
 
 use l4_common::{one_level, until, within};
 use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_tasks::test_support::exclusive_task;
 use t3dd_tasks::{
-    Band, DedicatedContext, DedicatedSpec, DedicatedThread, ExclusiveOutcome, ExclusiveTask,
-    GraphError, GraphSpec, LaneSpec, NodeKind, NodeSpec, OrderConstraint, OwnedReport, RunInput,
-    Scheduler, SchedulerConfig, TaskContext, TaskError, TaskFault, TaskKind, TaskOpener, TaskOwner,
-    TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
+    Band, DedicatedContext, DedicatedSpec, DedicatedThread, ExclusiveOutcome, GraphError,
+    GraphSpec, LaneSpec, NodeKind, NodeSpec, OrderConstraint, OwnedReport, Scheduler,
+    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
+    TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
 use thread_bodies::{ended, until_asked, until_released};
 
@@ -421,26 +422,13 @@ fn nothing_queued_outlives_scheduler_stop() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// An exclusive node of the tests, which does nothing.
-struct Idle;
-
-impl ExclusiveTask for Idle {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        Ok(ExclusiveOutcome::Continue)
-    }
-}
-
 /// Two nodes, the second after the first; `broken`, the second after a node that is not.
 fn two_nodes(broken: bool) -> GraphSpec {
     let node = |name| {
         NodeSpec::new(
             name,
             ModuleName("test"),
-            NodeKind::Exclusive(Box::new(Idle)),
+            NodeKind::Exclusive(exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue))),
         )
     };
     let first = node("test.first");

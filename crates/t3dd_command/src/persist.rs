@@ -9,7 +9,9 @@
 //! read never writes.
 
 use core::fmt::{self, Write as _};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -1888,38 +1890,44 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 #[derive(Default)]
 pub struct MemoryStorage {
     files: Mutex<BTreeMap<StoragePath, Vec<u8>>>,
-    /// The locks held as another writer would (`hold_lock`), a lever of the tests.
+    /// What the levers of the tests set and count; absent from a shipped build.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    levers: TestLevers,
+    pending: PendingNames,
+}
+
+/// What the levers of the tests of a `MemoryStorage` set and count, in one place under the
+/// two barriers of the option `test-support` (docs/design/commandes.md amendment 50 point 4,
+/// amendment 57 point 2): a shipped build holds none of it, and its operations take no lock
+/// nor atomic for it.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[derive(Default)]
+struct TestLevers {
+    /// The locks held as another writer would (`hold_lock`).
     locked: Mutex<Vec<StoragePath>>,
     /// Locks as some systems take them: held until dropped, refusing another lock and any
     /// reading of their file (`exclusive_locks`).
     exclusive: AtomicBool,
     /// The files whose lock is held, in that mode.
     taken: std::sync::Arc<Mutex<Vec<StoragePath>>>,
-    /// The writes after which every write fails (`fail_writes_after`), a lever of the tests.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    /// The writes after which every write fails (`fail_writes_after`; 0: never).
     fail_writes_after: AtomicU64,
     /// The writes counted against that limit.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     writes: AtomicU64,
+    /// Every operation answers later, at `release` (`answer_later`).
     later: AtomicBool,
     /// An operation that answers later is applied when its answer is released, not when it
     /// is begun: the order the tests see is the order of the answers.
     at_release: AtomicBool,
-    /// The operations begun, all modes; a count of the tests.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    /// The operations begun, all modes.
     begun: AtomicU64,
-    /// The lists of the folder of the resume records (`pending/`), all modes; a count of the
-    /// tests.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    /// The lists of the folder of the resume records (`pending/`), all modes.
     pending_lists: AtomicU64,
-    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart; a count
-    /// of the tests.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart.
     locks_tried: AtomicU64,
-    /// The removals of the files whose names end so fail (`""` for all), a lever of the tests.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    /// The removals of the files whose names end so fail (`""` for all).
     fail_removes: Mutex<Option<String>>,
+    /// The last ticket given to an operation that answers later.
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
     held: Mutex<Vec<(StorageTicket, StorageWake, HeldOp)>>,
@@ -1927,7 +1935,6 @@ pub struct MemoryStorage {
     finished: Mutex<Vec<(StorageTicket, StorageResult)>>,
     /// Wakes of the operations released, until collected.
     wakes: Mutex<Vec<StorageWake>>,
-    pending: PendingNames,
 }
 
 impl MemoryStorage {
@@ -1939,40 +1946,42 @@ impl MemoryStorage {
     /// Makes every write after the `count`-th fail (0: never).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_writes_after(&self, count: u64) {
-        self.fail_writes_after.store(count, Ordering::Relaxed);
-        self.writes.store(0, Ordering::Relaxed);
+        self.levers
+            .fail_writes_after
+            .store(count, Ordering::Relaxed);
+        self.levers.writes.store(0, Ordering::Relaxed);
     }
 
     /// Makes the locks exclusive, as some systems take them: a lock is held until dropped,
     /// and a file locked refuses another lock and any reading.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn exclusive_locks(&self, exclusive: bool) {
-        self.exclusive.store(exclusive, Ordering::Relaxed);
+        self.levers.exclusive.store(exclusive, Ordering::Relaxed);
     }
 
     /// Applies an operation that answers later when its answer is released (`true`), or
     /// when it is begun (`false`, the default).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn apply_at_release(&self, at_release: bool) {
-        self.at_release.store(at_release, Ordering::Relaxed);
+        self.levers.at_release.store(at_release, Ordering::Relaxed);
     }
 
     /// The operations begun so far.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn begun(&self) -> u64 {
-        self.begun.load(Ordering::Relaxed)
+        self.levers.begun.load(Ordering::Relaxed)
     }
 
     /// The lists of the folder of the resume records (`pending/`) so far.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn listed(&self) -> u64 {
-        self.pending_lists.load(Ordering::Relaxed)
+        self.levers.pending_lists.load(Ordering::Relaxed)
     }
 
     /// The locks tried alone so far (`try_lock`), taken or not.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn locks_tried(&self) -> u64 {
-        self.locks_tried.load(Ordering::Relaxed)
+        self.levers.locks_tried.load(Ordering::Relaxed)
     }
 
     /// The answers not yet taken: held, or released and never taken.
@@ -1980,6 +1989,7 @@ impl MemoryStorage {
     pub fn unanswered(&self) -> usize {
         self.held()
             + self
+                .levers
                 .finished
                 .lock()
                 .map(|finished| finished.len())
@@ -1989,13 +1999,14 @@ impl MemoryStorage {
     /// Makes every operation answer later (`true`) or at once (`false`).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn answer_later(&self, later: bool) {
-        self.later.store(later, Ordering::Relaxed);
+        self.levers.later.store(later, Ordering::Relaxed);
     }
 
     /// Ends every operation begun later: their wakes are announced. The number ended.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn release(&self) -> usize {
         let held = self
+            .levers
             .held
             .lock()
             .map(|mut held| core::mem::take(&mut *held))
@@ -2012,7 +2023,9 @@ impl MemoryStorage {
                 (ticket, wake, answer)
             })
             .collect();
-        if let (Ok(mut finished), Ok(mut wakes)) = (self.finished.lock(), self.wakes.lock()) {
+        if let (Ok(mut finished), Ok(mut wakes)) =
+            (self.levers.finished.lock(), self.levers.wakes.lock())
+        {
             for (ticket, wake, answer) in answered {
                 finished.push((ticket, answer));
                 wakes.push(wake);
@@ -2024,7 +2037,11 @@ impl MemoryStorage {
     /// The operations begun later and not yet released.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn held(&self) -> usize {
-        self.held.lock().map(|held| held.len()).unwrap_or_default()
+        self.levers
+            .held
+            .lock()
+            .map(|held| held.len())
+            .unwrap_or_default()
     }
 
     /// Every file and its bytes.
@@ -2038,8 +2055,10 @@ impl MemoryStorage {
 
     /// The bytes of a file, now.
     pub fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
-        if self.exclusive.load(Ordering::Relaxed)
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self.levers.exclusive.load(Ordering::Relaxed)
             && self
+                .levers
                 .taken
                 .lock()
                 .map_err(|_| Self::poisoned(path))?
@@ -2126,7 +2145,7 @@ impl MemoryStorage {
     /// Makes the removals of the files whose names end with `ending` fail (`None`: none).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_removes_ending(&self, ending: Option<&str>) {
-        if let Ok(mut failing) = self.fail_removes.lock() {
+        if let Ok(mut failing) = self.levers.fail_removes.lock() {
             *failing = ending.map(str::to_owned);
         }
     }
@@ -2134,7 +2153,7 @@ impl MemoryStorage {
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn hold_lock(&self, path: &StoragePath) {
-        if let Ok(mut locked) = self.locked.lock() {
+        if let Ok(mut locked) = self.levers.locked.lock() {
             locked.push(path.clone());
         }
     }
@@ -2164,7 +2183,7 @@ impl MemoryStorage {
             StorageOp::List(folder) => {
                 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                 if folder.root == StorageRoot::Backup && folder.relative == PENDING_FOLDER {
-                    self.pending_lists.fetch_add(1, Ordering::Relaxed);
+                    self.levers.pending_lists.fetch_add(1, Ordering::Relaxed);
                 }
                 self.list(folder).map(StorageAnswer::Names)
             }
@@ -2191,7 +2210,7 @@ impl MemoryStorage {
     /// Whether the removal of `path` fails, as `fail_removes_ending` asked.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn removal_fails(&self, path: &StoragePath) -> bool {
-        self.fail_removes.lock().is_ok_and(|ending| {
+        self.levers.fail_removes.lock().is_ok_and(|ending| {
             ending
                 .as_ref()
                 .is_some_and(|ending| path.relative.ends_with(ending.as_str()))
@@ -2201,8 +2220,8 @@ impl MemoryStorage {
     /// Counts a write against the limit of `fail_writes_after`: past it, the write fails.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn count_write(&self, path: &StoragePath) -> Result<(), StorageError> {
-        let limit = self.fail_writes_after.load(Ordering::Relaxed);
-        let done = self.writes.fetch_add(1, Ordering::Relaxed);
+        let limit = self.levers.fail_writes_after.load(Ordering::Relaxed);
+        let done = self.levers.writes.fetch_add(1, Ordering::Relaxed);
         if limit != 0 && done >= limit {
             return Err(StorageError::failed(path, "failure of test".to_owned()));
         }
@@ -2210,9 +2229,10 @@ impl MemoryStorage {
     }
 
     /// Takes the lock of `path`: `None` when another holder has it.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn lock_file(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if self
+            .levers
             .locked
             .lock()
             .map_err(|_| Self::poisoned(path))?
@@ -2220,17 +2240,23 @@ impl MemoryStorage {
         {
             return Ok(None);
         }
-        if !self.exclusive.load(Ordering::Relaxed) {
-            return Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))));
+        if self.levers.exclusive.load(Ordering::Relaxed) {
+            let mut taken = self.levers.taken.lock().map_err(|_| Self::poisoned(path))?;
+            if taken.contains(path) {
+                return Ok(None);
+            }
+            taken.push(path.clone());
+            return Ok(Some(StorageLock::new(Box::new(MemoryLock {
+                held: Some((std::sync::Arc::clone(&self.levers.taken), path.clone())),
+            }))));
         }
-        let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
-        if taken.contains(path) {
-            return Ok(None);
-        }
-        taken.push(path.clone());
-        Ok(Some(StorageLock::new(Box::new(MemoryLock {
-            held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
-        }))))
+        Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))))
+    }
+
+    /// Takes the lock of a file: without the levers, no other holder ever has it.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn lock_file(&self, _path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))))
     }
 
     fn poisoned(path: &StoragePath) -> StorageError {
@@ -2265,12 +2291,14 @@ impl Drop for MemoryLock {
 
 /// An operation a `MemoryStorage` holds until it releases its answer: answered already, or
 /// whole, to apply then.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 enum HeldOp {
     Answered(StorageResult),
     Whole(OwnedOp),
 }
 
 /// An operation of storage with what it names copied.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 enum OwnedOp {
     Read(StoragePath),
     ReadAtMost {
@@ -2300,6 +2328,7 @@ enum OwnedOp {
     SyncFolder(StoragePath),
 }
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 impl OwnedOp {
     fn of(op: StorageOp<'_>) -> Self {
         match op {
@@ -2362,19 +2391,20 @@ impl OwnedOp {
 }
 
 impl StorageBackend for MemoryStorage {
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        self.begun.fetch_add(1, Ordering::Relaxed);
-        if !self.later.load(Ordering::Relaxed) {
+        self.levers.begun.fetch_add(1, Ordering::Relaxed);
+        if !self.levers.later.load(Ordering::Relaxed) {
             return StorageStart::Ready(self.apply(op));
         }
-        let held_op = if self.at_release.load(Ordering::Relaxed) {
+        let held_op = if self.levers.at_release.load(Ordering::Relaxed) {
             HeldOp::Whole(OwnedOp::of(op))
         } else {
             HeldOp::Answered(self.apply(op))
         };
-        let ticket = StorageTicket(self.next_ticket.fetch_add(1, Ordering::Relaxed) + 1);
-        match self.held.lock() {
+        let ticket = StorageTicket(self.levers.next_ticket.fetch_add(1, Ordering::Relaxed) + 1);
+        match self.levers.held.lock() {
             Ok(mut held) => {
                 held.push((ticket, wake, held_op));
                 StorageStart::Later(ticket)
@@ -2386,14 +2416,17 @@ impl StorageBackend for MemoryStorage {
         }
     }
 
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-        let mut finished = self.finished.lock().ok()?;
+        let mut finished = self.levers.finished.lock().ok()?;
         let rank = finished.iter().position(|(done, _)| *done == ticket)?;
         Some(finished.swap_remove(rank).1)
     }
 
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
         let wakes = self
+            .levers
             .wakes
             .lock()
             .map(|mut wakes| core::mem::take(&mut *wakes))
@@ -2403,8 +2436,28 @@ impl StorageBackend for MemoryStorage {
         }
     }
 
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn answers_at_once(&self) -> bool {
-        !self.later.load(Ordering::Relaxed)
+        !self.levers.later.load(Ordering::Relaxed)
+    }
+
+    // Without the levers, every operation answers at once: no ticket, no wake, no lock.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn begin(&self, op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
+        StorageStart::Ready(self.apply(op))
+    }
+
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn take(&self, _ticket: StorageTicket) -> Option<StorageResult> {
+        None
+    }
+
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn woken(&self, _out: &mut dyn FnMut(StorageWake)) {}
+
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn answers_at_once(&self) -> bool {
+        true
     }
 
     fn pending_names(&self) -> Option<&PendingNames> {
@@ -2413,7 +2466,7 @@ impl StorageBackend for MemoryStorage {
 
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        self.locks_tried.fetch_add(1, Ordering::Relaxed);
+        self.levers.locks_tried.fetch_add(1, Ordering::Relaxed);
         self.lock_file(path)
     }
 
@@ -2429,13 +2482,17 @@ impl StorageBackend for MemoryStorage {
         if files.contains_key(path) {
             return Err(StorageError::failed(path, "the file exists".to_owned()));
         }
-        let held = if self.exclusive.load(Ordering::Relaxed) {
-            let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let held = if self.levers.exclusive.load(Ordering::Relaxed) {
+            let mut taken = self.levers.taken.lock().map_err(|_| Self::poisoned(path))?;
             taken.push(path.clone());
-            Some((std::sync::Arc::clone(&self.taken), path.clone()))
+            Some((std::sync::Arc::clone(&self.levers.taken), path.clone()))
         } else {
             None
         };
+        // Without the levers, a lock is never exclusive: nothing to hold.
+        #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+        let held = None;
         files.insert(path.clone(), Vec::new());
         Ok(StorageLock::new(Box::new(MemoryLock { held })))
     }
