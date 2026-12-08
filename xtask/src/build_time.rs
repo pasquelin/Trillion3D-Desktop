@@ -112,10 +112,47 @@ pub const CARGO_ARGS_ARGUMENT: &str = "cargo_args";
 /// criterion of the project is defined on the development profile.
 pub const DEFAULT_PROFILE: &str = "dev";
 
-/// Crate modified by the incremental measure, unless the argument `modified_crate` says otherwise:
-/// the facade that sits on top of the runtime crates. The measure refuses to run if other
-/// crates have come to depend on it.
-pub const DEFAULT_MODIFIED_CRATE: &str = "t3dd_engine";
+/// The crate the incremental measure modifies unless the argument `modified_crate` names one,
+/// read from the graph of `workspace` by the measure itself, never written down: a crate a
+/// plain `cargo build` builds (a default member) on which no member of the workspace depends,
+/// other than for development, so that a one-line change in it compiles it alone (criterion
+/// C-1, read literally: stricter than the measure, which only counts the dependents the build
+/// compiles), and which can hold the probe function. Of those leaves, the one on top of the
+/// graph: the one that depends, directly or not, on the most members, which a change of the
+/// graph cannot leave behind as a facade named once could; between equals, the first by name.
+/// Refused (2) when the workspace has no such leaf: the argument `modified_crate` then names
+/// the crate.
+pub fn default_modified_crate(workspace: &Workspace) -> Result<String> {
+    let members = workspace.members();
+    let dependents = workspace.dependents_of_every_member();
+    // For each member, how many members it depends on, directly or not.
+    let mut dependencies = vec![0_usize; members.len()];
+    for of_one in &dependents {
+        for &dependent in of_one {
+            dependencies[dependent] += 1;
+        }
+    }
+    members
+        .iter()
+        .enumerate()
+        .filter(|&(index, member)| {
+            dependents[index].is_empty()
+                && workspace.is_default_member(&member.name)
+                && probe::probe_file(member).is_some()
+        })
+        // Members are sorted by name: the first of the most dependencies wins a tie.
+        .min_by_key(|&(index, _)| (std::cmp::Reverse(dependencies[index]), index))
+        .map(|(_, member)| member.name.clone())
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "no crate a plain `cargo build` builds is a leaf of the workspace that can hold \
+                 the probe function: every one has a member that depends on it, or no library \
+                 nor binary. Name the crate to modify with the argument \
+                 {MODIFIED_CRATE_ARGUMENT}, and set {ALLOW_DEPENDENTS_ARGUMENT} to measure the \
+                 rebuild of its dependents too"
+            ))
+        })
+}
 
 /// Where a measure works, under the target directory of the workspace, unless
 /// the argument `build_dir` says otherwise.
@@ -204,8 +241,10 @@ pub struct Options {
     pub trials: NonZeroUsize,
     /// Cargo profile of the measured build.
     pub profile: String,
-    /// Crate modified before each trial of the incremental measure.
-    pub modified_crate: String,
+    /// Crate modified before each trial of the incremental measure; `None` for the leaf on
+    /// top of the graph of the measured workspace ([`default_modified_crate`]), which the
+    /// measure reads. The other measures modify no crate.
+    pub modified_crate: Option<String>,
     /// Accept a modified crate that other crates depend on.
     pub allow_dependents: bool,
     /// Where the measure works; `None` for the default, under the target directory.
@@ -230,9 +269,17 @@ pub struct Options {
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every
 /// one spelled out: a replay does not depend on the defaults of the day. The build directory
 /// is `build_directory`, as seen from the root, whatever `options` say; the crate to modify
-/// only for the incremental measure, the seed only for `fresh-tree`, as the measure takes them.
+/// only for the incremental measure, `modified_crate`, the one the measure planned (that the
+/// options name, or the leaf it read) and never the options' own, the seed only for
+/// `fresh-tree`, as the measure takes them. A measure refused before it planned its crate
+/// (`None`) names none.
 /// The home directory `home` is written as a label in every text.
-pub fn replay_arguments(options: &Options, build_directory: &str, home: Option<&Path>) -> Value {
+pub fn replay_arguments(
+    options: &Options,
+    modified_crate: Option<&str>,
+    build_directory: &str,
+    home: Option<&Path>,
+) -> Value {
     let hidden = |text: &str| document::string(provenance::without_home(text, home));
     let mut arguments = vec![
         (MODE_ARGUMENT, document::string(options.measure.mode())),
@@ -241,7 +288,9 @@ pub fn replay_arguments(options: &Options, build_directory: &str, home: Option<&
     ];
     match options.measure {
         Measure::Incremental => {
-            arguments.push((MODIFIED_CRATE_ARGUMENT, hidden(&options.modified_crate)));
+            if let Some(name) = modified_crate {
+                arguments.push((MODIFIED_CRATE_ARGUMENT, hidden(name)));
+            }
             arguments.push((
                 ALLOW_DEPENDENTS_ARGUMENT,
                 Value::Bool(options.allow_dependents),
@@ -280,10 +329,15 @@ pub fn replay_arguments(options: &Options, build_directory: &str, home: Option<&
 
 /// The command that asks for the measure `options` describe, from the workspace root, every
 /// argument spelled out ([`replay_arguments`]).
-pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
+pub fn replay_command(
+    options: &Options,
+    modified_crate: Option<&str>,
+    build_directory: &str,
+    home: Option<&Path>,
+) -> String {
     crate::commands::replay_line(
         MEASURE_COMMAND,
-        &replay_arguments(options, build_directory, home),
+        &replay_arguments(options, modified_crate, build_directory, home),
     )
 }
 
@@ -342,6 +396,13 @@ pub struct Planned {
 }
 
 impl Planned {
+    /// The crate the incremental measure planned to modify; `None` for the other measures.
+    pub fn modified_crate(&self) -> Option<&str> {
+        self.protocol
+            .modification()
+            .map(|modification| modification.crate_name.as_str())
+    }
+
     /// The workspace that holds `start`, what the measure does, where it works, and the seed of
     /// `fresh-tree`; relative paths are relative to `start`.
     fn read(options: &Options, start: &Path) -> Result<Self> {
@@ -1146,7 +1207,7 @@ mod tests {
     fn incremental_measure_of_a_crate_with_dependents_rebuilds_them_too() -> Result<()> {
         let directory = fixture("incremental-dependents")?;
         let mut options = options(Measure::Incremental)?;
-        options.modified_crate = "base".to_owned();
+        options.modified_crate = Some("base".to_owned());
         assert!(matches!(
             measure(&directory, &options),
             Err(Error::NotALeaf { .. })
@@ -1392,7 +1453,7 @@ mod tests {
     fn refuses_a_crate_the_measured_build_leaves_out_before_building() -> Result<()> {
         let directory = fixture("not-default")?;
         let mut options = options(Measure::Incremental)?;
-        options.modified_crate = "tool".to_owned();
+        options.modified_crate = Some("tool".to_owned());
         assert!(matches!(
             measure(&directory, &options),
             Err(Error::NotADefaultMember { .. })
@@ -1517,7 +1578,7 @@ mod tests {
 
         // An incremental measure whose build leaves the modified crate out is refused.
         options.measure = Measure::Incremental;
-        options.modified_crate = "app".to_owned();
+        options.modified_crate = Some("app".to_owned());
         assert!(matches!(
             measure(&directory, &options),
             Err(Error::UnexpectedWork { .. })
@@ -1661,6 +1722,113 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+        Ok(())
+    }
+
+    /// A member of an in-memory workspace under `/w`, built as a library, depending on the
+    /// members `dependencies` names, each with its kind.
+    fn graph_member(
+        name: &str,
+        dependencies: &[(&str, crate::workspace::DependencyKind)],
+    ) -> crate::workspace::Member {
+        crate::workspace::Member {
+            name: name.to_owned(),
+            manifest: PathBuf::from(format!("/w/{name}/Cargo.toml")),
+            declared_layer: None,
+            targets: vec![crate::workspace::Target {
+                kinds: vec!["lib".to_owned()],
+                source: PathBuf::from(format!("/w/{name}/src/lib.rs")),
+            }],
+            path_dependencies: dependencies
+                .iter()
+                .map(|&(to, kind)| crate::workspace::PathDependency {
+                    directory: PathBuf::from(format!("/w/{to}")),
+                    kind,
+                })
+                .collect(),
+        }
+    }
+
+    /// The default crate of the incremental measure is the leaf on top of the graph: of the
+    /// default members on which no member depends, other than for development, the one that
+    /// depends on the most members, the first by name between equals. A member out of the
+    /// default ones is never it; a workspace without such a leaf is refused (2).
+    #[test]
+    fn the_default_modified_crate_is_the_leaf_on_top_of_the_graph() {
+        use crate::workspace::DependencyKind::{Development, Normal};
+        let workspace = |members: Vec<crate::workspace::Member>, defaults: &[&str]| {
+            Workspace::new(
+                PathBuf::from("/w"),
+                PathBuf::from("/w/target"),
+                members,
+                defaults.iter().map(|name| (*name).to_owned()).collect(),
+            )
+        };
+        let engine = || {
+            vec![
+                graph_member("base", &[]),
+                graph_member("mid", &[("base", Normal)]),
+                // Two leaves of two members each, and one of one.
+                graph_member("zeta", &[("mid", Normal)]),
+                graph_member("top", &[("mid", Normal)]),
+                graph_member("side", &[("base", Normal)]),
+                // A test-only dependency leaves `top` a leaf.
+                graph_member("checker", &[("top", Development)]),
+                // A leaf of three members that cannot hold the probe: never chosen.
+                {
+                    let mut macros = graph_member("macros", &[("mid", Normal), ("side", Normal)]);
+                    for target in &mut macros.targets {
+                        target.kinds = vec!["proc-macro".to_owned()];
+                    }
+                    macros
+                },
+            ]
+        };
+        let defaults = ["base", "mid", "zeta", "top", "side", "checker", "macros"];
+        assert_eq!(
+            default_modified_crate(&workspace(engine(), &defaults)).ok(),
+            Some("top".to_owned())
+        );
+
+        // A member out of the default ones that depends on `top` takes it out of the leaves,
+        // and is itself never chosen, whatever it depends on.
+        let mut members = engine();
+        members.push(graph_member("tool", &[("top", Normal)]));
+        assert_eq!(
+            default_modified_crate(&workspace(members, &defaults)).ok(),
+            Some("zeta".to_owned())
+        );
+
+        // No default member is a leaf: refused, as an argument to give.
+        let refused = default_modified_crate(&workspace(
+            vec![
+                graph_member("base", &[]),
+                graph_member("app", &[("base", Normal)]),
+            ],
+            &["base"],
+        ));
+        assert!(
+            matches!(&refused, Err(Error::Usage(message)) if message.contains(MODIFIED_CRATE_ARGUMENT)),
+            "{refused:?}"
+        );
+    }
+
+    /// The crate the incremental measure of this repository modifies when none is named is
+    /// the leaf it reads from the graph, and a leaf: the measure plans it without
+    /// `allow_dependents` (criterion C-1, a one-line change in a crate no other depends on).
+    #[test]
+    fn the_default_modified_crate_of_this_workspace_is_a_leaf() -> Result<()> {
+        let workspace = Workspace::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+        let mut options = options(Measure::Incremental)?;
+        options.modified_crate = None;
+        let modification = Modification::plan(&workspace, &options)?;
+        assert_eq!(modification.crate_name, default_modified_crate(&workspace)?);
+        assert!(
+            workspace.dependents_of(modification.member).is_empty(),
+            "{}",
+            modification.crate_name
+        );
+        assert!(workspace.is_default_member(&modification.crate_name));
         Ok(())
     }
 }
