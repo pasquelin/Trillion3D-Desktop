@@ -16,15 +16,7 @@ pub struct ServiceOnlyWorld {
 
 impl WorldRead for ServiceOnlyWorld {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id == TypeId::of::<BoundaryReads>() {
-            f(&self.reads);
-            true
-        } else if id == TypeId::of::<PlayerTable>() {
-            f(&self.players);
-            true
-        } else {
-            false
-        }
+        super::one_of_two(id, &self.reads, &self.players, f)
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -33,15 +25,7 @@ impl WorldRead for ServiceOnlyWorld {
 
 impl WorldAccess for ServiceOnlyWorld {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id == TypeId::of::<BoundaryReads>() {
-            f(&mut self.reads);
-            true
-        } else if id == TypeId::of::<PlayerTable>() {
-            f(&mut self.players);
-            true
-        } else {
-            false
-        }
+        super::one_of_two_mut(id, &mut self.reads, &mut self.players, f)
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

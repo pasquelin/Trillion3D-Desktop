@@ -14,7 +14,9 @@ use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
-use t3dd_settings::test_support::{name_key, put_text, session_write, setting_key, user_profile};
+use t3dd_settings::test_support::{
+    name_key, project_path, put_text, session_write, setting_key, user_profile,
+};
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
     FieldIndex, PublishTarget, ReloadTarget, ReplyOutcome, SettingRef, SettingSetDecl,
@@ -742,14 +744,6 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     let generation = service.user_generation(Some(user_profile("player")));
     service.user_saved(Some(user_profile("player")), generation, true);
     assert!(service.user_saves().is_empty());
-}
-
-/// A path of the project.
-fn project_path(relative: &str) -> t3dd_command::StoragePath {
-    match t3dd_command::StoragePath::new(t3dd_command::StorageRoot::Project, relative) {
-        Some(path) => path,
-        None => panic!("{relative} is a path"),
-    }
 }
 
 #[test]

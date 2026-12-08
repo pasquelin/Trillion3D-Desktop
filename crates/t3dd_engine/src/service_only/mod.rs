@@ -216,15 +216,7 @@ pub struct Lent {
 
 impl WorldRead for Lent {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id == TypeId::of::<SettingsService>() {
-            f(&self.service);
-            true
-        } else if id == TypeId::of::<SchedulerHandle>() {
-            f(&self.scheduler);
-            true
-        } else {
-            false
-        }
+        one_of_two(id, &self.service, &self.scheduler, f)
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -233,15 +225,7 @@ impl WorldRead for Lent {
 
 impl WorldAccess for Lent {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id == TypeId::of::<SettingsService>() {
-            f(&mut self.service);
-            true
-        } else if id == TypeId::of::<SchedulerHandle>() {
-            f(&mut self.scheduler);
-            true
-        } else {
-            false
-        }
+        one_of_two_mut(id, &mut self.service, &mut self.scheduler, f)
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -781,5 +765,42 @@ impl ServiceOnlyLoop {
     /// When the pressure is read next; `None` when its reading is off.
     pub fn next_pressure_reading(&self) -> Option<Nanos> {
         self.next_pressure
+    }
+}
+
+/// Gives `f` the one of `first` and `second` whose type is `id`; `false` for another type: the
+/// resources of a world of the service of two values.
+fn one_of_two<A: Any, B: Any>(
+    id: TypeId,
+    first: &A,
+    second: &B,
+    f: &mut dyn FnMut(&dyn Any),
+) -> bool {
+    if id == TypeId::of::<A>() {
+        f(first);
+        true
+    } else if id == TypeId::of::<B>() {
+        f(second);
+        true
+    } else {
+        false
+    }
+}
+
+/// [`one_of_two`], to change it.
+fn one_of_two_mut<A: Any, B: Any>(
+    id: TypeId,
+    first: &mut A,
+    second: &mut B,
+    f: &mut dyn FnMut(&mut dyn Any),
+) -> bool {
+    if id == TypeId::of::<A>() {
+        f(first);
+        true
+    } else if id == TypeId::of::<B>() {
+        f(second);
+        true
+    } else {
+        false
     }
 }

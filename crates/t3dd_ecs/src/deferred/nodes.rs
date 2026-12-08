@@ -187,8 +187,13 @@ fn store_nodes(
 }
 
 /// The world of the owned input of a run, checked against the world the node was compiled
-/// for.
-fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, TaskFault> {
+/// for, then entered inside a step at the version of the node: its own (the base of the step
+/// plus its rank).
+fn entered_world<'a>(
+    input: &'a mut dyn RunInput,
+    world: WorldId,
+    ctx: &TaskContext<'_>,
+) -> Result<&'a mut World, TaskFault> {
     let found = input
         .as_any_mut()
         .downcast_mut::<World>()
@@ -199,6 +204,11 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
         return Err(TaskFault {
             code: codes::RUN_WRONG_WORLD,
         });
+    }
+    if found.step().is_some() {
+        found
+            .enter_node(WorldVersion(ctx.version()))
+            .map_err(EcsError::fault)?;
     }
     Ok(found)
 }
@@ -215,17 +225,6 @@ fn bind_share(
     take: fn(&mut StorageBinding) -> StorageShare,
 ) -> Result<StorageShare, BindError> {
     Ok(take(StorageBinding::for_node(binding, world, stamp)?))
-}
-
-/// The version an exclusive node of a step changes the world at: its own (the base of the
-/// step plus its rank) inside a step.
-fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
-    if world.step().is_some() {
-        world
-            .enter_node(WorldVersion(ctx.version()))
-            .map_err(EcsError::fault)?;
-    }
-    Ok(())
 }
 
 /// The node of plan.
@@ -249,8 +248,7 @@ impl ExclusiveTask for PlanNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.plan_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
@@ -276,8 +274,7 @@ impl ExclusiveTask for EntitiesNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.finish_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
