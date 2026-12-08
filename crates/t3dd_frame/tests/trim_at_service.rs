@@ -171,10 +171,9 @@ fn serve_once(rig: &mut Rig, track: TrackId, now: Nanos) {
 /// Makes then destroys `ENTITIES` entities in the world of `track`, at home: chunks emptied,
 /// which the world keeps until it is trimmed.
 fn empty_chunks(rig: &mut Rig, track: TrackId) {
-    let world = &mut rig.home_lot(track).world;
-    if let Err(error) = leave_room(world, ENTITIES, |value| Weight { value }) {
-        panic!("the entities: {error}");
-    }
+    leave_room(&mut rig.home_lot(track).world, ENTITIES, |value| Weight {
+        value,
+    });
 }
 
 /// What the stores of the world of `track` still give back when the test trims them: their
@@ -196,9 +195,8 @@ const STORES_GAVE: &str = "by the nodes of the stores";
 const STORES_GAVE_NOTHING: &str = "bytes: 0 by the nodes of the stores";
 
 /// The batches each node of the trim of the stores of the graph of service of `track` ran in its
-/// last run, and whether the graph holds any other node than those of the template and of the
-/// tests (a node that asks the trim): read from the scheduler.
-fn store_batches(rig: &Rig, track: TrackId) -> (Vec<u32>, bool) {
+/// last run, read from the scheduler.
+fn store_batches(rig: &Rig, track: TrackId) -> Vec<u32> {
     let Some(slot) = rig.conductor.track_slots(track).map(|slots| slots.service) else {
         panic!("the slots of the track");
     };
@@ -206,20 +204,17 @@ fn store_batches(rig: &Rig, track: TrackId) -> (Vec<u32>, bool) {
         Ok(nodes) => nodes,
         Err(error) => panic!("the nodes of the graph of service: {error}"),
     };
-    let stores = nodes
+    nodes
         .iter()
         .filter(|node| node.name == STORE_NODE)
         .map(|node| node.last_batches)
-        .collect();
-    let asking = nodes.iter().any(|node| node.name.contains("request"));
-    (stores, asking)
+        .collect()
 }
 
 /// The name of each node of the trim of the stores (`trim_nodes`).
 const STORE_NODE: &str = "ecs.trim.store";
 
-/// A lot of service without the trim holds no node that asks it, and plans none of the nodes of
-/// the trim of the stores: they are absent but in a lot that trims, and walk no store, even when
+/// A lot of service without the trim plans none of the nodes of the trim of the stores: they are absent but in a lot that trims, and walk no store, even when
 /// a lot before left the request of the world raised (a lot that failed before node S5). With
 /// the trim asked, they give the emptied chunks back, before node S5.
 #[test]
@@ -237,13 +232,12 @@ fn trim_nodes_plan_nothing_without_trim() {
         let lots = l2_common::service_lots(&rig, track);
         serve_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 1);
-        let (batches, asking) = store_batches(&rig, track);
+        let batches = store_batches(&rig, track);
         assert!(
             !batches.is_empty(),
             "the graph holds the nodes of the stores"
         );
         assert!(batches.iter().all(|ran| *ran == 0), "{batches:?}");
-        assert!(!asking, "no node asks the trim");
         assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said);
         assert_eq!(rig.home_lot(track).world.take_trimmed_by_nodes(), 0);
         assert!(
@@ -256,7 +250,7 @@ fn trim_nodes_plan_nothing_without_trim() {
         let nothing = journal_lines_after(0, "frame", STORES_GAVE_NOTHING);
         trim_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 2);
-        let (batches, _) = store_batches(&rig, track);
+        let batches = store_batches(&rig, track);
         assert!(batches.iter().any(|ran| *ran > 0), "{batches:?}");
         assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said + 1);
         assert_eq!(

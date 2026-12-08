@@ -18,11 +18,9 @@ const ENTITIES: u64 = 100_000;
 /// Makes then destroys `ENTITIES` entities in the world of `track`, at home: chunks emptied,
 /// which the world keeps until it is trimmed.
 fn empty_chunks(rig: &mut Rig, track: TrackId) {
-    if let Err(error) = leave_room(&mut rig.home_lot(track).world, ENTITIES, |value| Mark {
+    leave_room(&mut rig.home_lot(track).world, ENTITIES, |value| Mark {
         value,
-    }) {
-        panic!("the entities: {error}");
-    }
+    });
 }
 
 /// What the world of `track` still gives back when the test trims it.

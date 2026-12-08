@@ -105,27 +105,23 @@ impl Lanes {
     /// After a trim, every lane keeps the share of the largest room kept.
     fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
         let used = self.used.min(self.lanes.len());
-        let need = self
-            .lanes
-            .iter()
-            .take(used)
-            .map(FrameBuffer::len)
-            .max()
-            .unwrap_or(0);
-        let room = self
-            .lanes
-            .iter()
-            .map(FrameBuffer::capacity)
-            .max()
-            .unwrap_or(0);
-        let kept = share.kept(need, room);
+        // Only what the share reads: the need of the last lot, or the room kept; and what a lane
+        // out of that lot keeps.
+        let (kept, kept_past) = match share {
+            TrimShare::OfNeed { .. } => {
+                let need = self.lanes.iter().take(used).map(FrameBuffer::len).max();
+                (share.kept(need.unwrap_or(0), 0), 0)
+            }
+            TrimShare::OfRoom { .. } => {
+                let room = self.lanes.iter().map(FrameBuffer::capacity).max();
+                let kept = share.kept(0, room.unwrap_or(0));
+                (kept, kept)
+            }
+        };
         self.restart();
         let mut given = 0;
         for (at, lane) in self.lanes.iter_mut().enumerate() {
-            let keep = match share {
-                TrimShare::OfNeed { .. } if at >= used => 0,
-                _ => kept,
-            };
+            let keep = if at < used { kept } else { kept_past };
             lane.recycle();
             given += lane.release_capacity(keep);
         }

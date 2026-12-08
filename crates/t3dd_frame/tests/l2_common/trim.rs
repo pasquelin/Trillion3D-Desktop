@@ -4,7 +4,7 @@
 //! this file by its path: nothing of the crate is named here.
 
 use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope, declare_account};
-use t3dd_ecs::{Component, ComponentSet, EcsError, ReflectedValues, World, component_set};
+use t3dd_ecs::{Component, ComponentSet, ReflectedValues, World, component_set};
 use t3dd_reflect::Reflect;
 
 /// A value the entities of the tests of the trim hold: one store of columns, which the nodes of
@@ -21,24 +21,24 @@ pub static TRIM_TYPES: ComponentSet = component_set!(trim_test: Weight);
 
 /// Makes `entities` entities of the component `value` gives for each, then destroys them all:
 /// `world` keeps emptied chunks until it is trimmed.
-///
-/// # Errors
-///
-/// The world refused an entity or its destruction.
 pub fn leave_room<C: Component + Reflect>(
     world: &mut World,
     entities: u64,
     value: impl Fn(u64) -> C,
-) -> Result<(), EcsError> {
+) {
     let mut made = Vec::new();
     for at in 0..entities {
         let component = value(at);
-        made.push(world.create_now(&mut ReflectedValues(&[(C::DECL, &component)]))?);
+        match world.create_now(&mut ReflectedValues(&[(C::DECL, &component)])) {
+            Ok(entity) => made.push(entity),
+            Err(error) => panic!("an entity: {error}"),
+        }
     }
     for entity in made {
-        world.destroy_now(entity)?;
+        if let Err(error) = world.destroy_now(entity) {
+            panic!("the destruction of an entity: {error}");
+        }
     }
-    Ok(())
 }
 
 /// The account of the lanes the tests of the trim give the slots.

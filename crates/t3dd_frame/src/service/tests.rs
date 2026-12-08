@@ -357,7 +357,7 @@ fn emptied_world() -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare(&TRIM_TYPES);
     let mut world = World::new(&types.freeze()?, &crate::step::tests::facts::test_rules())?;
-    leave_room(&mut world, EMPTIED, |value| Weight { value })?;
+    leave_room(&mut world, EMPTIED, |value| Weight { value });
     Ok(world)
 }
 

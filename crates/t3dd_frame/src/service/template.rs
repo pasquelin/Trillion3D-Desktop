@@ -219,9 +219,9 @@ impl ServiceTemplate {
     /// # Errors
     ///
     /// The scheduler refused the graph.
-    pub fn compile_with(self, compiler: &GraphCompiler) -> Result<CompiledService, FrameError> {
+    pub fn compile_with(mut self, compiler: &GraphCompiler) -> Result<CompiledService, FrameError> {
         let main = self.main.is_some();
-        let trim = self.trim.clone();
+        let trim = self.trim.take();
         let graph = compiler
             .compile_graph(self.assemble())
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
@@ -273,17 +273,17 @@ impl CompiledService {
     /// The world refused the binding (inside a step), or a node refused its binding (another
     /// world, other types): the graph comes back with the error.
     pub fn bind(self, world: &mut World) -> Result<ServiceGraph, Box<ServiceBindRefused>> {
-        let (main, trim) = (self.main, self.trim.clone());
+        let Self { graph, main, trim } = self;
         let mut binding = match world.storage_binding() {
             Ok(binding) => binding,
             Err(error) => {
                 return Err(Box::new(ServiceBindRefused {
                     error: errors::of_code(error.code(), "the world"),
-                    service: self,
+                    service: Self { graph, main, trim },
                 }));
             }
         };
-        match self.graph.bind(&mut binding) {
+        match graph.bind(&mut binding) {
             Ok(graph) => Ok(ServiceGraph { graph, main, trim }),
             Err(refused) => Err(Box::new(ServiceBindRefused {
                 error: errors::of_code(refused.error.code, refused.node),
