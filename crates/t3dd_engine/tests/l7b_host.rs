@@ -1520,28 +1520,6 @@ const QUIET: [&str; 8] = [
     "--set=journal.level.ecs=warning",
 ];
 
-/// The records numbered after `after` and written from the instant `since`, as lines: what a
-/// window or a rest that should write nothing names when it wrote some. A record written before
-/// and drained during it is not its own.
-fn records_after(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
-    struct Lines(Vec<String>, t3dd_base::Nanos);
-    impl t3dd_journal::JournalSink for Lines {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            if entry.instant() < self.1 {
-                return;
-            }
-            let mut line = String::new();
-            let _written = entry.write_line(&mut line);
-            self.0.push(line);
-        }
-
-        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-    }
-    let mut lines = Lines(Vec::new(), since);
-    t3dd_journal::read_after(after, &t3dd_journal::JournalFilter::ALL, &mut lines);
-    lines.0
-}
-
 /// Where the journal stands at the opening of a window or a rest: its newest number and the
 /// instant, on its clock.
 fn journal_mark() -> (u64, t3dd_base::Nanos) {
@@ -1563,7 +1541,7 @@ fn drain_journal() {
 /// window or the rest. The records not drained yet are drained first.
 fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Result<(), String> {
     drain_journal();
-    let written = records_after(after, since);
+    let written = t3dd_journal::test_support::lines_since(after, since);
     if written.is_empty() {
         return Ok(());
     }

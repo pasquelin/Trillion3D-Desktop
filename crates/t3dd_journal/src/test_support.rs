@@ -92,6 +92,34 @@ pub fn messages_after(after: u64, channel: Option<&str>) -> (Vec<String>, ReadRe
     (messages.0, read)
 }
 
+/// What a read of the journal keeps when it keeps whole lines: the line of each record written
+/// from the instant `since`, in the order of the history.
+struct LinesSince(Vec<String>, t3dd_base::Nanos);
+
+impl JournalSink for LinesSince {
+    fn record(&mut self, entry: &JournalEntry<'_>) {
+        if entry.instant() < self.1 {
+            return;
+        }
+        let mut line = String::new();
+        if entry.write_line(&mut line).is_ok() {
+            self.0.push(line);
+        }
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// The whole lines of the records of every channel numbered past `after` and written from the
+/// instant `since` (on the clock of the journal): what a window that should write nothing wrote.
+/// A record written before `since` and drained after is left out. Read as it stands, as
+/// [`count_after`].
+pub fn lines_since(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
+    let mut lines = LinesSince(Vec::new(), since);
+    let _read = read_after(after, &JournalFilter::ALL, &mut lines);
+    lines.0
+}
+
 /// The records of the channel `channel` (of every channel when `None`) numbered past `after`
 /// that hold `text`, and what the
 /// read did (its `missed` says the records the history overwrote before they were read). Read
