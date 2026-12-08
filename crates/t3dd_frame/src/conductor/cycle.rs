@@ -2047,6 +2047,32 @@ impl FrameConductor {
         scheduler: &Scheduler,
         budget: NanoDuration,
     ) -> Result<bool, FrameError> {
+        self.slice_of(scheduler, budget, false)
+    }
+
+    /// Plays one slice of at most `frame.wait.play_slice_us` of the work of the service, whatever
+    /// workers of the service exist, on the same attachment as `play_alone`: what the facade
+    /// does while it waits for the preparations it posted at the start (`core.md` §3.7, « la
+    /// façade attend de façon coopérative »), so that the start never waits on a worker of the
+    /// service the system keeps off the cores for its class. Off the frame, before the first
+    /// lot. Whether nothing was left to play.
+    ///
+    /// # Errors
+    ///
+    /// Those of `play_alone`.
+    pub fn help_service(&mut self, scheduler: &Scheduler) -> Result<bool, FrameError> {
+        let slice = self.settings.play_slice();
+        self.slice_of(scheduler, slice, true)
+    }
+
+    /// The body of `play_slice` and `help_service`: `serving` makes the player take the bands
+    /// of the service whatever workers of the service exist.
+    fn slice_of(
+        &mut self,
+        scheduler: &Scheduler,
+        budget: NanoDuration,
+        serving: bool,
+    ) -> Result<bool, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
         if !own && self.player.is_none() {
             let player = scheduler
@@ -2058,9 +2084,12 @@ impl FrameConductor {
             Some(player) => player,
             None => &mut self.attached,
         };
-        let report = player
-            .pump(budget)
-            .map_err(|refused| errors::scheduler(&refused))?;
+        let report = if serving {
+            player.pump_service(budget)
+        } else {
+            player.pump(budget)
+        }
+        .map_err(|refused| errors::scheduler(&refused))?;
         Ok(report.idle)
     }
 
