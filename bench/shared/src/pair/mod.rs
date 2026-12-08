@@ -2,7 +2,7 @@
 //! written once (README.md, « Le cadre à deux bâtis »): the two copies of the repository where
 //! that crate alone changes, their builds, the launches in turn; the reading of the launches and
 //! the noise rule at p50 and p99 ([`reading`]); the control « A against A » and the conditions
-//! under which it serves a measure ([`control`]); the issues 1 to 3 ([`decide`]); the settings
+//! under which it serves a measure ([`control`]); the issues 1 to 3 ([`decide()`]); the settings
 //! every such bench reads the same way ([`settings`]). Served by `bench/ordonnanceur` (the crate
 //! `t3dd_tasks`) and `bench/gpu-plan` (the crate `t3dd_gpu`); each keeps its paths, its settings,
 //! its measured program and its words of decision.
@@ -497,11 +497,11 @@ impl Pair {
     }
 
     /// The measure of a run: `run.executions` launches of each build in turn
-    /// ([`Pair::launches`]), given `run.params` and the changes of the clock the machine side
+    /// (`Pair::launches`), given `run.params` and the changes of the clock the machine side
     /// reads; each path of `run.paths` read by `run.rule`; the decision of the frame said in
     /// `run.words`; and the result, its fields in this order: `decision`, the bench's
     /// `after_decision`, `paths`, its `after_paths`, `noise_rule`, `clock_step_ns`,
-    /// `bench_commit`, the fields of the copies and the builds ([`Pair::write`]), its
+    /// `bench_commit`, the fields of the copies and the builds (`Pair::write`), its
     /// `after_builds`, `launches` (each launch's `run.launch_fields`), its `last`. What the bench
     /// adds, `own` gives it from the launches and the CPU level of the machine.
     pub fn run(

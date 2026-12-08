@@ -319,7 +319,7 @@ fn read_json(file: &Path) -> Result<Value, String> {
 }
 
 /// The control of a run of `frame`: this run when its two builds hold the same crate
-/// (`same_crate`), else the file `named` read and judged ([`read`]). A measure without a passed
+/// (`same_crate`), else the file `named` read and judged (`read`). A measure without a passed
 /// control is warned of at once: it will decide nothing.
 pub fn of_the_run(
     frame: &Frame,
