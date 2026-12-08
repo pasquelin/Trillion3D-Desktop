@@ -399,8 +399,7 @@ impl Stores {
     }
 
     /// The same, for `archetype` alone, from the counts its layout keeps, at the demand of a
-    /// reader of each archetype.
-    #[cfg(test)]
+    /// reader of each archetype (`world.archetype.list`).
     pub(crate) fn tail_of(&self, archetype: ArchetypeId) -> Result<Tail, EcsError> {
         self.layouts()?
             .get(archetype.index())

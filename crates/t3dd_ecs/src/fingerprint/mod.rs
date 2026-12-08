@@ -546,7 +546,29 @@ impl World {
     /// when nobody asks. Allocates nothing but the order of the identities, whose room is kept
     /// between two calls.
     pub fn fingerprint(&self, form: FingerprintForm) -> Result<ContentHash, EcsError> {
-        let cells: &WorldCells = &self.cells;
+        self.cells.fingerprint(form)
+    }
+
+    /// The fingerprint of each type of `filter`, `(stable name, fingerprint)`, sorted by stable
+    /// name, never by key (a key is local to a build): written into `out` up to its length;
+    /// returns how many, and how many types the filter covers. The rows of each type are taken
+    /// in the order `keys` gives.
+    pub fn fingerprint_components(
+        &self,
+        filter: &ComponentFilter<'_>,
+        keys: IdentityKeys,
+        out: &mut [(&'static str, ContentHash)],
+    ) -> Result<FingerprintsWritten, EcsError> {
+        self.cells.fingerprint_components(filter, keys, out)
+    }
+}
+
+impl WorldCells {
+    /// `World::fingerprint`, on the cells the world shares with the share of its storage: the
+    /// one walk of both, which the command `world.get_fingerprint` reads at node 1 or 2 of the
+    /// boundary (docs/design/ecs.md amendment 26 point 1).
+    pub(crate) fn fingerprint(&self, form: FingerprintForm) -> Result<ContentHash, EcsError> {
+        let cells: &WorldCells = self;
         let mut hasher = ContentHasher::new();
         let mut visitor = HashVisitor {
             hasher: &mut hasher,
@@ -600,17 +622,15 @@ impl World {
         Ok(hasher.finish())
     }
 
-    /// The fingerprint of each type of `filter`, `(stable name, fingerprint)`, sorted by stable
-    /// name, never by key (a key is local to a build): written into `out` up to its length;
-    /// returns how many, and how many types the filter covers. The rows of each type are taken
-    /// in the order `keys` gives.
-    pub fn fingerprint_components(
+    /// `World::fingerprint_components`, on the cells the world shares with the share of its
+    /// storage.
+    pub(crate) fn fingerprint_components(
         &self,
         filter: &ComponentFilter<'_>,
         keys: IdentityKeys,
         out: &mut [(&'static str, ContentHash)],
     ) -> Result<FingerprintsWritten, EcsError> {
-        let cells: &WorldCells = &self.cells;
+        let cells: &WorldCells = self;
         let mut order = cells.identity_order.exclusive()?;
         if keys == IdentityKeys::Identity {
             identity_order(cells, &mut order)?;

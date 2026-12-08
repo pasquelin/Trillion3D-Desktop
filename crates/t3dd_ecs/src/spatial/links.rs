@@ -7,7 +7,7 @@
 use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
-use crate::entity::world::World;
+use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::{EcsError, ParentRefusal};
@@ -28,16 +28,7 @@ impl World {
 
     /// The parent of `entity`, if it has one: the target of its link `spatial.parent`.
     pub fn parent_of(&self, entity: EntityHandle) -> Result<Option<EntityHandle>, EcsError> {
-        self.parent_under(self.spatial_key::<ParentLink>()?, entity)
-    }
-
-    /// The parent of `entity`, its link read under `key`, the key of `ParentLink`.
-    fn parent_under(
-        &self,
-        key: ComponentKey,
-        entity: EntityHandle,
-    ) -> Result<Option<EntityHandle>, EcsError> {
-        Ok(read_row::<ParentLink>(&self.cells, key, entity)?.map(|link| link.parent))
+        self.cells.parent_of(entity)
     }
 
     /// Calls `f` with each child of `parent`, in the order of their attachment: the sources of
@@ -48,16 +39,7 @@ impl World {
         parent: EntityHandle,
         f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
     ) -> Result<(), EcsError> {
-        let key = self.spatial_key::<HierarchyLinks>()?;
-        let link = ParentLink { parent };
-        let mut child = read_row::<HierarchyLinks>(&self.cells, key, parent)?
-            .and_then(|links| links.first_child());
-        while let Some(at) = child {
-            f(at, &link);
-            child = read_row::<HierarchyLinks>(&self.cells, key, at)?
-                .and_then(|links| links.next_sibling());
-        }
-        Ok(())
+        self.cells.for_each_child(parent, f)
     }
 
     /// Gives `child` the parent `parent`, or none, at once, at the place `place` among the
@@ -88,7 +70,7 @@ impl World {
             if let ChildPlace::Before(sibling) | ChildPlace::After(sibling) = place
                 && (sibling == child
                     || !self.contains(sibling)
-                    || self.parent_under(key, sibling)? != Some(parent))
+                    || self.cells.parent_under(key, sibling)? != Some(parent))
             {
                 return Err(EcsError::NoSuchRow);
             }
@@ -134,6 +116,46 @@ impl World {
             |height: u16| depth.saturating_add(1).saturating_add(u32::from(height)) <= deepest;
         if !fits(table.depth()) && !fits(below.map_or(0, |node| table.height_of(node))) {
             return refused(ParentRefusal::TooDeep);
+        }
+        Ok(())
+    }
+}
+
+impl WorldCells {
+    /// The key of `T`, a type of the module `spatial`: `UnknownType` when it is not declared.
+    fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
+        self.types.key_of::<T>().ok_or(EcsError::UnknownType)
+    }
+
+    /// `World::parent_of`, on the cells the world shares with the share of its storage: what
+    /// the commands read at node 1 or 2 of the boundary (`entity.relation.list`).
+    pub(crate) fn parent_of(&self, entity: EntityHandle) -> Result<Option<EntityHandle>, EcsError> {
+        self.parent_under(self.spatial_key::<ParentLink>()?, entity)
+    }
+
+    /// The parent of `entity`, its link read under `key`, the key of `ParentLink`.
+    fn parent_under(
+        &self,
+        key: ComponentKey,
+        entity: EntityHandle,
+    ) -> Result<Option<EntityHandle>, EcsError> {
+        Ok(read_row::<ParentLink>(self, key, entity)?.map(|link| link.parent))
+    }
+
+    /// `World::for_each_child`, on the cells the world shares with the share of its storage.
+    pub(crate) fn for_each_child(
+        &self,
+        parent: EntityHandle,
+        f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
+    ) -> Result<(), EcsError> {
+        let key = self.spatial_key::<HierarchyLinks>()?;
+        let link = ParentLink { parent };
+        let mut child =
+            read_row::<HierarchyLinks>(self, key, parent)?.and_then(|links| links.first_child());
+        while let Some(at) = child {
+            f(at, &link);
+            child =
+                read_row::<HierarchyLinks>(self, key, at)?.and_then(|links| links.next_sibling());
         }
         Ok(())
     }
