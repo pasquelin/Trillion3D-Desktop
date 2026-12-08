@@ -78,11 +78,6 @@ impl Path {
         }
     }
 
-    /// The path of `name`.
-    fn named(name: &str) -> Option<Path> {
-        Path::ALL.iter().copied().find(|path| path.name() == name)
-    }
-
     fn periodic(self) -> bool {
         self != Path::OneShot
     }
@@ -230,7 +225,7 @@ fn play_on(
 /// The part: the paths named in `params`, in the order of [`Path::ALL`], then the step of the
 /// clock read once, outside any lot.
 pub fn run(params: &ParamsReader) -> Result<Value, String> {
-    let paths = common::paths_of(params, Path::ALL, Path::named)?;
+    let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let fire = Fire {
         timers: u32::try_from(params.whole("timers")?)
             .map_err(|_| "--params: 'timers' is past 32 bits".to_owned())?,
@@ -320,9 +315,12 @@ mod tests {
     #[test]
     fn a_path_is_read_by_its_name() {
         for &path in Path::ALL {
-            assert_eq!(Path::named(path.name()), Some(path));
+            assert_eq!(
+                common::named(Path::ALL, Path::name, path.name()),
+                Some(path)
+            );
         }
-        assert_eq!(Path::named("periodic"), None);
+        assert_eq!(common::named(Path::ALL, Path::name, "periodic"), None);
         assert_eq!(Path::OneShot.rounds(16), 1);
         assert_eq!(Path::PeriodicDerived.rounds(16), 16);
     }

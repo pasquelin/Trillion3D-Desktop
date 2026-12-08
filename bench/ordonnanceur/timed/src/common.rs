@@ -305,15 +305,21 @@ pub fn spin_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// The part's paths named in `params`, each found by `named`, in the order of `all`.
+/// The path of `all` whose name, by `name_of`, is `name`.
+pub fn named<P: Copy>(all: &[P], name_of: fn(P) -> &'static str, name: &str) -> Option<P> {
+    all.iter().copied().find(|path| name_of(*path) == name)
+}
+
+/// The part's paths named in `params`, each found by its name (`name_of`), in the order of
+/// `all`.
 pub fn paths_of<P: Copy + PartialEq>(
     params: &ParamsReader,
     all: &[P],
-    named: impl Fn(&str) -> Option<P>,
+    name_of: fn(P) -> &'static str,
 ) -> Result<Vec<P>, String> {
     let mut asked = Vec::new();
     for name in params.texts("paths")? {
-        asked.push(named(&name).ok_or_else(|| format!("unknown path '{name}'"))?);
+        asked.push(named(all, name_of, &name).ok_or_else(|| format!("unknown path '{name}'"))?);
     }
     Ok(all.iter().copied().filter(|p| asked.contains(p)).collect())
 }
