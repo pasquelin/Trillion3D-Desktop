@@ -528,10 +528,8 @@ mod set {
 
     /// The text of the reason of rank `rank`.
     fn reason_text(rank: u64) -> Option<&'static str> {
-        ImageReason::ALL
-            .iter()
-            .find(|reason| reason.rank() == rank)
-            .map(|reason| reason.name())
+        let rank = usize::try_from(rank).ok()?;
+        ImageReason::ALL.get(rank).map(|reason| reason.name())
     }
 
     /// The board of the outputs the host published, or why there is none.
@@ -548,13 +546,18 @@ mod set {
 
     /// The stage of number `output`, within the numbers of a stage.
     fn output_of(output: u32) -> Result<OutputId, CommandError> {
-        u16::try_from(output).map(OutputId).map_err(|_| {
-            CommandError::new(
-                UNKNOWN_OUTPUT,
-                t3dd_base::message!("no output stage {output}", output = output;
-                                    hint = "read the stages"; hint_command = "frame.status"),
-            )
-        })
+        u16::try_from(output)
+            .map(OutputId)
+            .map_err(|_| no_output(output))
+    }
+
+    /// No output stage of number `output`.
+    fn no_output(output: u32) -> CommandError {
+        CommandError::new(
+            UNKNOWN_OUTPUT,
+            t3dd_base::message!("no output stage {output}", output = output;
+                                hint = "read the stages"; hint_command = "frame.status"),
+        )
     }
 
     /// The arguments of `frame.output.activity.list`.
@@ -652,11 +655,7 @@ mod set {
         if let Some(output) = output
             && stages.is_empty()
         {
-            return Err(CommandError::new(
-                UNKNOWN_OUTPUT,
-                t3dd_base::message!("no output stage {output}", output = output.to_raw();
-                                    hint = "read the stages"; hint_command = "frame.status"),
-            ));
+            return Err(no_output(u32::from(output.to_raw())));
         }
         let outputs = stages
             .into_iter()

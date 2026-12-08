@@ -227,6 +227,20 @@ struct StageEntry {
     last_image: Option<Nanos>,
 }
 
+impl StageEntry {
+    /// Takes the stage out of the rest, if it rests: told once (`rest(false)`), and one stage
+    /// fewer in `resting`. Whether it rested.
+    #[inline]
+    fn wake_from_rest(&mut self, resting: &mut u32) -> bool {
+        if self.rested_at.take().is_none() {
+            return false;
+        }
+        self.stage.rest(false);
+        *resting = resting.saturating_sub(1);
+        true
+    }
+}
+
 /// The drawing of an output stage, as the conductor keeps it (`FrameConductor::output_drawing`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct OutputDrawing {
@@ -2523,9 +2537,7 @@ impl FrameConductor {
             .enumerate()
         {
             if taken.asked || every {
-                if stage.rested_at.take().is_some() {
-                    stage.stage.rest(false);
-                    self.resting = self.resting.saturating_sub(1);
+                if stage.wake_from_rest(&mut self.resting) {
                     self.touched.stage(rank);
                 }
                 stage.stage.system_image_requested();
@@ -2555,10 +2567,7 @@ impl FrameConductor {
                     .flatten()
                     .any(|entry| entry.ring.has_changed_for(in_ring))
                 || self.board.activity_total(rank) > 0;
-            if news {
-                stage.rested_at = None;
-                stage.stage.rest(false);
-                self.resting = self.resting.saturating_sub(1);
+            if news && stage.wake_from_rest(&mut self.resting) {
                 self.touched.stage(rank);
             }
         }
@@ -3441,10 +3450,8 @@ impl FrameConductor {
         let redraw = stage.stage.redraw();
         let redraw_changed = redraw != stage.redraw;
         stage.redraw = redraw;
-        if redraw_changed && redraw == OutputRedraw::Continuous && stage.rested_at.take().is_some()
-        {
-            stage.stage.rest(false);
-            self.resting = self.resting.saturating_sub(1);
+        if redraw_changed && redraw == OutputRedraw::Continuous {
+            stage.wake_from_rest(&mut self.resting);
         }
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
@@ -4474,12 +4481,11 @@ impl FrameConductor {
                 // On demand (`frame.md` amendment 22 point 2): each term read only while the
                 // ones before it are false.
                 OutputRedraw::OnDemand => {
-                    let half = half_period(stage.stage.rate());
                     if request.redraw {
                         Some(
                             if stage
                                 .dated
-                                .is_some_and(|dated| serves(&request, half, dated))
+                                .is_some_and(|dated| serves(&request, stage.stage.rate(), dated))
                             {
                                 ImageReason::DatedRequest
                             } else {
@@ -4606,10 +4612,10 @@ impl FrameConductor {
                 stage.last_image = Some(now);
                 // A time of display held is served only by the image aimed at it: one that
                 // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
-                let half = half_period(stage.stage.rate());
+                let rate = stage.stage.rate();
                 if stage
                     .dated
-                    .is_some_and(|dated| serves(&request, half, dated))
+                    .is_some_and(|dated| serves(&request, rate, dated))
                 {
                     stage.dated = None;
                 }
@@ -4799,17 +4805,13 @@ impl FrameConductor {
 /// period (`frame.md` amendment 22 point 10 (c)).
 const HALVES: u64 = 2;
 
-/// Half the period of a stage at `rate`; none for a stage without a cadence of its own.
-#[inline]
-fn half_period(rate: Option<Rate>) -> u64 {
-    rate.map_or(0, |rate| period_of(rate).0 / HALVES)
-}
-
 /// Whether the image of `request` serves the time of display `dated`: its time of display
-/// aimed at (its start when it says none) is not earlier than `dated` by more than `half`, half
-/// the period of its stage (`frame.md` amendment 22 point 10 (c)).
+/// aimed at (its start when it says none) is not earlier than `dated` by more than half the
+/// period of its stage at `rate`, none for a stage without a cadence of its own (`frame.md`
+/// amendment 22 point 10 (c)).
 #[inline]
-fn serves(request: &ImageRequest, half: u64, dated: Nanos) -> bool {
+fn serves(request: &ImageRequest, rate: Option<Rate>, dated: Nanos) -> bool {
+    let half = rate.map_or(0, |rate| period_of(rate).0 / HALVES);
     request
         .display_at
         .unwrap_or(request.at)
