@@ -1,0 +1,31 @@
+# timed-gpu — ce que les programmes mesurés de `t3dd_gpu` partagent
+
+Une bibliothèque des bancs, pas un banc : elle ne mesure rien seule et n'écrit aucun résultat.
+Elle écrit une fois ce que les programmes mesurés (`timed/`) des bancs de `t3dd_gpu` faisaient
+chacun de leur côté (décision du conducteur du 2026-12-08 : pas de doublon) :
+
+| Pièce | Ce qu'elle fait |
+|-------|-----------------|
+| `Clocks`, `Reading` | les compteurs qu'une image écrit (temps du plan, des appels des parts, de la soumission ; plans, blocs, participants, appels, soumissions), lus et remis à zéro par le fil du programme à la fin de l'image |
+| `install` | le graphe d'une image : le nœud qui encode de la crate (`NativeEncodeTask`) et son nœud qui soumet (`SubmitTask`), chacun enveloppé par un nœud qui lit l'horloge juste avant et juste après l'appel de la crate, rien entre les deux ; compilé, lié, installé |
+| `run_once` | une course du graphe dans la bande d'une image, jusqu'à sa fin |
+| `not_as_asked` | une image qui n'a pas tourné comme demandé : pas un plan, pas une soumission, pas P blocs |
+| `machine` | la topologie de la machine, lue sur elle (DEC-148) |
+| `config` | l'ordonnanceur d'une forme : P workers d'image, aucun de service, la sonde éteinte, le reste aux défauts déclarés de `t3dd_tasks` |
+| `options_for` | les options d'un appareil de P parts : P cases d'image au moins, la réserve d'une file relevée au plancher que la crate exige |
+
+Chaque programme garde ce qui est à lui : son appareil, ses bandes, ses lots, les temps qu'il lit
+(`bench/gpu-plan` lit le plan, les parts et la soumission sur la réalisation de référence ;
+`bench/gpu-encodage-copies` lit les parts sur Metal).
+
+**Dans le cadre à deux bâtis** (`bench_runner::pair`) : la bibliothèque est dans l'arbre du commit
+du banc, que les copies prennent en entier ; elle dépend par chemin de `crates/t3dd_gpu`,
+`t3dd_tasks`, `t3dd_topology`, `t3dd_alloc` et `t3dd_base`, si bien que chaque copie la bâtit
+contre les crates qu'elle a remises (la tête dans l'une, la référence dans l'autre). Elle ne
+nomme que l'interface publique de la couche que les lignes mesurées ne changent pas ; vérifié le
+2026-12-08 contre les crates de `c087f19c4` (le « avant » de `gpu-encodage-copies`). **Si une
+tête change cette interface**, le bâti d'une des copies échoue et le banc s'arrête : il ne mesure
+jamais un autre programme.
+
+Un projet Cargo à lui, hors du workspace, contrôlé par `dev.bench.check` comme les bancs ;
+aucune option, aucun `unsafe`.

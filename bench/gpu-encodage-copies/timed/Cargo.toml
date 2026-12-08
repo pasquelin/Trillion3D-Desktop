@@ -48,6 +48,10 @@ t3dd_topology = { path = "../../../crates/t3dd_topology" }
 t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
 t3dd_base = { path = "../../../crates/t3dd_base" }
 t3dd_collections = { path = "../../../crates/t3dd_collections" }
+# The graph of an image with its two nodes wrapped and timed, the scheduler, the topology and the
+# options of a device of P parts, written once for the measured programs of `t3dd_gpu`
+# (`bench/timed-gpu`); it builds against the `t3dd_gpu` of each copy.
+timed-gpu = { path = "../../timed-gpu" }
 # The window of the surface, on the main thread, as the engine's own test of the surface makes it
 # (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`); the version of the engine's workspace.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }

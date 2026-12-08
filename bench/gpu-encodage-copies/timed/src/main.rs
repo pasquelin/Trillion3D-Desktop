@@ -35,7 +35,7 @@ use setup::Setup;
 fn measure(setup: &Setup) -> Result<Value, String> {
     use setup::Shape;
 
-    let topology = device::machine()?;
+    let topology = timed_gpu::machine()?;
     let mut paths = Vec::new();
     for &shape in &setup.shapes {
         paths.push(match shape {

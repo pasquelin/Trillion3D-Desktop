@@ -133,12 +133,13 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
    échoue (le `Cargo.lock` du programme mesuré est celui du commit du banc) : le banc s'arrête.
 2. Les deux bâtis : même profil, le `game-release` du moteur (celui d'un jeu livré, DEC-204),
    redonné par `--config` (`bench_runner::PINNED_GAME_RELEASE`) ; même niveau de CPU, celui de la
-   machine ; `--locked`. **Le design dit « au profil `bridge-alloc` »** : ce profil est celui des
-   essais d'allocation des crates-frontière (`dev` sans assertions de débogage, sous lesquelles
-   `objc2` vérifie chaque message et alloue), pas un profil de mesure ; la règle de mesure 3 de
-   `05-criteres-chiffres.md` veut le profil release. Le banc prend `game-release`, qui n'a pas non
-   plus d'assertions de débogage (chaque bâti le prouve par `--describe`) ; **écart au texte du
-   design, à confirmer par le conducteur**.
+   machine ; `--locked`. **Précision de l'amendement 34 ligne 1 (f)** (décision du conducteur du
+   2026-12-08) : « au profil `bridge-alloc` » se lit « sans assertions de débogage, au profil
+   release » ; `bridge-alloc` est le profil des essais d'allocation des crates-frontière (`dev`
+   sans assertions de débogage, sous lesquelles `objc2` vérifie chaque message et alloue), et la
+   règle de mesure 3 de `05-criteres-chiffres.md` veut le profil release pour un chiffre. Le banc
+   prend `game-release`, sans assertions de débogage lui aussi (chaque bâti le prouve par
+   `--describe`).
 3. `t3dd_gpu` est bâtie avec l'option `conformance`, pour un seul appel : le point de service
    joué hors d'un module (`conformance::service_point`). L'option n'ajoute aucun code à
    l'encodage ni à la présentation (un drapeau de ce point de service dans le travail de fond) ;
@@ -146,6 +147,13 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
 4. Le résultat écrit l'arbre de chaque crate de chaque bâti (`t3dd_gpu_tree`,
    `t3dd_gpu_metal_tree`, `t3dd_metal_bridge_tree`) : **si la tête change ensuite l'une d'elles,
    la mesure se rejoue.**
+5. Le graphe d'une image et ses deux nœuds enveloppés (`install`, `run_once`, `config`,
+   `machine`, `options_for`, `Clocks`, `not_as_asked`) sont ceux que partagent les programmes
+   mesurés de `t3dd_gpu`, écrits une fois dans `bench/timed-gpu` (décision du conducteur : pas de
+   doublon avec `bench/gpu-plan`), pris par chemin : les copies l'emportent avec le commit du banc,
+   et il se bâtit contre les crates remises de chaque copie (vérifié contre `c087f19c4` : voir
+   « Jouer la mesure »). Ce programme ne lit que les parts ; le plan et la soumission y sont
+   chronométrés aussi, sans être lus.
 
 ## Protocole
 
@@ -314,19 +322,21 @@ machine au calme, `uptime` lu d'abord, l'écran allumé. Le contrôle s'écrit d
 et `bench/shared` refuserait la mesure. Le contrôle et la mesure partent **le même jour UTC**, au
 même commit du banc, **sans commit entre les deux**.
 
-**Séance 1, maintenant : la ligne 2 (c), et le « avant » de la ligne 1.** La tête est `develop`
-(ses trois crates sont celles de la fusion de `lot/P2-audit-metal`, `188289216`, inchangées
-depuis) ; la référence, `c087f19c4` :
+**Séance 1, maintenant : la ligne 2 (c), et le « avant » de la ligne 1.** La tête est la fusion
+de `lot/P2-audit-metal`, `188289216`, comme l'amendement 44 point (5) la nomme (depuis, la chasse
+aux doublons a changé `crates/t3dd_gpu` dans `develop`, par `lot/doublons-7` : `develop` n'est plus
+exactement « après ») ; la référence, `c087f19c4`. Le contrôle et la mesure partagent la même
+tête, comme le contrôle l'exige :
 
 ```
 uptime
-# 1. Le contrôle « A contre A » de develop.
-T3DD_GPU_COPIES_HEAD=develop \
-T3DD_GPU_COPIES_REFERENCE=develop \
+# 1. Le contrôle « A contre A » de la fusion.
+T3DD_GPU_COPIES_HEAD=188289216 \
+T3DD_GPU_COPIES_REFERENCE=188289216 \
   cargo run --locked --manifest-path bench/gpu-encodage-copies/Cargo.toml --target-dir target/bench/gpu-encodage-copies -- \
   --output "bench/resultats/brut/gpu-encodage-copies/controle-$(date -u +%Y-%m-%d).json"
 # 2. La mesure de la ligne 2 (c), seulement si le contrôle a passé.
-T3DD_GPU_COPIES_HEAD=develop \
+T3DD_GPU_COPIES_HEAD=188289216 \
 T3DD_GPU_COPIES_REFERENCE=c087f19c4 \
 T3DD_GPU_COPIES_CONTROL="bench/resultats/brut/gpu-encodage-copies/controle-$(date -u +%Y-%m-%d).json" \
   cargo run --locked --manifest-path bench/gpu-encodage-copies/Cargo.toml --target-dir target/bench/gpu-encodage-copies -- \
@@ -334,9 +344,11 @@ T3DD_GPU_COPIES_CONTROL="bench/resultats/brut/gpu-encodage-copies/controle-$(dat
 ```
 
 Le résultat `gpu-encodage-copies-ligne-2.json` décide de la ligne 2 (c) (`surface-turn`), et
-**ses chiffres de la tête (`paths[].head`, `per_command`) sont le « avant » de la ligne 1** : les
-crates de `develop` avant tout code de la ligne 1 ; son contrôle, gardé entier dans
-`decision.control.control`, les redonne mesurés une seconde fois.
+**ses chiffres de la tête (`paths[].head`, `per_command`) sont le « avant » de la ligne 1** que
+l'amendement 44 point (5) nomme : les crates de la fusion, avant tout code de la ligne 1 ; son
+contrôle, gardé entier dans `decision.control.control`, les redonne mesurés une seconde fois. La
+décision de la ligne 1 se lit, elle, à la séance 2, contre la base de son lot, qui comprend les
+changements de `develop` faits depuis.
 
 **Séance 2, après le code de la ligne 1**, sur la tête de son lot, **avant sa fusion** (fusionné,
 la base commune serait la tête elle-même) ; la référence par défaut, la base commune du lot et de

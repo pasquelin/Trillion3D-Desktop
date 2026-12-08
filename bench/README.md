@@ -30,8 +30,9 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `gpu.md` amendement 34 lignes 7 et 8) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
 | `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `gpu.md` amendement 34 lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
 
-Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
-banc, et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
+Trois bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
+banc ; `timed-gpu/`, le graphe d'une image enveloppé et chronométré que partagent les programmes
+mesurés de `gpu-plan` et `gpu-encodage-copies` ; et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
 premiers en entier ; `prep-commandes-recherche` y prend le build de son programme mesuré, ses
 lancements et ses statistiques).
 

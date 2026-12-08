@@ -12,10 +12,12 @@
 //!   rows of a texture (`PassRecorder::copy_texture`, `TextureCopy::BufferToTexture`).
 //!
 //! Each command names two resources, which the realization finds by its tables when it encodes
-//! the pass (docs/design/gpu.md amendment 34, line 1). Only the calls of the parts of the node that
-//! encodes are timed (`FrameTask::run`, the encoding of the bands into the native batch), an
-//! instant before and one after, nothing between them but the crate's call: neither the plan, nor
-//! the recording of the bands, nor the submission, nor the wait for the value.
+//! the pass (docs/design/gpu.md amendment 34, line 1). The two nodes are the crate's own, wrapped
+//! and timed as every measured program of `t3dd_gpu` wraps them (`bench/timed-gpu`); this shape
+//! reads the calls of the parts of the node that encodes alone (`FrameTask::run`, the encoding of
+//! the bands into the native batch), an instant before and one after, nothing between them but
+//! the crate's call: neither the plan, nor the recording of the bands, nor the submission, nor the
+//! wait for the value.
 //!
 //! A lot is R images; its value is the time of their parts, summed, divided by R: ns per image;
 //! the result gives it per command beside. A lot whose image did not run as asked (a plan or a
@@ -25,26 +27,20 @@
 //! arrived, the source's word at every place written; otherwise commands were skipped at their
 //! encoding, and the launch stops, measuring nothing.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-use core::time::Duration;
-use std::ops::Range;
 use std::sync::Arc;
-use std::time::Instant;
 
 use serde_json::{Value, json};
 use t3dd_base::NanoDuration;
 use t3dd_gpu::{
     BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, CommandTape, DeviceOptions,
-    GpuDevice, GpuError, ImageTape, ImageTapes, Layout, NativeEncodeTask, PassHeader, PassRegion,
-    ReadSource, SubmitTask, SubresourceRange, SyncCut, TextureCopy, TextureFormat, TextureId,
-    TextureRegion,
+    GpuDevice, GpuError, ImageTape, ImageTapes, Layout, PassHeader, PassRegion, ReadSource,
+    SubresourceRange, SyncCut, TextureCopy, TextureFormat, TextureId, TextureRegion,
 };
-use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, FrameTask,
-    GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskFault, ThrottleConfig, VersionBase, WorkPlan,
-};
+use t3dd_tasks::{AttachedRole, AttachedThread, CoreOccupancy, GraphSlot, Scheduler};
 use t3dd_topology::CpuTopology;
+use timed_gpu::{
+    Clocks, NO_SERVICE_WORKER, Reading, config, install, not_as_asked, options_for, run_once,
+};
 
 use crate::device::{self, Maker};
 use crate::setup::{Setup, Shape};
@@ -67,12 +63,10 @@ const CLEARED_WORD: u32 = 0;
 const WORD_BYTES: u64 = 4;
 /// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
 const FIRST_PASS: u32 = 1;
-/// Fixed (structure): one plan and one submission per image: the graph runs each node once.
+/// Fixed (structure): the one row a buffer destination is read as.
 const ONE: u64 = 1;
 /// Fixed (structure): the thread of the program, attached while the workers of frame run.
 const ATTACHED_THREADS: u64 = 1;
-/// Fixed (structure): no worker of service: the graph of an image runs on the workers of frame.
-const NO_SERVICE_WORKER: u32 = 0;
 /// Fixed (structure): the one case of the ring of the check.
 const ONE_CASE: u32 = 1;
 /// Fixed (structure): the first level and layer, the only ones of the texture of the rows.
@@ -82,139 +76,6 @@ const FIRST_LEVEL: SubresourceRange = SubresourceRange {
     first_layer: 0,
     layers: 1,
 };
-
-/// What the wrapped node read of one image: written by the thread that plans and by the
-/// participants that run the parts, read by the thread of the program once the image ended.
-#[derive(Default)]
-struct Clocks {
-    plans: AtomicU64,
-    blocks: AtomicU64,
-    parts_ns: AtomicU64,
-    part_calls: AtomicU64,
-}
-
-/// What one image gave.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Reading {
-    plans: u64,
-    blocks: u64,
-    parts_ns: u64,
-    part_calls: u64,
-}
-
-impl Clocks {
-    /// What the image that just ended wrote, every counter set back to zero for the next.
-    /// Acquire: the image's writes (release) before its end, which the wait of the run orders too.
-    fn take(&self) -> Reading {
-        Reading {
-            plans: self.plans.swap(0, Ordering::Acquire),
-            blocks: self.blocks.swap(0, Ordering::Acquire),
-            parts_ns: self.parts_ns.swap(0, Ordering::Acquire),
-            part_calls: self.part_calls.swap(0, Ordering::Acquire),
-        }
-    }
-}
-
-/// The nanoseconds of `took`, saturated.
-fn nanos(took: Duration) -> u64 {
-    u64::try_from(took.as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// The crate's node that encodes, each call of its parts timed; its plan counted, not timed.
-struct TimedEncode {
-    inner: NativeEncodeTask,
-    clocks: Arc<Clocks>,
-}
-
-impl FrameTask for TimedEncode {
-    fn plan(&self, input: &PlanInput) -> WorkPlan {
-        let plan = self.inner.plan(input);
-        // Release: read by the thread of the program after the end of the image.
-        self.clocks.plans.fetch_add(1, Ordering::Release);
-        self.clocks
-            .blocks
-            .store(u64::from(plan.blocks), Ordering::Release);
-        plan
-    }
-
-    fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        let start = Instant::now();
-        let ran = self.inner.run(ctx, blocks);
-        let took = start.elapsed();
-        self.clocks
-            .parts_ns
-            .fetch_add(nanos(took), Ordering::Release);
-        self.clocks.part_calls.fetch_add(1, Ordering::Release);
-        ran
-    }
-
-    fn finish(&self) {
-        self.inner.finish();
-    }
-}
-
-/// The scheduler of a shape: `parts` workers of frame, no worker of service, the probe off; the
-/// rest at the declared defaults of `t3dd_tasks`.
-fn config(parts: u32) -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
-    SchedulerConfig {
-        frame_workers: Count::Set(parts),
-        service_workers: Count::Set(NO_SERVICE_WORKER),
-        service_helps_frame: Choice::Off,
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        ..defaults
-    }
-}
-
-/// Compiles, binds and installs the graph of an image of `device`, its node that encodes
-/// wrapped by `clocks`.
-fn install(
-    scheduler: &Scheduler,
-    device: &Arc<GpuDevice>,
-    clocks: &Arc<Clocks>,
-) -> Result<GraphSlot, String> {
-    let encode = TimedEncode {
-        inner: NativeEncodeTask::new(device),
-        clocks: Arc::clone(clocks),
-    };
-    let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-    let nodes = vec![
-        NodeSpec::new("encode", MODULE, NodeKind::Parallel(Box::new(encode))),
-        NodeSpec::new("submit", MODULE, NodeKind::Exclusive(submit)),
-    ];
-    let compiled = scheduler
-        .compile_graph(GraphSpec::new(GRAPH, nodes))
-        .map_err(|e| format!("the graph of an image: {e}"))?;
-    let bound = compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of an image, node {}", refused.node))?;
-    let slot = scheduler
-        .reserve_graph_slot()
-        .map_err(|e| format!("a slot of graph: {e}"))?;
-    scheduler
-        .install_graph(slot, bound)
-        .map_err(|refused| format!("installing the graph of an image: {}", refused.error))?;
-    Ok(slot)
-}
-
-/// Runs the graph of `slot` once, in the band of a frame, to its end: a run that does not end
-/// done stops the shape.
-fn run_once(me: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
-    let ticket = me
-        .run_graph(slot, Band::Frame, VersionBase(0))
-        .map_err(|e| format!("a run of the image: {e}"))?;
-    loop {
-        match me.wait(ticket) {
-            Ok(RunWait::Finished(RunOutcome::Done)) => return Ok(()),
-            Ok(RunWait::Finished(other)) => return Err(format!("an image ended so: {other:?}")),
-            Ok(RunWait::NotYet) => {}
-            Err(e) => return Err(format!("the wait of an image: {e}")),
-        }
-    }
-}
 
 /// The objects of a shape: the source, the destination, and the place and the step of each copy.
 #[derive(Clone, Copy)]
@@ -366,25 +227,6 @@ impl Stage<'_> {
         device::serve(&self.device)?;
         Ok(Ok(self.clocks.take()))
     }
-}
-
-/// Why `reading` is not an image of the shape as asked: `expected` blocks, one plan, and at least
-/// one call of the parts.
-fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
-    if reading.plans != ONE {
-        return Some(format!("{} plans, not one", reading.plans));
-    }
-    if reading.blocks != expected {
-        return Some(format!(
-            "a plan of {} blocks, not {expected}: the image was refused, or shared in other parts \
-             than asked",
-            reading.blocks
-        ));
-    }
-    if reading.part_calls == 0 {
-        return Some("no call of the parts".to_owned());
-    }
-    None
 }
 
 /// A lot refused: the image that did not run as asked, and why. The first image of a device,
@@ -605,7 +447,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
             shape.name()
         ));
     }
-    let options: DeviceOptions = device::options_for(setup.parts)?;
+    let options: DeviceOptions = options_for(setup.parts)?;
     if setup.bands > options.tapes.tape.tapes_per_image {
         return Err(format!(
             "{} bands, past the {} tapes of an image (gpu.tape.tapes_per_image)",
@@ -633,7 +475,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         .attach_current_thread(AttachedRole::Participant(ATTACHED), CoreOccupancy::Sleeping)
         .map_err(|e| format!("the thread of the program: {e}"))?;
     let clocks = Arc::new(Clocks::default());
-    let slot = install(&scheduler, &device, &clocks)?;
+    let slot = install(&scheduler, &device, &clocks, (MODULE, GRAPH))?;
     let mut stage = Stage {
         device: Arc::clone(&device),
         clocks,
@@ -696,29 +538,6 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_image_not_as_asked_is_refused() {
-        let good = Reading {
-            plans: 1,
-            blocks: 1,
-            parts_ns: 1,
-            part_calls: 1,
-        };
-        assert_eq!(not_as_asked(&good, 1), None);
-        assert!(not_as_asked(&Reading { plans: 2, ..good }, 1).is_some());
-        assert!(not_as_asked(&Reading { blocks: 2, ..good }, 1).is_some());
-        assert!(
-            not_as_asked(
-                &Reading {
-                    part_calls: 0,
-                    ..good
-                },
-                1
-            )
-            .is_some()
-        );
-    }
 
     #[test]
     fn the_steps_meet_at_their_least_common_multiple() {

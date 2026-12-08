@@ -1,5 +1,5 @@
 //! The device of a shape: one of Metal, on the adapter the layer chooses (`auto`), as the engine's
-//! own tests of the realization open it; the machine read on it (DEC-148); the service point the
+//! own tests of the realization open it; the service point the
 //! program plays between two images or two turns, outside every time read; the objects of the
 //! shapes and their preparation.
 
@@ -14,8 +14,6 @@ use t3dd_gpu::{
     PassHeader, PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadbackRing,
     TextureDesc, TextureFormat, TextureId, TextureUsage, TimelinePoint,
 };
-use t3dd_tasks::SchedulerConfig;
-use t3dd_topology::CpuTopology;
 
 /// The account of the objects the shapes make.
 const ACCOUNT: &str = "bench.gpu_copies";
@@ -49,22 +47,6 @@ pub fn open(options: &DeviceOptions) -> Result<Arc<GpuDevice>, String> {
         .open(adapter, options)
         .map(Arc::new)
         .map_err(|e| format!("a device of Metal: {e}"))
-}
-
-/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
-/// the engine reads: the line read, else the alignment the engine is compiled with.
-pub fn machine() -> Result<CpuTopology, String> {
-    let memory =
-        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
-    let line = memory
-        .cache_line_bytes
-        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    t3dd_topology::read_topology(
-        line,
-        memory.page_bytes,
-        SchedulerConfig::default().same_level_ratio,
-    )
-    .map_err(|e| format!("the topology of the machine: {e}"))
 }
 
 /// Plays one service point of `device` outside a module, as a game's module plays one between two
@@ -229,27 +211,4 @@ pub fn read_back(
         }
         std::thread::yield_now();
     }
-}
-
-/// The options of a device of `parts` parts: the declared defaults of the crate built, but the
-/// cases of image made at its opening, one per part at least (`gpu.pools.image_cases`), and the
-/// reserves a queue holds raised, when the default is under it, to the floor those cases ask by
-/// the crate's own check (`DeviceOptions::image_case_bound`, `gpu.pools.max_per_queue`).
-pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
-    let mut options = DeviceOptions::default();
-    options.tapes.pools.image_cases = options.tapes.pools.image_cases.max(parts);
-    match options.image_case_bound() {
-        Ok(_) => {}
-        Err(GpuError::SettingOutOfRange { key, lowest, .. })
-            if key == t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE.name() =>
-        {
-            options.tapes.pools.max_per_queue = u32::try_from(lowest)
-                .map_err(|_| format!("{key}: its floor {lowest} is past 32 bits"))?;
-        }
-        Err(e) => return Err(format!("the options of the device: {e}")),
-    }
-    options
-        .image_case_bound()
-        .map_err(|e| format!("the options of the device: {e}"))?;
-    Ok(options)
 }
