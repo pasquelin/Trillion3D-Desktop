@@ -729,7 +729,11 @@ impl FrameRing {
                 self.waiting.insert(at, Waiting { slot, stage });
                 break;
             }
-            // Within the room reserved with the slots: one entry per slot at most.
+            // Within the room reserved with the slots: one entry per slot at most, never full.
+            debug_assert!(
+                self.out.len() < self.out.capacity(),
+                "more slots out in images than the ring holds"
+            );
             if self.out.len() < self.out.capacity() {
                 self.out.push((first, stage));
             }

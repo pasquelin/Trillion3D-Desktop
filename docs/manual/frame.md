@@ -126,7 +126,8 @@ the time without leaving the rest, and the request wakes a loop at rest.
 ## Drawing only when something changed
 
 A stage that draws on demand (`frame.output.redraw = on_demand`) draws an image only when it
-has something new to show:
+has something new to show. The setting `frame.output.redraw` comes with the windows of the
+presentation; until then, each stage says its own rule (see the end of this section).
 
 - a step that changed something it shows (a record, a value of a channel, a setting of the
   render), not shown yet;
@@ -169,7 +170,9 @@ stage draws one last image, then rests.
 - Past the bound, `register` is refused with `frame.activity_holders_full`, said once per module in
   the journal: the module keeps working, and asks for an image at each image it prepares instead.
 - When a module stops, its host gives back every place it still holds
-  (`ActivityReleaser::release`), even a key kept elsewhere by mistake.
+  (`ActivityReleaser::release`), even a key kept elsewhere by mistake. The hosts of the engine do
+  this once the release is wired into them (the work `hote-places-de-sortie`); until then a place
+  comes back when its key drops.
 - `frame.output.activity.list` shows, per stage, whether it rests, why its last image left, and
   each place: its holder, its module, its holds, for how long, its generation; with the places
   refused at the bound and the clears.
@@ -184,8 +187,10 @@ t3dd call frame.output.activity.list --args '{}'
 t3dd call frame.output.activity.clear --args '{"output":0,"module":"camera_module","holder":"camera"}'
 ```
 
-Until the presentation gives each window its setting, a stage draws by the rule before: an
-image whenever a track is awake or a step waits for it.
+`frame.output.redraw = continuous` draws an image at each due image of the stage, at each refresh,
+even when nothing changes: the choice for a bench, or for effects of output a project does not
+declare. Until the presentation gives each window its setting, a stage draws by a rule of
+transition, `while_awake`: an image whenever a track is awake or a step waits for it.
 
 ## Swapping the game code
 

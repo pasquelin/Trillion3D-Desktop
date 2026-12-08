@@ -131,10 +131,11 @@ pub trait OutputStage: Send {
     }
 
     /// How the stage draws (`frame.output.redraw`): read when it is added and again after each of
-    /// its images. `Continuous` by default, which keeps the rule of the conductor before the
-    /// drawing on demand, until the presentation gives each stage its setting.
+    /// its images. `WhileAwake` by default, the rule of transition that keeps the rule of the
+    /// conductor before the drawing on demand, until the presentation gives each stage its
+    /// setting and replaces it (`frame.md` amendment 36 point 1).
     fn redraw(&self) -> OutputRedraw {
-        OutputRedraw::Continuous
+        OutputRedraw::WhileAwake
     }
 
     /// What the stage shows of the time of the simulation lags behind the start of its image: the
@@ -162,9 +163,38 @@ pub enum OutputRedraw {
     /// an instant shown that has not reached the last such step, an input for the image, an
     /// activity held, a request of the system or of the stage. Otherwise the stage rests.
     OnDemand,
-    /// The rule of the conductor before the drawing on demand: an image when a track is awake or
-    /// a slot waits for the stage, as well as with an input or a request.
+    /// An image at each due image of the stage, at each refresh, at rest too: the choice a
+    /// project makes for a bench or for effects of output it does not declare (§9).
     Continuous,
+    /// The rule of transition, the conductor's before the drawing on demand: an image when a
+    /// track is awake or a slot waits for the stage, as well as with an input or a request. The
+    /// presentation replaces it when it gives each stage `frame.output.redraw` (`frame.md`
+    /// amendment 36 point 1).
+    WhileAwake,
+}
+
+impl OutputRedraw {
+    /// Fixed (format): every rule, in the order of their ranks, as the board of the state keeps
+    /// them.
+    pub const ALL: [Self; 3] = [Self::OnDemand, Self::Continuous, Self::WhileAwake];
+
+    /// The name of the rule, as `frame.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OnDemand => "on_demand",
+            Self::Continuous => "continuous",
+            Self::WhileAwake => "while_awake",
+        }
+    }
+
+    /// The rank of the rule in `ALL`, as the board of the state keeps it.
+    pub fn rank(self) -> u64 {
+        Self::ALL
+            .iter()
+            .position(|&redraw| redraw == self)
+            .and_then(|rank| u64::try_from(rank).ok())
+            .unwrap_or(u64::MAX)
+    }
 }
 
 /// Why an image of a stage left, as `frame.status` says it (`frame.md` amendment 22 point 2).
@@ -184,6 +214,8 @@ pub enum ImageReason {
     DatedRequest,
     /// The stage draws continuously.
     Continuous,
+    /// A track was awake or a slot waited for the stage (the rule of transition).
+    Awake,
 }
 
 impl ImageReason {
@@ -197,12 +229,13 @@ impl ImageReason {
             Self::Request => "request",
             Self::DatedRequest => "dated_request",
             Self::Continuous => "continuous",
+            Self::Awake => "awake",
         }
     }
 
     /// Fixed (format): every reason, in the order of their ranks, as the board of the state keeps
     /// them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ChangedStep,
         Self::Interpolating,
         Self::Input,
@@ -210,6 +243,7 @@ impl ImageReason {
         Self::Request,
         Self::DatedRequest,
         Self::Continuous,
+        Self::Awake,
     ];
 
     /// The rank of the reason in `ALL`, as the board of the state keeps it.

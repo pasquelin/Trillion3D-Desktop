@@ -588,6 +588,9 @@ pub struct FrameConductor {
     /// By rank in the rings, whether the stage there draws only on news: a slot that changed
     /// nothing passes it (`FrameRing::publish`). Grows only with the stages.
     news_only: Vec<bool>,
+    /// Whether a stage draws only on news, kept with `news_only`: none, and no ring is walked
+    /// for its slots of nothing when an image comes back.
+    any_news_only: bool,
     /// The stages at rest: none, and no stage is looked at for news at a cycle.
     resting: u32,
     /// The wake of the log armed while no lot is in flight and no track plays.
@@ -923,6 +926,7 @@ impl FrameConductor {
             reloaded: Vec::with_capacity(reloads_for(settings.tracks_initial)),
             board,
             news_only: Vec::new(),
+            any_news_only: false,
             resting: 0,
             rest: Rest::new(wake),
         };
@@ -1320,6 +1324,7 @@ impl FrameConductor {
                 .get(usize::from(stage))
                 .is_some_and(|stage| stage.redraw == OutputRedraw::OnDemand)
         }));
+        self.any_news_only = self.news_only.contains(&true);
         for entry in self.entries.iter_mut().flatten() {
             entry.ring.pass_unchanged(&self.news_only);
             if let Some((_, ring)) = entry.pending_raise.as_mut() {
@@ -1778,7 +1783,7 @@ impl FrameConductor {
             every_step,
             skipped: 0,
             system_asked: false,
-            redraw: OutputRedraw::Continuous,
+            redraw: OutputRedraw::WhileAwake,
             shown_delay: NanoDuration(0),
             rested_at: None,
             dated: None,
@@ -3423,7 +3428,7 @@ impl FrameConductor {
         }
         // The slots of nothing held behind them pass on, one walk per ring the image read,
         // only while a stage draws on news.
-        let news = self.news_only.contains(&true);
+        let news = self.any_news_only;
         for entry in self.entries.iter_mut().flatten() {
             if core::mem::take(&mut entry.read_back) && news {
                 entry.ring.pass_unchanged(&self.news_only);
@@ -3469,7 +3474,7 @@ impl FrameConductor {
         let redraw = stage.stage.redraw();
         let redraw_changed = redraw != stage.redraw;
         stage.redraw = redraw;
-        if redraw_changed && redraw == OutputRedraw::Continuous {
+        if redraw_changed && redraw != OutputRedraw::OnDemand {
             stage.wake_from_rest(&mut self.resting);
         }
         if failed {
@@ -4487,8 +4492,11 @@ impl FrameConductor {
             let input =
                 image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty());
             let reason = match stage.redraw {
-                // The rule before the drawing on demand: a track awake or a slot waiting is news.
-                OutputRedraw::Continuous => (request.redraw
+                // Each due image leaves, at rest too (§9).
+                OutputRedraw::Continuous => Some(ImageReason::Continuous),
+                // The rule of transition, the one before the drawing on demand: a track awake or
+                // a slot waiting is news.
+                OutputRedraw::WhileAwake => (request.redraw
                     || input
                     || self.rest.any_awake()
                     || self
@@ -4496,7 +4504,7 @@ impl FrameConductor {
                         .iter()
                         .flatten()
                         .any(|entry| entry.ring.has_for(in_ring)))
-                .then_some(ImageReason::Continuous),
+                .then_some(ImageReason::Awake),
                 // On demand (`frame.md` amendment 22 point 2): each term read only while the
                 // ones before it are false.
                 OutputRedraw::OnDemand => {

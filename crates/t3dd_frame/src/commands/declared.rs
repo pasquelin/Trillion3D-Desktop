@@ -25,7 +25,8 @@ mod set {
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
     use crate::conductor::{
-        ImageReason, LotKind, OutputBoard, OutputId, StageActivityView, WaitMethod, WaitPrecision,
+        ImageReason, LotKind, OutputBoard, OutputId, OutputRedraw, StageActivityView, WaitMethod,
+        WaitPrecision,
     };
     use crate::track::codes::UNKNOWN_TRACK;
 
@@ -476,7 +477,8 @@ mod set {
         pub gpu_ns: Option<u64>,
         /// The time between the starts of its last two images, in nanoseconds.
         pub period_ns: u64,
-        /// How it draws (`frame.output.redraw`): `on_demand` or `continuous`.
+        /// How it draws (`frame.output.redraw`): `on_demand`, `continuous`, or `while_awake`, the
+        /// rule of transition until the presentation gives each stage its setting.
         #[reflect(trusted)]
         pub redraw: String,
         /// Why its last image left: `changed_step`, `interpolating`, `input`, `activity`,
@@ -516,7 +518,7 @@ mod set {
                 cpu_ns: record.cpu_ns,
                 gpu_ns: record.gpu_ns,
                 period_ns: record.period_ns,
-                redraw: redraw_text(record.on_demand).to_owned(),
+                redraw: redraw_text(record.redraw).to_owned(),
                 last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
                 last_image_ns: record.last_image_ns,
                 resting_since_ns: record.rested_at_ns,
@@ -535,8 +537,11 @@ mod set {
     }
 
     /// The text of a rule of drawing.
-    const fn redraw_text(on_demand: bool) -> &'static str {
-        if on_demand { "on_demand" } else { "continuous" }
+    fn redraw_text(rank: u64) -> &'static str {
+        usize::try_from(rank)
+            .ok()
+            .and_then(|rank| OutputRedraw::ALL.get(rank))
+            .map_or("", |redraw| redraw.name())
     }
 
     /// The text of the reason of rank `rank`.
@@ -609,7 +614,8 @@ mod set {
     pub struct ActivityStageEntry {
         /// Its number.
         pub output: u32,
-        /// How it draws: `on_demand` or `continuous`; empty before the conductor's first cycle.
+        /// How it draws: `on_demand`, `continuous` or `while_awake`; empty before the conductor's
+        /// first cycle.
         #[reflect(trusted)]
         pub redraw: String,
         /// Since when it rests, on the clock of the engine, in nanoseconds: none while it draws.
@@ -677,7 +683,7 @@ mod set {
                 ActivityStageEntry {
                     output: u32::from(stage.output),
                     redraw: record
-                        .map(|record| redraw_text(record.on_demand).to_owned())
+                        .map(|record| redraw_text(record.redraw).to_owned())
                         .unwrap_or_default(),
                     resting_since_ns: record.and_then(|record| record.rested_at_ns),
                     last_image_reason: record

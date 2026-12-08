@@ -637,11 +637,17 @@ impl OutputBoard {
             .iter()
             .find_map(|place| {
                 let word = place.word.load(Ordering::Acquire);
-                let named = word & TAKEN != 0
-                    && word & WRITING == 0
-                    && place.holder.load(Ordering::Acquire) == holder
+                if word & TAKEN == 0 || word & WRITING != 0 {
+                    return None;
+                }
+                let named = place.holder.load(Ordering::Acquire) == holder
                     && place.module.load(Ordering::Acquire) == module;
-                named.then_some((activity, place, epoch_of(word)))
+                // The names read belong to the taking of `word` only if it still stands, as in
+                // `register`.
+                let after = place.word.load(Ordering::Acquire);
+                let stands =
+                    after & (TAKEN | WRITING) == TAKEN && epoch_of(after) == epoch_of(word);
+                (named && stands).then_some((activity, place, epoch_of(word)))
             })
             .ok_or_else(|| unknown_holder(output))
     }
@@ -1094,6 +1100,34 @@ mod tests {
         );
         drop(key);
         assert!(board.board.held_by_module().is_empty());
+        Ok(())
+    }
+
+    /// A key that gives its place back and a release of a module allocate nothing.
+    #[test]
+    fn release_and_give_back_allocate_nothing() -> Result<(), FrameError> {
+        let module = ModuleName("frame_test.alloc");
+        let board = board(4);
+        let activity = board.output_activity(OutputId(0), module)?;
+        let releaser = board.activity_releaser();
+        let first = activity.register("first")?;
+        let second = activity.register("second")?;
+        let hold = second.hold();
+        let mut out = Some((first, second, hold));
+        let mut released = 0;
+        let allocations = allocation_counter::measure(|| {
+            if let Some((first, second, hold)) = out.take() {
+                // Its key given back: `give_back`.
+                drop(first);
+                // The rest of the module, its hold out with it: `release`.
+                released = releaser.release(module);
+                drop(hold);
+                drop(second);
+            }
+        });
+        assert_eq!(allocations.count_total, 0, "nothing allocated");
+        assert_eq!(released, 1);
+        assert_eq!(board.activity_total(0), 0);
         Ok(())
     }
 

@@ -971,6 +971,7 @@ struct Untimed {
     period: u64,
     next: u64,
     asked: bool,
+    redraw: OutputRedraw,
 }
 
 impl OutputStage for Untimed {
@@ -1013,8 +1014,48 @@ impl OutputStage for Untimed {
     }
 
     fn redraw(&self) -> OutputRedraw {
-        OutputRedraw::OnDemand
+        self.redraw
     }
+}
+
+/// `continuous` keeps its sense of §9: an image at each due image, at rest too, never a rest.
+#[test]
+fn continuous_stage_draws_each_due_image_at_rest() {
+    within(|| {
+        let mut rig = bare_rig();
+        let mover = Mover::new(false);
+        let _track = moving_track(&mut rig, "rest.continuous", 120, true, &mover);
+        let start = rig.conductor.time();
+        let told = Arc::new(Told::new());
+        let graph = rig.install(drawing_graph(&rig.scheduler, &told));
+        let stage = rig
+            .conductor
+            .add_output_stage(
+                &rig.scheduler,
+                key("main"),
+                Box::new(Untimed {
+                    graph,
+                    period: 1_000_000_000 / 120,
+                    next: start.0,
+                    asked: false,
+                    redraw: OutputRedraw::Continuous,
+                }),
+            )
+            .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+        play(&mut rig, start, 120, 0..10);
+        assert_eq!(
+            told.count(),
+            10,
+            "an image at each refresh, the track paused"
+        );
+        assert!(
+            rig.conductor
+                .output_drawing(stage)
+                .is_some_and(|drawing| drawing.rested_at.is_none()
+                    && drawing.reason == Some(ImageReason::Continuous)),
+            "never at rest"
+        );
+    });
 }
 
 #[test]
@@ -1036,6 +1077,7 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
                     period: 1_000_000_000 / 120,
                     next: start.0,
                     asked: false,
+                    redraw: OutputRedraw::OnDemand,
                 }),
             )
             .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
