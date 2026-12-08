@@ -2076,25 +2076,16 @@ pub(crate) mod tests {
         let mut images = images(&device, 2, true);
         let (main_last, main_each) = (buffer(&device, 1), buffer(&device, 4));
         let (copy_last, copy_each) = (buffer(&device, 1), buffer(&device, 4));
-        let empty = || {
-            let header = PassHeader::main(9, PassRegion::without());
-            let tape = device
-                .begin_copy(&header)
-                .and_then(crate::tape::recorder::PassRecorder::finish)
-                .unwrap_or_else(|error| panic!("an empty tape: {error}"));
-            ImageTape::Recorded(tape)
-        };
+        let empty = || ImageTape::Recorded(tape_on(&device, QueueRole::Main, 9, |_| {}));
         // The tapes of the main queue and of the copy queue alternate, with empty tapes between.
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        let mut tapes = device.new_image_tapes();
+        let mut tapes = Vec::new();
         for rank in 0..4 {
             let main = ranked_tape(&device, QueueRole::Main, rank, main_last, main_each);
             let copy = ranked_tape(&device, QueueRole::Copy, rank, copy_last, copy_each);
-            for tape in [main, empty(), copy, empty()] {
-                assert!(tapes.push(tape).is_ok());
-            }
+            tapes.extend([main, empty(), copy, empty()]);
         }
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, tapes);
         encodes.store(0, Ordering::SeqCst);
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2115,40 +2106,32 @@ pub(crate) mod tests {
         last: BufferId,
         each: BufferId,
     ) -> ImageTape {
-        let header = PassHeader::on(rank + 1, role, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(last),
-                offset: 0,
-                bytes: 4,
-            },
-            rank + 1,
-        );
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(each),
-                offset: u64::from(rank) * 4,
-                bytes: 4,
-            },
-            rank + 1,
-        );
-        ImageTape::Recorded(
-            pass.finish()
-                .unwrap_or_else(|error| panic!("a tape: {error}")),
-        )
+        ImageTape::Recorded(tape_on(device, role, rank + 1, |pass| {
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(last),
+                    offset: 0,
+                    bytes: 4,
+                },
+                rank + 1,
+            );
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(each),
+                    offset: u64::from(rank) * 4,
+                    bytes: 4,
+                },
+                rank + 1,
+            );
+        }))
     }
 
     /// Lends `count` ranked tapes of the main queue to `device`, filling `last` and `each`.
     pub(crate) fn lend_ranked(device: &GpuDevice, count: u32, last: BufferId, each: BufferId) {
-        let mut tapes = device.new_image_tapes();
-        for rank in 0..count {
-            let tape = ranked_tape(device, QueueRole::Main, rank, last, each);
-            assert!(tapes.push(tape).is_ok());
-        }
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        let tapes = (0..count)
+            .map(|rank| ranked_tape(device, QueueRole::Main, rank, last, each))
+            .collect();
+        lend_all(device, tapes);
     }
 
     /// The blocks of the last round, with their first and last tapes.
@@ -2392,20 +2375,6 @@ pub(crate) mod tests {
         assert_eq!(released, 1, "the buffer given back");
     }
 
-    /// A tape of a pass of copies on the main queue, what `record` writes.
-    pub(crate) fn copy_pass(
-        device: &GpuDevice,
-        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
-    ) -> CommandTape {
-        let header = PassHeader::main(1, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        record(&mut pass);
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
-    }
-
     /// A tape that reads the word of `buffer` back into `ring`, and its ticket.
     pub(crate) fn read_word(
         device: &GpuDevice,
@@ -2413,14 +2382,15 @@ pub(crate) mod tests {
         buffer: BufferId,
     ) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
-        let tape = copy_pass(device, |pass| {
-            let whole = BufferRange {
-                buffer: BufferRef::Buffer(buffer),
-                offset: 0,
-                bytes: 4,
-            };
-            ticket = pass.read_back(ring, ReadSource::Buffer(whole)).ok();
-        });
+        let tape =
+            crate::encode::tests::tape_on(device, crate::queue::QueueRole::Main, 1, |pass| {
+                let whole = BufferRange {
+                    buffer: BufferRef::Buffer(buffer),
+                    offset: 0,
+                    bytes: 4,
+                };
+                ticket = pass.read_back(ring, ReadSource::Buffer(whole)).ok();
+            });
         (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
     }
 
@@ -2447,18 +2417,17 @@ pub(crate) mod tests {
     fn a_kept_tape_gets_its_form_at_the_service_point() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let target = buffer(&device, 1);
-        let fill = copy_pass(&device, |pass| {
-            let whole = BufferRange {
-                buffer: BufferRef::Buffer(target),
-                offset: 0,
-                bytes: 4,
-            };
-            pass.fill_buffer(whole, 1);
-        });
+        let fill =
+            crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |pass| {
+                let whole = BufferRange {
+                    buffer: BufferRef::Buffer(target),
+                    offset: 0,
+                    bytes: 4,
+                };
+                pass.fill_buffer(whole, 1);
+            });
         let kept = fill.keep().unwrap_or_else(|error| panic!("kept: {error}"));
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, vec![ImageTape::Kept(kept)]);
         let mut images = images(&device, 1, true);
         // Image 1: no form yet; the plan asks it.
         images.run();
@@ -2478,28 +2447,26 @@ pub(crate) mod tests {
         device.serve_kept_forms();
         assert!(has_form(&tapes), "the form made at the service point");
         // Image 2: a recorded tape sets the target to 0, then the form runs after it.
-        let zero = copy_pass(&device, |pass| {
-            let whole = BufferRange {
-                buffer: BufferRef::Buffer(target),
-                offset: 0,
-                bytes: 4,
-            };
-            pass.fill_buffer(whole, 0);
-        });
+        let zero =
+            crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |pass| {
+                let whole = BufferRange {
+                    buffer: BufferRef::Buffer(target),
+                    offset: 0,
+                    bytes: 4,
+                };
+                pass.fill_buffer(whole, 0);
+            });
         let kept = tapes.drain().find_map(|tape| match tape {
             ImageTape::Kept(kept) => Some(kept),
             ImageTape::Recorded(_) => None,
         });
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Recorded(zero)).is_ok());
-        assert!(
-            tapes
-                .push(ImageTape::Kept(
-                    kept.unwrap_or_else(|| panic!("the kept tape"))
-                ))
-                .is_ok()
+        lend_all(
+            &device,
+            vec![
+                ImageTape::Recorded(zero),
+                ImageTape::Kept(kept.unwrap_or_else(|| panic!("the kept tape"))),
+            ],
         );
-        assert!(device.lend_image_tapes(tapes).is_ok());
         images.run();
         assert_eq!(words(&device, target), [1], "the form ran after the tape");
         assert_eq!(blocks_of(&device), [(0, 0)], "no block carries the form");
@@ -2514,7 +2481,7 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that fills the word of `buffer` with `value`.
     pub(crate) fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
-        copy_pass(device, |pass| {
+        crate::encode::tests::tape_on(device, crate::queue::QueueRole::Main, 1, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(buffer),
                 offset: 0,
@@ -2526,17 +2493,18 @@ pub(crate) mod tests {
 
     /// A kept tape of the main queue that copies the word of `from` into `to`, its form made.
     pub(crate) fn kept_copy_word(device: &GpuDevice, from: BufferId, to: BufferId) -> KeptTape {
-        let copy = copy_pass(device, |pass| {
-            pass.copy_buffer(&crate::tape::format::BufferCopy {
-                from: BufferRange {
-                    buffer: BufferRef::Buffer(from),
-                    offset: 0,
-                    bytes: 4,
-                },
-                to,
-                to_offset: 0,
+        let copy =
+            crate::encode::tests::tape_on(device, crate::queue::QueueRole::Main, 1, |pass| {
+                pass.copy_buffer(&crate::tape::format::BufferCopy {
+                    from: BufferRange {
+                        buffer: BufferRef::Buffer(from),
+                        offset: 0,
+                        bytes: 4,
+                    },
+                    to,
+                    to_offset: 0,
+                });
             });
-        });
         let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
         assert!(kept.ask_form(device));
         device.serve_kept_forms();
@@ -2782,24 +2750,25 @@ pub(crate) mod tests {
         let ring = device
             .create_readback_ring(1, 4)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
-        let seed = copy_pass(&device, |pass| {
-            pass.fill_buffer(
-                BufferRange {
-                    buffer: BufferRef::Buffer(old),
-                    offset: 0,
-                    bytes: 4,
-                },
-                1,
-            );
-            pass.fill_buffer(
-                BufferRange {
-                    buffer: BufferRef::Buffer(new),
-                    offset: 0,
-                    bytes: 4,
-                },
-                2,
-            );
-        });
+        let seed =
+            crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |pass| {
+                pass.fill_buffer(
+                    BufferRange {
+                        buffer: BufferRef::Buffer(old),
+                        offset: 0,
+                        bytes: 4,
+                    },
+                    1,
+                );
+                pass.fill_buffer(
+                    BufferRange {
+                        buffer: BufferRef::Buffer(new),
+                        offset: 0,
+                        bytes: 4,
+                    },
+                    2,
+                );
+            });
         lend(&device, vec![seed]);
         images.run();
         drop(taken_back(&device));

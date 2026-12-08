@@ -1337,19 +1337,16 @@ mod tests {
         use crate::tape::recorder::PassHeader;
 
         let header = PassHeader::main(1, region);
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let from = pass
-            .upload(16, &mut |_| {})
-            .unwrap_or_else(|error| panic!("an upload of the lease: {error}"));
-        pass.copy_buffer(&BufferCopy {
-            from,
-            to,
-            to_offset: 0,
-        });
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        crate::encode::tests::copy_tape(device, &header, |pass| {
+            let from = pass
+                .upload(16, &mut |_| {})
+                .unwrap_or_else(|error| panic!("an upload of the lease: {error}"));
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to,
+                to_offset: 0,
+            });
+        })
     }
 
     #[test]

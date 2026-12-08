@@ -579,15 +579,11 @@ mod tests {
             .create_readback_ring(1, 64)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
         reference(device).hold_queue(main, held);
-        let mut pass = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let _ticket = pass
-            .read_back(&ring, source(from))
-            .unwrap_or_else(|error| panic!("a read back: {error}"));
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::copy_tape(device, &HEADER, |pass| {
+            let _ticket = pass
+                .read_back(&ring, source(from))
+                .unwrap_or_else(|error| panic!("a read back: {error}"));
+        });
         let Ok(BackgroundSubmit::Submitted(point)) =
             device.submit_background(QueueRole::Main, &[&tape], &[], None)
         else {

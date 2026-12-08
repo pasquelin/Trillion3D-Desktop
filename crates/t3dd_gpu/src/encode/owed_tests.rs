@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use crate::test_images::TestImages;
 
 use super::tests::{
-    at_the_case_floor, blocks_of, buffer, copy_on, copy_pass, every_queue_folded, fill_word,
-    images, kept_back, lend, lend_all, marks_of, read_word, refused_images, run_waiting,
-    taken_back, tape_on, word_of, words,
+    at_the_case_floor, blocks_of, buffer, copy_on, every_queue_folded, fill_word, images,
+    kept_back, lend, lend_all, marks_of, read_word, refused_images, run_waiting, taken_back,
+    tape_on, word_of, words,
 };
 use super::*;
 use crate::backend::submit::SubmitBackend;
@@ -261,13 +261,9 @@ fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRe
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
     let header = PassHeader::main(40, leased.pass_region());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    pass.fill_buffer(word_of(buffer), 40);
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let tape = crate::encode::tests::copy_tape(device, &header, |pass| {
+        pass.fill_buffer(word_of(buffer), 40);
+    });
     (ImageTape::Recorded(tape), leased)
 }
 
@@ -1156,7 +1152,7 @@ fn a_background_batch_pays_the_cut_owed() {
 /// A kept tape of the main queue that copies the word of `from` into `to`, then cuts towards the
 /// copies, its form made.
 fn kept_owing(device: &GpuDevice, from: BufferId, to: BufferId) -> ImageTape {
-    let copy = copy_pass(device, |pass| {
+    let copy = crate::encode::tests::tape_on(device, crate::queue::QueueRole::Main, 1, |pass| {
         pass.copy_buffer(&BufferCopy {
             from: word_of(from),
             to,

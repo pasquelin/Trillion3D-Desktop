@@ -1869,10 +1869,8 @@ pub(crate) mod tests {
         let transit = copy_words_tape(&device, source, passing);
         for region in 0..cases {
             assert_eq!(device.claim_image_cases(region), Ok(()));
-            let mut tapes = device.new_image_tapes();
             let tape = ranked_tape(&device, QueueRole::Main, region, last, each);
-            assert!(tapes.push(tape).is_ok());
-            assert!(device.lend_image_tapes(tapes).is_ok());
+            crate::encode::tests::lend_all(&device, vec![tape]);
             images.run();
             assert!(device.take_back_image_tapes().is_some());
             assert_eq!(device.image_case_word(main, region), Some(PENDING));
@@ -1956,7 +1954,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_block_never_spans_two_queues() {
-        use crate::encode::ImageTape;
         use crate::encode::tests::ranked_tape;
 
         let (device, mut images) = opened();
@@ -1974,17 +1971,17 @@ pub(crate) mod tests {
         // Ten tapes, the queue changing at each, more times than the two workers; the copy
         // queue first, so that a tape of the main queue encoded in a batch of the copy queue,
         // which runs after the main one, would leave its rank in `main_last`.
-        let mut tapes = device.new_image_tapes();
-        for rank in 0..10 {
-            let (role, last) = if rank % 2 == 0 {
-                (QueueRole::Copy, copy_last)
-            } else {
-                (QueueRole::Main, main_last)
-            };
-            let tape: ImageTape = ranked_tape(&device, role, rank, last, each);
-            assert!(tapes.push(tape).is_ok());
-        }
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        let tapes = (0..10)
+            .map(|rank| {
+                let (role, last) = if rank % 2 == 0 {
+                    (QueueRole::Copy, copy_last)
+                } else {
+                    (QueueRole::Main, main_last)
+                };
+                ranked_tape(&device, role, rank, last, each)
+            })
+            .collect();
+        crate::encode::tests::lend_all(&device, tapes);
         assert_eq!(device.claim_image_cases(0), Ok(()));
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2055,16 +2052,15 @@ pub(crate) mod tests {
         for round in 0..3 {
             assert_eq!(device.claim_image_cases(region), Ok(()));
             region = (region + 1) % 2;
-            let mut tapes = device.new_image_tapes();
             let form = kept.take().unwrap_or_else(|| panic!("the kept tape"));
-            for tape in [
-                crate::encode::tests::ranked_tape(&device, QueueRole::Main, 0, last, each),
-                crate::encode::ImageTape::Kept(form),
-                crate::encode::tests::ranked_tape(&device, QueueRole::Main, 1, last, each),
-            ] {
-                assert!(tapes.push(tape).is_ok());
-            }
-            assert!(device.lend_image_tapes(tapes).is_ok());
+            crate::encode::tests::lend_all(
+                &device,
+                vec![
+                    crate::encode::tests::ranked_tape(&device, QueueRole::Main, 0, last, each),
+                    crate::encode::ImageTape::Kept(form),
+                    crate::encode::tests::ranked_tape(&device, QueueRole::Main, 1, last, each),
+                ],
+            );
             encoding.run();
             let counted = allocation_counter::measure(|| device.submit_image());
             if round > 0 {
@@ -2404,21 +2400,18 @@ pub(crate) mod tests {
         to: BufferId,
     ) -> CommandTape {
         let header = PassHeader::main(1, region);
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let sent = pass
-            .upload(4, &mut |bytes| {
-                assert!(bytes.write(0, &value.to_le_bytes()).is_ok());
-            })
-            .unwrap_or_else(|error| panic!("an upload: {error}"));
-        pass.copy_buffer(&BufferCopy {
-            from: sent,
-            to,
-            to_offset: 0,
-        });
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        crate::encode::tests::copy_tape(device, &header, |pass| {
+            let sent = pass
+                .upload(4, &mut |bytes| {
+                    assert!(bytes.write(0, &value.to_le_bytes()).is_ok());
+                })
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_buffer(&BufferCopy {
+                from: sent,
+                to,
+                to_offset: 0,
+            });
+        })
     }
 
     /// The lease of the background region of `device`, opened by a service point.
