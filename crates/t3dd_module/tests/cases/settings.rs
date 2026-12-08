@@ -177,9 +177,9 @@ struct Counted {
 
 impl ModuleDefinition for Counted {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.settings(TunedSettings::DECL);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.settings(TunedSettings::DECL);
+        })
     }
 
     fn prepare(
@@ -543,10 +543,10 @@ struct Waiting {
 
 impl ModuleDefinition for Waiting {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.settings(TunedSettings::DECL);
-        declared.stop_wait(self.setting);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.settings(TunedSettings::DECL);
+            declared.stop_wait(self.setting);
+        })
     }
 
     fn prepare(

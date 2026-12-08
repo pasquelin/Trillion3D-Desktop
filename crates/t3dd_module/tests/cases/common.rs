@@ -1417,3 +1417,12 @@ pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces
     }
     Ok(held)
 }
+
+/// The declarations of a module of the tests, made by `declare` on an empty set.
+pub fn declaring(
+    declare: impl FnOnce(&mut ModuleDeclarations),
+) -> Result<ModuleDeclarations, EngineError> {
+    let mut declared = ModuleDeclarations::new();
+    declare(&mut declared);
+    Ok(declared)
+}

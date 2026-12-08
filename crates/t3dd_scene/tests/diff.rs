@@ -1919,9 +1919,7 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
 
     #[test]
     fn projection_diff_compares_only_authored_components() -> Outcome {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&PULSE_TYPES);
-        let types = registry.freeze()?;
+        let types = t3dd_ecs::test_support::types_of(&[&PULSE_TYPES])?;
         let migrations = migrations()?;
         let text = r#"format = "t3dd.scene.v1"
 id = "1f2c4a1b7e3d5f60-0000000000000001"

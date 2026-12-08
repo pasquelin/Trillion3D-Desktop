@@ -136,7 +136,7 @@ impl Opcode {
 
     /// The code of the value `value`, if the format has one.
     pub fn of(value: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(value).ok()?).copied()
+        listed(&Self::ALL, value)
     }
 
     /// The name of the code, as a report says which command was skipped.
@@ -434,7 +434,7 @@ impl CopyKind {
 
     /// The kind its word says; `None` for a word no kind has.
     pub fn of(word: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(word).ok()?).copied()
+        listed(&Self::ALL, word)
     }
 }
 
@@ -454,7 +454,7 @@ impl ReadKind {
 
     /// The kind its word says; `None` for a word no kind has.
     pub fn of(word: u32) -> Option<Self> {
-        Self::ALL.get(usize::try_from(word).ok()?).copied()
+        listed(&Self::ALL, word)
     }
 }
 
@@ -792,6 +792,12 @@ impl<'w> CommandWords<'w> {
         let stored = self.word() == StoreKind::Store as u32;
         Some((region?, load, stored))
     }
+}
+
+/// The entry of `all` at the rank `word` names; `None` past its end. The one reading of a kind of
+/// the format by its word.
+pub(crate) fn listed<T: Copy>(all: &[T], word: u32) -> Option<T> {
+    all.get(usize::try_from(word).ok()?).copied()
 }
 
 #[cfg(test)]

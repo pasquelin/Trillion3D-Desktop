@@ -43,9 +43,9 @@ impl HeldWidth {
 
 impl ModuleDefinition for HeldWidth {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.settings(self.width.set);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.settings(self.width.set);
+        })
     }
 
     fn prepare(
@@ -221,9 +221,9 @@ struct QuietTuned {
 
 impl ModuleDefinition for QuietTuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.settings(TunedSettings::DECL);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.settings(TunedSettings::DECL);
+        })
     }
 
     fn prepare(

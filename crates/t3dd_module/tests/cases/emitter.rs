@@ -98,9 +98,9 @@ struct Emits {
 
 impl ModuleDefinition for Emits {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.commands(&EMITS_SET);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.commands(&EMITS_SET);
+        })
     }
 
     fn prepare(
@@ -222,9 +222,9 @@ struct Asker;
 
 impl ModuleDefinition for Asker {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.commands(&EMITS_SET);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.commands(&EMITS_SET);
+        })
     }
 
     fn prepare(
@@ -247,9 +247,9 @@ struct Elsewhere;
 
 impl ModuleDefinition for Elsewhere {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.commands(&ELSEWHERE_SET);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.commands(&ELSEWHERE_SET);
+        })
     }
 
     fn prepare(
@@ -301,9 +301,9 @@ struct Unmerged;
 
 impl ModuleDefinition for Unmerged {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.commands(&EMITS_SET);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.commands(&EMITS_SET);
+        })
     }
 
     fn prepare(

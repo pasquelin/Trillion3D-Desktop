@@ -80,15 +80,19 @@ impl SystemNeed for Door {
 /// Moves the places, behind a door, at each pass: predicted.
 #[crate::system(module = "gate", always, predicted, family = "gate_move")]
 fn advance(_door: Door, mut places: Query<'_, &mut Position>) -> Result<(), EcsError> {
-    places.for_each_chunk(|view| {
-        let mut places = view.split();
-        places.write_tracked(|place| Position { x: place.x + 1.0 });
-    })
+    step_places(&mut places)
 }
 
 /// Moves the places at each pass: predicted, without a gate.
 #[crate::system(module = "gate", always, predicted)]
 fn drift(mut places: Query<'_, &mut Position>) -> Result<(), EcsError> {
+    step_places(&mut places)
+}
+
+/// Moves each place one step: the work of `advance` and of `drift`. Out of a system, the
+/// guard of predicted systems against the maths of the platform does not see it: it adds
+/// only, as a predicted system may.
+fn step_places(places: &mut Query<'_, &mut Position>) -> Result<(), EcsError> {
     places.for_each_chunk(|view| {
         let mut places = view.split();
         places.write_tracked(|place| Position { x: place.x + 1.0 });

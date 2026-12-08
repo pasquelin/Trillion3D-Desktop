@@ -2426,11 +2426,7 @@ pub(crate) mod tests {
 
     /// Lends `tapes` to `device` for its next image.
     pub(crate) fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
-        let mut lent = device.new_image_tapes();
-        for tape in tapes {
-            assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
-        }
-        assert!(device.lend_image_tapes(lent).is_ok());
+        lend_all(device, tapes.into_iter().map(ImageTape::Recorded).collect());
     }
 
     /// Takes the tapes of the last image back, recorded ones in their order.
@@ -2879,11 +2875,7 @@ pub(crate) mod tests {
 
     /// A tape of an empty pass of copies on `role`.
     fn empty_tape(device: &GpuDevice, role: QueueRole) -> CommandTape {
-        let header = PassHeader::on(1, role, PassRegion::without());
-        device
-            .begin_copy(&header)
-            .and_then(crate::tape::recorder::PassRecorder::finish)
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        tape_on(device, role, 1, |_| {})
     }
 
     #[test]
@@ -3064,9 +3056,21 @@ pub(crate) mod tests {
         pass: u32,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        let header = PassHeader::on(pass, role, PassRegion::without());
+        copy_tape(
+            device,
+            &PassHeader::on(pass, role, PassRegion::without()),
+            record,
+        )
+    }
+
+    /// A tape of the pass of copies `header` on `device`, what `record` writes.
+    pub(crate) fn copy_tape(
+        device: &GpuDevice,
+        header: &PassHeader,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
         let mut recorder = device
-            .begin_copy(&header)
+            .begin_copy(header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         record(&mut recorder);
         recorder
