@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 40] = [
+    const TESTS: [Test<Body>; 44] = [
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -286,6 +286,21 @@ mod apple {
             body: present_output_follows_the_layer_path,
         },
         Test {
+            name: "compose_image_is_inscribed_and_presented",
+            allocation: false,
+            body: compose_image_is_inscribed_and_presented,
+        },
+        Test {
+            name: "a_texture_that_comes_back_keeps_its_inscription",
+            allocation: false,
+            body: a_texture_that_comes_back_keeps_its_inscription,
+        },
+        Test {
+            name: "inscriptions_leave_the_table_at_recreate_and_at_the_end",
+            allocation: false,
+            body: inscriptions_leave_the_table_at_recreate_and_at_the_end,
+        },
+        Test {
             name: "present_reserves_come_and_go_with_the_surface",
             allocation: false,
             body: present_reserves_come_and_go_with_the_surface,
@@ -364,6 +379,11 @@ mod apple {
             name: "display_link_delegate_allocates_nothing",
             allocation: true,
             body: display_link_delegate_allocates_nothing,
+        },
+        Test {
+            name: "layer_texture_inscription_allocates_nothing",
+            allocation: true,
+            body: layer_texture_inscription_allocates_nothing,
         },
     ];
 
@@ -1701,25 +1721,257 @@ mod apple {
             "a copy with its output",
         )?;
         let (_parent, mut drawn) = compose_surface(main, device)?;
-        // Let go unpresented: held, and taken again first.
-        let first = some(drawn.acquire(), "an image to draw")?.drawable_id();
-        for (output, code) in [
-            (Some(presenter.texture), BridgeError::InvalidDescription),
-            (None, BridgeError::PathBlocked),
-        ] {
-            let image = some(drawn.acquire(), "the image held")?;
-            check(image.drawable_id() == first, "the image refused is held")?;
-            let mut batch = presenter.open(device)?;
-            let presented = batch.present(device, &mut drawn, output, image, None);
-            presenter.submit(device, batch)?;
+        let image = some(drawn.acquire(), "an image to draw")?;
+        let first = image.drawable_id();
+        let mut batch = presenter.open(device)?;
+        let presented = batch.present(device, &mut drawn, Some(presenter.texture), image, None);
+        presenter.submit(device, batch)?;
+        check(
+            presented == Err(BridgeError::InvalidDescription),
+            "a composition with an output is refused",
+        )?;
+        let image = some(drawn.acquire(), "the image held")?;
+        check(image.drawable_id() == first, "the image refused is held")?;
+        must(
+            compose_present(device, &mut drawn, &mut presenter, image)?,
+            "a composition without an output",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Clears the inscription of `image` of the surface `drawn`, on the path `compose`, then
+    /// presents `image` in the same batch, nothing copied; submits, and waits for the GPU. Gives
+    /// the refusal of `present`, if any.
+    fn compose_present(
+        device: &BridgeDevice,
+        drawn: &mut BridgeSurface,
+        presenter: &mut Presenter,
+        image: SurfaceImage,
+    ) -> Result<Result<(), BridgeError>, String> {
+        let (_, slot, _) = some(
+            must(image.slot(), "the inscription of the image")?,
+            "an inscription on the path compose",
+        )?;
+        let mut batch = open_in(device, &mut presenter.pool)?;
+        must(batch.clear(device, slot, CLEAR), "the image written")?;
+        let presented = batch.present(device, drawn, None, image, None);
+        presenter.submit(device, batch)?;
+        Ok(presented)
+    }
+
+    /// One turn of a surface on the path `compose`: an image acquired, its inscription written and
+    /// presented; gives its place, its slot and whether its inscription is new.
+    fn compose_turn(
+        device: &BridgeDevice,
+        drawn: &mut BridgeSurface,
+        presenter: &mut Presenter,
+    ) -> Result<(u32, NativeSlot, bool), String> {
+        let image = some(drawn.acquire(), "an image to draw")?;
+        let inscribed = some(
+            must(image.slot(), "the inscription of the image")?,
+            "an inscription on the path compose",
+        )?;
+        must(
+            compose_present(device, drawn, presenter, image)?,
+            "a composition",
+        )?;
+        Ok(inscribed)
+    }
+
+    /// The turns that prime a chain of the path `compose`: each image of the layer acquired and
+    /// presented twice, its texture inscribed at the first.
+    fn primed(
+        device: &BridgeDevice,
+        drawn: &mut BridgeSurface,
+        presenter: &mut Presenter,
+    ) -> Result<(), String> {
+        for _ in 0..drawn.made_images() * 2 {
+            compose_turn(device, drawn, presenter)?;
+        }
+        Ok(())
+    }
+
+    /// `compose_image_is_inscribed_and_presented` (`docs/design/gpu.md` amendment 16 line 16 (b)):
+    /// on the path `compose`, the texture of an image acquired is inscribed in the table, a render
+    /// target a batch writes before it presents the image, nothing copied; new at its first
+    /// acquisition, counted (`fresh_images`); the boundary refuses to retire it, its surface alone
+    /// does; on the path `copy`, nothing is inscribed. On each path. Faults seen failing: the
+    /// inscription skipped, `slot` gives none; the retirement by the caller let through,
+    /// `retire` accepts it.
+    fn compose_image_is_inscribed_and_presented(main: MainThreadMarker) -> Ran {
+        each_path(main, compose_inscribed_on)
+    }
+
+    fn compose_inscribed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let copied = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "an image to copy into",
+        )?;
+        check(
+            copied.slot() == Ok(None),
+            "nothing is inscribed on the path copy",
+        )?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        check(
+            surface.counters().fresh_images == 0,
+            "no inscription counted on the path copy",
+        )?;
+        drop(copied);
+        let (_parent, mut drawn) = compose_surface(main, device)?;
+        let image = some(drawn.acquire(), "an image to draw")?;
+        let (_, slot, fresh) = some(
+            must(image.slot(), "the inscription of the image")?,
+            "an inscription on the path compose",
+        )?;
+        check(fresh, "the first inscription is new")?;
+        check(
+            drawn.counters().fresh_images == 1,
+            "the new inscription is counted",
+        )?;
+        check(
+            device.retire(slot) == Err(BridgeError::UsageMismatch),
+            "the caller cannot retire a texture of a layer",
+        )?;
+        must(
+            compose_present(device, &mut drawn, &mut presenter, image)?,
+            "the image written and presented",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `a_texture_that_comes_back_keeps_its_inscription` (`docs/design/gpu.md` amendment 16 line
+    /// 16 (b)): once a chain of the path `compose` is primed, Core Animation gives its textures
+    /// again, and each comes back to its place and its slot, nothing inscribed anew, over every
+    /// round. On each path. Fault seen failing: the look-up by address skipped, every
+    /// acquisition is a new inscription and `fresh_images` grows.
+    fn a_texture_that_comes_back_keeps_its_inscription(main: MainThreadMarker) -> Ran {
+        each_path(main, comes_back_on)
+    }
+
+    fn comes_back_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let (_parent, mut drawn) = compose_surface(main, device)?;
+        primed(device, &mut drawn, &mut presenter)?;
+        let fresh = drawn.counters().fresh_images;
+        check(
+            fresh <= u64::from(drawn.made_images()),
+            "a chain is inscribed at most once per image of the layer",
+        )?;
+        let mut seen: Vec<Option<NativeSlot>> = vec![None; drawn.made_images() as usize];
+        for _ in 0..ROUNDS {
+            let (place, slot, anew) = compose_turn(device, &mut drawn, &mut presenter)?;
+            check(!anew, "a texture that comes back is not inscribed anew")?;
+            let kept = some(seen.get_mut(place as usize), "a place of the surface")?;
             check(
-                presented == Err(code),
-                &format!("a composition with the output {output:?} is refused by {code:?}"),
+                kept.get_or_insert(slot) == &slot,
+                "a place keeps its slot while its texture comes back",
             )?;
         }
         check(
-            drawn.acquire().map(|image| image.drawable_id()) == Some(first),
-            "the image refused is held",
+            drawn.counters().fresh_images == fresh,
+            "no inscription is made once the chain is primed",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `inscriptions_leave_the_table_at_recreate_and_at_the_end` (`docs/design/gpu.md` amendment
+    /// 16 line 16 (b)): `recreate` retires the inscriptions of the chain before, no batch names
+    /// them from then on, and the service point gives them back once the GPU is done with them;
+    /// the next acquisitions inscribe the textures anew; the end of the surface retires its
+    /// inscriptions the same way. On each path. Faults seen failing: the inscriptions kept by
+    /// `recreate`, the old slot is still live; the retirement never sent to the service point,
+    /// the old slot never given back.
+    fn inscriptions_leave_the_table_at_recreate_and_at_the_end(main: MainThreadMarker) -> Ran {
+        each_path(main, leave_the_table_on)
+    }
+
+    fn leave_the_table_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let (_parent, mut drawn) = compose_surface(main, &made.opened.device)?;
+        let (_, before, _) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
+        let fresh = drawn.counters().fresh_images;
+        drawn.recreate();
+        check(
+            made.opened.device.is_ready(before) == Err(BridgeError::NotLive),
+            "an inscription of the chain before is retired by recreate",
+        )?;
+        given_back(&mut made.opened, before)?;
+        let (_, after, anew) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
+        check(anew, "the textures of the new chain are inscribed anew")?;
+        check(
+            drawn.counters().fresh_images == fresh + 1,
+            "the inscription anew is counted",
+        )?;
+        drop(drawn);
+        check(
+            made.opened.device.is_ready(after) == Err(BridgeError::NotLive),
+            "an inscription is retired by the end of its surface",
+        )?;
+        given_back(&mut made.opened, after)?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Runs the service point of `opened` until the slot `retired` is given back (its generation
+    /// moved on), at most `ROUNDS` times; the GPU is done with every batch already.
+    fn given_back(opened: &mut OpenedDevice, retired: NativeSlot) -> Result<(), String> {
+        for _ in 0..ROUNDS {
+            must(opened.service.service(&opened.device), "the service point")?;
+            if opened.device.is_ready(retired) == Err(BridgeError::StaleHandle) {
+                return Ok(());
+            }
+        }
+        Err("an inscription retired is never given back by the service point".to_owned())
+    }
+
+    /// `layer_texture_inscription_allocates_nothing` (`docs/design/gpu.md` amendment 16 line 15,
+    /// « Sous Metal, l'essai d'allocation », and line 16 (b)): on a surface of the path `compose`
+    /// whose view is in no window, after a chain that primes it, a turn (`acquire`, the
+    /// inscription of a texture that comes back, its slot cleared and `NativeBatch::present`
+    /// without an output) allocates nothing, over every round; no inscription is made anew. On
+    /// each path. An allocation seen stops the lot: the textures are not taken again by Core
+    /// Animation, to be measured.
+    fn layer_texture_inscription_allocates_nothing(main: MainThreadMarker) -> Ran {
+        if cfg!(debug_assertions) {
+            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+        }
+        each_path(main, inscription_allocates_nothing_on)
+    }
+
+    fn inscription_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        prime_this_thread();
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let (_parent, mut drawn) = compose_surface(main, device)?;
+        primed(device, &mut drawn, &mut presenter)?;
+        let fresh = drawn.counters().fresh_images;
+        let mut outcome = Ok(());
+        let (counted, ()) = allocations(|| {
+            outcome = (0..ROUNDS)
+                .try_for_each(|_| compose_turn(device, &mut drawn, &mut presenter).map(|_| ()));
+        });
+        outcome?;
+        check(
+            drawn.counters().fresh_images == fresh,
+            "no inscription is made once the chain is primed",
+        )?;
+        check(
+            counted == 0,
+            "acquire, the inscription or present on the path compose allocated",
         )?;
         Ok(Outcome::Passed)
     }

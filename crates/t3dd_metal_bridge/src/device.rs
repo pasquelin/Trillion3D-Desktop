@@ -470,7 +470,7 @@ fn open_on_system(
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
-    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
+    let table = Arc::new(NativeTable::new(Arc::clone(&epochs), capacity)?);
     let bind = BindTable::new(
         &device,
         options.table_cases,
@@ -574,7 +574,9 @@ pub struct BridgeDevice {
     native: Retained<ProtocolObject<dyn MTLDevice>>,
     api: ApiPath,
     epochs: Arc<Epochs>,
-    table: NativeTable<NativeObject>,
+    /// Shared with its surfaces, which inscribe the textures of their layers in it and hold it
+    /// weakly: it goes with the device.
+    table: Arc<NativeTable<NativeObject>>,
     timelines: QueueTimelines,
     queues: Box<[QueueObject]>,
     events: QueueEvents,
@@ -776,6 +778,13 @@ impl BridgeDevice {
 
     pub(crate) fn table(&self) -> &NativeTable<NativeObject> {
         &self.table
+    }
+
+    /// The table, held weakly by a surface, which inscribes the textures of its layer in it
+    /// without the device (`docs/design/gpu.md` amendment 16 line 16 (b)): it goes with the
+    /// device, never kept by a surface that outlives it (P194).
+    pub(crate) fn weak_table(&self) -> std::sync::Weak<NativeTable<NativeObject>> {
+        Arc::downgrade(&self.table)
     }
 
     pub(crate) fn timelines(&self) -> &QueueTimelines {
@@ -1076,9 +1085,19 @@ impl BridgeDevice {
     }
 
     /// Retires the object of `slot`, from any thread (F11 `retire`, P28): refused, and nothing
-    /// marked, for a slot of another device, stale, or already retiring. It is given back by the
-    /// service point once no batch nor the GPU can still name it.
+    /// marked, for a slot of another device, stale, or already retiring, and for a texture of the
+    /// layer of a surface, which its surface alone retires (`gpu.usage_mismatch`; read before the
+    /// generation of the slot, so a stale slot whose rank holds such a texture now is refused by
+    /// this code too). It is given back by the service point once no batch nor the GPU can still
+    /// name it.
     pub fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        if slot.device() == self.id.tag()
+            && self.table.with_object(slot.rank(), |object| {
+                matches!(object, Some(NativeObject::LayerTexture(_)))
+            })
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
         self.table.retire(slot)
     }
 
