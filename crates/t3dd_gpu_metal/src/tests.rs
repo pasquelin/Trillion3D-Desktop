@@ -2623,6 +2623,44 @@ fn own_allocation_ready_is_noted_by_its_service_point() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
+/// `the_native_table_follows_the_epochs` (`docs/design/gpu.md` amendment 34 line 9 (d)), on the
+/// card: the reading of the table of the native objects (`native_table` of `gpu.status`) says the
+/// capacity of the table of the boundary, its slots spent and the epoch it reached; that epoch
+/// rises once an object is retired and service points run. Fault posed: the realization that
+/// says `Some(0)`, seen failing.
+#[test]
+fn the_native_table_follows_the_epochs() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let backend = metal(&device);
+    let (slots, spent_slots) = backend.bridge().object_slots();
+    let before = device.native_table();
+    assert_eq!(before.slots, u64::try_from(slots).unwrap_or(u64::MAX));
+    assert_eq!(before.spent_slots, spent_slots);
+    let Some(epoch) = before.reached_epoch else {
+        panic!("Metal keeps epochs");
+    };
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
+    serve_until(&device, "the epoch reached rises past a retirement", || {
+        device
+            .native_table()
+            .reached_epoch
+            .is_some_and(|reached| reached > epoch)
+    });
+    assert_eq!(
+        device.native_table().reached_epoch,
+        Some(backend.bridge().reached_epoch()),
+        "the epoch the boundary reached"
+    );
+}
+
 /// A service point refused (another caller of the epochs) made nothing ready: it says nothing,
 /// and the resources it read off the count go back to it, said by the next one that serves.
 /// Fault seen failing: the count taken before the service, never given back on a refusal.
