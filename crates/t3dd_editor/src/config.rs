@@ -107,6 +107,23 @@ pub(crate) const GREYED_LINES: [(&str, Label); 1] =
 /// category.
 const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
 
+/// The page that names a setting of `domain`: for the editor's own settings, the page its
+/// `category` names; for the engine's, the page whose domains hold it. None when no page names
+/// it: the setting falls to `FALLBACK`.
+fn named_page(domain: &str, category: Option<&str>) -> Option<PageId> {
+    let own = OWN_DOMAINS.contains(&domain);
+    PAGES
+        .iter()
+        .find(|page| {
+            if own {
+                category == Some(page.name)
+            } else {
+                page.engine.contains(&domain)
+            }
+        })
+        .map(|page| page.id)
+}
+
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
@@ -889,16 +906,7 @@ impl Config {
             // page of the window), each set a section; the engine's by their domain.
             let category = settings.category(key);
             let own = OWN_DOMAINS.contains(&domain);
-            let page = PAGES
-                .iter()
-                .find(|page| {
-                    if own {
-                        category == Some(page.name)
-                    } else {
-                        page.engine.contains(&domain)
-                    }
-                })
-                .map_or(FALLBACK, |page| page.id);
+            let page = named_page(domain, category).unwrap_or(FALLBACK);
             let title = if category == Some(TEXT_MEMORY) {
                 Label::SectionTextMemory.text(self.language)
             } else if own {
@@ -3426,22 +3434,6 @@ mod tests {
             bounds,
             Some(PageId::World),
         );
-        // Every setting of the engine has a line: its own, or the line of example that writes it.
-        let engine = config
-            .rows
-            .iter()
-            .filter(|row| match row.source {
-                Source::Engine(_) => true,
-                Source::Sample(rank) => {
-                    Samples::engine_setting(rank).is_some()
-                        || sample_data::MIRRORED
-                            .iter()
-                            .any(|(row, ..)| Samples::rank(row) == Some(rank))
-                }
-                Source::Shown => false,
-            })
-            .count();
-        assert_eq!(engine, session.settings.len());
         // A switch of the editor the window sets, on the page General: every section folded but
         // its own.
         let name = "editor.readout.per_image";
@@ -4039,6 +4031,120 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(false));
         config.rows[greyed].differs = true;
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
+    }
+
+    /// What it holds: (1) each setting of the registry the editor opens has one line in the
+    /// window, and one only, by its name: its own, or the line of example that writes or shows it
+    /// (a line in double that hides one missing fails, named); (2) each line of example that
+    /// names a setting (the size of the text, `sample_data::MIRRORED`) names one of the registry,
+    /// and each entry of `MIRRORED` a line of example: a setting renamed in the engine fails it;
+    /// (3) a line of its own is on a page `named_page` names for its domain (a setting of the
+    /// editor's own: the page its category names): the window places it by the same function,
+    /// so this holds only that no domain falls to the page of the debug unchosen, never which
+    /// page is the right one; (4) that is held by some domains on the page written here, so that
+    /// a domain put on a wrong page of `PAGES` fails. The sets inscribed are held by the guard of the sources, the settings
+    /// with keys by the test of `engine_settings`.
+    #[test]
+    fn every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain() {
+        let (_host, session) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        let settings = &session.settings;
+        let mut wrong = Vec::new();
+        let mut unplaced = Vec::new();
+        let mut count = 0;
+        for name in settings.names() {
+            count += 1;
+            let own: Vec<&Row> = config
+                .rows
+                .iter()
+                .filter(|row| matches!(row.source, Source::Engine(_)) && row.name == name)
+                .collect();
+            let by_example = config
+                .rows
+                .iter()
+                .filter(|row| match row.source {
+                    Source::Sample(rank) => Samples::setting_of(rank) == Some(name),
+                    Source::Engine(_) | Source::Shown => false,
+                })
+                .count();
+            if own.len() + by_example != 1 {
+                wrong.push((name, own.len(), by_example));
+            }
+            let Some(row) = own.first() else {
+                continue;
+            };
+            let domain = name.split('.').next().unwrap_or_default();
+            let category = settings.key(name).and_then(|key| settings.category(key));
+            if named_page(domain, category) != Some(row.page) {
+                unplaced.push(name);
+            }
+        }
+        // At least one name per setting without keys of the sets inscribed: none is lost before
+        // the window reads them.
+        let inscribed = match crate::engine_settings::inscribed() {
+            Ok(inscribed) => inscribed,
+            Err(message) => panic!("{message}"),
+        };
+        let plain = inscribed
+            .sets
+            .iter()
+            .flat_map(|(_, set)| set.settings)
+            .filter(|setting| setting.keys.is_none())
+            .count();
+        assert!(
+            plain > 0 && count >= plain,
+            "{count} settings read, {plain} at least"
+        );
+        assert!(
+            wrong.is_empty(),
+            "settings with no line or more than one (own, by a line of example): {wrong:?}"
+        );
+        assert!(
+            unplaced.is_empty(),
+            "settings on a page that does not name their domain (PAGES, or the category of a \
+             setting of the editor): {unplaced:?}"
+        );
+        // A line of example names a setting of the registry; an entry of MIRRORED, a line.
+        let unknown: Vec<&str> = (0..sample_data::ROWS.len())
+            .filter_map(Samples::setting_of)
+            .filter(|setting| settings.key(setting).is_none())
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "lines of example that name a setting the registry does not hold: {unknown:?}"
+        );
+        for (line, setting, _) in sample_data::MIRRORED {
+            assert!(
+                Samples::rank(line).is_some() && settings.key(setting).is_some(),
+                "{line} shows {setting}: a line of example and a setting of the registry"
+            );
+        }
+        // Some domains on the page written here: a domain put on a wrong page fails.
+        let pages = [
+            ("journal.level.", PageId::Debug),
+            ("profiling.", PageId::Debug),
+            ("gpu.", PageId::Rendering),
+            ("task.timekeeper_class", PageId::Quality),
+            ("memory.", PageId::Quality),
+            ("frame.wait.play_slice_us", PageId::World),
+            ("ecs.", PageId::World),
+            ("engine.post_retry_us", PageId::Project),
+            ("scene.", PageId::Project),
+            ("setting.", PageId::Project),
+            ("history.", PageId::General),
+            ("command.", PageId::Mcp),
+            ("input.", PageId::Input),
+            ("controls.", PageId::Appearance),
+        ];
+        for (prefix, page) in pages {
+            let mut rows = engine_rows(&config, prefix).peekable();
+            assert!(rows.peek().is_some(), "a line of {prefix}");
+            for row in rows {
+                assert_eq!(row.page, page, "{}", row.name);
+            }
+        }
     }
 
     /// The lines of the settings of the engine of `config` whose names begin with `prefix`.

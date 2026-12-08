@@ -11,7 +11,7 @@ pub mod command;
 pub mod foundation;
 pub mod memory;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{HostProfile, ModuleName};
 use t3dd_ecs::settings::EcsSettings;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
@@ -36,7 +36,7 @@ use self::command::{
     HistorySettings, JobSettings, PersistSettings, ScriptSettings, SessionSettings,
 };
 use self::foundation::{
-    FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, ServiceOnlySettings, journal_channel_keys,
+    FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, ServiceOnlySettings, journal_level_keys,
 };
 use self::memory::{
     MEMORY_SETS, MemoryAllocatorSettings, MemoryArenaSettings, MemoryBlockSettings,
@@ -104,19 +104,26 @@ pub(crate) fn inscribe(
 /// Inscribes every set of the host, in a fixed order: those of the registry of settings and of
 /// the scheduler first, as their crates declare them; the two of the facade; the world, the
 /// conductor; the sets the program passes (`host_sets`). The keys of `journal.level.*` are the
-/// channels of the journal known now; those of `frame.family.*.budget_permille`, `families`,
+/// channels of the journal frozen now, each as it was declared at the freeze (a second host of the
+/// process keeps the channels of the first), with its default for a host of `profile`
+/// (`journal_level_keys`); those of `frame.family.*.budget_permille`, `families`,
 /// the families of systems of the modules of the host, each with its default (none for a host
 /// without a track), declared once, before the sets of the conductor that read them.
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
+    profile: HostProfile,
     families: &[DeclaredKey],
 ) -> Result<(), EngineError> {
     for set in t3dd_settings::SETTING_SETS {
         inscribe(builder, SETTING_MODULE, set)?;
     }
     t3dd_tasks::declare_sets(builder).map_err(|refused| error::declaration("task.*", &refused))?;
-    builder.declare_keys(JOURNAL_CHANNELS, &journal_channel_keys());
+    let frozen: Vec<t3dd_journal::ChannelDeclaration> = t3dd_journal::channels()
+        .iter()
+        .map(t3dd_journal::JournalChannel::declaration)
+        .collect();
+    builder.declare_keys(JOURNAL_CHANNELS, &journal_level_keys(profile, &frozen));
     for set in engine_core_sets().chain(command_core_sets()) {
         inscribe(builder, FACADE_MODULE, set)?;
     }

@@ -32,6 +32,9 @@ pub struct ChannelDeclaration {
     pub module: ModuleName,
     /// Its level: the default of its module, or `journal.level.<channel>` once resolved.
     pub level: JournalLevel,
+    /// The path of the constant its module names its level by, for a channel a module declares;
+    /// none for a channel of the foundation, whose level is the default of the host.
+    pub origin: Option<&'static str>,
 }
 
 /// A channel of the table, with its level in force.
@@ -40,9 +43,23 @@ pub struct JournalChannel {
     name: &'static str,
     module: ModuleName,
     level: AtomicU8,
+    /// The level it was declared at, and the constant that names it, kept from the freeze.
+    declared: JournalLevel,
+    origin: Option<&'static str>,
 }
 
 impl JournalChannel {
+    /// The channel as it was declared at the freeze: its level then, not the one in force. What
+    /// a second host of the process gives the keys of its levels from.
+    pub fn declaration(&self) -> ChannelDeclaration {
+        ChannelDeclaration {
+            name: self.name,
+            module: self.module,
+            level: self.declared,
+            origin: self.origin,
+        }
+    }
+
     /// The name of the channel.
     pub fn name(&self) -> &'static str {
         self.name
@@ -106,6 +123,8 @@ pub fn freeze_channels(declarations: &[ChannelDeclaration]) -> Result<(), Journa
             name: declaration.name,
             module: declaration.module,
             level: AtomicU8::new(declaration.level.number()),
+            declared: declaration.level,
+            origin: declaration.origin,
         })
         .collect();
     TABLE

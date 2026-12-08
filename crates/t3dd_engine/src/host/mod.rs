@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use t3dd_command::{AuthorKind, CallOrigin, CallSource, Effect, Grants, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler};
+use t3dd_tasks::{DedicatedSpec, DedicatedThread, Scheduler};
 
 pub use serve::Serve;
 pub use status::{HOST_SET, HostStatus};
@@ -214,7 +214,10 @@ impl ServedBy {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the scheduler stopped")
         })?;
         let thread = scheduler
-            .spawn_dedicated(service_thread(name), Box::new(move |_context| body()))
+            .spawn_dedicated(
+                DedicatedSpec::sleeping_service(name),
+                Box::new(move |_context| body()),
+            )
             .map_err(|refused| std::io::Error::other(refused.to_string()))?;
         self.threads
             .lock()
@@ -251,16 +254,4 @@ impl ServedBy {
 /// name.
 pub(crate) fn rank_of(sets: &[&'static SettingSetDecl], set: &SettingSetDecl) -> Option<usize> {
     sets.iter().position(|held| core::ptr::eq(*held, set))
-}
-
-/// A dedicated thread of the role `Service` named `name`: its class and its stack those its
-/// settings give, asleep at rest.
-pub(crate) fn service_thread(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
 }

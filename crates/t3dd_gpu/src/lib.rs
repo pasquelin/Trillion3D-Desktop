@@ -130,7 +130,7 @@ pub use model::identity::{
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
-pub use module::{GpuModule, RefusedWhy, say_refused_adapter};
+pub use module::{GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
 pub use readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};

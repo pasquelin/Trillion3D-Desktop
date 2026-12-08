@@ -140,7 +140,7 @@ pub struct Edge {
     pub kind: DependencyKind,
 }
 
-/// Which way [`Workspace::reached`] follows dependencies.
+/// Which way [`Workspace::next_members`] follows dependencies.
 #[derive(Clone, Copy)]
 enum Direction {
     /// From a member to the members it depends on.
@@ -312,9 +312,16 @@ impl Workspace {
     /// Development dependencies are not followed: a build compiles them only for tests,
     /// examples and benchmarks.
     pub fn dependents_of(&self, index: usize) -> Vec<usize> {
-        let reached = self.reached(&[index], Direction::TowardsDependents);
+        let next = self.next_members(Direction::TowardsDependents);
+        Self::others_reached(&next, index)
+    }
+
+    /// For every member, by index, the members that depend on it, as [`Self::dependents_of`]
+    /// gives them: the dependencies are read once for all of them.
+    pub fn dependents_of_every_member(&self) -> Vec<Vec<usize>> {
+        let next = self.next_members(Direction::TowardsDependents);
         (0..self.members.len())
-            .filter(|&member| reached[member] && member != index)
+            .map(|index| Self::others_reached(&next, index))
             .collect()
     }
 
@@ -324,15 +331,16 @@ impl Workspace {
         let defaults: Vec<usize> = (0..self.members.len())
             .filter(|&index| self.is_default_member(&self.members[index].name))
             .collect();
-        let reached = self.reached(&defaults, Direction::TowardsDependencies);
+        let next = self.next_members(Direction::TowardsDependencies);
+        let reached = reached(&next, &defaults);
         (0..self.members.len())
             .filter(|&member| reached[member])
             .collect()
     }
 
-    /// Which members the dependencies a build compiles lead to from `starts`, by index,
-    /// following them in `direction`. The starts themselves count as reached.
-    fn reached(&self, starts: &[usize], direction: Direction) -> Vec<bool> {
+    /// For each member, by index, the members one dependency a build compiles leads to,
+    /// following it in `direction`.
+    fn next_members(&self, direction: Direction) -> Vec<Vec<usize>> {
         let mut next = vec![Vec::new(); self.members.len()];
         for edge in self.edges() {
             if edge.kind == DependencyKind::Development {
@@ -344,21 +352,35 @@ impl Workspace {
             };
             next[from].push(to);
         }
-        let mut reached = vec![false; self.members.len()];
-        for &start in starts {
-            reached[start] = true;
-        }
-        let mut pending = starts.to_vec();
-        while let Some(member) = pending.pop() {
-            for &following in &next[member] {
-                if !reached[following] {
-                    reached[following] = true;
-                    pending.push(following);
-                }
+        next
+    }
+
+    /// The members `next` leads to from the member at `index`, itself left out, sorted.
+    fn others_reached(next: &[Vec<usize>], index: usize) -> Vec<usize> {
+        let reached = reached(next, &[index]);
+        (0..next.len())
+            .filter(|&member| reached[member] && member != index)
+            .collect()
+    }
+}
+
+/// Which members `next` leads to from `starts`, by index. The starts themselves count as
+/// reached.
+fn reached(next: &[Vec<usize>], starts: &[usize]) -> Vec<bool> {
+    let mut reached = vec![false; next.len()];
+    for &start in starts {
+        reached[start] = true;
+    }
+    let mut pending = starts.to_vec();
+    while let Some(member) = pending.pop() {
+        for &following in &next[member] {
+            if !reached[following] {
+                reached[following] = true;
+                pending.push(following);
             }
         }
-        reached
     }
+    reached
 }
 
 /// Reads the description Cargo prints of a workspace.
@@ -628,6 +650,11 @@ mod tests {
         assert_eq!(workspace.dependents_of(0), [1, 2]);
         assert_eq!(workspace.dependents_of(2), [1]);
         assert_eq!(workspace.dependents_of(1), [2]);
+        // Read once for every member, the same dependents.
+        assert_eq!(
+            workspace.dependents_of_every_member(),
+            [vec![1, 2], vec![2], vec![1]]
+        );
         let foreign: Vec<(usize, &Path)> = workspace
             .foreign_path_dependencies()
             .into_iter()

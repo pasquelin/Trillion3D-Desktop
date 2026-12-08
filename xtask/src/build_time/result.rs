@@ -169,6 +169,8 @@ impl ResultDocument<'_> {
         let build = text_of(&self.builder.layout.build)?;
         Ok(super::replay_command(
             self.builder.options,
+            self.modification
+                .map(|modification| modification.crate_name.as_str()),
             build,
             self.home,
         ))
