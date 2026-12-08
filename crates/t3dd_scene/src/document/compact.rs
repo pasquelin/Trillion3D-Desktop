@@ -242,32 +242,62 @@ impl Document {
 
     /// The kept blocks of the live objects.
     fn compact_kept(&mut self) {
-        let mut kept = core::mem::take(&mut self.work.spare_kept);
-        let turns = compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
-        self.work.spare_kept = core::mem::replace(&mut self.kept, kept);
-        self.waste.kept = 0;
-        self.steps_of(turns);
+        self.compact_list(
+            |doc| {
+                (
+                    &mut doc.aux,
+                    &mut doc.kept,
+                    &mut doc.work.spare_kept,
+                    &mut doc.waste.kept,
+                )
+            },
+            |aux| &mut aux.kept,
+        );
     }
 
     /// The unknown fields of the live objects.
     fn compact_unknown(&mut self) {
-        let mut unknown = core::mem::take(&mut self.work.spare_unknown);
-        let turns = compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
-            &mut aux.unknown
-        });
-        self.work.spare_unknown = core::mem::replace(&mut self.unknown, unknown);
-        self.waste.unknown = 0;
-        self.steps_of(turns);
+        self.compact_list(
+            |doc| {
+                (
+                    &mut doc.aux,
+                    &mut doc.unknown,
+                    &mut doc.work.spare_unknown,
+                    &mut doc.waste.unknown,
+                )
+            },
+            |aux| &mut aux.unknown,
+        );
     }
 
     /// The comments of the live objects.
     fn compact_comments(&mut self) {
-        let mut comments = core::mem::take(&mut self.work.spare_comments);
-        let turns = compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
-            &mut aux.comments
-        });
-        self.work.spare_comments = core::mem::replace(&mut self.comments, comments);
-        self.waste.comments = 0;
+        self.compact_list(
+            |doc| {
+                (
+                    &mut doc.aux,
+                    &mut doc.comments,
+                    &mut doc.work.spare_comments,
+                    &mut doc.waste.comments,
+                )
+            },
+            |aux| &mut aux.comments,
+        );
+    }
+
+    /// A list of the live objects compacted into its spare (`parts`: the auxiliary records,
+    /// the list, its spare and its waste), each record's range of it (`range`) moved; the old
+    /// list kept as the next spare.
+    fn compact_list<T: Copy>(
+        &mut self,
+        parts: impl FnOnce(&mut Self) -> (&mut Vec<ObjectAux>, &mut Vec<T>, &mut Vec<T>, &mut usize),
+        range: fn(&mut ObjectAux) -> &mut (u32, u32),
+    ) {
+        let (aux, list, spare, waste) = parts(self);
+        let mut fresh = core::mem::take(spare);
+        let turns = compact_ranges(aux, list, &mut fresh, range);
+        *spare = core::mem::replace(list, fresh);
+        *waste = 0;
         self.steps_of(turns);
     }
 

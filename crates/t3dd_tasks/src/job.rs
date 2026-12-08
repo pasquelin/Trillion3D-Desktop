@@ -717,17 +717,6 @@ pub(crate) struct JobTable {
     waited_demotions: AtomicU64,
 }
 
-/// A list of the free places of `range`, all in it.
-fn free_places(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
-    let count = usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(1);
-    let free = BoundedQueue::new(NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN));
-    for place in range {
-        // The queue holds a place per place: none is refused.
-        let _ = free.push(place);
-    }
-    free
-}
-
 impl JobTable {
     /// The reserves of `config`, for `participants` places of participants, `reserved`
     /// participants counted by the reserves (`reserve_participants`, the count the registry
@@ -750,8 +739,8 @@ impl JobTable {
         Self {
             places: (0..total).map(|_| CacheAligned(JobPlace::new())).collect(),
             command_places: command,
-            free_command: free_places(0..command),
-            free_stepped: free_places(command..total),
+            free_command: crate::fixed::free_list(0..command),
+            free_stepped: crate::fixed::free_list(command..total),
             paused: BoundedQueue::new(
                 NonZeroUsize::new(total as usize).unwrap_or(NonZeroUsize::MIN),
             ),

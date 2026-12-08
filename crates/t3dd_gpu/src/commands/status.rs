@@ -125,6 +125,25 @@ pub(crate) struct GpuStatus {
     pub(crate) watch: WatchStatus,
     /// The reservoirs of the device, read on it at the call.
     pub(crate) pools: PoolsStatus,
+    /// The table of the native objects of the realization, read on it at the call.
+    pub(crate) native_table: NativeTableStatus,
+}
+
+/// The table of the native objects of the realization, as `gpu.status` says it: read when the
+/// command is called, a snapshot.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.native_table_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NativeTableStatus {
+    /// The slots of the table; 0 without a device.
+    pub(crate) slots: u64,
+    /// The slots whose generations are spent, never given back: they serve no more; 0 without a
+    /// device.
+    pub(crate) spent_slots: u64,
+    /// The epoch the device reached, every object retired at it or before given back at the
+    /// next release; absent for a realization that keeps no epochs (the reference), and
+    /// without a device.
+    pub(crate) reached_epoch: Option<u64>,
 }
 
 /// The watcher of the device, as `gpu.status` says it.
@@ -181,6 +200,31 @@ pub(crate) fn pools_status_of(device: &GpuDevice) -> PoolsStatus {
             })
             .collect(),
     }
+}
+
+/// `status`, the copy written at the last change, with what `gpu.status` reads on `device` at the
+/// call. Off the frame: it allocates its lists.
+fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
+    status.retire.waiting_on_views = device.waiting_on_views();
+    status.retire.exhausted_slots = device.exhausted_slots();
+    let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
+    status.epochs = EpochsStatus {
+        held_ms,
+        open_batches,
+        open_background,
+        stalls,
+    };
+    status.encode = encode_status_of(device);
+    status.kept = kept_status_of(device);
+    status.watch.service_points = device.count_service_points();
+    status.pools = pools_status_of(device);
+    let table = device.native_table();
+    status.native_table = NativeTableStatus {
+        slots: table.slots,
+        spent_slots: table.spent_slots,
+        reached_epoch: table.reached_epoch,
+    };
+    status
 }
 
 /// The kept forms of the device, as `gpu.status` says it.
@@ -564,6 +608,7 @@ impl GpuState {
                 kept: KeptStatus::default(),
                 watch: WatchStatus::default(),
                 pools: PoolsStatus::default(),
+                native_table: NativeTableStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -597,23 +642,7 @@ impl GpuState {
     /// and why; any other copy is given as it is.
     pub(crate) fn status_now(&self) -> GpuStatus {
         match self.device() {
-            Ok(device) => {
-                let mut status = self.status.clone();
-                status.retire.waiting_on_views = device.waiting_on_views();
-                status.retire.exhausted_slots = device.exhausted_slots();
-                let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
-                status.epochs = EpochsStatus {
-                    held_ms,
-                    open_batches,
-                    open_background,
-                    stalls,
-                };
-                status.encode = encode_status_of(&device);
-                status.kept = kept_status_of(&device);
-                status.watch.service_points = device.count_service_points();
-                status.pools = pools_status_of(&device);
-                status
-            }
+            Ok(device) => live_status(self.status.clone(), &device),
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
                 state: STATE_OFF.to_owned(),
                 detail: CLOSED_DETAIL.to_owned(),
@@ -773,6 +802,25 @@ mod tests {
     use crate::backend::DeviceOptions;
     use crate::queue::QueueRole;
     use crate::retire::tests::device;
+
+    /// `native_table` of `gpu.status` (`docs/design/gpu.md` amendment 34 line 9 (d)), on the
+    /// reference: its slots, none spent, no epochs. Fault seen failing: the field not filled,
+    /// the command says 0 slots.
+    #[test]
+    fn status_says_the_native_table() {
+        let device = device(&DeviceOptions::default());
+        let status = live_status(GpuStatus::default(), &device);
+        let table = device.native_table();
+        assert!(table.slots > 0, "{table:?}");
+        assert_eq!(
+            status.native_table,
+            NativeTableStatus {
+                slots: table.slots,
+                spent_slots: 0,
+                reached_epoch: None,
+            }
+        );
+    }
 
     /// `pools.background` of `gpu.status` (`docs/design/gpu.md` amendment 30 line 5 (c)): one
     /// entry per native queue, in their order; at rest, the background reservoir of the main

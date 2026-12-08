@@ -12,8 +12,8 @@ use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
+    NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
     BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
@@ -1039,6 +1039,10 @@ impl ObjectBackend for ProbeDevice {
             });
         }
         self.inner.switch_upload_ring(ring)
+    }
+
+    fn native_table(&self) -> NativeTableReading {
+        self.inner.native_table()
     }
 }
 

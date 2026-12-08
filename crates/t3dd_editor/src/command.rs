@@ -643,14 +643,19 @@ pub mod preview {
         })
     }
 
-    /// Stop the world: what moves stays where it is.
-    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
-    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    /// The world paused when `paused`, moving again otherwise; nothing changes when it is so.
+    fn paused_at(ctx: &mut ControlCtx<'_>, paused: bool) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        if !session.swarm.paused() {
+        if session.swarm.paused() != paused {
             session.swarm.toggle_pause();
         }
         Ok(NoResult::default())
+    }
+
+    /// Stop the world: what moves stays where it is.
+    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
+    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        paused_at(ctx, true)
     }
     #[plan]
     fn pause_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -711,11 +716,7 @@ pub mod preview {
     /// Start the world again.
     #[command(name = "preview.world.resume", effect = control, example(args = "{}"))]
     fn resume(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        if session.swarm.paused() {
-            session.swarm.toggle_pause();
-        }
-        Ok(NoResult::default())
+        paused_at(ctx, false)
     }
     #[plan]
     fn resume_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -946,6 +947,27 @@ pub mod preview {
         Ok(true)
     }
 
+    /// The last edit of the document in front undone (`back`) or redone; refused when the
+    /// history has none to replay that way.
+    fn replayed(ctx: &mut ControlCtx<'_>, back: bool) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        if !replay(session, back)? {
+            return Err(if back {
+                refuse(
+                    &codes::NOTHING_TO_UNDO,
+                    t3dd_base::message!("nothing to undo"),
+                )
+            } else {
+                refuse(
+                    &codes::NOTHING_TO_REDO,
+                    t3dd_base::message!("nothing to redo"),
+                )
+            });
+        }
+        Ok(NoResult::default())
+    }
+
     /// Undo the last edit of the document in front.
     ///
     /// The scene is the one document that keeps a history: refused while another is in front.
@@ -953,15 +975,7 @@ pub mod preview {
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        history_ready(&session.editor)?;
-        if !replay(session, true)? {
-            return Err(refuse(
-                &codes::NOTHING_TO_UNDO,
-                t3dd_base::message!("nothing to undo"),
-            ));
-        }
-        Ok(NoResult::default())
+        replayed(ctx, true)
     }
     #[plan]
     fn edit_undo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -975,15 +989,7 @@ pub mod preview {
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        history_ready(&session.editor)?;
-        if !replay(session, false)? {
-            return Err(refuse(
-                &codes::NOTHING_TO_REDO,
-                t3dd_base::message!("nothing to redo"),
-            ));
-        }
-        Ok(NoResult::default())
+        replayed(ctx, false)
     }
     #[plan]
     fn edit_redo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -1603,6 +1609,21 @@ pub mod preview {
         nothing(args)
     }
 
+    /// The switch numbered `number` of `switches` put `on`; `refused` when none has that number.
+    fn switched_at(
+        switches: &mut [bool],
+        number: u32,
+        on: bool,
+        refused: impl FnOnce() -> CommandError,
+    ) -> Result<NoResult, CommandError> {
+        let switch = usize::try_from(number)
+            .ok()
+            .and_then(|place| switches.get_mut(place))
+            .ok_or_else(refused)?;
+        *switch = on;
+        Ok(NoResult::default())
+    }
+
     /// Open a branch of the folders of the file browser (on), or fold it.
     ///
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
@@ -1613,15 +1634,12 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        let place = usize::try_from(args.branch).unwrap_or(usize::MAX);
-        let open = editor.folders_open.get_mut(place).ok_or_else(|| {
+        switched_at(&mut editor.folders_open, args.branch, args.on, || {
             refuse(
                 &codes::UNKNOWN,
                 t3dd_base::message!("no branch of this number"),
             )
-        })?;
-        *open = args.on;
-        Ok(NoResult::default())
+        })
     }
     #[plan]
     fn folder_branch_set_plan(
@@ -1724,15 +1742,12 @@ pub mod preview {
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        let place = usize::try_from(args.module).unwrap_or(usize::MAX);
-        let module = editor.modules.get_mut(place).ok_or_else(|| {
+        switched_at(&mut editor.modules, args.module, args.on, || {
             refuse(
                 &codes::UNKNOWN,
                 t3dd_base::message!("no module of this number"),
             )
-        })?;
-        *module = args.on;
-        Ok(NoResult::default())
+        })
     }
     #[plan]
     fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
