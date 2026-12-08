@@ -228,8 +228,9 @@ fn create(handler: dispatch_function_t) -> Option<DispatchRetained<DispatchSourc
     // (4) no queue: the source then runs its handler on the default global queue. With valid
     // arguments the system never gives back NULL, so the wrapper's check for it never fires.
     // The source is created inactive and its handler is set before it is activated, as the
-    // system asks; the source of `arm` is then kept for the whole process (it lives in a
-    // `static`).
+    // system asks; and a source must be activated before it is released: `arm` activates its
+    // source at once and keeps it for the whole process (it lives in a `static`), and the test
+    // that makes a source of its own activates it before cancelling and releasing it.
     let source = unsafe { DispatchSource::new(kind, 0, mask, None) };
     source.set_event_handler_f(handler);
     Some(source)
