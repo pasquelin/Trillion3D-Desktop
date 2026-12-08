@@ -22,6 +22,20 @@ pub const PINNED_RELEASE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
+/// Fixed (format): the `game-release` profile of the engine (root `Cargo.toml`, DEC-204): the
+/// release profile, which it inherits, but a panic that unwinds, as the `--config` settings Cargo
+/// reads; the profile of a shipped game, for a bench whose measure must see the code a game
+/// ships (its cleanup pads). A copy of the manifest, which a test of each bench checks.
+pub const PINNED_GAME_RELEASE: [&str; 7] = [
+    "profile.game-release.opt-level=3",
+    "profile.game-release.lto=\"fat\"",
+    "profile.game-release.codegen-units=1",
+    "profile.game-release.panic=\"unwind\"",
+    "profile.game-release.debug-assertions=false",
+    "profile.game-release.overflow-checks=false",
+    "profile.game-release.incremental=false",
+];
+
 /// `strip` of the release profile of the engine, as a `--config` setting: pinned by a bench
 /// that reads the size of what it builds, beside [`PINNED_RELEASE`].
 pub const PINNED_RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
@@ -67,9 +81,10 @@ pub fn profile_table(manifest: &str, header: &str) -> Vec<(String, String)> {
 }
 
 /// Why the settings `pinned` do not give again the table `[profile.<profile>]` of `manifest`;
-/// `None` when they do: every key the table writes pinned with its value
-/// (`profile.<profile>.<key>=<value>`), four keys at least. `strip` is passed over unless
-/// `pinned` pins it, since it changes no instruction.
+/// `None` when they do: every key of the effective profile pinned with its value
+/// (`profile.<profile>.<key>=<value>`), four keys at least. The effective profile is the table,
+/// over the table it inherits (`inherits = "release"`), `inherits` itself left out. `strip` is
+/// passed over unless `pinned` pins it, since it changes no instruction.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -> Option<String> {
     let prefix = format!("profile.{profile}.");
@@ -78,7 +93,21 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
         pinned.iter().find_map(move |s| s.strip_prefix(&key))
     };
     let strip_pinned = pins("strip").is_some();
-    let written = profile_table(manifest, &format!("[profile.{profile}]"));
+    let own = profile_table(manifest, &format!("[profile.{profile}]"));
+    let inherited = own
+        .iter()
+        .find(|(key, _)| key == "inherits")
+        .map(|(_, parent)| {
+            profile_table(manifest, &format!("[profile.{}]", parent.trim_matches('"')))
+        })
+        .unwrap_or_default();
+    let mut written = inherited;
+    for (key, value) in own {
+        written.retain(|(k, _)| *k != key);
+        if key != "inherits" {
+            written.push((key, value));
+        }
+    }
     let mut checked = 0;
     for (key, value) in &written {
         if key == "strip" && !strip_pinned {
@@ -216,6 +245,48 @@ mod tests {
         ("overflow-checks", "false"),
         ("incremental", "false"),
     ];
+
+    /// The pins of `game-release` are the effective profile of the root (its lines over those of
+    /// `release`, which it inherits), `strip` apart; a key pinned and written in neither is Cargo's
+    /// default of the release profile, which `game-release` inherits too. Its panic unwinds, where
+    /// the pinned release aborts.
+    #[test]
+    fn the_pinned_game_release_is_the_engine_s() {
+        let root = include_str!("../../../Cargo.toml");
+        assert_eq!(
+            pinned_profile_mismatch(root, "game-release", &PINNED_GAME_RELEASE),
+            None
+        );
+        let game = profile_table(root, "[profile.game-release]");
+        let release = profile_table(root, "[profile.release]");
+        let effective = |key: &str| {
+            game.iter()
+                .chain(release.iter())
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(effective("panic").as_deref(), Some("\"unwind\""));
+        assert!(PINNED_RELEASE.contains(&"profile.release.panic=\"abort\""));
+        assert!(PINNED_GAME_RELEASE.contains(&"profile.game-release.panic=\"unwind\""));
+        for setting in PINNED_GAME_RELEASE {
+            let pin = setting
+                .strip_prefix("profile.game-release.")
+                .and_then(|s| s.split_once('='));
+            assert!(pin.is_some(), "{setting}");
+            let Some((key, value)) = pin else { continue };
+            if effective(key).is_some() {
+                continue;
+            }
+            let default = CARGO_RELEASE_DEFAULTS
+                .iter()
+                .find_map(|(k, v)| (*k == key).then_some(*v));
+            assert_eq!(
+                default,
+                Some(value),
+                "{key} is pinned, not in the root profile"
+            );
+        }
+    }
 
     /// The pins are the release profile of the root, `strip` apart; a key pinned and not written
     /// there is Cargo's default there, so the pin must be that default (a key taken out of the
