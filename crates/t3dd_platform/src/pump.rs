@@ -151,6 +151,7 @@ impl WindowPump {
     /// # Errors
     ///
     /// None today: a realisation that cannot run refuses in its own constructor.
+    #[cfg(any(test, feature = "conformance"))]
     pub fn new(
         attached: Option<AttachedThread>,
         backend: Box<dyn WindowBackend>,
@@ -493,8 +494,9 @@ impl PumpCore {
             } => {
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
-                    if let Some(minimized) = minimized {
-                        set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    // Minimised only: an occlusion that ends says nothing of the state.
+                    if minimized == Some(true) {
+                        described.flags |= flag::MINIMIZED;
                     }
                 }) {
                     self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
@@ -554,7 +556,11 @@ impl PumpCore {
     /// of a passage.
     fn requests(&mut self, out: &mut dyn NativeWindows) {
         self.take_next_life(out);
-        self.start();
+        // A life ended before its first turn (its start cancelled) attaches nothing on the ring
+        // it gives back.
+        if !self.shared.close_all.load(Ordering::Relaxed) {
+            self.start();
+        }
         // Lowered before the queue is read, by an exchange, never a plain store, so that no
         // request is left without a wake. A client pushes, then raises the flag by an exchange.
         // If its raise comes after this lowering, it reads the flag down and wakes the loop
@@ -702,7 +708,7 @@ impl PumpCore {
                 set_flag(
                     &mut described.flags,
                     flag::MINIMIZED,
-                    created.size_px == [0, 0],
+                    created.minimized.unwrap_or(created.size_px == [0, 0]),
                 );
                 described.set_mode(spec.mode);
                 self.table.open(id, created.id, described);

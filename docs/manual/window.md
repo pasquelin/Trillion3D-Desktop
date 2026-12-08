@@ -72,7 +72,8 @@ t3dd call window.status
   `locked`), the method of input, the frame, and shows, hides, minimises, maximises, brings to the
   front, or asks the attention of the player. Every change of one call is checked before any is
   sent, then all go to the loop together and are applied at the same turn; the answer says how
-  many (`asked`). A call without a change checks the window and asks nothing of the loop. The
+  many (`asked`). A call without a change checks the window and asks nothing of the loop. A
+  window being destroyed is no longer listed nor read. The
   system may adjust or refuse a change: `window.get` says what it did — a cursor mode the system
   refused leaves the mode in force.
 - `window.destroy` answers the window as it was — its title, size, mode and display, frame and
@@ -89,7 +90,7 @@ it is confined, hidden and put back at the centre after each move. `confined` ke
 window: where the system cannot confine it (macOS), the engine puts it back on the inner edge after
 each move out, and, when the system says it left the window without telling the moves outside, at
 the last place it was seen inside. The engine holds the cursor only while the window has the
-focus.
+focus; when the window takes the focus again, the cursor comes back inside.
 
 A window is minimised when the system says so; where the system does not say it, a window of no
 size is taken as minimised.

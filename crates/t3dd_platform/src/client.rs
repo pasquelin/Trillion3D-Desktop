@@ -546,8 +546,10 @@ impl WindowClient {
         }
     }
 
-    /// Whether `id` names a window asked or open; whether the loop serves is `post`'s to say.
+    /// Whether the loop serves (`window.loop_failed` first, whatever `id`), then whether `id`
+    /// names a window asked or open.
     fn live(&self, id: WindowId) -> Result<(), WindowError> {
+        self.shared.serving()?;
         match self.shared.board.state_of(id) {
             Some(SlotState::Asked | SlotState::Open) => Ok(()),
             _ => Err(stale()),

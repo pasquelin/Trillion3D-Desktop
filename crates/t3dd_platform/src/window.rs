@@ -339,17 +339,14 @@ impl WindowBoard {
         }
     }
 
-    /// What the commands read of the window of `slot`: `Stale` for a free slot, `Busy` for a read
-    /// that crossed the writes of the main thread `tries` times (`window.display.read_retries`,
-    /// which bounds the reads of the table as those of the displays).
+    /// What the commands read of the window of `slot`: `Stale` for a slot that holds no window
+    /// asked or open (free, or closing), `Busy` for a read that crossed the writes of the main
+    /// thread `tries` times (`window.display.read_retries`, which bounds the reads of the table as
+    /// those of the displays).
     pub(crate) fn view_slot(&self, slot: usize, tries: u32) -> BoardRead {
         let Some(cell) = self.slots.get(slot) else {
             return BoardRead::Stale;
         };
-        let state = SlotState::of(cell.state.load(Ordering::Acquire));
-        if state == SlotState::Free {
-            return BoardRead::Stale;
-        }
         let mut title = Vec::new();
         for _ in 0..tries.max(1) {
             let before = cell.seq.load(Ordering::Acquire);
@@ -386,6 +383,11 @@ impl WindowBoard {
                 || cell.generation.load(Ordering::Relaxed) != id.raw().generation().get()
             {
                 continue;
+            }
+            // Its state read last: a window closing, or gone, while it was read is no window.
+            let state = SlotState::of(cell.state.load(Ordering::Relaxed));
+            if !matches!(state, SlotState::Asked | SlotState::Open) {
+                return BoardRead::Stale;
             }
             let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(display));
             return BoardRead::Read(WindowView {
@@ -746,6 +748,21 @@ mod tests {
         assert_ne!(second, first);
         assert_ne!(compact(second), compact(first));
         assert_ne!(compact(second), t3dd_input::NO_WINDOW);
+    }
+
+    #[test]
+    fn a_window_closing_reads_as_no_window() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        assert!(matches!(board.view(id, 1), BoardRead::Read(view) if !view.created));
+        assert!(board.move_state(id, SlotState::Asked, SlotState::Open));
+        assert!(matches!(board.view(id, 1), BoardRead::Read(view) if view.created));
+        // Its destruction begun: no window for `window.get` nor `window.list`.
+        assert!(board.move_state(id, SlotState::Open, SlotState::Closing));
+        assert_eq!(board.view(id, 1), BoardRead::Stale);
+        assert_eq!(board.view_slot(0, 1), BoardRead::Stale);
     }
 
     #[test]

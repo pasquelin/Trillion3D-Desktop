@@ -163,6 +163,8 @@ pub struct NativeCreated {
     pub position_px: [i32; PAIR],
     /// Its scale.
     pub scale: f64,
+    /// Whether it is minimised, where the system says it.
+    pub minimized: Option<bool>,
 }
 
 /// What wakes the loop from any thread, once per batch of requests: the proxy of winit, the call

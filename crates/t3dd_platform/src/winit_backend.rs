@@ -46,9 +46,10 @@ use crate::display::{
 /// Fixed (math): the millihertz of a hertz.
 const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
 
-/// Fixed (format): the first code of a button of evdev (`BTN_MOUSE`, 0x110), which winit gives
-/// as is for a button it does not name under Wayland: such a button is its position past it.
-const EVDEV_FIRST_BUTTON: u16 = 0x110;
+/// Fixed (format): the first code of evdev winit does not name under Wayland (`BTN_TASK`,
+/// 0x117; 0x110 to 0x116 named). It takes the position past the five buttons winit names, as on
+/// the other systems.
+const EVDEV_FIRST_UNNAMED_BUTTON: u16 = 0x117;
 
 /// Fixed (format): the first button of X11 winit does not name (1 to 3, 8 and 9 named; 4 to 7
 /// the wheel). It takes the position past the five buttons winit names, as on the other systems.
@@ -249,6 +250,8 @@ struct Entry {
     held: Held,
     size: PhysicalSize<u32>,
     last_inside: Option<PhysicalPosition<f64>>,
+    /// Whether it is minimised, as last read.
+    minimized: bool,
 }
 
 /// The windows of winit, by their identity.
@@ -411,13 +414,23 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::Focused(focused) => {
                 if let Some(entry) = self.windows.get_mut(&id) {
                     entry.focused = focused;
+                    // Back with the focus, a cursor the engine holds comes back inside.
+                    if focused
+                        && let Some(target) = left_target(entry.held, entry.size, entry.last_inside)
+                    {
+                        let _refused = entry.window.set_cursor_position(target);
+                    }
                 }
                 self.hand(&PlatformEvent::Focus { window, focused });
             }
             WindowEvent::Resized(size) => {
-                let minimized = self.windows.get_mut(&id).and_then(|entry| {
+                let minimized = self.windows.get_mut(&id).map(|entry| {
+                    entry.minimized =
+                        minimized_after_resize(entry.size, size, entry.minimized, || {
+                            entry.window.is_minimized()
+                        });
                     entry.size = size;
-                    entry.window.is_minimized()
+                    entry.minimized
                 });
                 self.hand(&PlatformEvent::Resized {
                     window,
@@ -436,10 +449,13 @@ impl ApplicationHandler for App<'_> {
                 position_px: [position.x, position.y],
             }),
             WindowEvent::Occluded(occluded) => {
-                let minimized = self
-                    .windows
-                    .get(&id)
-                    .and_then(|entry| entry.window.is_minimized());
+                let minimized = self.windows.get_mut(&id).and_then(|entry| {
+                    let minimized = entry.window.is_minimized();
+                    if let Some(on) = minimized {
+                        entry.minimized = on;
+                    }
+                    minimized
+                });
                 self.hand(&PlatformEvent::Occluded {
                     window,
                     occluded,
@@ -506,6 +522,24 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
+/// Whether a window resized from `was` to `now` is minimised, `known` as last read: the system
+/// asked (`read`, a call that costs a request to the server under X11) only when the size goes to
+/// nothing or leaves it, where the state may have changed; a size of nothing where the system
+/// does not say it.
+fn minimized_after_resize(
+    was: PhysicalSize<u32>,
+    now: PhysicalSize<u32>,
+    known: bool,
+    read: impl FnOnce() -> Option<bool>,
+) -> bool {
+    let nothing = |size: PhysicalSize<u32>| size.width == 0 && size.height == 0;
+    if nothing(was) == nothing(now) {
+        known
+    } else {
+        read().unwrap_or(nothing(now))
+    }
+}
+
 /// Whether the position `at` lies within the inner area of `size`.
 fn holds(size: PhysicalSize<u32>, at: PhysicalPosition<f64>) -> bool {
     (0.0..f64::from(size.width)).contains(&at.x) && (0.0..f64::from(size.height)).contains(&at.y)
@@ -569,7 +603,9 @@ fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
         MouseButton::Other(n) => {
             let position = match numbers {
                 ButtonNumbers::Position => Some(n),
-                ButtonNumbers::Evdev => n.checked_sub(EVDEV_FIRST_BUTTON),
+                ButtonNumbers::Evdev => n
+                    .checked_sub(EVDEV_FIRST_UNNAMED_BUTTON)
+                    .map(|past| past + NAMED_BUTTONS),
                 ButtonNumbers::X11 => n
                     .checked_sub(X11_FIRST_UNNAMED_BUTTON)
                     .map(|past| past + NAMED_BUTTONS),
@@ -640,11 +676,15 @@ impl NativeWindows for Natives<'_> {
         let id = window.id();
         let size = window.inner_size();
         let position = window.outer_position().unwrap_or_default();
+        let minimized = window
+            .is_minimized()
+            .unwrap_or(size.width == 0 && size.height == 0);
         let created = NativeCreated {
             id: native(id),
             size_px: [size.width, size.height],
             position_px: [position.x, position.y],
             scale: window.scale_factor(),
+            minimized: Some(minimized),
         };
         self.windows.insert(
             id,
@@ -654,6 +694,7 @@ impl NativeWindows for Natives<'_> {
                 held: Held::BySystem,
                 size,
                 last_inside: None,
+                minimized,
             },
         );
         Ok(created)
@@ -677,7 +718,9 @@ impl NativeWindows for Natives<'_> {
             WindowChange::Title(title) => window.set_title(title),
             WindowChange::Size([width, height]) => {
                 // The size the system gives comes back by `Resized`.
-                let _given = window.request_inner_size(PhysicalSize::new(*width, *height));
+                if let Some(given) = window.request_inner_size(PhysicalSize::new(*width, *height)) {
+                    entry.size = given;
+                }
             }
             WindowChange::Position([x, y]) => {
                 window.set_outer_position(PhysicalPosition::new(*x, *y));
@@ -720,28 +763,49 @@ impl NativeWindows for Natives<'_> {
 /// `window.system_refused`: the system refused to free the cursor; the mode in force stays, which
 /// `window.get` goes on saying.
 fn set_cursor(window: &Window, mode: CursorMode) -> Result<Held, WindowError> {
-    let grab = |plan: &CursorPlan| {
+    let (plan, held) = cursor_steps(mode, |grab| {
         window
-            .set_cursor_grab(match plan.grab {
+            .set_cursor_grab(match grab {
                 CursorGrab::Free => CursorGrabMode::None,
                 CursorGrab::Confined => CursorGrabMode::Confined,
                 CursorGrab::Locked => CursorGrabMode::Locked,
             })
             .is_ok()
-    };
+    })
+    .ok_or_else(|| system_refused(&"the cursor could not be freed"))?;
+    window.set_cursor_visible(plan.visible);
+    Ok(held)
+}
+
+/// The grabs asked of the system for the cursor `mode`, in order, through `grab`, which says
+/// whether the system took each: the plan applied and how the engine holds the cursor; `None`
+/// when the system refuses to free it. A lock refused falls back on a confinement; a confinement
+/// refused frees the cursor first, so that no grab of the system stays (a lock before it, under
+/// macOS), then the engine holds it.
+fn cursor_steps(
+    mode: CursorMode,
+    mut grab: impl FnMut(CursorGrab) -> bool,
+) -> Option<(CursorPlan, Held)> {
     let mut plan = cursor_plan(mode, true);
-    let mut grabbed = grab(&plan);
+    let mut grabbed = grab(plan.grab);
     if !grabbed && plan.grab == CursorGrab::Locked {
         plan = cursor_plan(mode, false);
         // Confined by the system when it can; recentred by the engine either way, which keeps
         // the cursor inside too.
-        grabbed = grab(&plan);
+        grabbed = grab(plan.grab);
     }
-    if !grabbed && plan.grab == CursorGrab::Free {
-        return Err(system_refused(&"the cursor could not be freed"));
+    if !grabbed {
+        match plan.grab {
+            CursorGrab::Free => return None,
+            CursorGrab::Confined => {
+                // A system that refuses to free it keeps its grab: the engine holds the cursor
+                // all the same.
+                let _freed = grab(CursorGrab::Free);
+            }
+            CursorGrab::Locked => {}
+        }
     }
-    window.set_cursor_visible(plan.visible);
-    Ok(held_of(&plan, grabbed))
+    Some((plan, held_of(&plan, grabbed)))
 }
 
 /// How the engine holds the cursor of the plan `plan`, applied or refused by the system
@@ -782,16 +846,17 @@ impl DisplaySource for Natives<'_> {
     }
 }
 
-/// The identity of a display: the system's, where winit gives it, so that two displays of one
-/// model stay two; its name elsewhere, which stays the same when the display moves on the
-/// desktop.
+/// The identity of a display: the system's, where winit gives a number (macOS, X11, Wayland),
+/// so that two displays of one model stay two; its name elsewhere, which stays the same when the
+/// display moves on the desktop.
 fn key_of(monitor: &MonitorHandle) -> DisplayKey {
-    key_from(system_identity(monitor), monitor.name().as_deref())
+    key_from(system_identity(monitor), || monitor.name())
 }
 
-/// The key of a display of identity `system` given by the system, or of name `name` without one.
-fn key_from(system: Option<u64>, name: Option<&str>) -> DisplayKey {
-    DisplayKey(system.unwrap_or_else(|| hash_of(&name)))
+/// The key of a display of identity `system` given by the system; without one, of its name,
+/// read by `name` only then.
+fn key_from(system: Option<u64>, name: impl FnOnce() -> Option<String>) -> DisplayKey {
+    DisplayKey(system.unwrap_or_else(|| hash_of(&name())))
 }
 
 /// A hash of `value`, the same from one run to the next.
@@ -809,13 +874,6 @@ fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
     Some(u64::from(monitor.native_id()))
 }
 
-/// The identity of `monitor` the system gives (Windows: the name of its adapter's output).
-#[cfg(target_os = "windows")]
-fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
-    use winit::platform::windows::MonitorHandleExtWindows as _;
-    Some(hash_of(&monitor.native_id()))
-}
-
 /// The identity of `monitor` the system gives (X11 or Wayland: the same call reads either).
 #[cfg(all(
     unix,
@@ -831,10 +889,10 @@ fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
     Some(u64::from(monitor.native_id()))
 }
 
-/// No identity given by the system: the name says the display.
+/// No identity given by the system as a number (Windows gives the name of the output, which the
+/// name says already): the name says the display.
 #[cfg(not(any(
     target_os = "macos",
-    target_os = "windows",
     all(
         unix,
         not(any(
@@ -1213,10 +1271,11 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::{
-        ButtonNumbers, Held, USAGES, button_of, held_of, held_target, key_from, left_target,
-        usage_of,
+        ButtonNumbers, Held, USAGES, button_of, cursor_steps, held_of, held_target, key_from,
+        left_target, minimized_after_resize, usage_of,
     };
-    use crate::cursor::{CursorMode, cursor_plan};
+    use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
+    use crate::display::DisplayKey;
 
     #[test]
     fn every_key_of_the_table_takes_a_distinct_usage_within_the_board() {
@@ -1248,9 +1307,9 @@ mod tests {
             assert_eq!(button_of(MouseButton::Left, numbers), 0);
             assert_eq!(button_of(MouseButton::Forward, numbers), 4);
         }
-        // Under Wayland, a code of evdev brought back to its position.
+        // Under Wayland, the first code of evdev past those named is the sixth, as elsewhere.
         assert_eq!(
-            button_of(MouseButton::Other(0x115), ButtonNumbers::Evdev),
+            button_of(MouseButton::Other(0x117), ButtonNumbers::Evdev),
             5
         );
         // Under X11, the first button past the wheel and the two side buttons is the sixth.
@@ -1315,10 +1374,68 @@ mod tests {
 
     #[test]
     fn two_displays_of_one_model_keep_two_keys() {
-        let model = Some("one model");
+        let model = || Some("one model".to_owned());
         assert_ne!(key_from(Some(1), model), key_from(Some(2), model));
-        // Without an identity of the system, the name says the display.
+        // The name is read only without an identity of the system.
+        assert_eq!(
+            key_from(Some(1), || -> Option<String> {
+                panic!("the name is not read")
+            }),
+            DisplayKey(1)
+        );
+        // Without one, the name says the display.
         assert_eq!(key_from(None, model), key_from(None, model));
-        assert_ne!(key_from(None, model), key_from(None, Some("another")));
+        assert_ne!(
+            key_from(None, model),
+            key_from(None, || Some("another".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_confinement_refused_frees_the_cursor_before_the_engine_holds_it() {
+        let asked = |mode: CursorMode, takes: &[CursorGrab]| {
+            let mut asked = Vec::new();
+            let held = cursor_steps(mode, |grab| {
+                asked.push(grab);
+                takes.contains(&grab)
+            })
+            .map(|(_, held)| held);
+            (asked, held)
+        };
+        // A lock and its confinement refused (macOS): freed, then recentred by the engine.
+        assert_eq!(
+            asked(CursorMode::Locked, &[CursorGrab::Free]),
+            (
+                vec![CursorGrab::Locked, CursorGrab::Confined, CursorGrab::Free],
+                Some(Held::Recentred)
+            )
+        );
+        // A confinement refused: freed, then held by the engine.
+        assert_eq!(
+            asked(CursorMode::Confined, &[CursorGrab::Free]),
+            (
+                vec![CursorGrab::Confined, CursorGrab::Free],
+                Some(Held::Confined)
+            )
+        );
+        // A cursor the system refuses to free: the mode in force stays.
+        assert_eq!(
+            asked(CursorMode::Visible, &[]),
+            (vec![CursorGrab::Free], None)
+        );
+    }
+
+    #[test]
+    fn the_state_minimised_is_asked_only_when_the_size_goes_to_nothing_or_leaves_it() {
+        let nothing = PhysicalSize::new(0, 0);
+        let some = PhysicalSize::new(640, 480);
+        let other = PhysicalSize::new(800, 600);
+        let never = || -> Option<bool> { panic!("the system is not asked") };
+        assert!(!minimized_after_resize(some, other, false, never));
+        assert!(minimized_after_resize(some, other, true, never));
+        assert!(minimized_after_resize(some, nothing, false, || Some(true)));
+        assert!(!minimized_after_resize(nothing, some, true, || Some(false)));
+        // Where the system does not say it, a size of nothing does.
+        assert!(minimized_after_resize(some, nothing, false, || None));
     }
 }

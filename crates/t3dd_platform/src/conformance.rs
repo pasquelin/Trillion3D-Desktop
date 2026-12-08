@@ -100,6 +100,8 @@ pub struct ReferenceNatives {
     pub scale: f64,
     /// Whether the system refuses every change asked of a window.
     pub refuses_changes: bool,
+    /// Whether the system says a window minimised as it makes it; `None`, it does not say.
+    pub created_minimized: Option<bool>,
 }
 
 impl ReferenceNatives {
@@ -111,6 +113,7 @@ impl ReferenceNatives {
             displays,
             scale: 1.0,
             refuses_changes: false,
+            created_minimized: None,
         }
     }
 }
@@ -125,6 +128,7 @@ impl NativeWindows for ReferenceNatives {
             size_px: spec.size_px.unwrap_or_default(),
             position_px: [0, 0],
             scale: self.scale,
+            minimized: self.created_minimized,
         })
     }
 
@@ -969,6 +973,13 @@ mod tests {
             minimized: Some(true),
         });
         assert!(minimized(&driven));
+        // An occlusion that ends says nothing of the state: still minimised.
+        driven.event(&PlatformEvent::Occluded {
+            window,
+            occluded: false,
+            minimized: Some(false),
+        });
+        assert!(minimized(&driven));
     }
 
     #[test]
@@ -1120,6 +1131,51 @@ mod tests {
             client.request_create(&spec()).map_err(|error| error.code()),
             Err(crate::codes::LOOP_FAILED)
         );
+        // Whatever the window named, the loop gone is said first.
+        let any = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+        assert_eq!(
+            client
+                .request_changes(any, &[WindowChange::Focus])
+                .map_err(|error| error.code()),
+            Err(crate::codes::LOOP_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_life_ended_before_its_first_turn_attaches_nothing() {
+        let client = client();
+        apply_settings(&client.shared, &settings());
+        let (mut rings, producers) = rings();
+        let mut core = PumpCore::new(life(&client, producers), MonotonicClock::start());
+        client.shared.ask_close_all();
+        let end = CountingEnd::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), Vec::new());
+        RunningHost {
+            core: &mut core,
+            end: &end,
+        }
+        .take_requests(&mut natives);
+        assert!(drained(&mut rings).is_empty());
+    }
+
+    #[test]
+    fn a_window_the_system_makes_minimised_is_read_minimised() {
+        let client = client();
+        apply_settings(&client.shared, &settings());
+        let (_rings, producers) = rings();
+        let mut core = PumpCore::new(life(&client, producers), MonotonicClock::start());
+        let end = CountingEnd::default();
+        let mut natives = ReferenceNatives::new(NativeLog::default(), Vec::new());
+        natives.created_minimized = Some(true);
+        let Ok(id) = client.request_create(&spec()) else {
+            panic!("a window is asked");
+        };
+        RunningHost {
+            core: &mut core,
+            end: &end,
+        }
+        .take_requests(&mut natives);
+        assert!(client.window(id).is_ok_and(|view| view.minimized));
     }
 
     /// Runs a pump with the reference realisation on a thread of its own, the main thread of the
