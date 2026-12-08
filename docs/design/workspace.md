@@ -2862,13 +2862,12 @@ Lot court d'outillage `P1-banc-build-feuille`, écart ouvert « mesure C-1 », (
 
 **La commande git et les faits du système écrits une fois (tours 9 et 10).** `bench_runner::git_command(folder)` est la seule commande git des bancs, de `xtask` (réexportée par son module `process`) et de `tools/conformity` (`src/repository.rs`) : elle agit sur le dépôt du dossier donné et sur nul autre, sans verrou facultatif, et retire de son environnement les variables qui redirigent git (`GIT_REDIRECTING_VARIABLES`, liste figée). **Choix fait sans le mainteneur (DEC-090)** : la liste reste figée dans `bench-runner` plutôt que demandée à git à chaque exécution, comme la conformité le faisait : une seule écriture, la couche la plus basse ; un essai de `bench-runner` compare la liste à ce que git nomme et dit la variable qui manque. `bench-runner` gagne aussi `sysctl_number(key)` (le nombre entier que le système donne pour une clé, `None` s'il ne se lit pas) et `CLASS_NAMES` (les noms des classes de service d'un fil, du module `thread_class`), que les bancs écrivaient chacun.
 
-### Amendement 36 (2026-12-08 ; écrit par l'implémenteur du lot `xtask-mobiles-pression`, à la demande de l'agent qui conduit, après la relecture complète du lot ; **brouillon, à valider par l'agent qui conduit (DEC-233)** ; un faux refus de la garde corrigé : la promesse de compiler pour iOS tout le code d'iPhone et d'iPad reste tenue (DEC-264), le code sous `any(test, …)` étant déjà compilé par la première passe, sous sa forme où `test` est vrai ; aucun réglage nouveau, aucun `unsafe`)
+### Amendement 36 (2026-12-08 ; écrit par l'implémenteur du lot `xtask-mobiles-pression`, à la demande de l'agent qui conduit, après la relecture complète du lot ; **validé par l'agent qui conduit le 2026-12-08 (DEC-233), après deux tours de relecture complète et la relecture de conformité** ; un faux refus de la garde corrigé : la promesse de compiler pour iOS tout le code d'iPhone et d'iPad reste tenue (DEC-264), le code sous `any(test, …)` étant déjà compilé par la première passe, sous sa forme où `test` est vrai ; aucun réglage nouveau, aucun `unsafe`)
 
 1. **La liste ne se recopie plus.** L'amendement 31 point 1 dit « sept crates aujourd'hui » et
    les nomme : cette liste est périmée (la crate-frontière `t3dd_apple_pressure_signal`, de
    `core.md` amendement 47, y entre, et d'autres l'avaient précédée). Son énumération des
-   options, « aujourd'hui `t3dd_profiling` avec `instrumentation` », est de nouveau exacte
-   (point 2). Les crates et leurs options sont celles de la constante `APPLE_MOBILE_CRATES`
+   options, « aujourd'hui `t3dd_profiling` avec `instrumentation` », reste exacte (point 2). Les crates et leurs options sont celles de la constante `APPLE_MOBILE_CRATES`
    de `xtask/src/features.rs`, que l'essai de la garde tient exactes (amendement 31 point 3).
    Le manuel (`docs/manual/workspace-tools.md`, la sélection `apple_mobile`) renvoie de même à
    la liste.
@@ -2883,10 +2882,12 @@ Lot court d'outillage `P1-banc-build-feuille`, écart ouvert « mesure C-1 », (
    un `any(…)` dont aucun opérande propre n'est exactement `test`, garde toujours son module
    et se demande. Limite : un code sous une telle option n'est compilé pour iOS que sous sa
    forme où `test` est vrai, avec les essais, jamais dans une bibliothèque où l'option est
-   allumée. La liste n'allume donc plus une option pour la seule garde : une telle entrée
-   ajoutait à chaque `mobile-targets` une vérification et une analyse qui ne compilaient rien
-   de neuf, et `failed_options` la nommait à tort quand la seconde passe échouait.
-   `any(target_os = "ios", feature = "x")` reste un faux refus connu, écrit au manuel.
+   allumée. La liste n'a donc pas à allumer une option pour la seule garde (une entrée
+   `test-support` de `t3dd_alloc`, essayée dans ce lot, a été retirée) : elle ajouterait à
+   chaque `mobile-targets` une vérification et une analyse qui ne compilent rien de neuf, et
+   `failed_options` la nommerait à tort quand la seconde passe échoue. Le compte des faux refus
+   de l'amendement 31 (points 3 et 9) passe ainsi à un seul,
+   `any(target_os = "ios", feature = "x")`, écrit au manuel, avec la limite ci-dessus en plus.
 3. **Essais** : `the_apple_mobile_guard_reads_the_options_of_a_module` (`xtask/src/features.rs`)
    gagne trois crates : une option sous `any(test, all(feature = …))` devant un `mod`, et sous
    `any(feature = …, test)` en tête d'un fichier, ne sont pas dites ; une option sous
