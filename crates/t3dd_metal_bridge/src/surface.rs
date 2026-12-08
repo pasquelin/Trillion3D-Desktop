@@ -1958,7 +1958,7 @@ impl BridgeSurface {
             while let Ok(held) = self.held.try_recv() {
                 let texture = held.image.0.texture();
                 if held.generation == self.generation && self.fits(&texture) {
-                    let inscribed = self.inscribed_if_composed(Some(&texture), &held.image);
+                    let inscribed = self.inscribed_if_composed(|| texture);
                     return Some(self.image(
                         held.image,
                         held.drawable_id,
@@ -1986,7 +1986,7 @@ impl BridgeSurface {
                     // The identity of the drawable, read once per image, here (one message): its
                     // presentation and its time read it from the image.
                     let drawable_id = image.0.drawableID();
-                    let inscribed = self.inscribed_if_composed(None, &image);
+                    let inscribed = self.inscribed_if_composed(|| image.0.texture());
                     Some(self.image(image, drawable_id, expected, inscribed))
                 }
                 None => {
@@ -2044,21 +2044,17 @@ impl BridgeSurface {
         })
     }
 
-    /// The inscription of the texture of `image` on the path `compose` ([`Self::inscribed`]), its
-    /// texture taken from the image unless `texture` gives it already; nothing on the path
-    /// `copy`, without a message.
+    /// The inscription of the texture of an image on the path `compose` ([`Self::inscribed`]),
+    /// the texture given by `texture`; nothing on the path `copy`, where `texture` is not called
+    /// (no message).
     fn inscribed_if_composed(
         &mut self,
-        texture: Option<&Retained<ProtocolObject<dyn MTLTexture>>>,
-        image: &LayerImage,
+        texture: impl FnOnce() -> Retained<ProtocolObject<dyn MTLTexture>>,
     ) -> Inscribed {
         if self.desc.final_copy != FinalCopy::Compose {
             return Inscribed::Nowhere;
         }
-        match texture {
-            Some(texture) => self.inscribed(texture),
-            None => self.inscribed(&image.0.texture()),
-        }
+        self.inscribed(&texture())
     }
 
     fn image(
