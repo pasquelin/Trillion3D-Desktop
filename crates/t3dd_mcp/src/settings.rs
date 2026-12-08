@@ -897,7 +897,7 @@ mod tests {
             HostKind::Tool,
             &[("mcp", McpSettings::DECL)],
             t3dd_settings::FactSet::new(),
-            &[],
+            None,
         );
         registry.unwrap_or_else(|error| panic!("the registry with the set `mcp.*`: {error}"))
     }

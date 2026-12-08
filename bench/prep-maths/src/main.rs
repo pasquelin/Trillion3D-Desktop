@@ -664,7 +664,8 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
             else {
                 return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
             };
-            bench_runner::merge_samples(timing, more, "samples_ns_per_element")?;
+            bench_runner::merge_samples(timing, more, "samples_ns_per_element")
+                .map_err(|why| format!("{}: {why}", other["id"]))?;
         }
     }
     Ok(())

@@ -45,7 +45,8 @@ pub fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
                 case["id"], other["id"]
             ));
         }
-        bench_runner::merge_samples(case, other, "samples_ns_per_pass")?;
+        bench_runner::merge_samples(case, other, "samples_ns_per_pass")
+            .map_err(|why| format!("{}: {why}", other["id"]))?;
     }
     Ok(())
 }

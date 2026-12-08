@@ -215,7 +215,7 @@ mod tests {
             .iter()
             .map(|set| ("scene", *set))
             .collect();
-        registry_of_sets(HostKind::Tool, &sets, FactSet::new(), values)
+        registry_of_sets(HostKind::Tool, &sets, FactSet::new(), Some(values))
     }
 
     #[test]

@@ -58,20 +58,20 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
 }
 
 /// The registry of a `host` in development with each set of `sets` under its module, the facts
-/// `facts`, and, when `values` names any, the project file of the tests giving them
-/// ([`project_file`]): the registry the tests of a crate that declares sets build.
+/// `facts`, and, when `values` is given, the project file of the tests giving them
+/// ([`project_file`], even empty): the registry the tests of a crate that declares sets build.
 pub fn registry_of_sets(
     host: HostKind,
     sets: &[(&'static str, &'static SettingSetDecl)],
     facts: FactSet,
-    values: &[(&str, SettingValue)],
+    values: Option<&[(&str, SettingValue)]>,
 ) -> Result<SettingsRegistry, SettingsError> {
     let mut builder = SettingsBuilder::new(&[], host, HostProfile::Development);
     for (module, set) in sets {
         builder.add_set(ModuleName(module), set)?;
     }
     builder.add_facts(facts);
-    if !values.is_empty() {
+    if let Some(values) = values {
         let parsed = project_file(builder.decl_index(), values);
         builder.add_source_file(parsed);
     }

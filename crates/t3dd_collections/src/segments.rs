@@ -4,12 +4,14 @@
 
 /// The segment of `rank` in a table whose first segment holds `first` places (at least one) and
 /// each next segment twice the one before, and its place in that segment. Segment `s` holds
-/// `first << s` places, from the rank `first × (2^s − 1)`.
+/// `first << s` places, from the rank `first × (2^s − 1)`. The count of the ranks saturates: the
+/// largest rank, `usize::MAX`, out of reach of every table, gives the last segment, never a
+/// panic.
 #[inline]
 #[must_use]
 pub fn doubling_segment(rank: usize, first: usize) -> (usize, usize) {
     let first = first.max(1);
-    let segment = (rank / first + 1).ilog2();
+    let segment = (rank / first).saturating_add(1).ilog2();
     let start = first * ((1_usize << segment) - 1);
     (segment as usize, rank - start)
 }
@@ -31,5 +33,10 @@ mod tests {
             }
         }
         assert_eq!(doubling_segment(0, 0), (0, 0));
+        let last = usize::BITS as usize - 1;
+        assert_eq!(
+            doubling_segment(usize::MAX, 1),
+            (last, usize::MAX - ((1_usize << last) - 1))
+        );
     }
 }

@@ -20,7 +20,7 @@ pub fn registry_of(sets: &[(&'static str, &'static SettingSetDecl)]) -> Settings
         HostKind::Game,
         sets,
         t3dd_settings::FactSet::new(),
-        &[],
+        None,
     );
     registry.unwrap_or_else(|error| panic!("the registry of settings of the tests: {error}"))
 }

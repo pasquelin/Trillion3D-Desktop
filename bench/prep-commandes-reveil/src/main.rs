@@ -455,7 +455,7 @@ impl RunArgs<'_> {
                 (
                     "loads",
                     if self.loads.is_empty() {
-                        "-".to_owned()
+                        bench_runner::arguments::EMPTY_LIST.to_owned()
                     } else {
                         self.loads.join(",")
                     },

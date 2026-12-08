@@ -860,7 +860,7 @@ impl PrepSceneFormats {
                         cases.join(","),
                         "--skip".into(),
                         if skip.is_empty() {
-                            "-".into()
+                            bench_runner::arguments::EMPTY_LIST.into()
                         } else {
                             skip.join(",")
                         },

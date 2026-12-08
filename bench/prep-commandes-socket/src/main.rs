@@ -369,7 +369,7 @@ impl Bench for PrepCommandesSocket {
             pair(
                 "saturated-sizes",
                 if p.saturated_sizes.is_empty() {
-                    "-".into()
+                    bench_runner::arguments::EMPTY_LIST.into()
                 } else {
                     bench_runner::joined(&p.saturated_sizes, ",")
                 },

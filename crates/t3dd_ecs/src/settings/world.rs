@@ -753,7 +753,7 @@ mod tests {
         values: &[(&str, SettingValue)],
     ) -> Result<SettingsRegistry, SettingsError> {
         let sets: Vec<_> = EcsSettings::SETS.iter().map(|set| ("ecs", *set)).collect();
-        registry_of_sets(HostKind::Tool, &sets, facts, values)
+        registry_of_sets(HostKind::Tool, &sets, facts, Some(values))
     }
 
     /// A level of cores of `available` units and a first-level cache of `l1d_bytes`.
