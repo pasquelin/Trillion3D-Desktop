@@ -2875,11 +2875,7 @@ pub(crate) mod tests {
 
     /// A tape of an empty pass of copies on `role`.
     fn empty_tape(device: &GpuDevice, role: QueueRole) -> CommandTape {
-        let header = PassHeader::on(1, role, PassRegion::without());
-        device
-            .begin_copy(&header)
-            .and_then(crate::tape::recorder::PassRecorder::finish)
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        tape_on(device, role, 1, |_| {})
     }
 
     #[test]

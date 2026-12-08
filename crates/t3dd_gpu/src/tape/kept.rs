@@ -832,15 +832,11 @@ pub(crate) mod tests {
 
     /// A tape of `fills` fills of `range`, kept.
     fn kept_fills(device: &GpuDevice, range: BufferRange, fills: u32) -> KeptTape {
-        let mut recorder = device
-            .begin_copy(&HEADER)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        for value in 0..fills {
-            recorder.fill_buffer(range, value);
-        }
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::copy_tape(device, &HEADER, |recorder| {
+            for value in 0..fills {
+                recorder.fill_buffer(range, value);
+            }
+        });
         tape.keep().unwrap_or_else(|error| panic!("kept: {error}"))
     }
 

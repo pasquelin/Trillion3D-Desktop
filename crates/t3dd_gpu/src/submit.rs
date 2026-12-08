@@ -1838,21 +1838,17 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that copies the two words of `from` into `to`.
     fn copy_tape(device: &GpuDevice, from: BufferId, to: BufferId) -> CommandTape {
-        let header = PassHeader::main(1, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.copy_buffer(&BufferCopy {
-            from: BufferRange {
-                buffer: BufferRef::Buffer(from),
-                offset: 0,
-                bytes: 8,
-            },
-            to,
-            to_offset: 0,
-        });
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        crate::encode::tests::tape_on(device, QueueRole::Main, 1, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    buffer: BufferRef::Buffer(from),
+                    offset: 0,
+                    bytes: 8,
+                },
+                to,
+                to_offset: 0,
+            });
+        })
     }
 
     /// A case of the reference that holds a live batch is given to no other: images deposited
@@ -2387,20 +2383,16 @@ pub(crate) mod tests {
 
     /// A tape of the queue of `role` that fills the two words of `to` with `value`.
     fn fill_tape_on(device: &GpuDevice, role: QueueRole, to: BufferId, value: u32) -> CommandTape {
-        let header = PassHeader::on(1, role, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(to),
-                offset: 0,
-                bytes: 8,
-            },
-            value,
-        );
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        crate::encode::tests::tape_on(device, role, 1, |pass| {
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(to),
+                    offset: 0,
+                    bytes: 8,
+                },
+                value,
+            );
+        })
     }
 
     /// A tape of the main queue in `region` that uploads the word `value` and copies it into
