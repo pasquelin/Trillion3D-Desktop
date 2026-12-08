@@ -92,7 +92,7 @@ impl McpHost for RegistryHost {
 
 /// A person approves the confirmation of `token` at the interface.
 pub fn approve(registry: &Registry, token: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut person = CallSource::interface(1);
+    let mut person = t3dd_command::test_support::interface_person();
     let args = json!({"token": token}).to_string();
     let answer = registry
         .call(
@@ -106,7 +106,7 @@ pub fn approve(registry: &Registry, token: &str) -> Result<Value, Box<dyn std::e
 
 /// A person approves at the interface every confirmation that waits; how many.
 pub fn approve_every_waiting(registry: &Registry) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut person = CallSource::interface(1);
+    let mut person = t3dd_command::test_support::interface_person();
     let listed = registry
         .call(&mut person, CallRequest::json("confirmation.list", "{}"))
         .ready()

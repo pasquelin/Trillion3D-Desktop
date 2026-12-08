@@ -577,8 +577,7 @@ impl Host {
         saves.set_grants(t3dd_command::Grants::interface().grant_all());
         let service = SettingsService::new(registry, compiler, saves.id());
         let record = commands.open_global_record();
-        let mut source = CallSource::interface(1);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
+        let source = t3dd_command::test_support::interface_person();
         Ok(Self {
             commands,
             storage,
