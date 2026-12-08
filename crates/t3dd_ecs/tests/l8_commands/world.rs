@@ -377,20 +377,23 @@ fn link_targets_asked_are_kept() -> Outcome {
     Ok(())
 }
 
-/// `game.health`, now a switch: the same shape, another declaration.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "game.health")]
-#[component(toggle, tracking = "rows")]
-struct SwitchedHealth(u32);
+/// `game.health`, the same type of Rust, now declared a switch: the same shape, another
+/// declaration.
+static SWITCHED_HEALTH: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of_cloneable::<Health>()
+    .with_tracking(t3dd_ecs::Tracking::Rows)
+    .toggled();
 
 /// The game whose health became a switch.
-static SWITCHED: t3dd_ecs::ComponentSet = component_set!(
-    game: SwitchedHealth,
-    Visible,
-    crate::support::Follows,
-    crate::support::Knows,
-    crate::support::Tethered
-);
+static SWITCHED: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "game",
+    components: &[
+        &SWITCHED_HEALTH,
+        Visible::DECL,
+        crate::support::Follows::DECL,
+        crate::support::Knows::DECL,
+        crate::support::Tethered::DECL,
+    ],
+};
 
 #[test]
 fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome {
@@ -400,8 +403,9 @@ fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome 
     changed.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
     let mut bench = Bench::publishing(changed)?;
     let stamp = bench.world.types().stamp();
-    let code = bench.refusal("world.types.reload", "{}")?;
+    let (code, text) = bench.refusal_text("world.types.reload", "{}")?;
     assert_eq!(code, "ecs.rekey_refused", "never `rekeyed: false`");
+    assert!(text.contains("declared otherwise"), "the reason: {text}");
     assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
     Ok(())
 }

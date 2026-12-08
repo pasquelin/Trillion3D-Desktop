@@ -293,6 +293,13 @@ impl ComponentDecl {
         Self { role, ..self }
     }
 
+    /// The same declaration of the same type of Rust under the description `desc`: a type
+    /// renamed in a reload of the code of the game, for the tests of `world.types.reload`.
+    #[cfg(test)]
+    pub(crate) const fn described_as(self, desc: &'static TypeDesc) -> Self {
+        Self { desc, ..self }
+    }
+
     /// With a switch per row.
     pub const fn toggled(self) -> Self {
         Self {

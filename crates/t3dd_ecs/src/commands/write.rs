@@ -33,10 +33,20 @@ pub(crate) fn entity_destroy(
     let mut places = Vec::with_capacity(decided.detached.len());
     if !decided.detached.is_empty() {
         let tolerance = world.spatial_rules().map_err(refused)?.shear_tolerance;
+        // The place of a parent, read once for its children, which lie side by side.
+        let mut parent_place: Option<(EntityHandle, Option<GlobalPlacement>)> = None;
         for &(child, parent) in &decided.detached {
+            let frame = match parent_place {
+                Some((held, frame)) if held == parent => frame,
+                _ => {
+                    let frame = chain_place(&world.cells, parent)?;
+                    parent_place = Some((parent, frame));
+                    frame
+                }
+            };
             places.push(match world.cells.placement_of(child).map_err(refused)? {
                 Some(local) => {
-                    let global = match parent {
+                    let global = match frame {
                         Some(frame) => frame.then_local(&local),
                         None => GlobalPlacement::of_root(&local),
                     };
@@ -258,19 +268,21 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
 }
 
 /// `world.types.reload`: a freeze of the declarations that gives every type of the world its
-/// key again, with the same declaration, changes nothing and renumbers nothing.
+/// key, its names and its declaration again changes nothing and renumbers nothing.
 pub(crate) fn types_reload(
     world: &mut World,
     declared: &TypeRegistry,
 ) -> Result<TypesReloadResult, CommandError> {
     let frozen = declared.freeze().map_err(refused)?;
-    // A freeze in which every type keeps its key, none added, none forgotten, and no
-    // declaration refused: nothing to renumber. Any other goes to `rekey`, which renumbers or
-    // refuses (a declaration changed at the same shape: `DeclarationChanged`).
-    if world
-        .types()
-        .key_map_to(&frozen)
-        .is_ok_and(|map| map.is_identity())
+    // A freeze in which every type keeps its key, its stable name and its former names, none
+    // added, none forgotten, and no declaration refused: nothing to renumber. Any other goes to
+    // `rekey`, which renumbers (a type renamed) or refuses (a declaration changed at the same
+    // shape: `DeclarationChanged`).
+    if world.types().same_names(&frozen)
+        && world
+            .types()
+            .key_map_to(&frozen)
+            .is_ok_and(|map| map.is_identity())
     {
         return Ok(TypesReloadResult {
             rekeyed: false,
@@ -286,4 +298,64 @@ pub(crate) fn types_reload(
         archetypes: report.archetypes,
         log_records: report.log_records,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+
+    use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
+    use crate::registry::frozen::TypeRegistry;
+    use crate::test_support::test_rules;
+    use crate::{ReflectedValues, World};
+
+    /// A count of life.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "test.health")]
+    struct Health(u32);
+
+    /// The module of the tests, its type under its first name.
+    static NAMED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Health::DECL],
+    };
+
+    /// The same type of Rust, renamed `test.hp`, its first name kept as a former one: the same
+    /// rank, the same shape, the same declaration.
+    static RENAMED_DESC: TypeDesc = TypeDesc {
+        stable_name: "test.hp",
+        aliases: &["test.health"],
+        ..*<Health as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of the type renamed.
+    static RENAMED_DECL: ComponentDecl = Health::DECL.described_as(&RENAMED_DESC);
+
+    /// The module of the tests, its type renamed.
+    static RENAMED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[&RENAMED_DECL],
+    };
+
+    /// A type renamed keeps its rank and its declaration: the key map of the new freeze is the
+    /// identity, yet the world takes the new freeze, and knows the new name.
+    #[test]
+    fn a_type_renamed_is_a_reload_of_something() -> Result<(), Box<dyn std::error::Error>> {
+        let mut before = TypeRegistry::new();
+        before.declare(&NAMED);
+        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
+        let mut after = TypeRegistry::new();
+        after.declare(&RENAMED);
+        let reloaded = super::types_reload(&mut world, &after)?;
+        assert!(
+            reloaded.rekeyed,
+            "never `rekeyed: false` for a type renamed"
+        );
+        let key = world.types().type_by_name("test.hp")?;
+        assert_eq!(world.types().name_of(key), "test.hp");
+        // The same declarations once more: nothing to change now.
+        assert!(!super::types_reload(&mut world, &after)?.rekeyed);
+        Ok(())
+    }
 }

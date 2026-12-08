@@ -192,6 +192,13 @@ impl Bench {
         Ok(error.0.code.as_str().to_owned())
     }
 
+    /// The code and the text `name` called with `args` is refused with.
+    pub fn refusal_text(&mut self, name: &str, args: &str) -> Outcome<(String, String)> {
+        let envelope = self.answer(CallRequest::json(name, args), false)?;
+        let error = envelope.error.as_ref().ok_or("an error")?;
+        Ok((error.0.code.as_str().to_owned(), error.0.to_string()))
+    }
+
     /// An entity placed `local` in the world, under `parent` if any, its global placement
     /// computed from that of its parent, as the propagation leaves it.
     pub fn spawn(

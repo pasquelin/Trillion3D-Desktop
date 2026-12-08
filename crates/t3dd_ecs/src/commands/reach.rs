@@ -10,7 +10,7 @@ use t3dd_command::{CommandError, WorldAccess, WorldRead, codes};
 use crate::entity::EntityHandle;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::registry::ComponentKey;
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, RekeyRefusal};
 
 /// The cells of the world a read reaches: those of the world itself, or of the share of its
 /// storage a node of reads holds. `unavailable` when the call reads no world of this crate.
@@ -64,6 +64,17 @@ pub(crate) fn refused(error: EcsError) -> CommandError {
         EcsError::ParentRefused(_) => CommandError::new(
             error.code(),
             message!("this parent is refused: not live, the entity itself, one of its descendants, or a tree too deep; nothing changed"; hint_command = "entity.relation.list"),
+        ),
+        EcsError::RekeyRefused { ty, reason } => CommandError::new(
+            error.code(),
+            message!("the types keep their keys, nothing changed: {why} `{ty}`", why = match reason {
+                RekeyRefusal::SharesAlive { .. } => "shares of the storage live, a graph is bound",
+                RekeyRefusal::DeferredPending => "deferred changes wait for their application",
+                RekeyRefusal::LayoutChanged => "another shape, version or type of value for",
+                RekeyRefusal::DeclarationChanged => "declared otherwise in the new types:",
+                RekeyRefusal::TypeGone => "absent from the new types and held by the world:",
+            }, ty = ty.unwrap_or("");
+            hint_command = "component.describe"),
         ),
         EcsError::Busy => CommandError::new(
             codes::BUSY,

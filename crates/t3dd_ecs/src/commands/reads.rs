@@ -270,34 +270,6 @@ impl WorldCells {
         WorldVersion(self.resources.version(rank))
     }
 
-    /// Whether every part of the world a change of `entities` takes can be taken now: the table
-    /// of the entities, the graph of the archetypes, the stores of the columns of their
-    /// archetypes, the stores of the links and of the keyed types. `Busy` otherwise, before
-    /// anything is written: a command that changes several entities never stops half way.
-    pub(crate) fn writable(&self, entities: &[EntityHandle]) -> Result<(), EcsError> {
-        drop(self.entities_mut()?);
-        drop(self.archetypes_mut()?);
-        let table = self.entities()?;
-        let archetypes = self.archetypes.shared()?;
-        let mut seen = BitSet::with_capacity(archetypes.len());
-        for &entity in entities {
-            let archetype = table.locate(entity)?.archetype;
-            if !seen.insert(usize::try_from(archetype.raw()).unwrap_or(usize::MAX)) {
-                continue;
-            }
-            for &key in archetypes.get(archetype)?.columns() {
-                self.stores.writable(key)?;
-            }
-        }
-        for &key in self.relations_by_name.iter() {
-            drop(self.pairs(key)?.exclusive()?);
-        }
-        for &key in self.keyed_keys.iter() {
-            drop(self.keyed(key)?.exclusive()?);
-        }
-        Ok(())
-    }
-
     /// The seed of the world.
     /// `Busy` while it is written; the seed zero of a world whose seed was never set.
     pub(crate) fn seed_now(&self) -> Result<WorldSeed, EcsError> {

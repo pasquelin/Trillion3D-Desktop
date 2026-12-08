@@ -24,13 +24,14 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
 use crate::entity::world::{WorldCells, index_of};
 use crate::fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
+use crate::registry::decl::OnTargetDestroyed;
 use crate::registry::decl::{
     ComponentDecl, RelationDecl, RelationTargets, Role, Storage, Tracking,
 };
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::spatial::{ChildPlace, GlobalPlacement, HierarchyTable, PARENT_LINK_NAME, ParentLink};
+use crate::spatial::{ChildPlace, DEEPEST, GlobalPlacement, PARENT_LINK_NAME, ParentLink};
 use t3dd_base::{HasErrorCode, message};
 use t3dd_math::{Affine, Vec3};
 
@@ -149,28 +150,22 @@ pub(crate) fn entity_search(
 
 /// What `entity.destroy` does, decided before anything is written: the entities it destroys,
 /// each once, deepest first (each before its parent; with `recursive`, each named entity and its
-/// descendants), and the children it detaches, each with the place in the world of the parent
-/// it leaves, read once per parent.
+/// descendants), and the children it detaches, each with the parent it leaves, side by side.
 pub(crate) struct Destruction {
     /// The entities destroyed, in the order of the write.
     pub(crate) destroyed: Vec<EntityHandle>,
-    /// The children detached, and the place in the world of their parent (`None`: the world).
-    pub(crate) detached: Vec<(EntityHandle, Option<GlobalPlacement>)>,
+    /// The children detached, each with the parent it leaves; the children of one parent side by
+    /// side, so that the write reads the place of that parent once.
+    pub(crate) detached: Vec<(EntityHandle, EntityHandle)>,
+    /// Whether an entity destroyed is the target of a link that destroys its source with it:
+    /// then more entities go than `destroyed` names.
+    pub(crate) may_cascade: bool,
 }
 
-/// The ancestors of `entity` at most, the bound of a walk up a tree: the deepest depth the
-/// table of the hierarchy holds, plus one, read once; a walk never loops on a table that lags.
-fn deepest(cells: &WorldCells) -> Result<usize, CommandError> {
-    let key = cells
-        .types
-        .resources()
-        .key_or_unknown::<HierarchyTable>()
-        .map_err(refused)?;
-    let table = cells
-        .read_resource::<HierarchyTable>(key)
-        .map_err(refused)?;
-    Ok(usize::from(table.deepest()).saturating_add(1))
-}
+/// Fixed (format): the ancestors of an entity at most, the bound of a walk up a tree: the
+/// deepest depth a slot of the table of the hierarchy can say, plus one. A walk never loops,
+/// whether the world keeps its hierarchy or not.
+const ANCESTORS_MOST: usize = DEEPEST as usize + 1;
 
 /// The ancestors of `entity`, from its parent up to its root, at most `most`.
 fn ancestors(
@@ -190,28 +185,32 @@ fn ancestors(
     Ok(())
 }
 
-/// `entity.destroy` with `args`, decided: every entity named live, every part of the world the
-/// write takes free (`Busy` otherwise, before anything changes).
+/// `entity.destroy` with `args`, decided: every entity named live. The depth of each entity is
+/// that of the entity named it descends from, read once by a walk up, plus its level in the walk
+/// of its tree: no walk up per entity destroyed.
 pub(crate) fn destruction(
     cells: &WorldCells,
     args: &EntityDestroyArgs,
 ) -> Result<Destruction, CommandError> {
-    let mut destroyed: Vec<EntityHandle> = Vec::new();
+    // Each entity with its depth: that of the entity named, then one more per level below it.
+    let mut depths: Vec<(usize, EntityHandle)> = Vec::new();
     let mut taken = BitSet::with_capacity(0);
+    let mut chain = Vec::new();
     for text in &args.entities {
         let entity = entity_of(cells, text)?;
         if !taken.insert(index_of(entity)) {
             continue;
         }
-        let mut at = destroyed.len();
-        destroyed.push(entity);
+        ancestors(cells, entity, ANCESTORS_MOST, &mut chain)?;
+        let mut at = depths.len();
+        depths.push((chain.len(), entity));
         while args.recursive
-            && let Some(&parent) = destroyed.get(at)
+            && let Some(&(depth, parent)) = depths.get(at)
         {
             cells
                 .for_each_child(parent, &mut |child, _| {
                     if taken.insert(index_of(child)) {
-                        destroyed.push(child);
+                        depths.push((depth.saturating_add(1), child));
                     }
                 })
                 .map_err(refused)?;
@@ -219,41 +218,45 @@ pub(crate) fn destruction(
         }
     }
     // Deepest first: each entity goes before its parent, whatever the trees named.
-    let most = deepest(cells)?;
-    let mut chain = Vec::new();
-    let mut depths = Vec::with_capacity(destroyed.len());
-    for &entity in &destroyed {
-        ancestors(cells, entity, most, &mut chain)?;
-        depths.push((chain.len(), entity));
-    }
     depths.sort_by_key(|&(depth, _)| core::cmp::Reverse(depth));
     let destroyed: Vec<EntityHandle> = depths.into_iter().map(|(_, entity)| entity).collect();
     let mut detached = Vec::new();
     if !args.recursive {
         for &entity in &destroyed {
-            let mut place = None;
-            let mut read = false;
-            let mut children = Vec::new();
             cells
                 .for_each_child(entity, &mut |child, _| {
                     if !taken.contains(index_of(child)) {
-                        children.push(child);
+                        detached.push((child, entity));
                     }
                 })
                 .map_err(refused)?;
-            for child in children {
-                if !read {
-                    place = chain_place(cells, entity)?;
-                    read = true;
-                }
-                detached.push((child, place));
+        }
+    }
+    // Whether an entity destroyed is the target of a link that destroys its source with it.
+    let mut may_cascade = false;
+    for &key in cells.relations_by_name.iter() {
+        let destroys = cells
+            .types
+            .decl(key)
+            .map_err(refused)?
+            .relation
+            .is_some_and(|link| link.on_target_destroyed == OnTargetDestroyed::DestroySource);
+        if !destroys {
+            continue;
+        }
+        for &entity in &destroyed {
+            cells
+                .pairs_of(key, entity, Side::Target, &mut |_| may_cascade = true)
+                .map_err(refused)?;
+            if may_cascade {
+                break;
             }
         }
     }
-    cells.writable(&destroyed).map_err(refused)?;
     Ok(Destruction {
         destroyed,
         detached,
+        may_cascade,
     })
 }
 
@@ -278,9 +281,14 @@ pub(crate) fn entity_destroy_plan(
             .take(limit)
             .map(|(child, _)| format!("detach {child}")),
     );
+    let cascade = if decided.may_cascade {
+        ", more if links destroy their sources with them,"
+    } else {
+        ""
+    };
     Ok(Plan {
         summary: format!(
-            "{} entities would be destroyed, more if links destroy their sources with them, and {} children detached",
+            "{} entities would be destroyed{cascade} and {} children detached",
             decided.destroyed.len(),
             decided.detached.len()
         ),
@@ -293,13 +301,13 @@ pub(crate) fn entity_destroy_plan(
 /// down to it, by the one composition of the propagation: right before the first propagation
 /// too, when its global placement is not written yet. An entity without a placement has the
 /// neutral one; `None` for an entity that has none and no parent. The walk up stops at the
-/// deepest depth of the table of the hierarchy.
+/// deepest depth a slot of the table can say.
 pub(crate) fn chain_place(
     cells: &WorldCells,
     entity: EntityHandle,
 ) -> Result<Option<GlobalPlacement>, CommandError> {
     let mut chain = Vec::new();
-    ancestors(cells, entity, deepest(cells)?, &mut chain)?;
+    ancestors(cells, entity, ANCESTORS_MOST, &mut chain)?;
     let mut place: Option<GlobalPlacement> = None;
     for &at in chain.iter().rev().chain(core::iter::once(&entity)) {
         let local = cells.placement_of(at).map_err(refused)?;
@@ -424,20 +432,6 @@ pub(crate) fn parent_move(
         (Some(parent), true, false) => Some(parent_frame(cells, parent)?),
         _ => None,
     };
-    if !unchanged {
-        // What the write takes, free before anything is written: the row of the child, and the
-        // stores of its link and of its placement, which a move of archetype writes.
-        cells.writable(&[child]).map_err(refused)?;
-        for key in [
-            cells.types.key_of::<ParentLink>(),
-            cells.types.key_of::<crate::spatial::Placement>(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            cells.stores.writable(key).map_err(refused)?;
-        }
-    }
     Ok(ParentMove {
         child,
         parent,
@@ -944,8 +938,8 @@ pub(crate) fn change_list(
     })
 }
 
-/// `world.get_fingerprint`: with `by_component`, each type of `components` named by its stable
-/// name or a former one, refused when the world has none of that name.
+/// `world.get_fingerprint`: each type of `components` named by its stable name or a former one,
+/// refused when the world has none of that name, with `by_component` or not.
 pub(crate) fn fingerprint(
     cells: &WorldCells,
     args: &FingerprintArgs,
@@ -955,14 +949,16 @@ pub(crate) fn fingerprint(
     } else {
         FingerprintForm::Layout
     };
+    // Every name checked first, by component or not: a name the world does not know is
+    // refused before any walk.
+    let names = args
+        .components
+        .iter()
+        .map(|name| type_of(cells, name).map(|key| cells.types.name_of(key)))
+        .collect::<Result<Vec<&str>, _>>()?;
     let whole = cells.fingerprint(form).map_err(refused)?;
     let mut components = Vec::new();
     if args.by_component {
-        let names = args
-            .components
-            .iter()
-            .map(|name| type_of(cells, name).map(|key| cells.types.name_of(key)))
-            .collect::<Result<Vec<&str>, _>>()?;
         let keys = match args.keys.as_deref() {
             Some("identity") => IdentityKeys::Identity,
             _ => IdentityKeys::Layout,

@@ -542,7 +542,7 @@ impl StructureLog {
     /// record by halves in it (the bases of the segments and the versions of a segment only
     /// grow): the cost is the records given and the segments they are in, plus two searches by
     /// halves, never a walk of the records at or before `since`. What the tests of the log
-    /// read; the world reads through `read_since_while`.
+    /// read; the world reads through `read_from_while`.
     #[cfg(test)]
     pub(crate) fn read_since(
         &self,

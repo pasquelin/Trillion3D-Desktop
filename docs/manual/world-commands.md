@@ -65,9 +65,11 @@ alone.
   two builds of the same game give the same fingerprint for the same content.
 
 With `by_component`, each type gets its own fingerprint, in the order of the stable names;
-`components` restricts them (a name the world does not know is refused), and
+`components` restricts them, and
 `keys: "identity"` orders the rows by stable identity, so
 that two machines whose handles differ compare equal.
+
+A name of `components` the world does not know is refused, with `by_component` or not.
 
 ## Changing the world
 
@@ -79,11 +81,11 @@ that two machines whose handles differ compare equal.
 | `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
-| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that give every type its key again with the same declaration change nothing (`rekeyed: false`); a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
+| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that give every type its key, its name, its former names and its declaration again change nothing (`rekeyed: false`); a type renamed takes its new name; a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
 
 Every one of them takes `dry_run`: the answer is then the plan of what the call would do, and
-nothing changes; the plan refuses what the call would refuse. A call checks everything before
-it writes anything: a refusal leaves the world as it was.
+nothing changes; the plan refuses what the call would refuse, and never holds the world from
+another read. A call checks everything it can refuse before it writes anything.
 
 ```sh
 t3dd call entity.set_parent '{"entity":"17v3","parent":"4v1","position":0,"keep_global":true}'

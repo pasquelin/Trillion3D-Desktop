@@ -535,3 +535,29 @@ fn destroy_goes_deepest_first_and_counts_a_cascade() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_plan_of_destroy_refuses_no_other_read() -> Outcome {
+    let mut bench = Bench::new()?;
+    let root = bench.spawn(at(0.0, 0.0, 1.0), None)?;
+    bench.spawn(at(1.0, 0.0, 1.0), Some(root))?;
+    let entity = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(4))]))?;
+    // Another read of the boundary holds the store of a type of the entities destroyed.
+    let share = bench.world.storage_binding()?.share();
+    let health = bench.world.types().key_of::<Health>().ok_or("declared")?;
+    let held = share.read_store(health)?;
+    let plan = bench.plan(
+        "entity.destroy",
+        &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(entity)),
+    )?;
+    assert!(plan.summary.starts_with("2 entities"), "{plan:?}");
+    assert!(
+        !plan.summary.contains("more if links"),
+        "no link here destroys its sources"
+    );
+    drop(held);
+    drop(share);
+    Ok(())
+}
