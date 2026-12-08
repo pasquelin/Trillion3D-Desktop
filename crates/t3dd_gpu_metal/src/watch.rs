@@ -141,12 +141,12 @@ impl Watch {
         let Some(watcher) = self.watcher.pop() else {
             return WaitOutcome::Woken;
         };
-        // The first wait makes its thread the one the notifications wake; a wait from another
-        // thread later is refused by the boundary, and sent back to its loop as a wake.
-        let outcome = match watcher.bind_to_this_thread() {
-            Ok(()) => self.wait_with(device, &watcher, armed, timeout),
-            Err(_) => WaitOutcome::Woken,
-        };
+        // The first sleep makes its thread the one the notifications wake (`docs/design/gpu.md`
+        // amendment 34 line 10 (c)). A wait from another thread later reads the values reached,
+        // may arm a notification and lower `armed` to its value, then is refused at its sleep by
+        // the boundary and sent back to its loop as a wake: its notification wakes the bound
+        // thread, at worst once more than it needed.
+        let outcome = self.wait_with(device, &watcher, armed, timeout);
         // Taken from this queue of one place: it goes back.
         let _ = self.watcher.push(watcher);
         outcome
@@ -221,9 +221,9 @@ impl Watch {
             if left.is_zero() {
                 break WaitOutcome::TimedOut;
             }
-            // The watch thread is the bound one: a refusal is the call of another thread, which
-            // the layer never makes; it is read as a wake, never as a deadline passed. A value
-            // late on its return sleeps on the bell, in either mode.
+            // A refusal is the sleep of a thread other than the bound one (`wait_any`): it is
+            // read as a wake, never as a deadline passed. A value late on its return sleeps on
+            // the bell, in either mode.
             let slept = match self.mode {
                 MetalWatchMode::Notify => self.sleep(device, watcher, left),
                 MetalWatchMode::Slices if late => watcher.wait(left).map(|_| ()),

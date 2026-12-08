@@ -1,17 +1,14 @@
 //! The times of presentation of a surface, by the safe way (`docs/design/gpu.md` §3.20, P149,
 //! P177): the images presented come back to their surface once their
 //! batch is done, and the thread of presentation keeps them until `presentedTime()` is no longer
-//! zero, or until a later image has a time; their times enter the history of the surface, which
-//! `BridgeSurface::presented_times` gives without any native call.
+//! zero, or until a later image has a time; their times wait, bounded, until
+//! `BridgeSurface::take_presented_times` hands each of them once to the realization, which keeps
+//! the only history (`docs/design/gpu.md` amendment 34 line 2), without any native call.
 //!
 //! The bookkeeping lives here, apart from Metal: the images kept are of any type, and their time is
 //! read by the caller's function, one call per image kept and per reading.
 
 use std::collections::VecDeque;
-
-/// Fixed (structure): the parts the history of the times is given in: a ring, read from its oldest
-/// place to its end, then from its start.
-pub const HISTORY_PARTS: usize = 2;
 
 /// What a time of presentation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +52,8 @@ pub enum PresentedTimesMode {
 pub(crate) struct TimeCounts {
     /// Images skipped: a later image showed first.
     pub(crate) skipped: u64,
-    /// Times of the history replaced by newer ones, the history full.
-    pub(crate) overwritten: u64,
+    /// Times lost before they were taken: a newer one came, the times not taken yet full.
+    pub(crate) lost: u64,
     /// Images let go without a time from Metal, more being kept than the layer has.
     pub(crate) without_time: u64,
 }
@@ -74,7 +71,7 @@ struct Kept<T> {
     replaced_at: f64,
 }
 
-/// The images a surface keeps until their time, and the history of the times, both bounded and
+/// The images a surface keeps until their time, and the times not taken yet, both bounded and
 /// reserved at the making of the surface: nothing here allocates afterwards.
 #[derive(Debug)]
 pub(crate) struct TimeKeeper<T> {
@@ -86,25 +83,23 @@ pub(crate) struct TimeKeeper<T> {
     /// The places of the images kept, reserved at the making of the surface: the number of
     /// images of the layer then.
     kept_places: usize,
-    history: Vec<PresentedTime>,
-    /// The places of the history: `gpu.timing.history_images`.
-    history_bound: usize,
-    /// The place the next time goes once the history is full: its oldest.
-    oldest: usize,
+    /// The times not taken yet, oldest first: a ring, so that taking them moves nothing.
+    untaken: VecDeque<PresentedTime>,
+    /// The places of the times not taken yet: `gpu.timing.history_images`.
+    untaken_bound: usize,
     counts: TimeCounts,
 }
 
 impl<T> TimeKeeper<T> {
-    /// A keeper of at most `kept_bound` images and `history_bound` times. Off the image: it
-    /// allocates both, once; `kept_bound` is also the places of the images kept.
-    pub(crate) fn new(kept_bound: usize, history_bound: usize) -> Self {
+    /// A keeper of at most `kept_bound` images and `untaken_bound` times not taken yet. Off the
+    /// image: it allocates both, once; `kept_bound` is also the places of the images kept.
+    pub(crate) fn new(kept_bound: usize, untaken_bound: usize) -> Self {
         Self {
             kept: VecDeque::with_capacity(kept_bound),
             kept_bound,
             kept_places: kept_bound,
-            history: Vec::with_capacity(history_bound),
-            history_bound,
-            oldest: 0,
+            untaken: VecDeque::with_capacity(untaken_bound),
+            untaken_bound,
             counts: TimeCounts::default(),
         }
     }
@@ -160,7 +155,7 @@ impl<T> TimeKeeper<T> {
     }
 
     /// Reads the time of every image kept, `time_of` called once for each, newest first: an image
-    /// with a time enters the history as `Shown`, and every older one without a time as
+    /// with a time is entered as `Shown`, and every older one without a time as
     /// `Replaced`, counted; all of them are let go. Images without a time and with no later one
     /// that has one stay. Newest first, since the times are written oldest first: a time written
     /// during the reading is seen for an older image if it is for a newer one, so an image that
@@ -210,10 +205,12 @@ impl<T> TimeKeeper<T> {
         });
     }
 
-    /// The history, oldest first, in two parts.
-    pub(crate) fn history(&self) -> [&[PresentedTime]; HISTORY_PARTS] {
-        let (newer, older) = self.history.split_at(self.oldest);
-        [older, newer]
+    /// Hands each time not taken yet to `sink`, once, oldest first, and empties them: nothing is
+    /// allocated, nothing is moved but the times handed.
+    pub(crate) fn take(&mut self, sink: &mut dyn FnMut(PresentedTime)) {
+        for time in self.untaken.drain(..) {
+            sink(time);
+        }
     }
 
     /// The counts.
@@ -227,18 +224,23 @@ impl<T> TimeKeeper<T> {
         self.kept.len()
     }
 
-    /// Enters `entry`, the newest; the history full, it replaces the oldest, counted.
+    /// The times not taken yet, oldest first, left in place, for the tests.
+    #[cfg(test)]
+    pub(crate) fn untaken(&self) -> Vec<PresentedTime> {
+        self.untaken.iter().copied().collect()
+    }
+
+    /// Enters `entry`, the newest, until it is taken; the times not taken yet full, the oldest is
+    /// lost, counted.
     fn record(&mut self, entry: PresentedTime) {
-        if self.history_bound == 0 {
+        if self.untaken_bound == 0 {
             return;
         }
-        if self.history.len() < self.history_bound {
-            self.history.push(entry);
-            return;
+        if self.untaken.len() >= self.untaken_bound {
+            self.untaken.pop_front();
+            self.counts.lost += 1;
         }
-        self.counts.overwritten += 1;
-        self.history[self.oldest] = entry;
-        self.oldest = (self.oldest + 1) % self.history_bound;
+        self.untaken.push_back(entry);
     }
 }
 
@@ -249,7 +251,7 @@ mod tests {
     /// `presented_image_is_kept_until_its_time` (P149), the bookkeeping, with times given by the
     /// test: an image is kept until its time, then let go as `Shown`; an older one without a time
     /// is `Replaced` and counted; past the bound of the layer, the oldest is let go `Estimated` and
-    /// counted; the history full replaces its oldest and counts it, oldest first always.
+    /// counted; the times not taken yet full lose their oldest and count it, oldest first always.
     #[test]
     fn presented_image_is_kept_until_its_time() {
         let mut keeper = TimeKeeper::new(2, 3);
@@ -266,7 +268,7 @@ mod tests {
         keeper.read(|image| times[*image]);
         assert_eq!(keeper.kept(), 0);
         assert_eq!(keeper.counts().skipped, 1, "the older one was skipped");
-        let entries: Vec<_> = keeper.history().concat();
+        let entries = keeper.untaken();
         assert_eq!(
             entries
                 .iter()
@@ -287,8 +289,8 @@ mod tests {
         keeper.keep(0, 14, None, || 8.0);
         keeper.keep(1, 15, None, || 8.5);
         assert_eq!(keeper.counts().without_time, 1);
-        assert_eq!(keeper.counts().overwritten, 1, "the history was full");
-        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(keeper.counts().lost, 1, "the times not taken were full");
+        let entries = keeper.untaken();
         assert_eq!(entries.len(), 3);
         let newest = entries[2];
         assert_eq!(
@@ -319,7 +321,7 @@ mod tests {
         );
         assert_eq!(keeper.kept(), 1, "the image read before the writing stays");
         keeper.read(|image| [2.0, 3.0][*image]);
-        let entries: Vec<_> = keeper.history().concat();
+        let entries = keeper.untaken();
         assert_eq!(
             entries
                 .iter()
@@ -347,7 +349,7 @@ mod tests {
             "the oldest past the lowered bound is let go"
         );
         assert_eq!(keeper.counts().without_time, 1);
-        let entries: Vec<_> = keeper.history().concat();
+        let entries = keeper.untaken();
         assert_eq!(
             entries
                 .iter()
@@ -376,16 +378,16 @@ mod tests {
         );
     }
 
-    /// A reading that settles several images into a full history keeps it oldest first.
+    /// A reading that settles several images into full times not taken keeps them oldest first.
     #[test]
-    fn a_full_history_stays_oldest_first() {
+    fn full_times_not_taken_stay_oldest_first() {
         let mut keeper = TimeKeeper::new(3, 2);
         keeper.estimate(1, 1.0);
         keeper.estimate(2, 2.0);
         keeper.keep(0, 3, None, || 3.0);
         keeper.keep(1, 4, None, || 3.0);
         keeper.read(|image: &usize| [0.0, 4.0][*image]);
-        let entries: Vec<_> = keeper.history().concat();
+        let entries = keeper.untaken();
         assert_eq!(
             entries
                 .iter()
@@ -393,6 +395,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             [3, 4]
         );
-        assert_eq!(keeper.counts().overwritten, 2);
+        assert_eq!(keeper.counts().lost, 2);
+    }
+
+    /// `times_are_handed_once`, the bookkeeping (`docs/design/gpu.md` amendment 34 line 2 (d)): a
+    /// taking hands the times entered, oldest first; a second hands none; a time entered after is
+    /// handed by the next. Fault posed: the taking that does not empty the times, the second hands
+    /// them again, seen failing.
+    #[test]
+    fn times_are_handed_once() {
+        let mut keeper = TimeKeeper::<usize>::new(1, 4);
+        keeper.estimate(1, 1.0);
+        keeper.estimate(2, 2.0);
+        let mut handed = Vec::new();
+        keeper.take(&mut |time| handed.push(time.drawable_id));
+        assert_eq!(handed, [1, 2]);
+        handed.clear();
+        keeper.take(&mut |time| handed.push(time.drawable_id));
+        assert!(handed.is_empty(), "handed once: {handed:?}");
+        keeper.estimate(3, 3.0);
+        keeper.take(&mut |time| handed.push(time.drawable_id));
+        assert_eq!(handed, [3]);
+        assert_eq!(keeper.counts().lost, 0);
     }
 }

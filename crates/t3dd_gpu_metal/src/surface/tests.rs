@@ -126,6 +126,77 @@ fn a_time_finds_the_image_it_was_presented_for() {
     assert_eq!(take_pending(&mut pending, 9), Some(FrameIndex(9)));
 }
 
+/// `the_layer_counts_times_its_history_drops` (`docs/design/gpu.md` amendment 34 line 2 (d)): the
+/// realization keeps the only history; a full window that receives one time more counts the time it
+/// drops in `overwritten_times`, once per time dropped, and a time of no presentation of its own
+/// enters nothing. Fault posed: the count left to the boundary (never written here), it stays at
+/// 0, seen failing.
+#[test]
+fn the_layer_counts_times_its_history_drops() {
+    /// Fixed (test): the window of the history.
+    const WINDOW: usize = 2;
+    let gap = ClockGap { origin: 0.0 };
+    let mut book = PresentedBook::new(WINDOW, WINDOW + 2);
+    let time = |drawable_id, seconds| bridge::PresentedTime {
+        drawable_id,
+        seconds,
+        kind: bridge::PresentedKind::Shown,
+    };
+    for drawable in 0..WINDOW {
+        note_pending(&mut book.pending, drawable, FrameIndex(drawable as u64));
+        book.enter(gap, time(drawable, 1.0));
+    }
+    assert_eq!(book.overwritten, 0, "the window not full yet");
+    note_pending(&mut book.pending, WINDOW, FrameIndex(WINDOW as u64));
+    book.enter(gap, time(WINDOW, 2.0));
+    assert_eq!(book.overwritten, 1, "the full window dropped its oldest");
+    book.enter(gap, time(WINDOW + 1, 3.0));
+    assert_eq!(
+        book.overwritten, 1,
+        "a time of no presentation enters nothing"
+    );
+    let window = presented_window(&book.history, book.history_images);
+    assert_eq!(
+        window.iter().map(|time| time.frame).collect::<Vec<_>>(),
+        [FrameIndex(1), FrameIndex(2)]
+    );
+}
+
+/// `entering_times_allocates_nothing` (`docs/design/gpu.md` amendment 34 line 2; C-2): the part
+/// of the realization in the taking of the times, `PresentedBook::enter`, with the notes of the
+/// presentations waiting (`note_pending`), counted over more times than twice the window, so that
+/// the history is full and slid back: no allocation. A surface of Metal lives in a view only, so
+/// the book is counted alone; the taking of the boundary is counted by `acquire_allocates_nothing`
+/// of its tests. Run in the step `bridge-alloc` of `tools/check.sh`, as the other tests of
+/// allocation of the crate. Fault posed: an allocation in `enter`, seen failing.
+#[test]
+#[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+fn entering_times_allocates_nothing() {
+    /// Fixed (test): the window of the history.
+    const WINDOW: usize = 4;
+    /// Fixed (test): the times entered, past twice the window.
+    const TIMES: usize = 4 * WINDOW;
+    /// Fixed (test): the presentations waiting.
+    const PENDING: usize = 3;
+    let gap = ClockGap { origin: 0.0 };
+    let mut book = PresentedBook::new(WINDOW, PENDING);
+    let counted = allocation_counter::measure(|| {
+        for (drawable, frame) in (0..TIMES).zip(0_u64..) {
+            note_pending(&mut book.pending, drawable, FrameIndex(frame));
+            book.enter(
+                gap,
+                bridge::PresentedTime {
+                    drawable_id: drawable,
+                    seconds: 1.0,
+                    kind: bridge::PresentedKind::Estimated,
+                },
+            );
+        }
+    });
+    assert_eq!(counted.count_total, 0, "entering the times allocated");
+    assert!(book.overwritten > 0, "the window was full and slid back");
+}
+
 /// The layer is described by what it announces: a format or a space it is not announced with,
 /// a mode it does not have, refused by `gpu.invalid_description`; `Immediate`, under macOS, its
 /// synchronisation with the display off. `compose` and `direct` are refused by their name.
