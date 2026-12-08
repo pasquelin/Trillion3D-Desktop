@@ -200,13 +200,15 @@ thread of the loop: everything below runs on a worker.
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
-  columns, run in parallel, which give back the emptied chunks past the spare ones. Without a
-  trim asked, each reads one flag and walks nothing: a lot of service without a trim allocates
-  nothing and touches no store. The graph of service stays bound to the world without holding
+  columns, run in parallel, which give back the emptied chunks past the spare ones. They run
+  only in a lot that trims: in any other lot the scheduler ends them on the spot, with no plan
+  and no task, so a lot of service without a trim allocates nothing and touches no store. The graph of service stays bound to the world without holding
   it: the mode of authority of the world still changes while it is bound.
 - **The rest of the world** (queues, lists, the log, the resources), by `World::trim`.
 - **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
-  held. A trim gives back what passes the need of the last lot of each free slot, and keeps
+  held. A trim gives back what passes the need of the last lot of each free slot (the largest
+  lane that lot filled, since the buffers go round between the lanes; a lane that lot did not
+  fill keeps nothing), and keeps
   `frame.pipeline.trim_keep_permille` thousandths of that need (1 000 by default: a lot of the
   same size allocates nothing after the trim). Lower it to give more back for a track set
   aside, to 0 to give everything back; it takes effect at the next trim. A second trim before
