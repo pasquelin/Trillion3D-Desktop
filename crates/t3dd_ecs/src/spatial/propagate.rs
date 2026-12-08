@@ -1200,7 +1200,7 @@ fn write_changed(
 
 /// What a write of a global placement did: its value changed, its row marked (a change, or a
 /// jump).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Written {
     changed: bool,
     marked: bool,
@@ -1436,18 +1436,14 @@ fn write_global<'s>(
             ),
         });
     }
-    let unwritten = Written {
-        changed: false,
-        marked: false,
-    };
     let Some(held) = held.as_mut() else {
-        return Ok(unwritten);
+        return Ok(Written::default());
     };
     let (chunk, marked) = &mut held.chunk;
     let (rows, meta) = chunk.parts_mut();
     let marks = meta.marks_mut();
     let Some(slot) = rows.get_mut(row) else {
-        return Ok(unwritten);
+        return Ok(Written::default());
     };
     let written = write_changed(slot, marks, row, global, run.version, jumped);
     *marked |= written.marked;

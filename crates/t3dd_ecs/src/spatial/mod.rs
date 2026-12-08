@@ -51,6 +51,7 @@ use t3dd_alloc::declare_account;
 use crate::entity::world::World;
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
+use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Resource, ResourceSet};
 use crate::settings::SpatialRules;
 use keeper::HierarchyKeeper;
@@ -82,13 +83,17 @@ pub static SPATIAL_RESOURCES: ResourceSet = ResourceSet {
 /// types of the world hold the module and its table; nothing for types built by hand without
 /// them, whose propagation then refuses to be built (`UnknownType`).
 pub(crate) fn keep_in_every_world(world: &mut World) -> Result<(), EcsError> {
-    let types = world.types();
-    if keeper::SpatialKeys::of(types).is_none()
-        || types.resources().key_of::<HierarchyTable>().is_none()
-    {
+    if !holds_module(world.types()) {
         return Ok(());
     }
     world.keep_hierarchy()
+}
+
+/// Whether the frozen types `types` hold every type of the module and its table: what the
+/// keeper of every world and the foundation of the step both ask.
+pub(crate) fn holds_module(types: &FrozenTypes) -> bool {
+    keeper::SpatialKeys::of(types).is_some()
+        && types.resources().key_of::<HierarchyTable>().is_some()
 }
 
 /// What takes the rules of `ecs.spatial.*` when a version of the settings changes that set, or

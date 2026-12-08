@@ -1,11 +1,11 @@
 //! The systems the world brings itself for the types of a build (`docs/design/ecs.md`):
-//! today the propagation of the placement, when the types of the module
-//! `spatial` are frozen there, as in every registry, which declares them first. The template of a step puts them first among its systems, with no
-//! flag of presence; a system of the foundation added later enters every graph through this
-//! one list.
+//! today the propagation of the placement, when the types of the module `spatial` are frozen
+//! there, as in every registry, which declares them first. The template of a step puts them
+//! first among its systems, with no flag of presence; a system of the foundation added later
+//! enters every graph through this one list.
 
 use crate::registry::frozen::FrozenTypes;
-use crate::spatial::{HierarchyTable, PROPAGATE, SPATIAL_TYPES};
+use crate::spatial::{self, PROPAGATE};
 use crate::stage::SystemDecl;
 
 /// The systems of the foundation of a build that holds the module `spatial`, in their fixed
@@ -16,12 +16,11 @@ static WITH_SPATIAL: [&SystemDecl; 1] = [&PROPAGATE];
 /// propagation of the placement when every type of the module `spatial` and its table are
 /// there, none otherwise. Off a frame, nothing allocated.
 pub fn foundation_systems(types: &FrozenTypes) -> &'static [&'static SystemDecl] {
-    let spatial = SPATIAL_TYPES
-        .components
-        .iter()
-        .all(|decl| types.key_of_decl(decl).is_some())
-        && types.resources().key_of::<HierarchyTable>().is_some();
-    if spatial { &WITH_SPATIAL } else { &[] }
+    if spatial::holds_module(types) {
+        &WITH_SPATIAL
+    } else {
+        &[]
+    }
 }
 
 #[cfg(test)]
