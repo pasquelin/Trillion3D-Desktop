@@ -363,8 +363,8 @@ fn sweep_within_the_wait(sweep_ns: u64, wait_limit_ms: u64) -> Result<(), Stop> 
     let wait_ns = wait_limit_ms.saturating_mul(NS_PER_MS);
     if sweep_ns.saturating_mul(LEAST_SWEEPS_IN_A_WAIT) > wait_ns {
         return Err(Stop::Usage(format!(
-            "{STEAL_SWEEP_NS} must be at most {WAIT_LIMIT_MS} divided by \
-             {LEAST_SWEEPS_IN_A_WAIT} ({} ns), not {sweep_ns}",
+            "{STEAL_SWEEP_NS} must be at most the wait limit ({wait_ns} ns, {WAIT_LIMIT_MS}) \
+             divided by {LEAST_SWEEPS_IN_A_WAIT}, {} ns; not {sweep_ns}",
             wait_ns / LEAST_SWEEPS_IN_A_WAIT
         )));
     }

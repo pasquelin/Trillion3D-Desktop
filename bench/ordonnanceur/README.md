@@ -27,7 +27,7 @@ la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendeme
 **Seule « tir » a un résultat publié** : `bench/resultats/P1/ordonnanceur-tir.json` (le
 2026-12-06, commit du banc `7cb6bff4c`). Il garde les noms de clés de ce jour-là,
 `fires_per_lot` et `clock_resolution_per_fire_ns`, sans `resolution_ns` par chemin : ce sont
-`units_per_lot` et `clock_resolution_per_unit_ns` d'aujourd'hui, et sa résolution est le pas de
+`units_per_lot` et `resolution_per_unit_ns` d'aujourd'hui, et sa résolution est le pas de
 l'horloge. Il n'est pas réécrit : les nouveaux noms n'y entrent qu'à la prochaine série de
 « tir », qui le remplacera. Les quatre parties neuves n'ont aucun résultat publié : chacune est
 écrite et a passé une seule passe courte d'essai (`--trial`, trois lots, un lancement de chaque
@@ -192,12 +192,14 @@ résultat écrit l'arbre de `crates/t3dd_tasks` de chaque bâti (`t3dd_tasks_tre
   que moins d'un lot ou d'un lancement.
 - **Comparer les deux bâtis** : la règle commune du bruit (règle de mesure 9, DEC-103 :
   `noise_gap` de `bench/shared/src/noise.rs`, deux fois le plus grand des deux écarts
-  interquartiles), **avec pour pas de l'horloge le pas lu divisé par N** : la valeur d'un lot
-  est une seule différence de deux lectures en nanosecondes entières, divisée par N, et tombe à
-  l'arrondi près sur des multiples de ce pas réduit, si bien que le cas « sous la résolution de
-  l'horloge » ne s'y lit qu'à cette échelle. Le pas pris est **le plus grand** de ceux que les
-  lancements ont lus (`clock_step_ns` de `bench/shared`, une fois par lancement, hors des lots) :
-  le plus prudent. Aucun seuil relatif (DEC-130).
+  interquartiles), **avec pour pas la résolution du chemin divisée par N** : la résolution
+  (`resolution_ns`) est ce que le programme mesuré écrit pour chaque chemin, la plus fine lecture
+  du temps d'un lot — le pas de l'horloge (`clock_step_ns` de `bench/shared`, lu une fois par
+  lancement, hors des lots), ou plus pour un chemin lu par balayages (« vol en rafale »). La
+  valeur d'un lot est une seule telle lecture, divisée par N, si bien que le cas « sous la
+  résolution » ne s'y lit qu'à cette échelle. La résolution prise est **la plus grande** de celles
+  que les lancements ont écrites pour le chemin : la plus prudente ; un chemin sans elle ne se lit
+  pas (« the resolution … was not read »). Aucun seuil relatif (DEC-130).
 - **Affichage** : sans objet (aucune fenêtre).
 
 ## La règle qui décide (point 30 (e)), écrite avant la mesure
@@ -206,7 +208,7 @@ Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite :
 
 | Issue | Quand | Ce qui suit (le design) |
 |-------|-------|--------------------------|
-| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, le pas de l'horloge non lu ; puis la même crate des deux côtés (le contrôle « A contre A », qui ne compare rien) ; puis une mesure sans contrôle passé ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue, N relevé si c'est l'horloge (K si une ronde est plus courte qu'un pas) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au mainteneur, et le lot ne fusionne pas d'ici là |
+| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, la résolution d'un chemin non écrite (`resolution_ns`) ; puis la même crate des deux côtés (le contrôle « A contre A », qui ne compare rien) ; puis une mesure sans contrôle passé ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue, N relevé si c'est l'horloge (K si une ronde est plus courte qu'un pas) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au mainteneur, et le lot ne fusionne pas d'ici là |
 | **2 — plus lent au-delà du bruit** | sur un chemin au moins, au p50 ou au p99, la tête plus lente que la référence au-delà du bruit | une perte (DEC-080) ; le lot ne fusionne pas ; l'auteur restructure `fire`, `fire_case` et leurs gardes, relit le code machine, et le banc se rejoue ; une perte qui reste va au mainteneur |
 | **1 — pas plus lent** | aucun des trois chemins plus lent au-delà du bruit, ni au p50 ni au p99 (dans le bruit, ou plus rapide) | le code reste ; « les mêmes instructions au retour » du point 19 se lit « pas plus lent, mesuré » ; le lot peut fusionner sur ce point (x86-64 : point 31 (iii)) |
 
@@ -382,8 +384,9 @@ puce lue ici, et `warning`). La mesure n'est pas refusée pour autant : sur une 
 rapide, le contrôle de N se fait alors sur un cycle trop long, donc plus lâche, ce que le
 résultat dit.
 
-Le banc lit le pas de l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin
-ne tient pas la condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
+Le banc lit le pas de l'horloge à son départ, prend pour chaque chemin sa résolution (ce pas, ou
+le balayage de « vol en rafale » quand il est plus grand) et **refuse une mesure** (sortie 2)
+dont un chemin ne tient pas la condition, sa résolution divisée par N ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
 41,67 ns de l'horloge de 24 MHz de la machine du moment :
 
 | Chemin | N | 1,5 pas ÷ N | Un cycle à 3 696 MHz |

@@ -159,7 +159,7 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
         "units_per_lot": units,
         "resolution_ns": step,
         "one_step_factor": ONE_STEP_FACTOR,
-        "clock_resolution_per_unit_ns": per_unit,
+        "resolution_per_unit_ns": per_unit,
         "cycle_ns": cycle,
         "under_one_cycle": per_unit < cycle,
     })

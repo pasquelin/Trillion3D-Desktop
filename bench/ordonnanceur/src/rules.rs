@@ -5,9 +5,10 @@
 //! lots, then the median of those percentiles and their interquartile range: the noise of the
 //! tail is read in the tail itself, from one launch to the next. The interquartile range is
 //! always that of the quantity compared. Between the two builds, the noise rule of bench/shared
-//! (DEC-103, `noise_gap`), the step of the clock given divided by N: a lot's value is one
-//! difference of two reads in whole nanoseconds divided by N, so the clock's case is read at that
-//! scale. No relative threshold on top (DEC-130). The quantiles are interpolated between the two
+//! (DEC-103, `noise_gap`), the resolution of the path (`resolution_ns`, the finest a lot's time
+//! is read to: the step of the clock, or the sweep of « steal » when coarser, as the measured
+//! program writes it) divided by N: a lot's value is one such reading divided by N, so the case
+//! below the resolution is read at that scale. No relative threshold on top (DEC-130). The quantiles are interpolated between the two
 //! nearest ranks (`bench_runner::quantile`).
 //!
 //! A measure decides only after the control « A against A » of its session passed: a run whose
@@ -121,6 +122,7 @@ impl Launch {
                 json!({
                     "path": path,
                     "units_per_lot": one.map(|p| p["units_per_lot"].clone()),
+                    "resolution_ns": one.map(|p| p["resolution_ns"].clone()),
                     "summary": Summary::of(&self.values(path)).written(),
                     "refused": one.map(|p| p["refused"].clone()),
                     "table": one.map(|p| p["table"].clone()),
@@ -279,11 +281,7 @@ fn blocked_on(launches: &[Launch], path: &str, builds: &[Build], rest: bool) -> 
                     None => resolution_missing = true,
                 }
                 // A value kept, as `Side::of` counts it.
-                if one["values"]
-                    .as_array()
-                    .is_some_and(|v| v.iter().any(|x| x.as_f64().is_some()))
-                    && !kept.contains(&launch.build)
-                {
+                if !kept.contains(&launch.build) && !launch.values(path).is_empty() {
                     kept.push(launch.build);
                 }
             }
@@ -303,13 +301,15 @@ fn blocked_on(launches: &[Launch], path: &str, builds: &[Build], rest: bool) -> 
             None
         }
     };
-    if resolution_missing || resolution.is_none() {
+    let resolution = resolution.filter(|_| !resolution_missing);
+    // A launch that played the path without writing it; one that did not play it is said above.
+    if resolution_missing {
         blocked.push(format!("the resolution of a lot of {path} was not read"));
     }
     Reading {
         blocked,
         units: n,
-        resolution: resolution.filter(|_| !resolution_missing),
+        resolution,
     }
 }
 
@@ -798,8 +798,9 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
                 blocked_on(launches, first, &[build], true),
                 blocked_on(launches, second, &[build], false),
             );
-            let mut blocked = one.blocked.clone();
-            blocked.extend(other.blocked.iter().cloned());
+            let ticks = (one.tick(), other.tick());
+            let mut blocked = one.blocked;
+            blocked.extend(other.blocked);
             let mut written = json!({
                 "first": first,
                 "second": second,
@@ -807,7 +808,7 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
                 "first_side": a.written(),
                 "second_side": b.written(),
             });
-            match (one.tick(), other.tick()) {
+            match ticks {
                 (Some(ta), Some(tb)) if blocked.is_empty() => {
                     let tick = ta.max(tb);
                     let at = |x: (f64, f64), y: (f64, f64)| {
@@ -1469,6 +1470,9 @@ mod tests {
         unread[0].output["result"]["paths"][0]["resolution_ns"] = Value::Null;
         let read = contrasts(&pairs, &unread);
         assert!(read[0]["not_read_because"].is_array(), "{}", read[0]);
+        // The other build still reads: only the launch without it is blocked.
+        assert!(read[1]["not_read_because"].is_null(), "{}", read[1]);
+        assert_eq!(read[1]["p50"]["first_slower"], json!(true), "{}", read[1]);
     }
 
     /// A part other than « fire » says whether its change pays: faster beyond the noise, or in

@@ -30,7 +30,7 @@ use t3dd_topology::CpuTopology;
 
 use bench_runner::ParamsReader;
 
-use crate::common::{self, Lots, Played, counted, per_unit, refused_lot, spin_until};
+use crate::common::{self, Lots, Played, RefusedLot, counted, per_unit, refused_lot, spin_until};
 
 /// The lots whose gates are open: the gates of lot L open when it passes L. It only grows within
 /// a path, so a worker slow to see its gate open is never shut in again by the next lot.
@@ -112,14 +112,21 @@ pub struct Steal {
 /// once every `steal.sweep` only: between two sweeps the thread reads its clock alone, so that
 /// the lines the workers count on are read at most once a sweep, not without pause while they
 /// write them; the end is seen within a sweep. The wait limit is checked at each turn: past it,
-/// the count falls short and the lot is refused.
-fn burst_end(start: Instant, steal: &Steal, mut all_taken: impl FnMut() -> bool) -> Duration {
+/// none, and the caller refuses the lot.
+fn burst_end(
+    start: Instant,
+    steal: &Steal,
+    mut all_taken: impl FnMut() -> bool,
+) -> Option<Duration> {
     let mut next = start + steal.sweep;
     loop {
         let now = Instant::now();
         let took = now.duration_since(start);
-        if took > steal.lots.wait_limit || (now >= next && all_taken()) {
-            return took;
+        if took > steal.lots.wait_limit {
+            return None;
+        }
+        if now >= next && all_taken() {
+            return Some(took);
         }
         if now >= next {
             next = now + steal.sweep;
@@ -209,6 +216,15 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
                 counted(places).0.wrapping_sub(before) >= units
             });
             let ran = counted(places).0.wrapping_sub(before);
+            // Past the wait limit, the lot is refused whatever a later count reads.
+            let Some(took) = took else {
+                refused = Some(RefusedLot {
+                    lot,
+                    expected: units,
+                    counted: ran,
+                });
+                break;
+            };
             if let Some(lot) = refused_lot(lot, units, ran) {
                 refused = Some(lot);
                 break;
