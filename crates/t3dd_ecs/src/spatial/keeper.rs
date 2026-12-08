@@ -47,6 +47,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
+use crate::query::SameBits;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -395,6 +396,11 @@ fn follow_records(
         asked
     };
     *recount = true;
+    // The entities that change place are asked for only while the table holds a node: from
+    // here, so that the rows the writes below move are followed; a node made in this
+    // application holds the place its entity had when it was gathered.
+    let resting = world.resource::<HierarchyTable>()?.is_empty();
+    world.apply.moved.keeper_rests(resting);
     if write_world(world, keys, asked)? {
         // The writes move rows into archetypes and chunks the look before them did not see: a
         // second look, a comparison of two counts, makes the room of the plan for them
@@ -1494,7 +1500,12 @@ fn write_one(
             } else {
                 None
             };
-            let local = if !has_global && has_placement {
+            // A global placement still unset: missing, or the starting value the companion of
+            // `Placement` gave it at birth (docs/design/ecs.md amendment 29 point 4).
+            let unset = !has_global
+                || read_held::<GlobalPlacement>(&world.cells, keys.global, place)?
+                    .is_none_or(|held| held.same_bits(&GlobalPlacement::default()));
+            let local = if unset && has_placement {
                 read_held::<Placement>(&world.cells, keys.placement, place)?
             } else {
                 None
@@ -1512,10 +1523,11 @@ fn write_one(
                 depth: (held != Some(depth)).then_some(depth),
                 global: None,
             };
-            if !has_global {
-                // Given with its value: its parent, written before it in the order of the
-                // walk, composed with its own placement (amendment 29 point 4), since none of
-                // its inputs need have changed for the propagation to compute it.
+            if unset {
+                // Given with its value, or written over the starting value: its parent,
+                // written before it in the order of the walk, composed with its own placement
+                // (amendment 29 point 4), so that a node born under a parent is in its place
+                // from its birth, before any propagation.
                 let local = local.unwrap_or_default();
                 let above = match parent {
                     Some(parent) => {
@@ -1524,10 +1536,15 @@ fn write_one(
                     }
                     None => None,
                 };
-                given.global = Some(match above {
+                let global = match above {
                     Some(above) => above.then_local(&local),
                     None => GlobalPlacement::of_root(&local),
-                });
+                };
+                if !has_global {
+                    given.global = Some(global);
+                } else if write_at(&world.cells, keys.global, place, global, version)? {
+                    *written = written.saturating_add(1);
+                }
             }
             if !given.is_empty() {
                 // Every row it lacks in one move; the place it moves to reaches its slot by the

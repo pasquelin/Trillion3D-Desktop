@@ -18,7 +18,7 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::{EcsSettings, EcsSpatialSettings};
+use crate::settings::{EcsSettings, EcsSpatialSettings, SpatialRules};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
@@ -173,11 +173,20 @@ impl World {
 
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
-    /// when the modules of the world are installed, out of a step. The modules of the socle take
-    /// their rules from the copies placed (`SOCLE_SETTINGS`), as at a version that changes them.
+    /// when the modules of the world are installed, out of a step. The rules of `ecs.spatial.*`
+    /// are taken from its copy first, when the copies hold it, as at a version that changes it.
     pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
+        }
+        // The rules of `ecs.spatial.*` taken from its copy when the copies hold it, before they
+        // are placed: a refusal leaves the world as it was.
+        let spatial = copies
+            .get(EcsSpatialSettings::DECL)
+            .and_then(|copy| t3dd_reflect::value_as::<EcsSpatialSettings>(copy))
+            .map(SpatialRules::from_settings);
+        if let Some(rules) = spatial {
+            self.set_spatial_rules(rules)?;
         }
         *self
             .cells
@@ -187,10 +196,6 @@ impl World {
         self.cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
-        // The rules of the modules of the socle, taken from the copies just placed.
-        for &(_, take) in &SOCLE_SETTINGS {
-            take(self)?;
-        }
         Ok(())
     }
 

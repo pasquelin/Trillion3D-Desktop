@@ -78,7 +78,7 @@ type SocleKeeper = fn(&mut World) -> Result<(), EcsError>;
 /// (docs/design/ecs.md amendment 27 point 6), after the observers the world has none of yet:
 /// each places what its module keeps in every world. The table of the hierarchy and its
 /// keeper, in this build.
-const SOCLE_KEEPERS: [SocleKeeper; 1] = [crate::spatial::keep_in_every_world];
+const SOCLE_KEEPERS: [SocleKeeper; 1] = [World::keep_hierarchy];
 
 /// The counter of the identities of the worlds of the process: the only counter of the
 /// process in this crate, an identifier, not a state of the game. It starts at 1, without code
@@ -4062,9 +4062,9 @@ mod tests {
 
     /// An observer that does not ask for the entities that changed place is given none,
     /// whatever moves — additions, removals, changes of group, destructions that move the last
-    /// row, at once and by the deferred writer —, while the keeper of the hierarchy, which every
-    /// world holds and which asks, is given them (docs/design/ecs.md amendment 27 points 6 and
-    /// 12).
+    /// row, at once and by the deferred writer —; and in a world without a tree, the keeper of
+    /// the hierarchy, which every world holds, asks for none either: no entity is written
+    /// (docs/design/ecs.md amendment 27 points 6 and 12).
     #[test]
     fn no_observer_asks_no_moves() -> Result<(), EcsError> {
         let mut world = move_world()?;
@@ -4105,8 +4105,9 @@ mod tests {
             world.destroy_now(second)?;
         }
         assert_eq!(given.load(Ordering::Relaxed), 0);
-        // The keeper asks: the list was written.
-        assert!(world.apply.moved.room() > 0);
+        // The keeper of the hierarchy asks only while its table holds a node: none here, so
+        // no entity was ever written.
+        assert_eq!(world.apply.moved.room(), 0);
         Ok(())
     }
 

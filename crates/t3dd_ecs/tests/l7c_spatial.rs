@@ -118,6 +118,20 @@ fn a_placed_birth_gets_its_global_placement() -> Outcome {
     Ok(())
 }
 
+/// A child born under a parent placed at x = 100 is in its place from its birth: its global
+/// placement is the one of its parent composed with its own, before any propagation; so is the
+/// parent's (docs/design/ecs.md amendment 29 point 4).
+#[test]
+fn a_child_born_under_a_parent_is_in_its_place_at_once() -> Outcome {
+    let mut world = world_of(&[])?;
+    let parent = spawn(&mut world, at(100.0, 0.0), None)?;
+    let child = spawn(&mut world, at(5.0, 0.0), Some(parent))?;
+    let held = read::<GlobalPlacement>(&mut world, child)?;
+    assert_eq!(held.position.to_array()[0], 105.0);
+    all_exact(&mut world, &[parent, child])?;
+    Ok(())
+}
+
 /// What an observer saw: the applications it was called for, and the records of the link to
 /// a parent of kind `Replace`.
 #[derive(Default)]

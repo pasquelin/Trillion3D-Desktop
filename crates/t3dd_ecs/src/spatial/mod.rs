@@ -51,7 +51,6 @@ use t3dd_alloc::declare_account;
 use crate::entity::world::World;
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
-use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Resource, ResourceSet};
 use crate::settings::SpatialRules;
 use keeper::HierarchyKeeper;
@@ -78,44 +77,20 @@ pub static SPATIAL_RESOURCES: ResourceSet = ResourceSet {
     events: &[],
 };
 
-/// What the module places in every world being made, before its first entity (the keepers of
-/// the socle, docs/design/ecs.md amendment 27 point 6): its table and its keeper, when the
-/// types of the world hold the module and its table; nothing for types built by hand without
-/// them, whose propagation then refuses to be built (`UnknownType`).
-pub(crate) fn keep_in_every_world(world: &mut World) -> Result<(), EcsError> {
-    if !holds_module(world.types()) {
-        return Ok(());
-    }
-    world.keep_hierarchy()
-}
-
-/// Whether the frozen types `types` hold every type of the module and its table: what the
-/// keeper of every world and the foundation of the step both ask.
-pub(crate) fn holds_module(types: &FrozenTypes) -> bool {
-    keeper::SpatialKeys::of(types).is_some()
-        && types.resources().key_of::<HierarchyTable>().is_some()
-}
-
-/// What takes the rules of `ecs.spatial.*` when a version of the settings changes that set, or
-/// when the copies of the settings are installed (the sets of the socle, amendment 27 point 8):
-/// nothing for a world without the table of the hierarchy.
+/// What takes the rules of `ecs.spatial.*` when a version of the settings changes that set (the
+/// sets of the socle, amendment 27 point 8).
 pub(crate) fn take_spatial_rules(world: &mut World) -> Result<(), EcsError> {
-    match world.apply_spatial_rules() {
-        Ok(_) | Err(EcsError::UnknownType | EcsError::NoComponent) => Ok(()),
-        Err(error) => Err(error),
-    }
+    world.apply_spatial_rules().map(|_| ())
 }
 
 impl World {
     /// Keeps the hierarchy of this world: places its table (`HierarchyTable`) and registers the
     /// observer of the structure that keeps it, after the observers already registered. The
-    /// creation of every world whose types hold the module calls it, before its first entity:
-    /// a second call does nothing. `UnknownType` when the types of the world do not hold the
-    /// module `spatial`.
+    /// creation of every world calls it, before its first entity, every registry holding the
+    /// module (the keepers of the socle, docs/design/ecs.md amendment 27 point 6): a second call
+    /// does nothing. The keeper asks for the entities that changed place only while its table
+    /// holds a node: a world without a tree writes none.
     pub fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
-        if keeper::SpatialKeys::of(self.types()).is_none() {
-            return Err(EcsError::UnknownType);
-        }
         if self.resource::<HierarchyTable>().is_ok() {
             return Ok(());
         }
@@ -124,6 +99,7 @@ impl World {
         let page_bytes = usize::try_from(self.rules().chunk_target()).unwrap_or(usize::MAX);
         self.insert_resource(HierarchyTable::new(page_bytes, account))?;
         self.add_structure_observer(Box::new(HierarchyKeeper));
+        self.apply.moved.keeper_rests(true);
         Ok(())
     }
 
@@ -137,10 +113,16 @@ impl World {
     /// them.
     pub fn apply_spatial_rules(&mut self) -> Result<SpatialRules, EcsError> {
         let rules = self.spatial_rules()?;
+        self.set_spatial_rules(rules)?;
+        Ok(rules)
+    }
+
+    /// Gives the propagation and the keeper the rules `rules`: written only when they differ.
+    pub(crate) fn set_spatial_rules(&mut self, rules: SpatialRules) -> Result<(), EcsError> {
         let mut table = self.resource_mut::<HierarchyTable>()?;
         if table.rules != rules {
             table.rules = rules;
         }
-        Ok(rules)
+        Ok(())
     }
 }

@@ -2750,14 +2750,25 @@ static PLACED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::n
 /// Fixed (test): the pause between two requests of the service of the module that places one.
 const PLACED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
 
-/// The placement of the entity of the module that places one: off the origin, so that only a
-/// step computes the global placement it is born with (the neutral one).
+/// The placement the entity of the module that places one is born with.
 fn placed_at() -> t3dd_ecs::spatial::Placement {
     t3dd_ecs::spatial::Placement {
         position: t3dd_math::WorldPosition::from_array([3.0, -2.0, 5.0]),
         ..t3dd_ecs::spatial::Placement::default()
     }
 }
+
+/// The placement the module that places one gives its entity at its first service, after its
+/// birth: only a step computes the global placement of it.
+fn moved_to() -> t3dd_ecs::spatial::Placement {
+    t3dd_ecs::spatial::Placement {
+        position: t3dd_math::WorldPosition::from_array([-7.0, 11.0, 2.0]),
+        ..t3dd_ecs::spatial::Placement::default()
+    }
+}
+
+/// Whether the module that places one moved its entity.
+static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
 
 /// Says the module that places one done when dropped, a test that fails included, so that the
 /// thread that asks its service ends.
@@ -2840,6 +2851,15 @@ impl RunningModule for PlacerRunning {
         }
         PLACED_SERVES.fetch_add(1, Ordering::Relaxed);
         let placed = *PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(placed) = placed
+            && !PLACED_MOVED.load(Ordering::Relaxed)
+        {
+            ctx.world
+                .insert_now(placed, moved_to())
+                .unwrap_or_else(|refused| panic!("the entity is moved: {refused}"));
+            PLACED_MOVED.store(true, Ordering::Relaxed);
+            return;
+        }
         let computed =
             placed.is_some_and(|placed| {
                 let Ok(mut globals) = t3dd_ecs::query::QueryState::<
@@ -2847,7 +2867,7 @@ impl RunningModule for PlacerRunning {
                 >::new(ctx.world.types()) else {
                     return false;
                 };
-                let expected = t3dd_ecs::spatial::GlobalPlacement::of_root(&placed_at());
+                let expected = t3dd_ecs::spatial::GlobalPlacement::of_root(&moved_to());
                 ctx.world
                     .query(&mut globals, t3dd_ecs::change::WorldVersion(0))
                     .and_then(|run| run.get(placed).map(|held| *held))
@@ -2878,15 +2898,16 @@ static PLACER_LIST: [&PresentModule; 1] = [&PLACER];
 /// A world of a host holds the placement, as every world (`ecs.md` amendment 27 point 6) and
 /// the sets of the display: it publishes from its first step, its copy of `frame.publish`
 /// installed, never refused for a missing one (`frame.md` amendment 21 point 16; `core.md`
-/// amendment 38 point 9 (f)). An entity placed before the first step has its global placement
-/// computed by a step of the main track, the propagation in its graph; the journal says neither
-/// that the world publishes nothing nor that its copy is missing.
+/// amendment 38 point 9 (f)). An entity placed before the first step, then moved, has its
+/// global placement computed by a step of the main track, the propagation in its graph; the
+/// journal says neither that the world publishes nothing nor that its copy is missing.
 #[test]
 fn a_host_world_publishes_its_first_step() {
     let _alone = alone();
     let project = Project::new(None);
     PLACED_SEEN.store(false, Ordering::Relaxed);
     PLACED_DONE.store(false, Ordering::Relaxed);
+    PLACED_MOVED.store(false, Ordering::Relaxed);
     PLACED_SERVES.store(0, Ordering::Relaxed);
     let opened = journal_mark();
     // The main track never sleeps: it steps at its rate whatever its world holds.

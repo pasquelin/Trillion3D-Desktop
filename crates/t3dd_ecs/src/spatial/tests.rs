@@ -269,8 +269,22 @@ fn open_moved_step(
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<VersionRange, EcsError> {
+    open_moved_step_of(
+        world,
+        moved,
+        turn,
+        one_version(world.version().0.saturating_add(1)),
+    )
+}
+
+/// `open_moved_step`, the step of the versions `step`: one per node.
+fn open_moved_step_of(
+    world: &mut World,
+    moved: &[EntityHandle],
+    turn: u16,
+    step: VersionRange,
+) -> Result<VersionRange, EcsError> {
     let keys = keys(world)?;
-    let step = one_version(world.version().0.saturating_add(1));
     world.open_step(step, next_test_time(world))?;
     for (at, entity) in moved.iter().enumerate() {
         let shift = u16::try_from(at % 50).unwrap_or(0);
@@ -1130,5 +1144,197 @@ fn the_node_of_the_propagation_allocates_nothing() -> Result<(), EcsError> {
     assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 5);
     assert_eq!(after.level_runs - before.level_runs, 5);
     assert!(is_exact(&mut world, &made)?);
+    Ok(())
+}
+
+/// A step of one version per node, as a graph gives it: each pass of a system compiled in four
+/// passes planned and run at the version of its own node. The passes after the first plan on
+/// the decision of the first, which names the step, not its node: the deeper depths are
+/// computed, every placement exact (docs/design/ecs.md amendment 31 point 12).
+#[test]
+fn every_pass_plans_at_the_version_of_its_node() -> Result<(), EcsError> {
+    let mut world = world()?;
+    world.set_propagation_costs(LEVELS)?;
+    let made = forest(&mut world)?;
+    let share = share_of(&world)?;
+    let mut four = passes_of(&world, 4)?;
+    for turn in 0..3_u16 {
+        let moved: Vec<EntityHandle> = made
+            .iter()
+            .skip(usize::from(turn))
+            .step_by(5)
+            .copied()
+            .collect();
+        let base = world.version().0.saturating_add(1);
+        let step = open_moved_step_of(
+            &mut world,
+            &moved,
+            turn,
+            crate::test_support::step_versions(base, 4),
+        )?;
+        let played = (|| {
+            let table = share.resource_read::<HierarchyTable>()?;
+            let mut blocks = Vec::new();
+            for (node, state) in (0_u64..).zip(four.iter_mut()) {
+                let version = WorldVersion(base.saturating_add(node));
+                blocks.push(plan_and_run(state, &share, version, Some(&table))?);
+            }
+            Ok::<_, EcsError>(blocks)
+        })();
+        let blocks = match played {
+            Ok(blocks) => {
+                close_step(&mut world, step);
+                blocks
+            }
+            Err(error) => {
+                world.abandon_step();
+                return Err(error);
+            }
+        };
+        assert!(
+            blocks
+                .get(1..)
+                .is_some_and(|later| later.iter().all(|&b| b > 0)),
+            "{blocks:?}"
+        );
+        assert!(is_exact(&mut world, &made)?, "{turn}");
+    }
+    Ok(())
+}
+
+/// Every slot of the table holds the place its entity has now: what the propagation reads in
+/// series.
+fn slots_follow_their_rows(world: &World) -> Result<(), EcsError> {
+    let table = world.resource::<HierarchyTable>()?;
+    let entities = world.cells.entities()?;
+    for (_, slot) in table.slots_from(0) {
+        let location = entities.locate(slot.entity)?;
+        assert_eq!(
+            (slot.archetype, slot.row),
+            (location.archetype, location.row),
+            "{:?}",
+            slot.entity
+        );
+    }
+    Ok(())
+}
+
+/// A world without a tree, its entities alone moving from archetype to archetype: the keeper
+/// asks for no list of the entities that changed place, so no handle is written and the list
+/// never takes a byte; once a tree lives, the list is written (docs/design/ecs.md amendment 27
+/// point 12, DEC-080).
+#[test]
+fn a_world_without_a_tree_writes_no_move() -> Result<(), EcsError> {
+    let mut world = TestWorld::new(&[&TAGS], &[], &page_rules())?;
+    let tag = world.types().key_of::<Tag>().ok_or(EcsError::UnknownType)?;
+    let alone = (0..64_u32)
+        .map(|at| spawn(&mut world, local(f64::from(at), 0.1), None))
+        .collect::<Result<Vec<_>, _>>()?;
+    let toggle = |world: &mut World| -> Result<(), EcsError> {
+        for &entity in &alone {
+            world.insert_now(entity, Tag(1))?;
+            world.remove_now(entity, tag)?;
+        }
+        Ok(())
+    };
+    toggle(&mut world)?;
+    // Not a handle written, so not a byte of the list ever allocated: its room is none.
+    assert_eq!(world.apply.moved.room(), 0, "no entity written");
+    let root = spawn(&mut world, local(0.0, 0.1), None)?;
+    spawn(&mut world, local(1.0, 0.2), Some(root))?;
+    toggle(&mut world)?;
+    assert!(
+        world.apply.moved.room() > 0,
+        "the moves written while a tree lives"
+    );
+    Ok(())
+}
+
+/// An order to the system `reshape`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_reflect::Reflect, crate::Component)]
+#[reflect(name = "reshaping.order", default)]
+struct Reshape {
+    /// 0: destroy the entity; 1: give it a tag; 2: attach it under `other`.
+    kind: u8,
+    /// The parent of an attachment.
+    other: EntityHandle,
+}
+
+impl Default for Reshape {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            other: EntityHandle::DANGLING,
+        }
+    }
+}
+
+/// The types of the orders of reshaping.
+static RESHAPES: ComponentSet = crate::component_set!(reshaping: Reshape);
+
+/// Carries out the orders by the deferred writer, all applied at one point of application.
+#[crate::system(module = "reshaping", always)]
+fn reshape(
+    mut orders: crate::Query<'_, &Reshape>,
+    deferred: &mut crate::DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    orders.for_each_chunk(|view| {
+        for ((_, entity), order) in view.rows().zip(view.split()) {
+            match order.kind {
+                0 => deferred.destroy(entity),
+                1 => deferred.insert(entity, Tag(1)),
+                _ => deferred.insert(
+                    entity,
+                    crate::spatial::ParentLink {
+                        parent: order.other,
+                    },
+                ),
+            }
+        }
+    })
+}
+
+/// In one application by the deferred writer: a node destroyed, so that the last row of its
+/// archetype takes its row; another given a tag, so that its row moves to another archetype; a
+/// subtree attached two depths deeper, so that its rows move to other groups at once. Every
+/// slot follows its row, and the propagation is exact in both forms (docs/design/ecs.md
+/// amendment 27 point 12).
+#[test]
+fn the_moves_of_one_application_by_the_writer_are_followed() -> Result<(), EcsError> {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = TestWorld::new(&[&TAGS, &RESHAPES], &[], &page_rules())?;
+        world.set_propagation_costs(costs)?;
+        let first = spawn(&mut world, local(1.0, 0.1), None)?;
+        let children = (0..10_u32)
+            .map(|at| spawn(&mut world, local(f64::from(at), 0.2), Some(first)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let moved = *children.get(5).ok_or(EcsError::NoSuchRow)?;
+        let mut below = vec![moved];
+        for at in 0..3_u32 {
+            let parent = below.last().copied();
+            below.push(spawn(&mut world, local(f64::from(at), 0.3), parent)?);
+        }
+        let second = spawn(&mut world, local(-4.0, 0.4), None)?;
+        let deep = spawn(&mut world, local(2.0, 0.5), Some(second))?;
+        let deeper = spawn(&mut world, local(3.0, 0.6), Some(deep))?;
+        world.run(&crate::spatial::PROPAGATE)?;
+        let gone = *children.get(2).ok_or(EcsError::NoSuchRow)?;
+        let tagged = *children.get(7).ok_or(EcsError::NoSuchRow)?;
+        for (entity, kind, other) in [
+            (gone, 0, EntityHandle::DANGLING),
+            (tagged, 1, EntityHandle::DANGLING),
+            (moved, 2, deeper),
+        ] {
+            world.insert_now(entity, Reshape { kind, other })?;
+        }
+        world.run(&RESHAPE)?;
+        assert_eq!(world.parent_of(moved)?, Some(deeper));
+        slots_follow_their_rows(&world)?;
+        world.run(&crate::spatial::PROPAGATE)?;
+        let mut all: Vec<EntityHandle> = vec![first, second, deep, deeper];
+        all.extend(children.iter().filter(|&&child| child != gone));
+        all.extend(below.iter().skip(1));
+        assert!(is_exact(&mut world, &all)?, "{costs:?}");
+    }
     Ok(())
 }

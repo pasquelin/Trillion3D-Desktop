@@ -193,8 +193,10 @@ fn a_chain_made_in_one_application_is_linear() -> Outcome {
         let count = u64::from(nodes);
         assert_eq!((status.nodes, status.depth), (nodes, 9_999));
         assert!(status.slots_moved <= 2 * count, "{}", status.slots_moved);
+        // Its links, its depth, and its global placement composed at its birth (amendment
+        // 29 point 4): three rows per node.
         assert!(
-            status.keeper_rows_written <= 2 * count,
+            status.keeper_rows_written <= 3 * count,
             "{}",
             status.keeper_rows_written
         );

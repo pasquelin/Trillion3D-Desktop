@@ -115,22 +115,42 @@ impl ApplyReport {
 /// The entities that changed place in the application being made, for the observers of the
 /// structure that ask for them (docs/design/ecs.md amendment 27 point 12): moved to another
 /// archetype or group, or into the row of an entity that left. Written only once an observer
-/// asked: a world where none asks writes no entry, and pays one test of a flag per move.
+/// asked: a world where none asks writes no entry, and pays one test of a flag per move. The
+/// keeper of the hierarchy, which every world holds, asks only while its table holds a node
+/// (`keeper_rests`): a world without a tree writes no entry either.
 #[derive(Default)]
 pub(crate) struct MovedEntities {
-    asked: bool,
+    /// The observers registered that ask.
+    askers: u32,
+    /// Whether the keeper of the hierarchy, one of the askers, asks nothing for now.
+    keeper_resting: bool,
+    /// Whether a move writes its entity: some asker does not rest.
+    writing: bool,
     entities: Vec<EntityHandle>,
 }
 
 impl MovedEntities {
     /// An observer asks for the list: from now on each move writes its entity.
     pub(crate) fn ask(&mut self) {
-        self.asked = true;
+        self.askers = self.askers.saturating_add(1);
+        self.follow_askers();
+    }
+
+    /// The keeper of the hierarchy rests (its table holds no node) or asks again: a move writes
+    /// its entity while some other asker asks, or the keeper does.
+    pub(crate) fn keeper_rests(&mut self, resting: bool) {
+        self.keeper_resting = resting;
+        self.follow_askers();
+    }
+
+    /// Whether a move writes its entity, from the askers.
+    fn follow_askers(&mut self) {
+        self.writing = self.askers > u32::from(self.keeper_resting);
     }
 
     /// `entity` changed place, written when an observer asks.
     pub(crate) fn note(&mut self, entity: EntityHandle) {
-        if self.asked {
+        if self.writing {
             self.entities.push(entity);
         }
     }

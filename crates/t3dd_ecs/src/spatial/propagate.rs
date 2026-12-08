@@ -192,9 +192,9 @@ pub(crate) struct StepWork {
     /// 12): the first, and every pass by depths of a system compiled in passes; a pass past
     /// them plans nothing and is not waited for.
     working: u32,
-    /// The version of the step whose first pass took the decision, written last, once its plan
-    /// succeeded: a pass k > 0 plans only on a decision of its own step (amendment 31 point
-    /// 12).
+    /// The first version of the step whose first pass took the decision, written last, once its
+    /// plan succeeded: a pass k > 0, whose node has a version of its own in the same step, plans
+    /// only on a decision of its own step (amendment 31 point 12).
     decided: Option<u64>,
     /// The passes the system is compiled in, as the last decision found it.
     compiled: u32,
@@ -610,7 +610,7 @@ fn plan_pass(
         step.lone_blocks = 0;
         // Only on the decision of this step: a first pass that failed, or did not run, leaves
         // nothing to plan by (docs/design/ecs.md amendment 31 point 12).
-        if step.decided != Some(run.version) || pass >= step.working {
+        if step.decided != Some(run.cells.run_versions.step_start()) || pass >= step.working {
             step.work = PassWork::Nothing;
             return Ok(0);
         }
@@ -629,7 +629,7 @@ fn plan_pass(
         step.plans = 1;
         // While the keeper has writes left, the trees wait: the comparison does not move on.
         step.pending = (!trees_wait).then_some(run.version);
-        step.decided = Some(run.version);
+        step.decided = Some(run.cells.run_versions.step_start());
     } else {
         step.planned = step.planned.saturating_add(blocks);
         step.plans = step.plans.saturating_add(1);
@@ -1097,17 +1097,24 @@ pub(crate) fn run_blocks(
             continue;
         };
         let task = (run, step, &stores, trees);
-        match step.work {
-            PassWork::Nothing => {}
-            PassWork::Series => by_dirty_subtrees(task, ran)?,
-            PassWork::AllDepths => by_depths_from(task, 0, &mut parents, ran)?,
-            PassWork::DeepTail(from) => by_depths_from(task, from, &mut parents, ran)?,
-            PassWork::DepthChunks(depth) => {
+        // The stores of the depths are borrowed for the works by depths, and only for them,
+        // from the same work: a work by depths always finds them.
+        match (step.work, trees.by_depths.as_ref()) {
+            (PassWork::Nothing, _) => {}
+            (PassWork::Series, _) => by_dirty_subtrees(task, ran)?,
+            (PassWork::AllDepths, Some(depths)) => {
+                by_depths_from(task, depths, 0, &mut parents, ran)?;
+            }
+            (PassWork::DeepTail(from), Some(depths)) => {
+                by_depths_from(task, depths, from, &mut parents, ran)?;
+            }
+            (PassWork::DepthChunks(depth), Some(depths)) => {
                 let at = as_index(block.saturating_sub(step.lone_blocks));
                 if let Some(&chunk) = step.depth_chunks.get(at) {
-                    depth_chunk(task, chunk, depth, &mut parents, ran)?;
+                    depth_chunk(task, depths, chunk, depth, &mut parents, ran)?;
                 }
             }
+            (PassWork::AllDepths | PassWork::DeepTail(_) | PassWork::DepthChunks(_), None) => {}
         }
     }
     #[cfg(test)]
@@ -1219,13 +1226,28 @@ fn row_jumped(meta: &ChunkMeta, row: usize) -> bool {
 }
 
 /// Where the row of the node of `node` is: the place its slot holds, which the keeper follows at
-/// each move (docs/design/ecs.md amendment 27 point 12).
+/// each move (docs/design/ecs.md amendment 27 point 12), checked against the entity the layout
+/// says is there — one read of the layout. A slot behind its row, a fault of the keeping, is
+/// read through the table of the entities instead and said in the journal: the place read is
+/// right, the slot stays as it is (a task holds the table in shared mode), until the keeper
+/// writes it at the next move of its entity.
 fn place_of(
+    run: &Run<'_>,
     trees: &TreeStores<'_>,
     node: &Slot,
 ) -> Result<(ArchetypeId, BlockIndex, usize), EcsError> {
     let (block, offset) = trees.layouts.block_of(node.archetype, node.row)?;
-    Ok((node.archetype, block, as_index(offset)))
+    if trees.layouts.entity_at(node.archetype, block, offset) == Ok(node.entity) {
+        return Ok((node.archetype, block, as_index(offset)));
+    }
+    t3dd_journal::journal!(
+        warn,
+        "ecs",
+        "spatial.slot_behind_its_row: the table of the hierarchy held a former place of a node; its row was found by the table of the entities"
+    );
+    let location = run.cells.entities()?.locate(node.entity)?;
+    let (block, offset) = trees.layouts.block_of(location.archetype, location.row)?;
+    Ok((location.archetype, block, as_index(offset)))
 }
 
 /// Where the row of `entity` is, by the table of the entities: the parent a row of the form by
@@ -1296,7 +1318,7 @@ fn walk_dirty_subtrees<'s>(
                     .is_none_or(|own| own.owner != parent)
                 {
                     let parent_slot = table.slot_of(parent).ok_or(EcsError::NoSuchRow)?;
-                    let place = place_of(trees, parent_slot)?;
+                    let place = place_of(run, trees, parent_slot)?;
                     let frame = read_global(stores, place, held.get(at))?.as_parent();
                     if let Some(cell) = frames.get_mut(at) {
                         *cell = Some(OwnedFrame {
@@ -1338,7 +1360,7 @@ fn compute_slot<'s>(
         .and_then(|above| frames.get(above))
         .and_then(Option::as_ref)
         .map(|own| &own.frame);
-    let place = place_of(task.3, slot)?;
+    let place = place_of(task.0, task.3, slot)?;
     let kept = held
         .get_mut(usize::from(depth))
         .ok_or(EcsError::NoSuchRow)?;
@@ -1472,6 +1494,7 @@ struct LastParent<'s> {
 /// its chunks.
 fn by_depths_from<'s>(
     task: TreeTask<'s, '_>,
+    by_depths: &'s DepthStores<'_>,
     from: u16,
     parents: &mut LastParent<'s>,
     ran: &mut Ran,
@@ -1486,7 +1509,8 @@ fn by_depths_from<'s>(
                 0,
                 &mut |_, block, rows| {
                     if rows > 0 {
-                        failure = depth_chunk(task, (archetype, block), depth, parents, ran);
+                        failure =
+                            depth_chunk(task, by_depths, (archetype, block), depth, parents, ran);
                     }
                     failure.is_ok()
                 },
@@ -1503,6 +1527,7 @@ fn by_depths_from<'s>(
 /// frame.
 fn parent_of_row<'s>(
     task: TreeTask<'s, '_>,
+    by_depths: &DepthStores<'_>,
     entity: EntityHandle,
     parents: &mut LastParent<'s>,
     ran: &mut Ran,
@@ -1514,7 +1539,6 @@ fn parent_of_row<'s>(
     }
     let (_, step, stores, trees) = task;
     ran.parents_located = ran.parents_located.saturating_add(1);
-    let by_depths = trees.by_depths.as_ref().ok_or(EcsError::Busy)?;
     let (archetype, block, row) = entity_place(trees, by_depths, entity)?;
     if parents
         .chunk
@@ -1545,16 +1569,16 @@ fn parent_of_row<'s>(
 /// parent), a column read only in an archetype that holds it.
 fn depth_chunk<'s>(
     task: TreeTask<'s, '_>,
+    by_depths: &'s DepthStores<'_>,
     at: (NodeArchetype, BlockIndex),
     depth: u16,
     parents: &mut LastParent<'s>,
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
-    let (run, step, stores, trees) = task;
+    let (run, step, stores, _) = task;
     let (archetype, block) = at;
     let id = archetype.id;
     let compare = step.compare;
-    let by_depths = trees.by_depths.as_ref().ok_or(EcsError::Busy)?;
     let depths = by_depths.depth.chunk_meta(id, block)?;
     let depth_marks = depths.marks();
     let placements = if archetype.placed {
@@ -1583,7 +1607,7 @@ fn depth_chunk<'s>(
         {
             None => None,
             Some(link) => {
-                let (moved, frame) = parent_of_row(task, link.parent, parents, ran)?;
+                let (moved, frame) = parent_of_row(task, by_depths, link.parent, parents, ran)?;
                 dirty |= moved;
                 Some(frame)
             }
