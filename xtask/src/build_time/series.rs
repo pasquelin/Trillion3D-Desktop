@@ -198,6 +198,8 @@ pub fn run(
     let machine_written = settings.written();
     // A refusal of the options exits with status 2 (`Error::exit_status`).
     let planned = super::check(&series.measure, start)?;
+    // Spelled out in the replay: the crate the measure modifies, read now if it reads the leaf.
+    let modified_crate = planned.modified_crate().map(str::to_owned);
 
     // 2. The files of the series: none yet, in a folder git does not see.
     let dated = |folder: &str| -> Result<PathBuf> {
@@ -297,6 +299,7 @@ pub fn run(
         bench: BENCH,
         command: replay_command(
             series,
+            modified_crate.as_deref(),
             &machine_written,
             &build_directory,
             // A folder the call gave is given again as it was, `<date>` kept, so that the replay
@@ -393,19 +396,22 @@ fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option
 }
 
 /// The arguments of `dev.build_time.run_series` that run the series `series` again: its name,
-/// its measure as [`super::replay_arguments`] writes it, its folder of results `results_dir` as
-/// seen from the root when one was given (`None`: the default folder, of a new date, so that
-/// the replay is never refused for a series that exists), whether it is a trial, and every
-/// setting of the machine side it read, `machine` (`MachineSettings::written`), spelled out as
-/// the measure is: a replay does not depend on the defaults of the day.
+/// its measure as [`super::replay_arguments`] writes it, with the crate it modified,
+/// `modified_crate`, its folder of results `results_dir` as seen from the root when one was
+/// given (`None`: the default folder, of a new date, so that the replay is never refused for a
+/// series that exists), whether it is a trial, and every setting of the machine side it read,
+/// `machine` (`MachineSettings::written`), spelled out as the measure is: a replay does not
+/// depend on the defaults of the day.
 pub fn replay_arguments(
     series: &SeriesOptions,
+    modified_crate: Option<&str>,
     machine: &[(bench_runner::SettingName, String)],
     build_directory: &str,
     results_dir: Option<&str>,
     home: Option<&Path>,
 ) -> serde_json::Value {
-    let mut arguments = super::replay_arguments(&series.measure, build_directory, home);
+    let mut arguments =
+        super::replay_arguments(&series.measure, modified_crate, build_directory, home);
     if let serde_json::Value::Object(members) = &mut arguments {
         members.insert(
             NAME_ARGUMENT.to_owned(),
@@ -434,6 +440,7 @@ pub fn replay_arguments(
 /// ([`replay_arguments`]).
 pub fn replay_command(
     series: &SeriesOptions,
+    modified_crate: Option<&str>,
     machine: &[(bench_runner::SettingName, String)],
     build_directory: &str,
     results_dir: Option<&str>,
@@ -441,7 +448,14 @@ pub fn replay_command(
 ) -> String {
     crate::commands::replay_line(
         SERIES_COMMAND,
-        &replay_arguments(series, machine, build_directory, results_dir, home),
+        &replay_arguments(
+            series,
+            modified_crate,
+            machine,
+            build_directory,
+            results_dir,
+            home,
+        ),
     )
 }
 
@@ -790,7 +804,7 @@ mod tests {
         // another run holds here: no wait, and no build directory made.
         let held = hold(&lock)?;
         let mut no_crate = series("s", Measure::Incremental, results.path())?;
-        no_crate.measure.modified_crate = "nope".to_owned();
+        no_crate.measure.modified_crate = Some("nope".to_owned());
         let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
         assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
         let wrapper_given = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
@@ -861,6 +875,22 @@ mod tests {
         );
         assert!(!results.path().join("broken.json").exists());
         assert!(results.read("broken.log")?.contains("the measure stopped"));
+        Ok(())
+    }
+
+    /// The replay of an incremental series names the crate the measure planned, and only it:
+    /// the leaf it read when the options named none, never the options' own name when nothing
+    /// was planned.
+    #[test]
+    fn the_replay_of_an_incremental_series_names_the_crate_planned() -> Result<()> {
+        let results = TemporaryDirectory::create("series-replay-crate")?;
+        let mut series = series("s", Measure::Incremental, results.path())?;
+        series.measure.modified_crate = None;
+        let replay = replay_arguments(&series, Some("x"), &[], "target/b", None, None);
+        assert_eq!(replay["modified_crate"], "x");
+        series.measure.modified_crate = Some("named".to_owned());
+        let replay = replay_arguments(&series, None, &[], "target/b", None, None);
+        assert!(replay.get("modified_crate").is_none(), "{replay}");
         Ok(())
     }
 }
