@@ -1644,13 +1644,7 @@ impl FrameConductor {
             owed: None,
             owed_from: None,
             through: None,
-            read: vec![
-                StageRun {
-                    held: None,
-                    awaits: true,
-                };
-                self.stages.len()
-            ],
+            read: vec![StageRun::AWAITING; self.stages.len()],
             run_read: None,
         };
         let place = usize::from(id.to_raw());
@@ -1909,15 +1903,11 @@ impl FrameConductor {
     /// run (`TrackEntry::read`), which waits for that complete publication. Off the steady state.
     fn open_runs_for_a_stage(&mut self) {
         let (now, stages) = (self.last_now, self.stages.len());
-        let run = StageRun {
-            held: None,
-            awaits: true,
-        };
         for (id, track) in self.tracks.iter_mut() {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
             };
-            entry.read.resize(stages, run);
+            entry.read.resize(stages, StageRun::AWAITING);
             if entry.through.is_none() {
                 continue;
             }
@@ -4791,15 +4781,16 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let in_ring = self.ring_rank(output);
+        let rank = usize::from(output.0);
         let skips = self.ring_order.skips(in_ring);
         let returning = self
             .stages
-            .get(usize::from(output.0))
+            .get(rank)
             .is_some_and(|stage| stage_hidden(stage, now, self.settings.hidden_after_ms));
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
         let period = self.target_period;
-        let Some(stage) = self.stages.get_mut(usize::from(output.0)) else {
+        let Some(stage) = self.stages.get_mut(rank) else {
             return;
         };
         let Some(mut carrier) = stage.carrier.take() else {
@@ -4823,7 +4814,7 @@ impl FrameConductor {
                 // A stage back from hidden opens its runs again by a complete publication.
                 if skips
                     && returning
-                    && let Some(run) = entry.read.get_mut(usize::from(output.0))
+                    && let Some(run) = entry.read.get_mut(rank)
                 {
                     *run = StageRun::default();
                 }
@@ -4833,10 +4824,7 @@ impl FrameConductor {
                 let takes_all = skips
                     && (!matches!(track.state, TrackState::Awake)
                         || (entry.through.is_some()
-                            && entry
-                                .read
-                                .get(usize::from(output.0))
-                                .is_some_and(|run| run.held.is_none())));
+                            && entry.read.get(rank).is_some_and(|run| run.held.is_none())));
                 let before = input.taken.len();
                 let mut take = |slot| {
                     if input.taken.len() < input.taken.capacity() {
@@ -4862,14 +4850,14 @@ impl FrameConductor {
                 if skips {
                     let skipped = entry.ring.take_skipped();
                     let taken = input.taken.get(before..).unwrap_or_default();
-                    entry.run_read = read_run(entry, usize::from(output.0), taken, skipped);
+                    entry.run_read = read_run(entry, rank, taken, skipped);
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
         }
         // Left or refused, its counts change.
-        self.touched.stage(usize::from(output.0));
-        match self.attached.run_graph_owned(
+        self.touched.stage(rank);
+        let left = match self.attached.run_graph_owned(
             stage.graph,
             Band::Urgent,
             VersionBase::default(),
@@ -4885,14 +4873,6 @@ impl FrameConductor {
                 stage.reason = Some(reason);
                 stage.last_image = Some(now);
                 stage.shown_at = now;
-                if skips {
-                    settle_runs(
-                        (&mut self.tracks, &mut self.entries),
-                        (&mut self.rest, &mut self.touched),
-                        now,
-                        true,
-                    );
-                }
                 // A time of display held is served only by the image aimed at it: one that
                 // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
                 if stage
@@ -4922,6 +4902,7 @@ impl FrameConductor {
                 if self.settings.pacing_markers && master == Some(output) {
                     self.mark(PacingMarker::RenderPrepStart, image);
                 }
+                true
             }
             Err(refused) => {
                 stage.refused += 1;
@@ -4930,7 +4911,7 @@ impl FrameConductor {
                     // cycle, which the deadline of the retry below brings; without a cadence of
                     // its own nor a period of the images (no track, no stage at a cadence), the
                     // retry has none, and the next wake, whatever brings it, does.
-                    self.board.requests().ask_again(usize::from(output.0));
+                    self.board.requests().ask_again(rank);
                 }
                 let own = stage.stage.rate().map(period_of);
                 stage.retry_at = Some(retry_at(now, own, period));
@@ -4945,17 +4926,19 @@ impl FrameConductor {
                         }
                     }
                 }
-                // Nothing of the runs moves; what the slots freed published is lost all the same.
-                if skips {
-                    settle_runs(
-                        (&mut self.tracks, &mut self.entries),
-                        (&mut self.rest, &mut self.touched),
-                        now,
-                        false,
-                    );
-                }
                 stage.carrier = Some(input);
+                false
             }
+        };
+        // What the image read of the runs moves them once it left; refused, nothing of them
+        // moves, and what the slots freed published is lost all the same.
+        if skips {
+            settle_runs(
+                (&mut self.tracks, &mut self.entries),
+                (&mut self.rest, &mut self.touched),
+                now,
+                left,
+            );
         }
         if skipped > 0 {
             count_skipped(
@@ -5134,6 +5117,15 @@ struct StageRun {
     awaits: bool,
 }
 
+impl StageRun {
+    /// The run of a stage new to the track: not open, the complete publication that opens it on
+    /// its way.
+    const AWAITING: Self = Self {
+        held: None,
+        awaits: true,
+    };
+}
+
 /// What an image of a stage that may skip read of the run of one track, decided when the image
 /// takes its slots and applied only once it leaves (`apply_run`): a refused image reads nothing.
 #[derive(Clone, Copy, Debug)]
@@ -5233,7 +5225,7 @@ fn apply_run(entry: &mut TrackEntry, read: RunRead) -> bool {
         None if run.awaits => false,
         None => {
             run.awaits = true;
-            entry.resume = Some(PublishCursor::merge(entry.resume, PublishCursor::NEVER));
+            entry.resume = Some(PublishCursor::NEVER);
             true
         }
     }
@@ -5304,7 +5296,7 @@ fn lost_by(entry: &mut TrackEntry, stage: usize, hidden: bool, lost: SkippedRun)
         }
         Some(_) => {}
         None if lost.through.is_some() && run.awaits => {
-            entry.resume = Some(PublishCursor::merge(entry.resume, PublishCursor::NEVER));
+            entry.resume = Some(PublishCursor::NEVER);
         }
         None => {}
     }
