@@ -9,7 +9,7 @@ use crate::ids::{
     Author, AuthorId, AuthorKind, BatchId, InvocationId, StepGroup, StepNumber, StepScope,
 };
 
-fn scope(seq: u32, group: StepGroup) -> StepScope {
+pub(super) fn scope(seq: u32, group: StepGroup) -> StepScope {
     StepScope {
         invocation: InvocationId {
             source: crate::ids::SourceId::live(1),

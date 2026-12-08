@@ -359,13 +359,18 @@ const TURNED_AT: u64 = 10;
 /// The steps `turned_wait` ran at.
 static TURNED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
+/// Notes the step `wake` runs at in `runs`; at the first step, asks to wait `nanos` from it.
+fn runs_then_waits(wake: &mut WakeAt<'_>, runs: &Mutex<Vec<u64>>, nanos: u64) {
+    locked(runs).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(nanos);
+    }
+}
+
 /// At its first run, asks to be called back 100 ms of simulated time on.
 #[system(module = "track_step")]
 fn turned_wait(mut wake: WakeAt<'_>) {
-    locked(&TURNED_RUNS).push(wake.now().0);
-    if wake.now() == TickIndex(0) {
-        wake.after_duration(TURNED_WAIT_NS);
-    }
+    runs_then_waits(&mut wake, &TURNED_RUNS, TURNED_WAIT_NS);
 }
 
 /// A duration asked under a variable step is kept as its instant, and the next deadline of its
@@ -424,10 +429,7 @@ static CROSSING_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At its first run, asks to be called back 500 ms of simulated time on.
 #[system(module = "track_step")]
 fn crossing_wait(mut wake: WakeAt<'_>) {
-    locked(&CROSSING_RUNS).push(wake.now().0);
-    if wake.now() == TickIndex(0) {
-        wake.after_duration(CROSSING_WAIT_NS);
-    }
+    runs_then_waits(&mut wake, &CROSSING_RUNS, CROSSING_WAIT_NS);
 }
 
 /// A duration asked at a fixed step keeps its instant: when the step turns variable, with steps
@@ -470,10 +472,7 @@ static RATE_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At its first run, asks to be called back one second of simulated time on.
 #[system(module = "track_step")]
 fn rate_wait(mut wake: WakeAt<'_>) {
-    locked(&RATE_RUNS).push(wake.now().0);
-    if wake.now() == TickIndex(0) {
-        wake.after_duration(RATE_WAIT_NS);
-    }
+    runs_then_waits(&mut wake, &RATE_RUNS, RATE_WAIT_NS);
 }
 
 /// A change of rate after a duration was asked: the rate before, the step the change takes
@@ -532,10 +531,7 @@ const FAILED_WAIT_NS: u64 = 100 * NS_PER_MS;
 /// At its first run, asks to be called back 100 ms of simulated time on.
 #[system(module = "track_step")]
 fn failed_wait(mut wake: WakeAt<'_>) {
-    locked(&FAILED_RUNS).push(wake.now().0);
-    if wake.now() == TickIndex(0) {
-        wake.after_duration(FAILED_WAIT_NS);
-    }
+    runs_then_waits(&mut wake, &FAILED_RUNS, FAILED_WAIT_NS);
 }
 
 /// The first step that starts at or after 100 ms at the nominal rate from step 0, when the
@@ -622,10 +618,7 @@ static RETURN_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At its first run, asks to be called back one second of simulated time on.
 #[system(module = "track_step")]
 fn returning_wait(mut wake: WakeAt<'_>) {
-    locked(&RETURN_RUNS).push(wake.now().0);
-    if wake.now() == TickIndex(0) {
-        wake.after_duration(NS_PER_SECOND);
-    }
+    runs_then_waits(&mut wake, &RETURN_RUNS, NS_PER_SECOND);
 }
 
 /// A system whose duration is asked at 120 steps a second, its graph then prepared without it

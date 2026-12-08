@@ -111,7 +111,12 @@ static DOZE_FAILS: AtomicBool = AtomicBool::new(false);
 /// Asks to be called back at the next step; fails once when asked, before it asks.
 #[crate::system(module = "unit")]
 fn doze(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
-    if DOZE_FAILS.swap(false, Ordering::AcqRel) {
+    next_step_unless(&mut wake, &DOZE_FAILS)
+}
+
+/// Fails once when `fails` asks, before it asks; else asks `wake` for the next step.
+fn next_step_unless(wake: &mut WakeAt<'_>, fails: &AtomicBool) -> Result<(), EcsError> {
+    if fails.swap(false, Ordering::AcqRel) {
         return Err(EcsError::Full);
     }
     wake.after(1);
@@ -124,11 +129,7 @@ static NAP_FAILS: AtomicBool = AtomicBool::new(false);
 /// `doze`, for a step abandoned: its own flag, the tests run side by side.
 #[crate::system(module = "unit")]
 fn nap(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
-    if NAP_FAILS.swap(false, Ordering::AcqRel) {
-        return Err(EcsError::Full);
-    }
-    wake.after(1);
-    Ok(())
+    next_step_unless(&mut wake, &NAP_FAILS)
 }
 
 /// Whether `stumble` fails at its next run.

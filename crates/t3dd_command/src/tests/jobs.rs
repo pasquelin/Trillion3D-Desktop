@@ -368,12 +368,11 @@ fn job_checkpoint_stale_refused() -> Outcome {
     let copied = files.read(&path).map_err(|error| error.cause)?;
     storage.write(&path, &copied).map_err(|error| error.cause)?;
     // Another catalogue: the checkpoint is stale.
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(storage));
-    builder.add_set(&DEMO_SET_OF)?;
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&super::gate_extra::EXTRA)?;
-    let other = builder.freeze()?;
+    let other = registry_on_storage(
+        Box::new(storage),
+        &settings(),
+        &[&DEMO_SET_OF, &super::gate_extra::EXTRA],
+    )?;
     let other_runner = held_jobs(&other);
     let mut source = interface();
     let pending = other
@@ -868,12 +867,11 @@ fn registry_in_memory(
     storage: &std::sync::Arc<crate::persist::MemoryStorage>,
     values: &crate::settings::CommandSettingsValues,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
-    builder.with_storage(Box::new(std::sync::Arc::clone(storage)));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    builder.add_set(&CLOSING_SET)?;
-    Ok(builder.freeze()?)
+    registry_on_storage(
+        Box::new(std::sync::Arc::clone(storage)),
+        values,
+        &[&DEMO_SET_OF, &CLOSING_SET],
+    )
 }
 
 /// A storage, a registry over it, and its runner.
@@ -1481,13 +1479,11 @@ fn on_disk_with(
     sets: &[&'static CommandSet],
     values: &CommandSettingsValues,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
-    builder.with_storage(Box::new(crate::persist::NativeFiles::new(roots.to_vec())));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    for set in sets {
-        builder.add_set(set)?;
-    }
-    Ok(builder.freeze()?)
+    registry_on_storage(
+        Box::new(crate::persist::NativeFiles::new(roots.to_vec())),
+        values,
+        sets,
+    )
 }
 
 /// The names of the files at the root of the checkpoints.
@@ -2068,11 +2064,11 @@ impl crate::persist::StorageBackend for VanishingReads {
 fn a_point_gone_between_its_listing_and_its_reading_is_skipped() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     let _paths = dead_folder(&storage, 1)?;
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(VanishingReads(std::sync::Arc::clone(&storage))));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    let reader = builder.freeze()?;
+    let reader = registry_on_storage(
+        Box::new(VanishingReads(std::sync::Arc::clone(&storage))),
+        &settings(),
+        &[&DEMO_SET_OF],
+    )?;
     let listed = reader.checkpoints(&mut StorageCalls::immediate(reader.storage()))?;
     assert!(listed.is_empty(), "{listed:?}");
     Ok(())
@@ -2526,12 +2522,11 @@ impl crate::persist::StorageBackend for Watching {
 fn watched_registry(
     watching: &std::sync::Arc<Watching>,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(std::sync::Arc::clone(watching)));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    builder.add_set(&CLOSING_SET)?;
-    Ok(builder.freeze()?)
+    registry_on_storage(
+        Box::new(std::sync::Arc::clone(watching)),
+        &settings(),
+        &[&DEMO_SET_OF, &CLOSING_SET],
+    )
 }
 
 #[test]

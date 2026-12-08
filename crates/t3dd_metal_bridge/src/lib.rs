@@ -113,7 +113,7 @@ pub use surface::{
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
-pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
+pub use times::{PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{
     RegionOutcome, RetireOutcome, SliceRefused, UploadFull, UploadRing, UploadSlice,
     upload_slice_alignment,

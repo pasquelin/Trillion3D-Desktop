@@ -833,9 +833,4 @@ pub fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::
 }
 
 /// The invocation of a queued call.
-pub fn queued(ticket: CallTicket) -> InvocationId {
-    match ticket {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => panic!("answered at once: {envelope:?}"),
-    }
-}
+pub use t3dd_command::test_support::queued;

@@ -16,7 +16,7 @@ use crate::{
 use t3dd_settings::test_support::{interned, memory_facts, name_key};
 
 /// A profile of `selector`.
-fn profile(
+pub(crate) fn profile(
     registry: &DeclIndex,
     selector: &str,
     profile: &str,

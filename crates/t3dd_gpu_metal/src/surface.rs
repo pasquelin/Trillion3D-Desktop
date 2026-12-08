@@ -270,6 +270,64 @@ impl DeviceSurfaceBackend for MetalDevice {
 /// A presentation waiting for its time: the identity of its drawable and the image of the engine.
 type Pending = (usize, FrameIndex);
 
+/// What the realization keeps of the times of the presentations of a surface: the only history
+/// (`docs/design/gpu.md` amendment 34 line 2), the boundary handing each new time once.
+#[derive(Debug)]
+struct PresentedBook {
+    /// The presentations waiting for their time, oldest first; reserved at the making.
+    pending: VecDeque<Pending>,
+    /// The times of the presentations on the clock of the engine: the window of the last
+    /// `history_images` at its end, the vector reserved at twice that size and slid back.
+    history: Vec<PresentedTime>,
+    history_images: usize,
+    /// The times said estimated.
+    estimated: u64,
+    /// The times the full window of the history dropped, each replaced by a newer one.
+    overwritten: u64,
+}
+
+impl PresentedBook {
+    /// A book of `history_images` times, and of `pending` presentations waiting for theirs. Off
+    /// the image: it reserves both, once.
+    fn new(history_images: usize, pending: usize) -> Self {
+        Self {
+            pending: VecDeque::with_capacity(pending),
+            history: presented_history(history_images),
+            history_images,
+            estimated: 0,
+            overwritten: 0,
+        }
+    }
+
+    /// Enters `time`, handed by the boundary, on the clock of the engine by `gap`, with the image
+    /// of the engine its drawable was presented for; a time the full window drops is counted.
+    /// Cost: a search among the presentations waiting (a few) and a write; no allocation.
+    fn enter(&mut self, gap: ClockGap, time: bridge::PresentedTime) {
+        // A time of no presentation of this surface's (never: each is noted) is not entered.
+        let Some(frame) = take_pending(&mut self.pending, time.drawable_id) else {
+            return;
+        };
+        let kind = match time.kind {
+            bridge::PresentedKind::Shown => PresentedKind::Displayed,
+            bridge::PresentedKind::Replaced => PresentedKind::Replaced,
+            bridge::PresentedKind::Estimated => {
+                self.estimated += 1;
+                PresentedKind::Estimated
+            }
+        };
+        let dropped = push_presented_time(
+            &mut self.history,
+            self.history_images,
+            PresentedTime {
+                frame,
+                at: gap.engine(time.seconds),
+                kind,
+            },
+        );
+        self.overwritten += u64::from(dropped);
+    }
+}
+
 /// A surface of Metal.
 #[derive(Debug)]
 pub(crate) struct MetalSurface {
@@ -286,16 +344,8 @@ pub(crate) struct MetalSurface {
     mode: PresentMode,
     /// The gap between the clocks.
     gap: ClockGap,
-    /// The presentations waiting for their time, oldest first; reserved at the making.
-    pending: VecDeque<Pending>,
-    /// The times of the presentations on the clock of the engine: the window of the last
-    /// `history_images` at its end, the vector reserved at twice that size and slid back.
-    history: Vec<PresentedTime>,
-    history_images: usize,
-    /// The times the boundary entered, as the last reading counted them.
-    entered: u64,
-    /// The times said estimated.
-    estimated: u64,
+    /// The times of its presentations, and the presentations waiting for theirs.
+    times: PresentedBook,
 }
 
 impl MetalSurface {
@@ -350,61 +400,17 @@ impl MetalSurface {
             generation: 0,
             mode,
             gap: ClockGap::read(&making.clock),
-            pending: VecDeque::with_capacity(made.saturating_mul(PENDING_PER_IMAGE)),
-            history: presented_history(history_images),
-            history_images,
-            entered: 0,
-            estimated: 0,
+            times: PresentedBook::new(history_images, made.saturating_mul(PENDING_PER_IMAGE)),
         })
     }
 
-    /// Enters the times the boundary entered since the last reading, on the clock of the engine,
-    /// each with the image of the engine its drawable was presented for. Cost: a read of the
-    /// counts of the boundary and, per time new, a search among the presentations waiting (a
-    /// few) and a write; no allocation.
+    /// Enters each new time the boundary hands, once, oldest first (`docs/design/gpu.md`
+    /// amendment 34 line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
+    /// allocation, no read of the counts of the boundary.
     fn take_times(&mut self) {
-        let Self {
-            surface,
-            pending,
-            history,
-            history_images,
-            entered,
-            estimated,
-            gap,
-            ..
-        } = self;
-        let overwritten = surface.counters().times_overwritten;
-        let [older, newer] = surface.presented_times();
-        let held = older.len() + newer.len();
-        let total = (held as u64).saturating_add(overwritten);
-        let fresh = widen(t3dd_base::noise::saturated_u32_of(
-            total.saturating_sub(*entered),
-        ))
-        .min(held);
-        *entered = total;
-        for time in older.iter().chain(newer).skip(held - fresh) {
-            // A time of no presentation of this surface's (never: each is noted) is not entered.
-            let Some(frame) = take_pending(pending, time.drawable_id) else {
-                continue;
-            };
-            let kind = match time.kind {
-                bridge::PresentedKind::Shown => PresentedKind::Displayed,
-                bridge::PresentedKind::Replaced => PresentedKind::Replaced,
-                bridge::PresentedKind::Estimated => {
-                    *estimated += 1;
-                    PresentedKind::Estimated
-                }
-            };
-            push_presented_time(
-                history,
-                *history_images,
-                PresentedTime {
-                    frame,
-                    at: gap.engine(time.seconds),
-                    kind,
-                },
-            );
-        }
+        let (gap, times) = (self.gap, &mut self.times);
+        self.surface
+            .take_presented_times(&mut |time| times.enter(gap, time));
     }
 
     /// The image of `image`, taken out of its case: of this chain, else `gpu.stale_handle`.
@@ -564,7 +570,7 @@ impl SurfaceBackend for MetalSurface {
             Ok::<usize, bridge::BridgeError>(drawable)
         })?;
         let drawable = presented.map_err(refusal)?;
-        note_pending(&mut self.pending, drawable, frame);
+        note_pending(&mut self.times.pending, drawable, frame);
         Ok(if target.is_some() {
             TargetTime::Kept
         } else {
@@ -633,7 +639,7 @@ impl SurfaceBackend for MetalSurface {
     }
 
     fn presented_times(&self) -> &[PresentedTime] {
-        presented_window(&self.history, self.history_images)
+        presented_window(&self.times.history, self.times.history_images)
     }
 
     fn counters(&self) -> SurfaceCounters {
@@ -646,8 +652,9 @@ impl SurfaceBackend for MetalSurface {
             link_replaced: counts.link_replaced,
             delegate_off_main: counts.delegate_off_main,
             replaced_images: counts.skipped,
-            overwritten_times: counts.times_overwritten,
-            estimated_times: self.estimated,
+            overwritten_times: self.times.overwritten,
+            lost_times: counts.times_lost,
+            estimated_times: self.times.estimated,
             ..SurfaceCounters::default()
         }
     }

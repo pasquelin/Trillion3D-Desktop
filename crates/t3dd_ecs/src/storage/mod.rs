@@ -1794,8 +1794,7 @@ mod tests {
         let account = t3dd_alloc::declare_account("test.ecs.layout_changes")
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let stores = Stores::new(&types, account)?;
-        let rules =
-            crate::registry::rules::EcsRules::with_rules(crate::registry::rules::test_facts());
+        let rules = crate::test_support::test_rules();
         // A graph of two archetypes, those of the two layouts: a trim visits both.
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
         let key = types

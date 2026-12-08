@@ -1636,21 +1636,6 @@ fn each_context_ends_its_own_wait() {
     );
 }
 
-/// What the lot of `service` that read it said of the waits of the scenes: each world and the
-/// value that waits.
-fn scene_waits(service: &SettingsService) -> Vec<(TrackId, Option<u64>)> {
-    service
-        .pending_reloads(ReloadTarget::Scene)
-        .iter()
-        .map(|reload| {
-            (
-                reload.track,
-                reload.value.as_ref().and_then(SettingValue::as_unsigned),
-            )
-        })
-        .collect()
-}
-
 #[test]
 fn the_next_lot_releases_the_waits_a_lot_said() {
     let mut registry = registry(FactSet::new());
@@ -1667,14 +1652,17 @@ fn the_next_lot_releases_the_waits_a_lot_said() {
     );
     assert!(matches!(reply, ReplyOutcome::Written(Ok(_))), "{reply:?}");
     let _ = service.close_pass(&commands);
-    assert_eq!(scene_waits(&service), [(TrackId::from_raw(1), Some(3))]);
+    assert_eq!(
+        t3dd_settings::test_support::reload_waits(&service, ReloadTarget::Scene),
+        [(TrackId::from_raw(1), Some(3))]
+    );
     // The next lot opens: what the lot before said is released before any series, and a lot
     // without a write of it says nothing of it.
     service.begin_lot(Nanos(2), &commands);
-    assert!(scene_waits(&service).is_empty());
+    assert!(t3dd_settings::test_support::reload_waits(&service, ReloadTarget::Scene).is_empty());
     service.apply_waiting();
     let _ = service.close_pass(&commands);
-    assert!(scene_waits(&service).is_empty());
+    assert!(t3dd_settings::test_support::reload_waits(&service, ReloadTarget::Scene).is_empty());
 }
 
 #[test]

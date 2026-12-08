@@ -1131,10 +1131,8 @@ mod tests {
     use t3dd_reflect::Reflect;
 
     use super::*;
+    use crate::ReflectedValues;
     use crate::registry::decl::{Component, ComponentSet};
-    use crate::registry::frozen::TypeRegistry;
-    use crate::registry::rules::test_facts;
-    use crate::{EcsRules, ReflectedValues};
 
     /// A value written by the walk.
     #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
@@ -1179,10 +1177,7 @@ mod tests {
 
     /// A world of the module `walk`, on a machine of a cache of 128 KiB.
     fn walk_world() -> Result<World, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&WALK_TYPES);
-        let facts = test_facts();
-        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+        crate::test_support::world_of_sets(&[&WALK_TYPES])
     }
 
     /// A walk finds the column of each type of the query once per archetype, never once per

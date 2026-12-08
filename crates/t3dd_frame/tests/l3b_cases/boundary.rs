@@ -27,7 +27,6 @@ use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::STEPS_TO_SLEEP;
 use super::global::{calls_source, served_tally_rig};
-use super::service::home_service;
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
@@ -163,10 +162,7 @@ impl Bench {
             at,
             ..CallRequest::json(name, args)
         };
-        match self.registry.call(&mut self.source, request) {
-            CallTicket::Queued(invocation) => invocation,
-            CallTicket::Ready(envelope) => panic!("{name} answered at once: {:?}", envelope.status),
-        }
+        t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
     }
 
     /// The tally of the world of `track`, at home.
@@ -905,7 +901,11 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
         let write = session_write("trial.track.weight@main", value);
-        assert!(home_service(&mut rig).push(write).is_ok());
+        assert!(
+            super::home_settings::home_settings(&mut rig)
+                .push(write)
+                .is_ok()
+        );
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(u64::from(round) * STEP_120)));
     }
