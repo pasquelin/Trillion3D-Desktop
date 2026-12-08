@@ -1,8 +1,10 @@
 //! The readings of the Apple systems (macOS, iOS and iPadOS, tvOS, visionOS): kernel keys,
-//! through `sysctl`. One kernel for all of them; iOS, iPadOS, tvOS and visionOS are
-//! designed, not measured.
+//! through `sysctl`, and each change of the memory pressure, through the system's signal
+//! (`t3dd_apple_pressure_signal`). One kernel for all of them; iOS, iPadOS, tvOS and visionOS
+//! are designed, not measured.
 
 use sysctl::{Ctl, CtlType, Sysctl};
+use t3dd_apple_pressure_signal::SystemPressure;
 
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{MemoryPressure, PressureReading, PressureSource, PressureThresholds};
@@ -65,20 +67,35 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     )
 }
 
-/// Reads the kernel's pressure level.
+/// Reads the kernel's pressure level: once the system's signal is armed, the level it last
+/// posted, one atomic load; else the kernel key at each reading.
 pub(crate) struct PressureProbe {
-    /// The key, found once with its type: each reading then goes by name.
+    /// The key, found once with its type: each reading of it then goes by name.
     key: Option<Ctl>,
+    /// Whether the system's signal is armed: the key is then read once, at creation, and
+    /// each change of level comes from the signal.
+    signal_armed: bool,
+    /// The level the key gave when the signal was armed: in force until the signal posts
+    /// its first change.
+    at_arming: PressureReading,
 }
 
 impl PressureProbe {
+    /// Arms the system's signal, then reads the key once (two allocations, at creation, off
+    /// the frame): armed first, so that a change between the two is not lost.
     pub(crate) fn new() -> Self {
+        let key = Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok();
+        let signal_armed = t3dd_apple_pressure_signal::arm();
+        let at_arming = read_key(key.as_ref());
         Self {
-            key: Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok(),
+            key,
+            signal_armed,
+            at_arming,
         }
     }
 
-    /// The pressure and the allowed memory now. Allocates twice (the kernel key's library
+    /// The pressure and the allowed memory now. With the signal armed, allocates nothing and
+    /// calls nothing of the system; without it, allocates twice (the kernel key's library
     /// reads into a buffer of its own), on the service thread, at the pressure interval.
     pub(super) fn read_system(
         &mut self,
@@ -93,23 +110,38 @@ impl PressureProbe {
         }
     }
 
-    /// The kernel's level.
+    /// The kernel's level: the signal's last, or the key's.
     fn pressure(&self) -> PressureReading {
-        let Some(key) = &self.key else {
-            return PressureReading::unreadable("the kernel's pressure key is missing");
-        };
-        match key.value().ok().as_ref().and_then(integer_of) {
-            Some(level) => PressureReading {
-                level: if level >= KERNEL_PRESSURE_CRITICAL {
-                    MemoryPressure::Critical
-                } else if level >= KERNEL_PRESSURE_WARNING {
-                    MemoryPressure::Warning
-                } else {
-                    MemoryPressure::Normal
-                },
-                source: PressureSource::KernelLevel,
-            },
-            None => PressureReading::unreadable("the kernel's pressure key cannot be read"),
+        if !self.signal_armed {
+            return read_key(self.key.as_ref());
         }
+        t3dd_apple_pressure_signal::latest().map_or(self.at_arming, |posted| PressureReading {
+            level: match posted {
+                SystemPressure::Normal => MemoryPressure::Normal,
+                SystemPressure::Warning => MemoryPressure::Warning,
+                SystemPressure::Critical => MemoryPressure::Critical,
+            },
+            source: PressureSource::KernelLevel,
+        })
+    }
+}
+
+/// The kernel's level, read from its key.
+fn read_key(key: Option<&Ctl>) -> PressureReading {
+    let Some(key) = key else {
+        return PressureReading::unreadable("the kernel's pressure key is missing");
+    };
+    match key.value().ok().as_ref().and_then(integer_of) {
+        Some(level) => PressureReading {
+            level: if level >= KERNEL_PRESSURE_CRITICAL {
+                MemoryPressure::Critical
+            } else if level >= KERNEL_PRESSURE_WARNING {
+                MemoryPressure::Warning
+            } else {
+                MemoryPressure::Normal
+            },
+            source: PressureSource::KernelLevel,
+        },
+        None => PressureReading::unreadable("the kernel's pressure key cannot be read"),
     }
 }

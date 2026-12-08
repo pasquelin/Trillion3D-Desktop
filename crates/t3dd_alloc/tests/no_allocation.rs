@@ -165,17 +165,9 @@ fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// Fixed (measured, `core.md` amendment 47): the allocations of one reading of the pressure on
-/// the Apple systems, in the kernel key's library (the key's name made a C string, the
-/// value's buffer); reading the key by its identifier made five.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-const APPLE_PRESSURE_READING_ALLOCATIONS: u64 = 2;
-
+/// On the Apple systems, a reading of the pressure takes the level the system's signal posted
+/// (`core.md` amendment 47): nothing allocated. Reading the kernel key instead allocates twice
+/// by its typed name, five times by its identifier; either makes this test fail.
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -183,7 +175,7 @@ const APPLE_PRESSURE_READING_ALLOCATIONS: u64 = 2;
     target_os = "visionos"
 ))]
 #[test]
-fn a_pressure_reading_on_the_apple_systems_allocates_twice() -> Outcome {
+fn a_pressure_reading_on_the_apple_systems_allocates_nothing() -> Outcome {
     let facts =
         t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
     let values = t3dd_alloc::test_support::desktop_values(facts.page_bytes, facts.allowed_bytes);
@@ -197,6 +189,6 @@ fn a_pressure_reading_on_the_apple_systems_allocates_twice() -> Outcome {
             std::hint::black_box(watcher.poll(false));
         }
     });
-    assert_eq!(counted, POLLS * APPLE_PRESSURE_READING_ALLOCATIONS);
+    assert_eq!(counted, 0);
     Ok(())
 }

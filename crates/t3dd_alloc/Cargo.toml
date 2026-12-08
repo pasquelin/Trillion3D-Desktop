@@ -52,9 +52,12 @@ mimalloc = { workspace = true, features = ["extended"] }
 mimalloc = { workspace = true }
 
 # The readings of the machine, per system: the Apple systems the crate supports (not
-# watchOS, where `sysctl` does not build its interface) read the kernel keys...
+# watchOS, where `sysctl` does not build its interface) read the kernel keys, and take each
+# change of the memory pressure from the system's signal, through its boundary crate
+# (docs/design/core.md amendment 47)...
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 sysctl = { workspace = true }
+t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal" }
 
 # ...Linux, Android and Windows read the page, the physical and available memory and the
 # control group limit through safe libraries...
@@ -76,6 +79,11 @@ allocation-counter = { workspace = true }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed.
 t3dd_alloc = { path = ".", features = ["test-support"] }
+
+# The tests of the reading of the pressure on the Apple systems post a level as the system's
+# signal does (`deliver_for_test`).
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal", features = ["test-support"] }
 
 [features]
 # The allocator that counts every allocation of the process, for the blocking test of
