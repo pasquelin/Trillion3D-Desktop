@@ -118,7 +118,6 @@ fn drive(parts: StartParts, word: &LastWord) -> AwayEnd {
     let refused = |refusal| AwayEnd {
         run: Some(Err(refusal)),
         report: ExitReport::of_run(ExitCause::Asked),
-        journal_file: false,
     };
     let mut engine = match start::with_conductor(parts) {
         Ok(engine) => engine,
@@ -146,7 +145,6 @@ fn drive(parts: StartParts, word: &LastWord) -> AwayEnd {
     AwayEnd {
         run,
         report: engine.stop(),
-        journal_file: false,
     }
 }
 
@@ -158,7 +156,8 @@ fn drive(parts: StartParts, word: &LastWord) -> AwayEnd {
 struct LastWord {
     to_main: Sender<ToMain>,
     end: Option<AwayEnd>,
-    /// Whether the journal writes a file the main thread closes, written by the stop.
+    /// Whether the journal writes a file the main thread closes, written by the stop, the main
+    /// thread reading it once this word came.
     journal_file: Arc<AtomicBool>,
     /// Raised once the run of the conductor ended.
     run_over: Arc<AtomicBool>,
@@ -182,8 +181,7 @@ impl Drop for LastWord {
             let _asked = catch_unwind(AssertUnwindSafe(|| leave.ask()));
             drop(leave);
         }
-        let mut end = self.end.take().unwrap_or_else(AwayEnd::panicked);
-        end.journal_file = self.journal_file.load(Ordering::Relaxed);
+        let end = self.end.take().unwrap_or_else(AwayEnd::panicked);
         let _told = self.to_main.send(ToMain::Ended(Box::new(end)));
         #[cfg(test)]
         tests::last_word_sent();
@@ -222,10 +220,11 @@ pub(super) fn start_away(
     let (orders, taken) = channel();
     let (alive_held, alive) = channel();
     let run_over = Arc::new(AtomicBool::new(false));
+    let journal_file = Arc::new(AtomicBool::new(false));
     let mut word = LastWord {
         to_main,
         end: None,
-        journal_file: Arc::new(AtomicBool::new(false)),
+        journal_file: Arc::clone(&journal_file),
         run_over: Arc::clone(&run_over),
         leave: Some(leave),
         taken: Some(taken),
@@ -262,6 +261,7 @@ pub(super) fn start_away(
                     conductor,
                     ran: false,
                     run_over: Arc::clone(&run_over),
+                    journal_file: Arc::clone(&journal_file),
                     waiting,
                     loop_fault: RefCell::new(None),
                     end: RefCell::new(None),
@@ -297,21 +297,18 @@ fn wait_for_the_end(alive: &Receiver<()>) {
 }
 
 /// What the thread of the conductor said at its end: the outcome of the run, until a run takes
-/// it, the report of the stop, and whether the main thread closes the file of the journal.
+/// it, and the report of the stop.
 struct AwayEnd {
     run: Option<Result<ExitReport, EngineError>>,
     report: ExitReport,
-    journal_file: bool,
 }
 
 impl AwayEnd {
-    /// The end of a thread of the conductor that ended on a panic: the stop, as it unwound,
-    /// closed the file of the journal.
+    /// The end of a thread of the conductor that ended on a panic.
     fn panicked() -> Self {
         Self {
             run: Some(Err(conductor_panicked())),
             report: ExitReport::of_run(ExitCause::StoppedOnPanic),
-            journal_file: false,
         }
     }
 }
@@ -327,6 +324,9 @@ pub(crate) struct AwayEngine {
     ran: bool,
     /// Raised by the thread of the conductor once its run ended.
     run_over: Arc<AtomicBool>,
+    /// Whether the journal writes a file this thread closes, written by the stop of the thread
+    /// of the conductor; lowered once closed.
+    journal_file: Arc<AtomicBool>,
     /// A loop given during the start, before the run.
     waiting: Option<Box<dyn MainThreadLoop>>,
     /// The fault the loop left on, until the run gives it.
@@ -465,12 +465,8 @@ impl AwayEngine {
     /// journal the stop left open, what the loop said at its end written; once.
     fn after_the_end(&self) {
         wait_for_the_end(&self.alive);
-        let close = self
-            .end
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|end| core::mem::take(&mut end.journal_file));
-        if close {
+        // The last word came after the stop wrote it, through the queue.
+        if self.journal_file.swap(false, Ordering::Relaxed) {
             stop::close_journal_file();
         }
     }
