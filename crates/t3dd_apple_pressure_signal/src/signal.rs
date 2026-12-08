@@ -20,7 +20,7 @@ pub enum SystemPressure {
     Critical,
 }
 
-/// Fixed (format): the level held when the system has posted none yet.
+/// Fixed (format): the level held when nothing was posted yet.
 const NOTHING_POSTED: u8 = 0;
 /// Fixed (format): the held value of [`SystemPressure::Normal`].
 const HELD_NORMAL: u8 = 1;
@@ -28,6 +28,15 @@ const HELD_NORMAL: u8 = 1;
 const HELD_WARNING: u8 = 2;
 /// Fixed (format): the held value of [`SystemPressure::Critical`].
 const HELD_CRITICAL: u8 = 3;
+/// Fixed (format): the bit of the held value that marks a level to read again: an event came
+/// whose level neither the key nor its flags told. Kept in the same atomic as the level, so
+/// that one compare-and-set settles both.
+const TO_READ_AGAIN: u8 = 0x80;
+
+/// What a reader of the level asks the key when the source posts an event: the kernel's level
+/// now, `None` when the key cannot be read. Given by the reader at [`arm`]; called on the
+/// system's thread, it must neither lock nor panic.
+pub type ReadKey = fn() -> Option<SystemPressure>;
 
 impl SystemPressure {
     /// The value held for the level.
@@ -39,9 +48,10 @@ impl SystemPressure {
         }
     }
 
-    /// The level of a held value; `None` when nothing was posted.
+    /// The level of a held value, its mark of a level to read again left out; `None` when
+    /// nothing was posted.
     const fn of_held(held: u8) -> Option<Self> {
-        match held {
+        match held & !TO_READ_AGAIN {
             HELD_NORMAL => Some(Self::Normal),
             HELD_WARNING => Some(Self::Warning),
             HELD_CRITICAL => Some(Self::Critical),
@@ -49,17 +59,23 @@ impl SystemPressure {
         }
     }
 
-    /// The level of the flags of an event of the source, the strongest when several are set
-    /// (events coalesce while the handler runs); `None` when none of the three is set.
-    fn of_flags(flags: usize) -> Option<Self> {
-        LEVEL_FLAGS
+    /// The level of the flags of an event when exactly one of the three is set. The queue
+    /// merges the flags of the events it holds while the handler runs: after a rise then a
+    /// fall, `CRITICAL | NORMAL`, which says neither the order nor the level now; such an event
+    /// gives `None`, as does one with no flag.
+    fn of_one_flag(flags: usize) -> Option<Self> {
+        let mut set = LEVEL_FLAGS
             .into_iter()
-            .find(|&(flag, _)| bit_of(flag).is_some_and(|bit| flags & bit != 0))
-            .map(|(_, level)| level)
+            .filter(|&(flag, _)| bit_of(flag).is_some_and(|bit| flags & bit != 0));
+        match (set.next(), set.next()) {
+            (Some((_, level)), None) => Some(level),
+            _ => None,
+        }
     }
 }
 
-/// The flag of each level in the events of the source, strongest first.
+/// Fixed (format): the flag of each of the three levels the system defines for the events of
+/// the source, strongest first.
 const LEVEL_FLAGS: [(dispatch_source_memorypressure_flags_t, SystemPressure); 3] = [
     (
         dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -81,43 +97,119 @@ fn bit_of(flag: dispatch_source_memorypressure_flags_t) -> Option<usize> {
     usize::try_from(flag.0).ok()
 }
 
-/// The last level the system posted, `NOTHING_POSTED` before the first. Relaxed everywhere: a
-/// value read alone, which orders nothing else.
+/// What the signal holds now, taken in one load: the level, and whether it is to be read again.
+/// Given back to [`settle`], which changes it only if nothing was posted since.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Posted {
+    /// The held value.
+    held: u8,
+}
+
+impl Posted {
+    /// The level held; `None` when nothing was posted.
+    pub const fn level(self) -> Option<SystemPressure> {
+        SystemPressure::of_held(self.held)
+    }
+
+    /// Whether the reader must read the key to know the level: nothing posted, a level to read
+    /// again, or a level other than normal (an event the system never sent would freeze it;
+    /// at normal, the system tells a rise).
+    pub const fn to_read(self) -> bool {
+        self.held != HELD_NORMAL
+    }
+
+    /// `level`, marked to read again or not, for the tests of the readers.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub const fn for_test(level: Option<SystemPressure>, to_read_again: bool) -> Self {
+        let held = match level {
+            Some(level) => level.held(),
+            None => NOTHING_POSTED,
+        };
+        Self {
+            held: if to_read_again {
+                held | TO_READ_AGAIN
+            } else {
+                held
+            },
+        }
+    }
+}
+
+/// The level the signal holds and its mark, `NOTHING_POSTED` before the first. Relaxed
+/// everywhere: a value read alone, which orders nothing else; its changes by the reader go
+/// through a compare-and-set.
 static LEVEL: AtomicU8 = AtomicU8::new(NOTHING_POSTED);
 
-/// The source, created and activated once per process and kept for its whole life; `None`
-/// when it could not be created.
-static SOURCE: OnceLock<Option<DispatchRetained<DispatchSource>>> = OnceLock::new();
+/// What the handler finds: the source, created once per process and kept for its whole life,
+/// and the reader's reading of the key.
+struct Armed {
+    /// The source.
+    source: DispatchRetained<DispatchSource>,
+    /// The reading of the key at each event.
+    read_key: ReadKey,
+}
 
-/// Arms the signal: creates the source on the first call and activates it, so that each later
-/// change of level reaches [`latest`]. Whether the signal is armed; later calls cost one load.
-pub fn arm() -> bool {
+/// The source and the reading of the key; `None` when the source could not be created.
+static ARMED: OnceLock<Option<Armed>> = OnceLock::new();
+
+/// Fixed (test): whether [`arm`] activates the source it creates. Not in the tests, nor in a
+/// build that opens the test aids: there [`deliver_for_test`] is the only writer of the level,
+/// and no real event of the machine can change a level a test posted.
+const ACTIVATES: bool = !cfg!(any(test, all(feature = "test-support", debug_assertions)));
+
+/// Arms the signal: creates the source on the first call, with `read_key` as the reading of the
+/// key at each event, and activates it, so that each later change of level reaches [`posted`].
+/// Whether the signal is armed; later calls cost one load, and their `read_key` is not taken.
+pub fn arm(read_key: ReadKey) -> bool {
     let mut created = false;
-    let source = SOURCE.get_or_init(|| {
+    let armed = ARMED.get_or_init(|| {
         created = true;
-        create()
+        create().map(|source| Armed { source, read_key })
     });
-    if created && let Some(source) = source {
-        // Activated once it is in `SOURCE`, where the handler finds it.
-        source.activate();
+    if created
+        && ACTIVATES
+        && let Some(armed) = armed
+    {
+        // Activated once it is in `ARMED`, where the handler finds it.
+        armed.source.activate();
     }
-    source.is_some()
+    armed.is_some()
 }
 
-/// The last level the system posted since [`arm`]; `None` until the first change, or when the
-/// signal is not armed. One atomic load: no allocation, no call to the system.
-pub fn latest() -> Option<SystemPressure> {
-    SystemPressure::of_held(LEVEL.load(Ordering::Relaxed))
+/// What the signal holds now. One atomic load: no allocation, no call to the system.
+pub fn posted() -> Posted {
+    Posted {
+        held: LEVEL.load(Ordering::Relaxed),
+    }
 }
 
-/// Posts `level` as the system's handler does, for the tests of the readers of the level.
+/// Sets the level to what the reader read from the key, `read`, or, when the key could not be
+/// read (`None`), marks the level held to be read again; only if the signal still holds
+/// `seen`: an event posted meanwhile is newer than the reading, and is kept. Whether it was
+/// set.
+pub fn settle(seen: Posted, read: Option<SystemPressure>) -> bool {
+    settle_in(&LEVEL, seen, read)
+}
+
+/// [`settle`] on `level`.
+fn settle_in(level: &AtomicU8, seen: Posted, read: Option<SystemPressure>) -> bool {
+    let new = read.map_or(seen.held | TO_READ_AGAIN, SystemPressure::held);
+    level
+        .compare_exchange(seen.held, new, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// Posts `level` as the system's handler does when it reads it, for the tests of the readers of
+/// the level.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn deliver_for_test(level: SystemPressure) {
     LEVEL.store(level.held(), Ordering::Relaxed);
 }
 
-/// The source of the memory pressure events, inactive, its handler set; `None` when the mask
-/// of the three levels does not fit the system's word (it always does on these systems).
+/// The source of the memory pressure events, inactive, its handler set. `None` only when the
+/// mask of the three levels does not fit the system's word (it always does on these systems):
+/// that is the one case the reader's fallback to the key covers. Were the system to give back
+/// NULL, `dispatch2` would panic; it does not with these arguments (the `// SAFETY:` below).
 fn create() -> Option<DispatchRetained<DispatchSource>> {
     let mask = LEVEL_FLAGS
         .into_iter()
@@ -133,21 +225,32 @@ fn create() -> Option<DispatchRetained<DispatchSource>> {
     // (4) no queue: the source then runs its handler on the default global queue. With valid
     // arguments the system never gives back NULL, so the wrapper's check for it never fires.
     // The source is created inactive, its handler is set before it is activated, and it is
-    // activated once and never released (it lives in a `static`), as the system asks of a
-    // source before it is disposed of.
+    // never released (it lives in a `static`): a source the system never disposes of needs no
+    // activation before it goes, which spares the tests theirs (`ACTIVATES`).
     let source = unsafe { DispatchSource::new(kind, 0, mask, None) };
     source.set_event_handler_f(on_pressure_event);
     Some(source)
 }
 
-/// The handler the system calls on a thread of its own at each change of level: the level of
-/// the event, put in `LEVEL`. No allocation, no lock, nothing that can unwind.
+/// The handler the system calls on a thread of its own at each event, outside any frame;
+/// events are rare. No lock, nothing that can unwind.
 extern "C" fn on_pressure_event(_context: *mut c_void) {
-    let Some(Some(source)) = SOURCE.get() else {
+    let Some(Some(armed)) = ARMED.get() else {
         return;
     };
-    if let Some(level) = SystemPressure::of_flags(source.data()) {
-        LEVEL.store(level.held(), Ordering::Relaxed);
+    take_event(&LEVEL, armed.source.data(), armed.read_key);
+}
+
+/// Takes an event of flags `flags` into `level`: the key read again, as the flags merged by the
+/// queue may not say the level now; when it cannot be read, the flag alone if only one is set;
+/// else the level held is kept and marked to read again, which the reader settles at its next
+/// pass.
+fn take_event(level: &AtomicU8, flags: usize, read_key: ReadKey) {
+    match read_key().or_else(|| SystemPressure::of_one_flag(flags)) {
+        Some(read) => level.store(read.held(), Ordering::Relaxed),
+        None => {
+            level.fetch_or(TO_READ_AGAIN, Ordering::Relaxed);
+        }
     }
 }
 
@@ -155,44 +258,100 @@ extern "C" fn on_pressure_event(_context: *mut c_void) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_strongest_flag_of_an_event_is_its_level() {
+    /// The bits of the three flags: normal, warning, critical.
+    fn bits() -> (usize, usize, usize) {
         let bit = |flag| bit_of(flag).unwrap_or(0);
-        let normal = bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL);
-        let warn = bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN);
-        let critical =
-            bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL);
+        (
+            bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL),
+            bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN),
+            bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL),
+        )
+    }
+
+    fn key_normal() -> Option<SystemPressure> {
+        Some(SystemPressure::Normal)
+    }
+
+    fn key_unreadable() -> Option<SystemPressure> {
+        None
+    }
+
+    #[test]
+    fn merged_flags_take_the_level_of_the_key() {
+        let (normal, warn, critical) = bits();
+        // A rise then a fall, merged by the queue: the key says normal.
+        let level = AtomicU8::new(HELD_WARNING);
+        take_event(&level, critical | normal, key_normal);
         assert_eq!(
-            SystemPressure::of_flags(normal),
+            SystemPressure::of_held(level.load(Ordering::Relaxed)),
             Some(SystemPressure::Normal)
         );
+        // The key unreadable: one flag alone gives its level.
+        take_event(&level, warn, key_unreadable);
+        assert_eq!(level.load(Ordering::Relaxed), HELD_WARNING);
+        // The key unreadable and the flags merged: the level kept, marked to read again.
+        take_event(&level, critical | normal, key_unreadable);
+        assert_eq!(level.load(Ordering::Relaxed), HELD_WARNING | TO_READ_AGAIN);
+        let marked = Posted {
+            held: level.load(Ordering::Relaxed),
+        };
+        assert_eq!(marked.level(), Some(SystemPressure::Warning));
+        assert!(marked.to_read());
+        assert_eq!(SystemPressure::of_one_flag(0), None);
+        assert_eq!(SystemPressure::of_one_flag(warn | critical), None);
         assert_eq!(
-            SystemPressure::of_flags(warn),
-            Some(SystemPressure::Warning)
-        );
-        assert_eq!(
-            SystemPressure::of_flags(normal | warn | critical),
+            SystemPressure::of_one_flag(critical),
             Some(SystemPressure::Critical)
         );
-        assert_eq!(SystemPressure::of_flags(0), None);
+    }
+
+    #[test]
+    fn a_settled_level_gives_way_to_a_newer_event() {
+        let level = AtomicU8::new(HELD_CRITICAL);
+        let seen = Posted {
+            held: level.load(Ordering::Relaxed),
+        };
+        assert!(seen.to_read());
+        // An event comes between the load and the reading of the key: it stays.
+        level.store(HELD_WARNING, Ordering::Relaxed);
+        assert!(!settle_in(&level, seen, Some(SystemPressure::Normal)));
+        assert_eq!(level.load(Ordering::Relaxed), HELD_WARNING);
+        // Nothing came: the reading settles it, its mark cleared.
+        let seen = Posted {
+            held: HELD_WARNING | TO_READ_AGAIN,
+        };
+        level.store(seen.held, Ordering::Relaxed);
+        assert!(settle_in(&level, seen, Some(SystemPressure::Normal)));
+        let now = Posted {
+            held: level.load(Ordering::Relaxed),
+        };
+        assert_eq!(now.level(), Some(SystemPressure::Normal));
+        assert!(!now.to_read());
+        // A key unreadable at arming: nothing posted, then marked to read again.
+        let empty = AtomicU8::new(NOTHING_POSTED);
+        assert!(settle_in(&empty, Posted::for_test(None, false), None));
+        assert_eq!(empty.load(Ordering::Relaxed), TO_READ_AGAIN);
+        assert!(
+            Posted {
+                held: TO_READ_AGAIN
+            }
+            .to_read()
+        );
+    }
+
+    #[test]
+    fn the_signal_arms_once_without_activating_in_the_tests() {
+        const { assert!(!ACTIVATES) };
+        assert!(arm(key_normal));
+        assert!(arm(key_unreadable));
+        assert!(ARMED.get().is_some_and(Option::is_some));
         for level in [
             SystemPressure::Normal,
             SystemPressure::Warning,
             SystemPressure::Critical,
         ] {
             assert_eq!(SystemPressure::of_held(level.held()), Some(level));
+            assert_eq!(Posted::for_test(Some(level), false).level(), Some(level));
         }
-        assert_eq!(SystemPressure::of_held(NOTHING_POSTED), None);
-    }
-
-    #[test]
-    fn the_signal_arms_once_and_a_posted_level_is_read() {
-        assert!(arm());
-        assert!(arm());
-        assert!(SOURCE.get().is_some_and(Option::is_some));
-        deliver_for_test(SystemPressure::Warning);
-        assert_eq!(latest(), Some(SystemPressure::Warning));
-        deliver_for_test(SystemPressure::Normal);
-        assert_eq!(latest(), Some(SystemPressure::Normal));
     }
 }

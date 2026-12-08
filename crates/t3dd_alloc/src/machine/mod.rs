@@ -208,8 +208,10 @@ impl PressureProbe {
     /// `total_bytes` or, when it is absent, against `unread_total_bytes`
     /// (`memory.unread_total_bytes`): the reading of the system, its allowed memory said as
     /// `allowance_origin` says. The one reading of a probe: no caller sees the origin the
-    /// system gives before that rule. Allocates a little, on the service thread, at the
-    /// pressure interval.
+    /// system gives before that rule. On the service thread, at the pressure interval; what
+    /// it allocates is the system's reading: nothing on the Apple systems at the normal level
+    /// (the signal's level), two allocations there under pressure (the key read again), and
+    /// the readings of the libraries and of the kernel files elsewhere.
     pub(crate) fn read(
         &mut self,
         thresholds: &PressureThresholds,

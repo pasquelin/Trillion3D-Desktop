@@ -3,8 +3,10 @@
 //! (`t3dd_apple_pressure_signal`). One kernel for all of them; iOS, iPadOS, tvOS and visionOS
 //! are designed, not measured.
 
+use std::sync::OnceLock;
+
 use sysctl::{Ctl, CtlType, Sysctl};
-use t3dd_apple_pressure_signal::SystemPressure;
+use t3dd_apple_pressure_signal::{Posted, SystemPressure};
 
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{MemoryPressure, PressureReading, PressureSource, PressureThresholds};
@@ -67,8 +69,8 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     )
 }
 
-/// Reads the kernel's pressure level: once the system's signal is armed, the level it last
-/// posted, one atomic load; else the kernel key at each reading.
+/// Reads the kernel's pressure level: once the system's signal is armed, the level it holds,
+/// one atomic load at the normal level; else the kernel key at each reading.
 pub(crate) struct PressureProbe {
     /// Where each reading takes the level.
     source: LevelSource,
@@ -76,32 +78,45 @@ pub(crate) struct PressureProbe {
 
 /// Where a reading of the pressure takes the level.
 enum LevelSource {
-    /// The system's signal is armed: each change of level comes from it; until its first,
-    /// the level the key gave at arming is in force.
-    Signal { at_arming: PressureReading },
-    /// The signal could not be armed: the key, found once with its type, read by name at
-    /// each reading.
-    Key(Option<Ctl>),
+    /// The system's signal is armed: at the normal level, each rise comes from it; under
+    /// pressure, or when it marks a level to read again, the key is read at each pass.
+    Signal,
+    /// The signal could not be armed: the key, read by name at each reading.
+    Key,
+}
+
+/// The pressure key, found once with its type, shared by the probes and by the signal's
+/// handler; `None` when it is missing.
+static PRESSURE_CTL: OnceLock<Option<Ctl>> = OnceLock::new();
+
+/// The pressure key; found at the first call (on the service thread, before the signal is
+/// armed, so that the handler only reads it).
+fn pressure_key() -> Option<&'static Ctl> {
+    PRESSURE_CTL
+        .get_or_init(|| Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok())
+        .as_ref()
 }
 
 impl PressureProbe {
-    /// Arms the system's signal, then reads the key once (two allocations, at creation, off
-    /// the frame): armed first, so that a change between the two is not lost.
+    /// Finds the key, arms the system's signal, then reads the key once (two allocations, at
+    /// creation, off the frame) and gives the level to the signal: armed first, so that a
+    /// change between the two is not lost; a key unreadable then marks the level to read again.
     pub(crate) fn new() -> Self {
-        let key = Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok();
-        let source = if t3dd_apple_pressure_signal::arm() {
-            LevelSource::Signal {
-                at_arming: read_key(key.as_ref()),
-            }
+        let _found = pressure_key();
+        let source = if t3dd_apple_pressure_signal::arm(signal_key_level) {
+            let seen = t3dd_apple_pressure_signal::posted();
+            let _settled = t3dd_apple_pressure_signal::settle(seen, system_level(read_key()));
+            LevelSource::Signal
         } else {
-            LevelSource::Key(key)
+            LevelSource::Key
         };
         Self { source }
     }
 
-    /// The pressure and the allowed memory now. With the signal armed, allocates nothing and
-    /// calls nothing of the system; without it, allocates twice (the kernel key's library
-    /// reads into a buffer of its own), on the service thread, at the pressure interval.
+    /// The pressure and the allowed memory now. With the signal armed at the normal level,
+    /// allocates nothing and calls nothing of the system; under pressure, or without the
+    /// signal, allocates twice (the kernel key's library reads into a buffer of its own), on
+    /// the service thread, at the pressure interval.
     pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,
@@ -115,27 +130,76 @@ impl PressureProbe {
         }
     }
 
-    /// The kernel's level: the signal's last, or the key's.
+    /// The kernel's level: the signal's, the key's when the signal asks it.
     fn pressure(&self) -> PressureReading {
-        match &self.source {
-            LevelSource::Key(key) => read_key(key.as_ref()),
-            LevelSource::Signal { at_arming } => {
-                t3dd_apple_pressure_signal::latest().map_or(*at_arming, |posted| PressureReading {
-                    level: match posted {
-                        SystemPressure::Normal => MemoryPressure::Normal,
-                        SystemPressure::Warning => MemoryPressure::Warning,
-                        SystemPressure::Critical => MemoryPressure::Critical,
-                    },
-                    source: PressureSource::KernelLevel,
-                })
+        match self.source {
+            LevelSource::Key => read_key(),
+            LevelSource::Signal => {
+                let seen = t3dd_apple_pressure_signal::posted();
+                let (reading, read) = under_signal(seen, read_key);
+                if let Some(read) = read {
+                    let _settled = t3dd_apple_pressure_signal::settle(seen, read);
+                }
+                reading
             }
         }
     }
 }
 
+/// The reading under the signal, which held `seen`: the level held, while it is normal and not
+/// marked; else the key read (`read_key`), and what to give back to the signal (`Some`): the
+/// level read, or `None` when the key cannot be read, which keeps the level held, marked.
+fn under_signal(
+    seen: Posted,
+    read_key: impl FnOnce() -> PressureReading,
+) -> (PressureReading, Option<Option<SystemPressure>>) {
+    let held = seen.level().map(|level| PressureReading {
+        level: engine_level(level),
+        source: PressureSource::SystemSignal,
+    });
+    if !seen.to_read() {
+        return (held.unwrap_or_else(read_key), None);
+    }
+    let read = read_key();
+    match (system_level(read), held) {
+        (Some(level), _) => (read, Some(Some(level))),
+        (None, Some(held)) => (held, Some(None)),
+        (None, None) => (read, Some(None)),
+    }
+}
+
+/// The level of the signal, in the engine's words.
+const fn engine_level(level: SystemPressure) -> MemoryPressure {
+    match level {
+        SystemPressure::Normal => MemoryPressure::Normal,
+        SystemPressure::Warning => MemoryPressure::Warning,
+        SystemPressure::Critical => MemoryPressure::Critical,
+    }
+}
+
+/// The level of a reading of the key, in the signal's words; `None` when it was not read.
+const fn system_level(reading: PressureReading) -> Option<SystemPressure> {
+    if let PressureSource::Unreadable { .. } = reading.source {
+        return None;
+    }
+    Some(match reading.level {
+        MemoryPressure::Normal => SystemPressure::Normal,
+        MemoryPressure::Warning => SystemPressure::Warning,
+        MemoryPressure::Critical => SystemPressure::Critical,
+    })
+}
+
+/// The key's level for the signal's handler, on the system's thread, outside any frame: no
+/// lock (the key is found before the signal is armed), and nothing that can panic in practice
+/// (the one assertion of the key's library checks that the kernel gave no more bytes than it
+/// said, which an integer key never does).
+fn signal_key_level() -> Option<SystemPressure> {
+    system_level(read_key())
+}
+
 /// The kernel's level, read from its key.
-fn read_key(key: Option<&Ctl>) -> PressureReading {
-    let Some(key) = key else {
+fn read_key() -> PressureReading {
+    let Some(key) = pressure_key() else {
         return PressureReading::unreadable("the kernel's pressure key is missing");
     };
     match key.value().ok().as_ref().and_then(integer_of) {
@@ -150,5 +214,63 @@ fn read_key(key: Option<&Ctl>) -> PressureReading {
             source: PressureSource::KernelLevel,
         },
         None => PressureReading::unreadable("the kernel's pressure key cannot be read"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reading of the key at `level`.
+    const fn key_at(level: MemoryPressure) -> PressureReading {
+        PressureReading {
+            level,
+            source: PressureSource::KernelLevel,
+        }
+    }
+
+    /// A key that cannot be read.
+    const UNREADABLE: PressureReading = PressureReading::unreadable("no key in this test");
+
+    #[test]
+    fn at_the_normal_level_the_key_is_not_read() {
+        let seen = Posted::for_test(Some(SystemPressure::Normal), false);
+        let (reading, read) = under_signal(seen, || unreachable!("the key is read"));
+        assert_eq!(reading.level, MemoryPressure::Normal);
+        assert_eq!(reading.source, PressureSource::SystemSignal);
+        assert_eq!(read, None);
+    }
+
+    #[test]
+    fn a_level_the_signal_posts_is_read_and_kept_when_the_key_agrees_or_fails() {
+        let critical = Posted::for_test(Some(SystemPressure::Critical), false);
+        let (reading, read) = under_signal(critical, || key_at(MemoryPressure::Critical));
+        assert_eq!(reading, key_at(MemoryPressure::Critical));
+        assert_eq!(read, Some(Some(SystemPressure::Critical)));
+        let (reading, read) = under_signal(critical, || UNREADABLE);
+        assert_eq!(reading.level, MemoryPressure::Critical);
+        assert_eq!(reading.source, PressureSource::SystemSignal);
+        assert_eq!(read, Some(None));
+    }
+
+    #[test]
+    fn a_warning_without_its_event_back_returns_to_normal_at_the_next_pass() {
+        let warning = Posted::for_test(Some(SystemPressure::Warning), false);
+        let (reading, read) = under_signal(warning, || key_at(MemoryPressure::Normal));
+        assert_eq!(reading, key_at(MemoryPressure::Normal));
+        assert_eq!(read, Some(Some(SystemPressure::Normal)));
+    }
+
+    #[test]
+    fn a_level_marked_or_never_known_is_read_again() {
+        let marked = Posted::for_test(Some(SystemPressure::Normal), true);
+        let (reading, read) = under_signal(marked, || key_at(MemoryPressure::Warning));
+        assert_eq!(reading, key_at(MemoryPressure::Warning));
+        assert_eq!(read, Some(Some(SystemPressure::Warning)));
+        // A key unreadable at arming, and still: the reading says why.
+        let unknown = Posted::for_test(None, true);
+        let (reading, read) = under_signal(unknown, || UNREADABLE);
+        assert_eq!(reading, UNREADABLE);
+        assert_eq!(read, Some(None));
     }
 }

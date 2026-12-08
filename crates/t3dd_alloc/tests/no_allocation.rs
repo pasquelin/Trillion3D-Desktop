@@ -165,9 +165,10 @@ fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// On the Apple systems, a reading of the pressure takes the level the system's signal posted
-/// (`core.md` amendment 47): nothing allocated. Reading the kernel key instead allocates twice
-/// by its typed name, five times by its identifier; either makes this test fail.
+/// On the Apple systems at the normal level, a reading of the pressure takes the level the
+/// system's signal holds (`core.md` amendment 47): nothing allocated. Reading the kernel key
+/// instead allocates twice by its typed name, five times by its identifier; either makes this
+/// test fail.
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -181,6 +182,11 @@ fn a_pressure_reading_on_the_apple_systems_allocates_nothing() -> Outcome {
     let values = t3dd_alloc::test_support::desktop_values(facts.page_bytes, facts.allowed_bytes);
     let mut watcher =
         t3dd_alloc::PressureWatcher::new(&values, facts.total_bytes, facts.allowed_bytes)?;
+    // At the normal level, whatever the machine's own level now; the source is not active in
+    // the tests, so no event of the machine changes it.
+    t3dd_apple_pressure_signal::deliver_for_test(
+        t3dd_apple_pressure_signal::SystemPressure::Normal,
+    );
     // A first poll, uncounted, so that nothing done once is counted.
     std::hint::black_box(watcher.poll(false));
     const POLLS: u64 = 16;
