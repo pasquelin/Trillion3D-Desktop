@@ -3,8 +3,9 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a registry of the tests, the topics a test hears with their sorter and the result an answer
-//! carries, each written once.
+//! terminal, a registry of the tests, the topics a test hears with their sorter, the result an answer
+//! carries and the runner that holds the background jobs for the test to step (amendment 50 point
+//! 2 (c)), each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
