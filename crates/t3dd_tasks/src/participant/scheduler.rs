@@ -1971,7 +1971,8 @@ impl Scheduler {
         }
         if let Some(mut left) = left {
             // Each wake looks again: a worker of service at work is waited for until its task
-            // ends — it then poses its mark and wakes this thread — not until it leaves.
+            // ends — it then poses its mark, lets its hold of life go and wakes this thread —,
+            // not until it leaves.
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
             wait_for_workers(shared, &mut left);
@@ -2031,17 +2032,19 @@ fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
 /// says every worker it waits for left and the timekeeper made its last act. While a worker it
 /// waits for holds its hold of life (`ParticipantSlot::life`), it waits on that hold: where the
 /// system lends the class of a thread that waits on a lock to its holder (macOS), the worker
-/// runs at the class of the stop until it leaves, never kept off the cores by its own class (a
-/// worker of the service at `idle`) under a load of other programs. Otherwise — a hold not
-/// taken yet or let go, or the timekeeper alone left — it parks until a worker or the
-/// timekeeper wakes it, as every wait of the stop does. Off the frame.
+/// runs at the class of the stop until it counts as gone — its mark of rest posed after the
+/// stop, or its place about to be given back, where it lets the hold go —, never kept off the
+/// cores by its own class (a worker of the service at `idle`) under a load of other programs;
+/// never until its thread ends. Otherwise — a hold not taken yet or let go, or the timekeeper
+/// alone left — it parks until a worker or the timekeeper wakes it, as every wait of the stop
+/// does. Off the frame.
 fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
     loop {
         let workers_left = look_at_workers(shared, left);
         if workers_left && !shared.sleep.timekeeper_alive() {
             return;
         }
-        // A hold of a worker it waits for, held: waited on until it lets it go, as it leaves.
+        // A hold of a worker it waits for, held: waited on until it lets it go, as it counts gone.
         let held = shared
             .slots
             .iter()
@@ -2132,7 +2135,7 @@ mod tests {
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
-    use crate::participant::worker::tests::until;
+    use crate::participant::worker::tests::{POLL, until};
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError, lock,
@@ -3192,6 +3195,73 @@ mod tests {
             FIRED_ON_THE_TIMEKEEPER.load(Ordering::Acquire),
             0,
             "a timer due at the stop fired after it began"
+        );
+    }
+
+    /// Fixed (test): how long the stop may take to return once the worker of service it waits
+    /// for is at rest: far above a look of the stop on a loaded machine, and far below the bound
+    /// past which the worker held at its rest is let go by its point of the tests.
+    const STOP_RETURNS_WITHIN: core::time::Duration = core::time::Duration::from_secs(10);
+
+    /// A stop never waits for the way out of a worker that counts as gone (`ParticipantSlot::life`):
+    /// the one worker of service plays a task while the stop comes, and the stop waits for it;
+    /// the task ends, the worker poses its mark of rest and is held there, before it leaves; the
+    /// stop returns while it is still held. Fault posed: the hold of life kept until the thread
+    /// ends — the stop waits on it until the worker is let go.
+    #[test]
+    fn a_stop_never_waits_on_the_hold_of_a_worker_at_rest() {
+        let (scheduler, place) = one_worker_of_service(SchedulerConfig::for_tests(0, 0));
+        let shared = Arc::clone(&scheduler.shared);
+        let slot = &shared.slots[place];
+        let began = Arc::new(AtomicBool::new(false));
+        let go = Arc::new(AtomicBool::new(false));
+        let (begun, let_go) = (Arc::clone(&began), Arc::clone(&go));
+        assert!(
+            scheduler
+                .spawn_boxed(
+                    Band::Service,
+                    TaskTraits::default(),
+                    Box::new(move |_| {
+                        begun.store(true, Ordering::Release);
+                        let _ = until(|| let_go.load(Ordering::Acquire));
+                    }),
+                )
+                .is_ok()
+        );
+        assert!(
+            until(|| began.load(Ordering::Acquire)),
+            "the worker of service never took the task"
+        );
+        slot.state.hold_at_rest.store(true, Ordering::Release);
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| scheduler.stop_here());
+            assert!(until(|| shared.stopping.load(Ordering::Acquire)));
+            std::thread::sleep(STOP_STILL_WAITS);
+            assert!(
+                !stop.is_finished(),
+                "the stop returned while the worker of service was at work"
+            );
+            go.store(true, Ordering::Release);
+            assert!(
+                until(|| slot.state.held_at_rest.load(Ordering::Acquire)),
+                "the worker of service never came to its rest"
+            );
+            let returned =
+                t3dd_base::test_support::until_within(STOP_RETURNS_WITHIN, POLL, &mut || {
+                    stop.is_finished()
+                });
+            let still_held = slot.state.held_at_rest.load(Ordering::Acquire);
+            slot.state.hold_at_rest.store(false, Ordering::Release);
+            assert!(stop.join().is_ok());
+            assert!(still_held, "the worker of service was let go too early");
+            assert!(
+                returned,
+                "the stop waited for the way out of a worker at rest"
+            );
+        });
+        assert!(
+            until(|| slot.occupant() == Occupant::Free),
+            "the worker of service let go after the stop never left"
         );
     }
 

@@ -133,8 +133,8 @@ fn prepare_modules(
             apply_facts(service.borrow_mut().registry_mut(), facts);
         }
     };
-    // The wait « de façon coopérative » (§3.7): the conductor plays the preparations no worker
-    // took yet, on its own attachment.
+    // The wait is cooperative (§3.7): the conductor plays the preparations no worker took yet,
+    // on its own attachment.
     let mut help = super::helping(
         conductor,
         parts.scheduler,

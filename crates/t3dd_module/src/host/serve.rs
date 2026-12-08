@@ -210,11 +210,13 @@ impl ModuleHost {
     /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
     /// require: the modules of a rank at once, as jobs of the background, each with the inputs
     /// `inputs` gives it as it is posted; while the rank is not prepared, the calling thread
-    /// waits « de façon coopérative » (`core.md` §3.7): it calls `help`, which plays a part of
-    /// the work of the background it may take — a preparation not yet taken by a worker among
-    /// it — and says whether it played any; when `help` played nothing, the thread sleeps until
-    /// the next outcome wakes it. A wait that never hangs on a worker of the service the system
-    /// keeps off the cores for its class, under a load of other programs. Between two ranks,
+    /// waits cooperatively (`core.md` §3.7): it calls `help`, which plays a part of the work of
+    /// the background it may take — a preparation not yet taken by a worker among it — and says
+    /// whether it played any; when `help` played nothing, the thread sleeps until the next
+    /// outcome wakes it. A wait that never hangs on a worker of the service the system keeps off
+    /// the cores for its class, under a load of other programs. A preparation may thus be played
+    /// on the calling thread — the thread of the conductor, for the engine —: it must never wait
+    /// for that thread. Between two ranks,
     /// `between_ranks` is called with the board: the facade takes there the facts the rank
     /// published, so that the next rank reads them. The switch-ons of the launch are marked
     /// generation 1: node S3 installs them once the graphs of that generation are in force.

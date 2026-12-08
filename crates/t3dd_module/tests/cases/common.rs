@@ -1,7 +1,7 @@
 //! What the tests of the host of the modules share: a scheduler, a world, the frozen registry
 //! of the commands, and witness modules that write what they do in a log.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -84,7 +84,7 @@ pub enum Step {
 /// The log of a set of witnesses: what each did, in order, and the seed of the lengths of
 /// their preparations.
 pub struct Log {
-    events: Mutex<Vec<(Step, &'static str)>>,
+    events: Mutex<Vec<(Step, &'static str, std::thread::ThreadId)>>,
     seed: AtomicU64,
 }
 
@@ -97,21 +97,31 @@ impl Log {
         }
     }
 
-    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str)>> {
+    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str, std::thread::ThreadId)>> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `step` of `name`.
+    /// Writes `step` of `name`, on the calling thread.
     pub fn write(&self, step: Step, name: &'static str) {
-        self.events().push((step, name));
+        self.events()
+            .push((step, name, std::thread::current().id()));
     }
 
     /// The names that did `step`, in order.
     pub fn of(&self, step: Step) -> Vec<&'static str> {
         self.events()
             .iter()
-            .filter(|(done, _)| *done == step)
-            .map(|(_, name)| *name)
+            .filter(|(done, _, _)| *done == step)
+            .map(|(_, name, _)| *name)
+            .collect()
+    }
+
+    /// The threads that did `step`, in order.
+    pub fn threads_of(&self, step: Step) -> Vec<std::thread::ThreadId> {
+        self.events()
+            .iter()
+            .filter(|(done, _, _)| *done == step)
+            .map(|(_, _, thread)| *thread)
             .collect()
     }
 
@@ -1370,10 +1380,12 @@ pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
 /// A job of the background that holds its place of the table of the jobs until it is let go.
 struct Holder {
     go: Arc<AtomicBool>,
+    started: Arc<AtomicU32>,
 }
 
 impl SteppedJob for Holder {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.started.fetch_add(1, Ordering::AcqRel);
         // Bounded: a test that fails before it lets go ends, its worker freed.
         let _ = until(|| self.go.load(Ordering::Acquire));
         JobStep::Done
@@ -1385,6 +1397,14 @@ impl SteppedJob for Holder {
 #[must_use = "a guard not kept lets its places go at once"]
 pub struct HeldPlaces {
     go: Arc<AtomicBool>,
+    started: Arc<AtomicU32>,
+}
+
+impl HeldPlaces {
+    /// The holders a worker took: begun, and holding it.
+    pub fn started(&self) -> u32 {
+        self.started.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for HeldPlaces {
@@ -1401,6 +1421,7 @@ pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces
     }
     let held = HeldPlaces {
         go: Arc::new(AtomicBool::new(false)),
+        started: Arc::new(AtomicU32::new(0)),
     };
     let spawner = scheduler.job_spawner();
     let traits = JobTraits {
@@ -1411,6 +1432,7 @@ pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces
         spawner.spawn_job(
             Box::new(Holder {
                 go: Arc::clone(&held.go),
+                started: Arc::clone(&held.started),
             }),
             traits,
         )?;

@@ -594,9 +594,9 @@ fn waited_class_refused(shared: &Shared, place: usize) {
 
 /// The body of a worker.
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
-    // Its hold of life, first and dropped last, after its place is given back: a stop that
-    // waits for it to leave lends it its class by waiting on it (`ParticipantSlot::life`).
-    let _life = super::lock(&shared.slots[start.place].life);
+    // Its hold of life, first: a stop that waits for it lends it its class by waiting on it,
+    // until it counts as gone (`ParticipantSlot::life`, `rests`, `leave`).
+    let mut life: Life<'_> = Some(super::lock(&shared.slots[start.place].life));
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
@@ -654,19 +654,25 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
     if family == Family::Service && leaves_rest_into_stop(shared, slot) {
-        rests(shared, slot);
+        rests(shared, slot, &mut life);
         if start.waited {
             waited_leaves(shared, false);
         }
-        leave(shared, place, start.thread_place);
+        leave(shared, place, start.thread_place, &mut life);
         return;
     }
     if !class_holds {
         waited_class_refused(shared, place);
-        rests(shared, slot);
+        rests(shared, slot, &mut life);
         // Never counted free, never searching: it played nothing.
         let mut marks = Marks::NONE;
-        gives_back_and_leaves(shared, &start, &mut marks, false, &mut stage.graphs);
+        gives_back_and_leaves(
+            shared,
+            &start,
+            (&mut marks, false),
+            &mut stage.graphs,
+            &mut life,
+        );
         return;
     }
     // Born, it plays the priming tasks published before its birth, before its first search: a
@@ -684,6 +690,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         class_epoch,
         arena_sequence,
         spins,
+        life,
     };
     // Its loop of turns runs behind its frontier: a panic of the code of the application, its
     // guards fallen, is taken up, and the loop starts again at the top of a turn, its state kept;
@@ -716,9 +723,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             gives_back_and_leaves(
                 shared,
                 &start,
-                &mut turns.marks,
-                turns.waited_free,
+                (&mut turns.marks, turns.waited_free),
                 &mut stage.graphs,
+                &mut turns.life,
             );
             drop(arena);
             drop(stage);
@@ -729,16 +736,24 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // waits no longer for it — one that was at work when the stop came is waited for until
     // its task ends, not until it leaves.
     if family == Family::Service {
-        rests(shared, slot);
+        rests(shared, slot, &mut turns.life);
+        #[cfg(test)]
+        tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
     }
     gives_back_and_leaves(
         shared,
         &start,
-        &mut turns.marks,
-        turns.waited_free,
+        (&mut turns.marks, turns.waited_free),
         &mut stage.graphs,
+        &mut turns.life,
     );
+    #[cfg(test)]
+    tests::hold_at_point(&slot.state.hold_after_leave, &slot.state.held_after_leave);
 }
+
+/// The hold of life of a worker (`ParticipantSlot::life`): `None` once it counts as gone for a
+/// stop.
+type Life<'a> = Option<std::sync::MutexGuard<'a, ()>>;
 
 /// What the loop of a worker lends to each task — its arena, its stage, how it searches —, each
 /// a local of its own in the body of the worker, outside its frontier: the loop addresses each
@@ -754,7 +769,7 @@ struct Held<'a> {
 
 /// What the loop of a worker keeps from one turn to the next, held outside its frontier: a turn
 /// a panic cut short leaves it as its last write made it, and the loop starts again from it.
-struct Turns {
+struct Turns<'a> {
     /// The epoch of the measure it last took a place in.
     joined_epoch: u64,
     /// Whether it counts as searching, and whether it left the role of keeper.
@@ -771,6 +786,8 @@ struct Turns {
     arena_sequence: u64,
     /// The turns its waits on another thread spin.
     spins: u32,
+    /// Its hold of life, until it counts as gone.
+    life: Life<'a>,
 }
 
 /// The two marks the first task of a turn settles — whether the worker counts as searching, and
@@ -834,15 +851,15 @@ impl Marks {
 fn gives_back_and_leaves(
     shared: &Shared,
     start: &WorkerStart,
-    marks: &mut Marks,
-    waited_free: bool,
+    (marks, waited_free): (&mut Marks, bool),
     graphs: &mut crate::graph::GraphCache,
+    life: &mut Life<'_>,
 ) {
     let (place, family) = (start.place, start.family);
     if start.waited {
         waited_leaves(shared, waited_free);
         shared.graphs.at_rest(shared, place, graphs, true);
-        leave(shared, place, start.thread_place);
+        leave(shared, place, start.thread_place, life);
         return;
     }
     // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
@@ -865,7 +882,7 @@ fn gives_back_and_leaves(
         keeper_leaves(shared, place);
     }
     shared.graphs.at_rest(shared, place, graphs, true);
-    leave(shared, place, start.thread_place);
+    leave(shared, place, start.thread_place, life);
 }
 
 /// The frontier of a worker (§3.24 « 1 bis »), and of the thread of the timekeeper: what it
@@ -1021,7 +1038,7 @@ fn run_turns(
     slot: &super::ParticipantSlot,
     start: &WorkerStart,
     mut held: Held<'_>,
-    turns: &mut Turns,
+    turns: &mut Turns<'_>,
 ) {
     let place = start.place;
     let family = start.family;
@@ -1066,7 +1083,7 @@ fn run_turns(
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
-            rests(shared, slot);
+            rests(shared, slot, &mut turns.life);
             #[cfg(test)]
             tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
         }
@@ -1102,7 +1119,7 @@ fn run_turns(
             }
             // The sink is called outside a task: a wait it asks is refused by its own code.
             super::caller::outside_task(|| serve_perf_hint(shared));
-            rests(shared, slot);
+            rests(shared, slot, &mut turns.life);
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
@@ -1140,7 +1157,7 @@ fn run_turns(
         // after this read is seen by the check before it sleeps. A task posted meanwhile wakes
         // another worker. A worker of service goes back to work first — one the stop left
         // leaves — then to rest again.
-        if plays_priming_at_rest(shared, slot, place, family) {
+        if plays_priming_at_rest(shared, slot, (place, family), &mut turns.life) {
             break;
         }
         if family == Family::Frame {
@@ -1192,7 +1209,7 @@ fn takes_changes_at_rest(
     shared: &Shared,
     start: &WorkerStart,
     arena: &mut WorkerArena,
-    turns: &mut Turns,
+    turns: &mut Turns<'_>,
 ) -> bool {
     let place = start.place;
     let mut class_holds = true;
@@ -1244,8 +1261,8 @@ fn takes_changes_at_rest(
 fn plays_priming_at_rest(
     shared: &Shared,
     slot: &super::ParticipantSlot,
-    place: usize,
-    family: Family,
+    (place, family): (usize, Family),
+    life: &mut Life<'_>,
 ) -> bool {
     if !super::priming_asked(slot.state.departure.load(Ordering::Relaxed)) {
         return false;
@@ -1255,7 +1272,7 @@ fn plays_priming_at_rest(
     }
     crate::priming::play_asked(shared, place);
     if family == Family::Service {
-        rests(shared, slot);
+        rests(shared, slot, life);
     }
     false
 }
@@ -1271,7 +1288,7 @@ fn run_waited_turns(
     start: &WorkerStart,
     arena: &mut WorkerArena,
     stage: &mut Stage,
-    turns: &mut Turns,
+    turns: &mut Turns<'_>,
 ) {
     let place = start.place;
     // The band of the task just played: a request of priming is played at the look after a
@@ -1298,7 +1315,7 @@ fn run_waited_turns(
             continue;
         }
         turns.waited_free = true;
-        rests(shared, slot);
+        rests(shared, slot, &mut turns.life);
         #[cfg(test)]
         tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
         if shared.counting() {
@@ -1308,7 +1325,7 @@ fn run_waited_turns(
             waited_class_refused(shared, place);
             break;
         }
-        if plays_priming_at_rest(shared, slot, place, start.family) {
+        if plays_priming_at_rest(shared, slot, (place, start.family), &mut turns.life) {
             break;
         }
         shared
@@ -1429,11 +1446,20 @@ fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool
 
 /// A worker of service goes to rest, its work ended (`rest::go_to_rest`): its mark posed,
 /// then, while a stop is written, the thread that stops woken, which looks at the marks again
-/// (amendment 26 point 17). Without a stop, a barrier and one read: no lock, no wake. Once per
-/// rest, never per task.
+/// (amendment 26 point 17). Its mark posed with the stop written, it runs nothing more — its
+/// return to work reads the stop and leaves —: its hold of life is let go there, before it wakes
+/// the stop, so that a stop that waits on it never waits for the rest of its way out, which may
+/// be kept off the cores (`ParticipantSlot::life`). Without a stop, a barrier and two reads: no
+/// lock, no wake. Once per rest, never per task.
 #[inline]
-fn rests(shared: &Shared, slot: &super::ParticipantSlot) {
-    if go_to_rest::<Hardware>(&slot.state.resting, &shared.stopping, &shared.waiter_waits) {
+fn rests(shared: &Shared, slot: &super::ParticipantSlot, life: &mut Life<'_>) {
+    let wake = go_to_rest::<Hardware>(&slot.state.resting, &shared.stopping, &shared.waiter_waits);
+    // After the barrier of `go_to_rest`: a stop not read here reads the mark posed, and does
+    // not wait on the hold.
+    if shared.stopping.load(Ordering::Relaxed) {
+        *life = None;
+    }
+    if wake {
         super::scheduler::unpark_waiter(shared);
     }
 }
@@ -1555,11 +1581,16 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
     }
 }
 
-/// The worker of place `place` leaves.
-fn leave(shared: &Shared, place: usize, thread_place: usize) {
+/// The worker of place `place` leaves: its queues handed over, its hold of life `life` let go,
+/// then its place given back.
+fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
     let slot = &shared.slots[place];
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
+    // Its hold of life let go before its place is: a worker born again on the place never
+    // waits for this thread to end, and a stop that waited on the hold looks again, then parks
+    // until the place given back wakes it.
+    *life = None;
     let free = || {
         slot.state
             .occupant
@@ -1680,7 +1711,7 @@ pub(super) mod tests {
     /// The bound of time of a test of the scheduler: past it, a wait fails instead of hanging.
     const LIMIT: Duration = Duration::from_secs(60);
     /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
-    const POLL: Duration = Duration::from_millis(1);
+    pub(crate) const POLL: Duration = Duration::from_millis(1);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -3051,7 +3082,7 @@ mod waited_tests {
     use t3dd_command::{JobPriority, JobStep};
     use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-    use super::tests::until;
+    use super::tests::{POLL, until};
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
@@ -3999,36 +4030,60 @@ mod waited_tests {
         Ok(())
     }
 
-    /// A worker holds its hold of life from its first act until its place is given back: what
-    /// a stop that waits for it to leave waits on, so that the system lends it the class of the
-    /// stop (`ParticipantSlot::life`). Fault posed: the hold let go before the place is given
-    /// back, or never taken, read here.
+    /// Fixed (test): how long a task of the service may wait for the worker born again on a
+    /// place, its thread just started: far above a start on a loaded machine, and far below
+    /// `LIMIT`, past which the thread that left is let go by its point of the tests.
+    const BORN_AGAIN_PLAYS_WITHIN: Duration = Duration::from_secs(10);
+
+    /// A worker holds its hold of life at work, and lets it go before it gives its place back
+    /// (`ParticipantSlot::life`): a worker born again on that place plays its work while the
+    /// thread that left is held after it left, before its end. Fault posed: the hold let go as
+    /// the thread ends — the worker born again waits on it, and plays nothing while the thread
+    /// that left is held.
     #[test]
-    fn a_worker_holds_its_life_until_its_place_is_given_back() -> Result<(), TaskError> {
+    fn a_worker_born_again_on_a_place_never_waits_for_the_thread_that_left() -> Result<(), TaskError>
+    {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
         let place = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
             .unwrap_or_else(|| panic!("a worker of service runs"));
-        let held = |place: usize| {
+        let slot = &shared.slots[place];
+        let held = || {
             matches!(
-                shared.slots[place].life.try_lock(),
+                slot.life.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             )
         };
-        assert!(
-            until(|| held(place)),
-            "the hold of life of a worker is taken"
-        );
+        assert!(until(held), "the hold of life of a worker is taken");
+        slot.state.hold_after_leave.store(true, Ordering::Release);
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
-        // Read in this order: the hold let go, then the place given back read; a hold let go
-        // while the place is still held would be read so.
-        assert!(until(|| !held(place)));
-        assert_ne!(
-            shared.slots[place].occupant(),
-            Occupant::ServiceWorker,
-            "the hold of life let go before the place was given back"
+        assert!(
+            until(|| slot.state.held_after_leave.load(Ordering::Acquire)),
+            "the worker of service never left"
+        );
+        config.service_workers = Count::Set(1);
+        scheduler.apply(&config, &topology)?;
+        let played = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&played);
+        scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| seen.store(true, Ordering::Release)),
+        )?;
+        let in_time =
+            t3dd_base::test_support::until_within(BORN_AGAIN_PLAYS_WITHIN, POLL, &mut || {
+                played.load(Ordering::Acquire)
+            });
+        let born_here = slot.occupant() == Occupant::ServiceWorker;
+        let still_held = slot.state.held_after_leave.load(Ordering::Acquire);
+        slot.state.hold_after_leave.store(false, Ordering::Release);
+        assert!(born_here, "the worker born again took another place");
+        assert!(still_held, "the thread that left was let go too early");
+        assert!(
+            in_time,
+            "the worker born again waited for the thread that left"
         );
         Ok(())
     }

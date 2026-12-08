@@ -48,28 +48,31 @@ pub(crate) fn put_last<T>(queue: &BoundedQueue<T>, value: T) {
 /// the start, the pump of the scheduler and the application of `task.*` at the stop —: one slice
 /// of the work of the service played on the attachment of `conductor`, so that the wait never
 /// hangs on a worker of the service the system keeps off the cores for its class; whether it
-/// played any. A refusal is said once, `waiting` naming the wait, and the wait then sleeps until
-/// the work ends, as before.
+/// played any task. A refusal is said once, `waiting` naming the wait; the help then plays
+/// nothing more, and the wait sleeps until the work ends, as before.
 pub(crate) fn helping<'a>(
     conductor: &'a mut FrameConductor,
     scheduler: &'a Scheduler,
     waiting: &'static str,
 ) -> impl FnMut() -> bool + 'a {
-    let mut said = false;
-    move || match conductor.help_service(scheduler) {
-        Ok(idle) => !idle,
-        Err(refused) => {
-            if !said {
-                said = true;
+    let mut refused = false;
+    move || {
+        if refused {
+            return false;
+        }
+        match conductor.help_service(scheduler) {
+            Ok(played) => played,
+            Err(error) => {
+                refused = true;
                 t3dd_journal::journal!(
                     warn,
                     "engine",
                     "{} without playing the work of the service: {}",
                     waiting,
-                    refused.to_string()
+                    error.to_string()
                 );
+                false
             }
-            false
         }
     }
 }

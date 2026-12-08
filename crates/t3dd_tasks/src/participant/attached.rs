@@ -581,8 +581,8 @@ impl AttachedThread {
 
     /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
     /// service too, whether workers of service exist or not: what a thread does while it waits
-    /// on work of the service it posted (`core.md` §3.7, the start that waits for its
-    /// preparations « de façon coopérative »), so that its wait never hangs on a worker of the
+    /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
+    /// its preparations), so that its wait never hangs on a worker of the
     /// service the system keeps off the cores for its class. Off every image.
     ///
     /// # Errors

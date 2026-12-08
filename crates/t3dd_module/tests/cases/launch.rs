@@ -131,10 +131,11 @@ const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 /// loaded machine; past it, the launch is held and the test fails.
 const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The launch waits « de façon coopérative » (`core.md` §3.7): the one worker of service held —
-/// as the system holds one at `idle` off the cores under a load of other programs —, the thread
-/// that launches plays the preparation itself by its help, and the launch ends while the worker
-/// is still held. Fault posed: a help that plays nothing, the launch waits for the worker.
+/// The launch waits cooperatively (`core.md` §3.7): the one worker of service held — as the
+/// system holds one at `idle` off the cores under a load of other programs —, the thread that
+/// launches plays the preparation itself by its help, and the launch ends while the worker is
+/// still held. The thread attaches once the worker holds, so that it never takes the holder
+/// itself. Fault posed: a help that plays nothing, the launch waits for the worker.
 #[test]
 fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let scheduler = scheduler_with_room_to_help()?;
@@ -142,31 +143,34 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;
     let held = hold_job_places(&scheduler, 1)?;
+    if !until(|| held.started() == 1) {
+        return Err("the worker of service never took the holder".into());
+    }
     let (ended, launched) = std::sync::mpsc::channel();
     let launch = std::thread::scope(|scope| {
         let runner = scope.spawn(|| {
-            let mut me = scheduler.attach_current_thread(
-                AttachedRole::Participant("launch"),
-                CoreOccupancy::Sleeping,
-            )?;
-            // The tasks the thread of the launch played: the preparation among them.
-            let mut played = 0_u32;
-            let mut help = || {
-                let ran = me.pump_service(HELP_BUDGET).map_or(0, |report| report.ran);
-                played += ran;
-                ran > 0
-            };
-            host.prepare_all(
-                &scheduler.job_spawner(),
-                &scheduler.task_opener(),
-                &|_| true,
-                &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-                &mut |_| {},
-                &mut help,
-            )?;
+            // Sent at every end, an error included, so that the test reads it at once.
+            let outcome = (|| {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("launch"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                let mut help = || {
+                    me.pump_service(HELP_BUDGET)
+                        .is_ok_and(|report| report.ran > 0)
+                };
+                host.prepare_all(
+                    &scheduler.job_spawner(),
+                    &scheduler.task_opener(),
+                    &|_| true,
+                    &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+                    &mut |_| {},
+                    &mut help,
+                )?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            })();
             let _sent = ended.send(());
-            drop(help);
-            Ok::<u32, Box<dyn std::error::Error + Send + Sync>>(played)
+            outcome.map(|()| std::thread::current().id())
         });
         // Ended while the worker is held, or past the bound: the worker let go either way, so
         // that a launch held ends and the scope joins.
@@ -175,17 +179,18 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
         (in_time, runner.join())
     });
     let (in_time, joined) = launch;
-    assert!(in_time, "the launch waited for the worker of service held");
-    let played = match joined {
-        Ok(Ok(played)) => played,
+    let launcher = match joined {
+        Ok(Ok(launcher)) => launcher,
         Ok(Err(error)) => panic!("the launch failed: {error}"),
         Err(_) => panic!("the launch panicked"),
     };
+    assert!(in_time, "the launch waited for the worker of service held");
+    assert_eq!(HELPED_LOG.of(Step::Prepare), ["helped"]);
     assert_eq!(
-        played, 1,
+        HELPED_LOG.threads_of(Step::Prepare),
+        [launcher],
         "the preparation played by the thread of the launch"
     );
-    assert_eq!(HELPED_LOG.of(Step::Prepare), ["helped"]);
     scheduler.stop();
     Ok(())
 }

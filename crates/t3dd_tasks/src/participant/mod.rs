@@ -272,6 +272,13 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
+    /// Tests only: its worker is held once it gave its place back, before its thread ends,
+    /// while this is set.
+    #[cfg(test)]
+    pub(crate) hold_after_leave: AtomicBool,
+    /// Tests only: its worker is held after it left now.
+    #[cfg(test)]
+    pub(crate) held_after_leave: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -431,13 +438,18 @@ pub(crate) struct ParticipantSlot {
     pub(crate) thread: AtomicRefCell<Option<Thread>>,
     /// Its counters.
     pub(crate) counters: Counters,
-    /// Held by the worker of the place for its whole life, from the first act of its thread to
-    /// the last, its place given back before: never taken by anyone else on the way of a task
-    /// or of an image. A stop that waits for the worker to leave waits on it, so that the
-    /// system that lends the class of a thread waiting on a lock to its holder (macOS) runs the
-    /// worker at the class of the stop until it leaves — a worker of the service at `idle` is
-    /// never kept off the cores by its class, under a load of other programs, while the stop
-    /// waits for it.
+    /// Held by the worker of the place while a stop may wait for it: from the first act of its
+    /// thread until it counts as gone — its mark of rest posed once the stop is written, or just
+    /// before it gives its place back —, never longer, so that neither a stop nor a worker born
+    /// again on the place waits on a thread that only ends. Never taken by anyone else on the way
+    /// of a task or of an image. A stop that waits for the worker waits on it: under macOS, the
+    /// standard library locks it by the lock of the system threads (`_pthread_mutex_lock`, read
+    /// with Rust 1.100.0), whose waiter lends its class to the holder, so that the worker runs at
+    /// the class of the stop — a worker of the service at `idle` is never kept off the cores by
+    /// its class, under a load of other programs, while the stop waits for it. That lending
+    /// comes from the lock the library picks, not from this code: a library that moved to a lock
+    /// without an owner would lose it. Under the other systems, no class is lent: the wait is
+    /// the same as a park, woken as the worker counts gone.
     pub(crate) life: Mutex<()>,
 }
 
@@ -464,6 +476,10 @@ impl ParticipantSlot {
                 hold_after_sleep: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_after_leave: AtomicBool::new(false),
+                #[cfg(test)]
+                held_after_leave: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
