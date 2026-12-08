@@ -568,18 +568,17 @@ impl FrameRing {
     /// order.
     #[inline]
     fn wait_from(&mut self, mut slot: FrameSlot, mut rank: u16, news_only: &[bool]) {
-        let place = self
-            .waiting
-            .iter()
-            .position(|waiting| waiting.slot.first() > slot.first())
-            .unwrap_or(self.waiting.len());
+        // Its place, and the lowest stage the older slots wait for, in one walk.
+        let mut place = self.waiting.len();
+        let mut older: Option<u16> = None;
+        for (at, waiting) in self.waiting.iter().enumerate() {
+            if waiting.slot.first() > slot.first() {
+                place = at;
+                break;
+            }
+            older = Some(older.map_or(waiting.stage, |older| older.min(waiting.stage)));
+        }
         if !slot.changed() {
-            let older = self
-                .waiting
-                .iter()
-                .take(place)
-                .map(|waiting| waiting.stage)
-                .min();
             rank = passed(rank, news_only, older);
         }
         if rank < self.order.stages {

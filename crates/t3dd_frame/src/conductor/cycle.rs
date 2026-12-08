@@ -2523,7 +2523,8 @@ impl FrameConductor {
     ///
     /// A stage at rest asked an image leaves the rest first (`rest(false)`); a time of display
     /// asked (`request_at`) is given to the stage, the nearest kept, and does not take it out of
-    /// the rest (`frame.md` amendment 22 point 10 (a) (5), (c)).
+    /// the rest (`frame.md` amendment 22 point 10 (a) (5), (c)); one the stage does not keep is
+    /// served as an image asked at once (amendment 36 point 7).
     fn serve_image_requests(&mut self) {
         let requests = self.board.requests();
         let every = requests.take();
@@ -2537,13 +2538,15 @@ impl FrameConductor {
             .enumerate()
         {
             // A time of display the stage does not keep is a request for an image at once.
-            let dated_kept = taken
-                .dated
-                .is_some_and(|at| stage.stage.system_image_requested_at(at));
-            if dated_kept && let Some(at) = taken.dated {
-                stage.dated = Some(stage.dated.map_or(at, |held| held.min(at)));
+            let mut at_once = taken.asked || every;
+            if let Some(at) = taken.dated {
+                if stage.stage.system_image_requested_at(at) {
+                    stage.dated = Some(stage.dated.map_or(at, |held| held.min(at)));
+                } else {
+                    at_once = true;
+                }
             }
-            if taken.asked || every || (taken.dated.is_some() && !dated_kept) {
+            if at_once {
                 if stage.wake_from_rest(&mut self.resting) {
                     self.touched.stage(rank);
                 }
@@ -4630,10 +4633,9 @@ impl FrameConductor {
                 stage.last_image = Some(now);
                 // A time of display held is served only by the image aimed at it: one that
                 // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
-                let rate = stage.stage.rate();
                 if stage
                     .dated
-                    .is_some_and(|dated| serves(&request, rate, dated))
+                    .is_some_and(|dated| serves(&request, stage.stage.rate(), dated))
                 {
                     stage.dated = None;
                 }
