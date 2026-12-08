@@ -782,13 +782,10 @@ impl Fields for TomlFields<'_> {
         let Some(table) = item.as_table_like() else {
             return Err(invalid(&self.place(), &format!("`{key}` is not a table")));
         };
-        match table.get(field) {
-            None => Ok(None),
-            Some(found) => found
-                .as_str()
-                .map(|text| Some(text.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}.{field}` is not a text"))),
-        }
+        let found = table
+            .get(field)
+            .map(|found| found.as_str().map(str::to_owned));
+        converted(|| self.place(), &format!("{key}.{field}"), found, "a text")
     }
 }
 
@@ -855,17 +852,18 @@ impl Fields for JsonFields<'_> {
     }
 
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::Object(table)) => match table.get(field) {
-                None | Some(serde_json::Value::Null) => Ok(None),
-                Some(found) => found
-                    .as_str()
-                    .map(|text| Some(text.to_owned()))
-                    .ok_or_else(|| {
-                        invalid(&self.place(), &format!("`{key}.{field}` is not a text"))
-                    }),
-            },
+        match self.given(key) {
+            None => Ok(None),
+            Some(table @ serde_json::Value::Object(_)) => {
+                let table = JsonFields {
+                    object: table,
+                    place: self.place,
+                };
+                let found = table
+                    .given(field)
+                    .map(|found| found.as_str().map(str::to_owned));
+                converted(|| self.place(), &format!("{key}.{field}"), found, "a text")
+            }
             Some(_) => Err(invalid(&self.place(), &format!("`{key}` is not a table"))),
         }
     }

@@ -42,7 +42,7 @@ fn desc(stage: &Stage<'_>) -> SurfaceDesc {
     square_desc(stage.name, SIDE, FORMAT)
 }
 
-/// A square surface named `name`, `side` texels a side, of `format` in sRGB, opaque, presented
+/// A square surface named `name`, `side` pixels a side, of `format` in sRGB, opaque, presented
 /// by a copy, with the counts and the mode of the device: the surface of the cases and of the
 /// tests.
 pub(crate) fn square_desc(
