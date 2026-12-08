@@ -155,7 +155,7 @@ impl RunningModule for TimedRunning {
                 left.checked_sub(1)
             })
             .is_ok();
-        self.due = left.then(|| Nanos(self.clock.now().0.saturating_add(self.delay.0)));
+        self.due = left.then(|| self.clock.now().saturating_add(self.delay));
         let word = self.due.map_or(0, |due| due.0.saturating_add(1));
         self.seen.last_due.store(word, Ordering::Relaxed);
     }

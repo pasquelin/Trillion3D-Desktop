@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, Nanos, TrackId};
+use t3dd_base::{ErrorCode, NanoDuration, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
@@ -745,7 +745,11 @@ impl FacadeServices {
             module: FACADE_MODULE,
             kind: &POST_RETRY,
             payload: TaskPayload::default(),
-            first_due: Nanos(self.scheduler.clock().now().0.saturating_add(delay)),
+            first_due: self
+                .scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(delay)),
             period: None,
             tolerance_ns: None,
         };

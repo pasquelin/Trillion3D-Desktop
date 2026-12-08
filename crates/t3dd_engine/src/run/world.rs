@@ -1,7 +1,8 @@
 //! The main world of a host with a conductor, and what its main track reads at its creation
 //! (`docs/design/core.md` §3.7 step 8, amendment 29 point 1): the rate and the step mode of its
 //! steps, as the registry resolved `frame.sim.*` once frozen; its types, those of the step and
-//! of the publication of the frame and the resources of each module present, declared before
+//! of the publication of the frame and the components and the resources of each module present,
+//! declared before
 //! they are frozen (amendment 25 point 194); its rules, from `ecs.*` and the facts; the reader
 //! its node 1 reads the budget and the bounds of a boundary by, in the copies of the world.
 

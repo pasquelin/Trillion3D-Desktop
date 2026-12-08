@@ -9,10 +9,9 @@
     reason = "the helpers of the tests of the facade, shared whole: this program uses the project only"
 )]
 mod common;
-mod journal_lines;
 
 use self::common::Project;
-use self::journal_lines::lines_saying;
+use t3dd_journal::test_support::TextSearch;
 
 /// The text of the record the test writes before the start.
 const BEFORE_THE_START: &str = "a record written before the start";
@@ -29,10 +28,11 @@ fn the_start_makes_the_history_of_the_journal() {
     );
     let project = Project::named("journal-at-start", None);
     let host = project.launch(&["--set=task.service_workers=0"], &[]);
-    let found = lines_saying(BEFORE_THE_START).len();
+    let mut search = TextSearch::new(BEFORE_THE_START);
+    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut search);
     drop(host);
     assert_eq!(
-        found, 1,
+        search.found, 1,
         "the history holds the record written before the start once it returns"
     );
 }

@@ -91,7 +91,7 @@ pub(crate) fn write_pending_user_files(
     if waiting == 0 {
         return;
     }
-    let deadline = Nanos(lots.now().0.saturating_add(budget.0));
+    let deadline = lots.now().saturating_add(budget);
     lots.flush_saves(deadline);
     lots.run_until_settled();
     let left: &[UserSave] = lots.settings_service().user_saves();

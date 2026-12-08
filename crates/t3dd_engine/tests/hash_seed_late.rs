@@ -9,18 +9,18 @@
     reason = "the helpers of the tests of the facade, shared whole: this program uses the project only"
 )]
 mod common;
-mod journal_lines;
 
 use self::common::Project;
-use self::journal_lines::lines_saying;
 use t3dd_collections::SeededMap;
+use t3dd_journal::test_support::Messages;
 
-/// The code the warning is said under, and what follows it before the count.
-const HASH_SEED_LATE: &str = "engine.hash_seed_late: ";
+/// The code the warning is said under.
+const HASH_SEED_LATE: &str = "engine.hash_seed_late";
 
-/// The count a line of the warning says, right after its code.
-fn count_said(line: &str) -> Option<u64> {
-    let (_, after) = line.split_once(HASH_SEED_LATE)?;
+/// The count a message of the warning says, right after its code and its colon.
+fn count_said(message: &str) -> Option<u64> {
+    let (_, after) = message.split_once(HASH_SEED_LATE)?;
+    let after = after.strip_prefix(": ")?;
     let digits = after.split(|c: char| !c.is_ascii_digit()).next()?;
     digits.parse().ok()
 }
@@ -36,7 +36,13 @@ fn a_seeded_table_made_before_the_start_is_said_once() {
         drop(project.launch(&["--set=task.service_workers=0"], &[]));
     }
     drop(early);
-    let lines = lines_saying(HASH_SEED_LATE);
+    let mut read = Messages::default();
+    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut read);
+    let lines: Vec<String> = read
+        .0
+        .into_iter()
+        .filter(|message| message.contains(HASH_SEED_LATE))
+        .collect();
     assert_eq!(
         lines.len(),
         1,

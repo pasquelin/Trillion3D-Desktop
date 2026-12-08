@@ -129,7 +129,7 @@ impl Share {
             };
         };
         let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(budget.duration.0) * fraction);
-        let own = Nanos(now.0.saturating_add(part));
+        let own = now.saturating_add(NanoDuration(part));
         Self {
             deadline: Some(own.min(budget.end())),
             unit: Some(NanoDuration(part)),
@@ -818,7 +818,7 @@ impl ModuleHost {
         // sleeps until.
         self.wait_due = wait_until.map(|until| {
             let look = self.gap_or_step(self.wait_look);
-            until.min(Nanos(share.last.0.saturating_add(look.0)))
+            until.min(share.last.saturating_add(look))
         });
         true
     }
@@ -870,14 +870,13 @@ impl ModuleHost {
         let module = &mut self.modules[place];
         let since = *module.held_since.get_or_insert(now);
         let limit = since
-            .0
-            .saturating_add(module.stop_wait.0)
-            .saturating_add(self.grace.0);
-        Some(if now.0 > limit {
+            .saturating_add(module.stop_wait)
+            .saturating_add(self.grace);
+        Some(if now > limit {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
-            Ok(Some(Nanos(limit.saturating_add(1))))
+            Ok(Some(limit.saturating_add(NanoDuration(1))))
         })
     }
 
@@ -949,7 +948,7 @@ impl ModuleHost {
             Some(at) if at <= ended => {
                 let gap = self.gap_or_step(self.min_gap);
                 self.past_due(place, ended.saturating_since(at));
-                Some(Nanos(ended.0.saturating_add(gap.0)))
+                Some(ended.saturating_add(gap))
             }
             due => due,
         };
