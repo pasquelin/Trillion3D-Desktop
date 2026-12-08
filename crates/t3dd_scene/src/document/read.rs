@@ -46,7 +46,7 @@ const UI_SCREEN: &str = "ui_screen";
 pub struct DocumentLimits {
     /// The longest key of source an object holds, in bytes (`scene.source_key.max_bytes`): a
     /// longer one is kept and said.
-    pub source_key_max_bytes: u32,
+    source_key_max_bytes: u32,
 }
 
 impl DocumentLimits {
@@ -64,6 +64,11 @@ impl DocumentLimits {
         Ok(Self {
             source_key_max_bytes,
         })
+    }
+
+    /// The longest key of source an object holds, in bytes.
+    pub fn source_key_max_bytes(&self) -> u32 {
+        self.source_key_max_bytes
     }
 
     /// The bounds `settings` give.
@@ -124,7 +129,8 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// A format the engine cannot read: nothing more is read.
+    /// A format the engine cannot read, or a text of 4 GiB or more (`FileTooLarge`, as `read`
+    /// refuses it): nothing more is read.
     pub fn begin_reading(
         &mut self,
         (text, blocks): (&str, &Blocks),
@@ -132,6 +138,9 @@ impl Document {
         context: &DocumentRead<'_>,
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<DocumentFormat, SceneError> {
+        if u32::try_from(text.len()).is_err() {
+            return Err(SceneError::FileTooLarge);
+        }
         reading.clear();
         self.clear();
         self.with_builder(reading, context, |builder, read_context| {
@@ -347,7 +356,7 @@ impl RecordSink for Builder<'_> {
             // Kept as it is; a sibling still finds a key next to it, by its bytes.
             self.reading
                 .remarks
-                .add(format_codes::VALUE_INVALID, head.spot, "order");
+                .add(codes::ORDER_KEY_UNUSUAL, head.spot, "order");
         }
         let order = document.store_text(head.order);
         let links = to_u32(document.links.len());
@@ -376,7 +385,7 @@ impl RecordSink for Builder<'_> {
             if key.len() > self.limits.source_key_max_bytes as usize {
                 self.reading
                     .remarks
-                    .add(format_codes::VALUE_INVALID, head.spot, "source_key");
+                    .add(codes::SOURCE_KEY_TOO_LONG, head.spot, "source_key");
             }
         }
         if let Some(object) = tree.objects().first()
@@ -998,7 +1007,7 @@ mod tests {
                 .remarks
                 .list()
                 .iter()
-                .filter(|remark| remark.code == format_codes::VALUE_INVALID)
+                .filter(|remark| remark.code == codes::SOURCE_KEY_TOO_LONG)
                 .count())
         };
         assert_eq!(said(DocumentLimits::default())?, 0);

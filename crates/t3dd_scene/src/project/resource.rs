@@ -115,6 +115,9 @@ pub struct PreparedProjection {
     /// The objects at the top of a partial projection (`scene.projection.add`); empty for a
     /// whole projection.
     pub roots: Vec<StableId>,
+    /// For a partial projection, the entities of the objects already projected, copied when it
+    /// was asked: the parents of its roots and the targets of its references.
+    pub projected: Option<ProjectionMap>,
     /// What its loading reported; empty for a projection of a document already open.
     pub report: LoadReport,
 }
@@ -130,6 +133,9 @@ pub struct FilledProjection {
     pub batch: CreationBatch,
     /// The references written dangling: objects the world does not hold.
     pub dangling: u64,
+    /// The entity of each object of the plan, made off the frame from the handles reserved in
+    /// advance: the node only takes out the rows the world refused.
+    pub made: ProjectionMap,
 }
 
 /// What the scene node of a track receives, deposited by its boundary.
@@ -164,15 +170,28 @@ pub enum TrackWork {
     Add(Box<AddRequest>),
 }
 
+impl TrackWork {
+    /// The document it works for.
+    pub(crate) fn document(&self) -> DocumentKey {
+        match self {
+            Self::Prepared(prepared) => prepared.document,
+            Self::Filled(filled) => filled.prepared.document,
+            Self::FillFailed { document, .. }
+            | Self::Cancel(document)
+            | Self::Unload(document)
+            | Self::Remove { document, .. } => *document,
+            Self::Add(request) => request.document,
+        }
+    }
+}
+
 /// A document projected into this world.
 pub(crate) struct Projected {
     /// The document.
     pub(crate) key: DocumentKey,
     /// In the world of its edit track, the document (first) and the documents its resolution
-    /// reads, with the resolution: what a partial projection and an incremental one read
-    /// again. A document played keeps none (§3.12): empty.
+    /// reads: what a partial projection copies. A document played keeps none (§3.12).
     pub(crate) sources: Option<ProjectionSources>,
-    pub(crate) resolution: Resolution,
     /// Its entities.
     pub(crate) map: ProjectionMap,
     /// The deferred objects projected on demand: resolved, with what lies under them.
@@ -256,23 +275,37 @@ pub fn projected_len(world: &World, document: DocumentKey) -> usize {
 }
 
 /// Calls `read` with the document `document` edited in `world`, when this world holds it.
-pub fn with_document<T>(
+/// Whether it does.
+pub fn with_document(
     world: &World,
     document: DocumentKey,
-    read: impl FnOnce(&Document) -> T,
-) -> Option<T> {
-    let state = world.resource::<SceneWorld>().ok()?;
-    state
-        .find(document)?
-        .sources
-        .as_ref()
+    read: &mut dyn FnMut(&Document),
+) -> bool {
+    let Ok(state) = world.resource::<SceneWorld>() else {
+        return false;
+    };
+    match state
+        .find(document)
+        .and_then(|found| found.sources.as_ref())
         .and_then(ProjectionSources::main)
-        .map(read)
+    {
+        Some(found) => {
+            read(found);
+            true
+        }
+        None => false,
+    }
 }
 
-/// Whether the scene node of the track of `world` has work: work received, or under way.
+/// Whether the scene node of the track of `world` has work it can do now: work received, or
+/// under way and not waiting for a job of the background (whose end, deposited, is work
+/// received).
 pub fn has_work(world: &World) -> bool {
-    world
-        .resource::<SceneWorld>()
-        .is_ok_and(|state| !state.inbox.is_empty() || state.under_way.is_some())
+    world.resource::<SceneWorld>().is_ok_and(|state| {
+        !state.inbox.is_empty()
+            || state
+                .under_way
+                .as_ref()
+                .is_some_and(|under_way| !under_way.waits())
+    })
 }

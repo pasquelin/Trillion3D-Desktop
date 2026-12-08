@@ -32,12 +32,31 @@ pub mod codes {
         pub IDENTITY_COLLISION = "scene.identity_collision"
     );
 
+    t3dd_base::error_code!(
+        /// A whole projection of a document already projected into this world: refused, the
+        /// projection in place stays (unload it first).
+        pub ALREADY_PROJECTED = "scene.already_projected"
+    );
+    t3dd_base::error_code!(
+        /// A work on a document that is not edited in the world of this track (a partial
+        /// projection, a removal): refused, nothing changed.
+        pub WRONG_TRACK = "scene.wrong_track"
+    );
+    t3dd_base::error_code!(
+        /// A component the projection leaves out, counted and said: of a type without a
+        /// starting value, or of a type of link.
+        pub COMPONENT_NOT_PROJECTED = "scene.component_not_projected"
+    );
+
     /// Every code of the projection and of the loading.
     pub static ALL: &[&ErrorCode] = &[
         &MEMORY_INSUFFICIENT,
         &LOAD_FAILED,
         &REVEAL_DOWNGRADED,
         &IDENTITY_COLLISION,
+        &ALREADY_PROJECTED,
+        &WRONG_TRACK,
+        &COMPONENT_NOT_PROJECTED,
     ];
 }
 
@@ -66,6 +85,12 @@ pub enum ProjectionError {
         /// The room the loading may take, in bytes.
         room: u64,
     },
+    /// A whole projection of a document already projected into this world.
+    AlreadyProjected,
+    /// The batch of a projection could not be filled off the frame: its handles given back.
+    Unfilled,
+    /// The document is not edited in the world of this track.
+    WrongTrack,
     /// The header of the document gives no identity (`id`): it cannot be projected nor found.
     Unidentified,
     /// A loading in play met errors and `scene.load.on_error` is `fail`.
@@ -103,6 +128,9 @@ impl HasErrorCode for ProjectionError {
             Self::HandlesMismatch { .. } => t3dd_ecs::codes::WRONG_TYPE,
             Self::MemoryInsufficient { .. } => codes::MEMORY_INSUFFICIENT,
             Self::LoadFailed { .. } => codes::LOAD_FAILED,
+            Self::AlreadyProjected => codes::ALREADY_PROJECTED,
+            Self::Unfilled => codes::LOAD_FAILED,
+            Self::WrongTrack => codes::WRONG_TRACK,
             Self::Unidentified => crate::format::codes::PARSE_FAILED,
         }
     }
@@ -127,6 +155,21 @@ impl fmt::Display for ProjectionError {
                 f,
                 "the loading would reach {estimate} bytes at its peak, past the {room} bytes it \
                  may take; free memory, or raise scene.load.memory_margin_fraction"
+            ),
+            Self::AlreadyProjected => write!(
+                f,
+                "the document is already projected into this world: unload it before projecting \
+                 it whole again"
+            ),
+            Self::Unfilled => write!(
+                f,
+                "the batch of the projection could not be filled off the frame: its handles are \
+                 given back, nothing is applied"
+            ),
+            Self::WrongTrack => write!(
+                f,
+                "the document is not edited in the world of this track: send the work to its \
+                 edit track"
             ),
             Self::Unidentified => write!(
                 f,

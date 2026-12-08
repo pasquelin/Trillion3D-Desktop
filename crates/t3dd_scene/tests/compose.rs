@@ -262,7 +262,7 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {
-    ResolveLimits::default().max_depth
+    ResolveLimits::default().max_depth()
 }
 
 /// The identity `<session>-<rank>` of the tests.
@@ -285,7 +285,7 @@ impl Open {
             types: types()?,
             migrations: MigrationRegistry::new(),
             documents: Vec::new(),
-            keep_ratio: ResolveLimits::default().decoded_keep_ratio,
+            keep_ratio: ResolveLimits::default().decoded_keep_ratio(),
         })
     }
 
@@ -336,10 +336,9 @@ impl Open {
             sources: self,
             types: &self.types,
             migrations: &self.migrations,
-            limits: ResolveLimits {
-                max_depth,
-                decoded_keep_ratio: self.keep_ratio,
-            },
+            // The depths and ratios of these tests lie within their ranges, which
+            // `limits_out_of_range_are_refused` holds.
+            limits: ResolveLimits::new(max_depth, self.keep_ratio).unwrap_or_default(),
             expanded,
         };
         resolver.resolve(root, &context, out)
@@ -1329,10 +1328,7 @@ fn a_nesting_deeper_than_the_bound_is_refused() -> Outcome {
 fn catalog_grows_past_capacity() -> Outcome {
     // The least bound the setting admits: a catalog made by hand is held to it.
     const LIMIT: u32 = *SceneDocumentsSettings::LIMIT_RANGE.start();
-    let limits = CatalogLimits {
-        capacity: 16,
-        limit: LIMIT,
-    };
+    let limits = CatalogLimits::new(16, LIMIT)?;
     // The catalog of the state of the module, its room reserved when it is switched on.
     let mut state = SceneCatalog::new(limits)?;
     assert_eq!(state.documents.capacity(), 16);

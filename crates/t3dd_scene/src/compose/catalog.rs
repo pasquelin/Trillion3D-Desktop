@@ -25,9 +25,9 @@ const CATALOG_GROWTH_FACTOR: u32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CatalogLimits {
     /// The documents room is reserved for (`scene.documents.capacity`).
-    pub capacity: u32,
+    capacity: u32,
     /// The most documents open at once (`scene.documents.limit`).
-    pub limit: u32,
+    limit: u32,
 }
 
 impl CatalogLimits {
@@ -54,6 +54,16 @@ impl CatalogLimits {
             self.limit,
             &SceneDocumentsSettings::LIMIT_RANGE,
         )
+    }
+
+    /// The documents room is reserved for.
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
+    /// The most documents open at once.
+    pub fn limit(&self) -> u32 {
+        self.limit
     }
 
     /// The bounds `settings` give.

@@ -36,6 +36,11 @@ impl ProjectionSources {
         self.documents.push(document);
     }
 
+    /// Its documents, the one projected first.
+    pub(crate) fn documents(&self) -> &[Document] {
+        &self.documents
+    }
+
     /// The document projected.
     pub fn main(&self) -> Option<&Document> {
         self.documents.first()

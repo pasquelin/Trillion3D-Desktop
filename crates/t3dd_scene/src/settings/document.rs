@@ -281,30 +281,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_those_the_merged_lots_ran_with() {
+    fn defaults_are_those_the_merged_lots_ran_with() -> Outcome {
         // The values the lots wrote before their settings were declared: nothing changes.
-        assert_eq!(
-            CatalogLimits::default(),
-            CatalogLimits {
-                capacity: 1_024,
-                limit: 65_536
-            }
-        );
-        assert_eq!(
-            ResolveLimits::default(),
-            ResolveLimits {
-                max_depth: 32,
-                decoded_keep_ratio: 1
-            }
-        );
-        assert_eq!(
-            DocumentLimits::default(),
-            DocumentLimits {
-                source_key_max_bytes: 256
-            }
-        );
-        assert_eq!(DiffWindow::default().skip, 0);
-        assert_eq!(DiffWindow::default().limit.get(), 10_000);
+        assert_eq!(CatalogLimits::default(), CatalogLimits::new(1_024, 65_536)?);
+        assert_eq!(ResolveLimits::default(), ResolveLimits::new(32, 1)?);
+        assert_eq!(DocumentLimits::default(), DocumentLimits::new(256)?);
+        assert_eq!(DiffWindow::default().skip(), 0);
+        assert_eq!(DiffWindow::default().limit().get(), 10_000);
         let settings = SceneDocumentSettings::default();
         assert_eq!(settings.documents.compact_dead_factor, 2);
         assert_eq!(settings.index.root_paths(), ["scenes"]);
@@ -318,6 +301,7 @@ mod tests {
             u64::try_from(QUERY_ANCESTOR_WINDOW),
             Ok(QUERY_ANCESTOR_WINDOW_SETTING.value())
         );
+        Ok(())
     }
 
     #[test]
@@ -407,25 +391,62 @@ mod tests {
         Ok(())
     }
 
+    /// Each constructor open to the code without the registry refuses a value out of the
+    /// range of its setting, with that range; the setters too, the value before kept.
     #[test]
-    fn the_limits_follow_their_settings() {
+    fn limits_out_of_range_are_refused() -> Outcome {
+        let refused = |result: Result<(), SettingOutOfRange>, setting: &str| {
+            assert_eq!(result.err().map(|error| error.setting), Some(setting));
+        };
+        refused(
+            CatalogLimits::new(15, 65_536).map(|_| ()),
+            "scene.documents.capacity",
+        );
+        refused(
+            CatalogLimits::new(1_024, 1_023).map(|_| ()),
+            "scene.documents.limit",
+        );
+        refused(
+            ResolveLimits::new(0, 1).map(|_| ()),
+            "scene.composition.max_depth",
+        );
+        refused(
+            ResolveLimits::new(32, 17).map(|_| ()),
+            "scene.composition.decoded_keep_ratio",
+        );
+        refused(
+            DocumentLimits::new(15).map(|_| ()),
+            "scene.source_key.max_bytes",
+        );
+        refused(DiffWindow::new(0, 0).map(|_| ()), "scene.diff.max_entries");
+        let mut catalog = DocumentCatalog::new(CatalogLimits::default())?;
+        refused(catalog.set_limit(1), "scene.documents.limit");
+        let mut document = crate::document::Document::new();
+        refused(
+            document.set_compact_dead_factor(65),
+            "scene.documents.compact_dead_factor",
+        );
+        let error = ResolveLimits::new(0, 1).err().ok_or("refused")?;
+        assert_eq!(error.code(), t3dd_settings::codes::OUT_OF_RANGE);
+        assert_eq!((error.least, error.most), (1, 1_024));
+        Ok(())
+    }
+
+    #[test]
+    fn the_limits_follow_their_settings() -> Outcome {
         let mut settings = SceneDocumentSettings::default();
         settings.composition.max_depth = 3;
         settings.composition.decoded_keep_ratio = 7;
         settings.source_key.max_bytes = 16;
         assert_eq!(
             ResolveLimits::from_settings(&settings),
-            ResolveLimits {
-                max_depth: 3,
-                decoded_keep_ratio: 7
-            }
+            ResolveLimits::new(3, 7)?
         );
         assert_eq!(
             DocumentLimits::from_settings(&settings),
-            DocumentLimits {
-                source_key_max_bytes: 16
-            }
+            DocumentLimits::new(16)?
         );
+        Ok(())
     }
 
     #[test]

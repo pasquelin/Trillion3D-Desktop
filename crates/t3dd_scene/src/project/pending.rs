@@ -49,12 +49,6 @@ impl PendingFlags {
             word.fetch_and(!bit, Ordering::Release);
         }
     }
-
-    /// Whether the flag of `track` is raised.
-    pub fn is_raised(&self, track: TrackId) -> bool {
-        self.place(track)
-            .is_some_and(|(word, bit)| word.load(Ordering::Acquire) & bit != 0)
-    }
 }
 
 impl Default for PendingFlags {
@@ -66,7 +60,9 @@ impl Default for PendingFlags {
 /// Whether the scene has work for `track`: read by the conductor before it schedules the
 /// service batch of the track, one atomic load.
 pub fn has_pending(track: TrackId, flags: &PendingFlags) -> bool {
-    flags.is_raised(track)
+    flags
+        .place(track)
+        .is_some_and(|(word, bit)| word.load(Ordering::Acquire) & bit != 0)
 }
 
 #[cfg(test)]

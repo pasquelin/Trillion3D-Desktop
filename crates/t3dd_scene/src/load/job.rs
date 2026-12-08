@@ -1,10 +1,12 @@
 //! The loading of a document, a job in steps (docs/design/scene.md §3.12, steps 3 to 6): the
 //! text cut into blocks, the header read, then the blocks read **one at a time**, the job giving
 //! way as soon as the scheduler asks (`should_yield`, looked at after each block, never inside
-//! one); then the hierarchy built, the document resolved, its projection planned. It owns its
-//! inputs and its outputs, touches no world, does no input or output — the text is read before
-//! it, by a task of the service family — and reads `is_cancelled` between two steps. Its end
-//! goes to the track it projects into (`WorkReturn`), whose scene node reserves the handles.
+//! one); then the documents its compositions read, one per step; then the hierarchy built, the
+//! document resolved, its projection planned, each a step of its own. It owns its inputs and
+//! its outputs, touches no world, does no input or output — the texts are read before it, by a
+//! task of the service family, or copied by the node for a partial projection — and reads
+//! `is_cancelled` between two steps. Its end goes to the track it projects into
+//! (`WorkReturn`), whose scene node reserves the handles.
 
 use std::sync::Arc;
 
@@ -14,15 +16,15 @@ use t3dd_ecs::FrozenTypes;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
 use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
-use crate::document::{Document, DocumentLimits, DocumentRead, DocumentReading};
+use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading};
 use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
 use crate::format::{ReadReport, RecordReader};
 use crate::load::hosts::ModulesNotHosted;
 use crate::load::report::LoadReport;
 use crate::migrate::MigrationRegistry;
 use crate::project::{
-    PlanOptions, PreparedProjection, ProjectionError, ProjectionMode, ProjectionOptions,
-    ProjectionPlan, ProjectionSources, TrackWork, WorkReturn,
+    PartialLoad, PlanOptions, PreparedProjection, ProjectionError, ProjectionMode,
+    ProjectionOptions, ProjectionPlan, ProjectionSources, TrackWork, WorkReturn,
 };
 use crate::settings::OnError;
 
@@ -32,13 +34,13 @@ pub struct LoadRequest {
     pub track: TrackId,
     /// The text of the document, read before the job.
     pub text: String,
-    /// The documents its compositions read, already open.
-    pub sources: Vec<Document>,
+    /// The texts of the documents its compositions read.
+    pub source_texts: Vec<String>,
     /// The types of the world it is projected into, frozen.
     pub types: FrozenTypes,
     /// The migration steps of the present modules.
     pub migrations: Arc<MigrationRegistry>,
-    /// The bounds of the reading and of the resolution.
+    /// The bounds of the reading.
     pub document_limits: DocumentLimits,
     /// The bounds of the resolution.
     pub resolve_limits: ResolveLimits,
@@ -50,17 +52,27 @@ pub struct LoadRequest {
     pub max_reported_errors: u32,
     /// The modules the host does not take.
     pub not_hosted: ModulesNotHosted,
+    /// For objects of a document already projected (`scene.projection.add`): which, and what
+    /// is projected already. `None` for a whole document.
+    pub partial: Option<PartialLoad>,
 }
 
 /// Where a loading stands.
+#[derive(Clone, Copy)]
 enum Stage {
     /// The text to cut and its header to read.
     Head,
     /// The blocks of the objects, from `next`.
     Blocks { next: usize, format: DocumentFormat },
-    /// Every block read: the hierarchy, the resolution, the plan.
-    Prepare,
-    /// Its end given.
+    /// The documents its compositions read, from `next`.
+    Sources { next: usize },
+    /// Every block read: the hierarchy and the report.
+    Finish,
+    /// The document read: its resolution.
+    Resolve,
+    /// The document resolved: its plan, then its end given.
+    Plan,
+    /// Its end given, or its refusal.
     Done,
 }
 
@@ -73,6 +85,11 @@ pub struct LoadJob {
     reader: RecordReader,
     read: ReadReport,
     blocks: Blocks,
+    /// What the steps after the reading carry.
+    key: Option<DocumentKey>,
+    sources: Option<ProjectionSources>,
+    report: LoadReport,
+    resolution: Resolution,
     back: Box<dyn WorkReturn>,
 }
 
@@ -87,54 +104,22 @@ impl LoadJob {
             reader: RecordReader::new(),
             read: ReadReport::new(),
             blocks: Blocks::new(),
+            key: None,
+            sources: None,
+            report: LoadReport::default(),
+            resolution: Resolution::new(),
             back,
         }
     }
 
-    /// One step. Whether the loading is done.
+    /// Moves the loading on one stage at a time, giving way between two stages and between
+    /// two blocks. Whether it is done.
     fn advance(&mut self, ctx: &TaskContext<'_>) -> Result<bool, ProjectionError> {
-        let context = DocumentRead {
-            types: &self.request.types,
-            migrations: &self.request.migrations,
-            limits: self.request.document_limits,
-        };
-        let text = self.request.text.as_str();
         loop {
-            match self.stage {
-                Stage::Head => {
-                    cut_blocks(text, &mut self.blocks);
-                    let format = self.document.begin_reading(
-                        (text, &self.blocks),
-                        &mut self.reading,
-                        &context,
-                        (&mut self.reader, &mut self.read),
-                    )?;
-                    self.stage = Stage::Blocks { next: 0, format };
-                }
-                Stage::Blocks { next, format } => {
-                    let Some(block) = self.blocks.objects.get(next..=next) else {
-                        self.stage = Stage::Prepare;
-                        continue;
-                    };
-                    self.document.read_blocks(
-                        (text, block, format),
-                        &mut self.reading,
-                        &context,
-                        (&mut self.reader, &mut self.read),
-                    )?;
-                    self.stage = Stage::Blocks {
-                        next: next + 1,
-                        format,
-                    };
-                }
-                Stage::Prepare => {
-                    self.document
-                        .finish_reading(&mut self.reading, &context, &mut self.read);
-                    self.prepare()?;
-                    self.stage = Stage::Done;
-                    return Ok(true);
-                }
-                Stage::Done => return Ok(true),
+            let next = self.stage_once()?;
+            self.stage = next;
+            if matches!(next, Stage::Done) {
+                return Ok(true);
             }
             if ctx.should_yield() {
                 return Ok(false);
@@ -142,67 +127,162 @@ impl LoadJob {
         }
     }
 
-    /// The document read: its report judged, then resolved and planned, and given to the
-    /// track.
-    fn prepare(&mut self) -> Result<(), ProjectionError> {
+    /// One stage, or one block, or one source: the stage after it.
+    fn stage_once(&mut self) -> Result<Stage, ProjectionError> {
         let request = &self.request;
-        let report = LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
-        let play = matches!(request.options.mode, ProjectionMode::Play);
-        if play && matches!(request.on_error, OnError::Fail) && report.errors > 0 {
-            return Err(ProjectionError::LoadFailed {
-                errors: report.errors,
-            });
-        }
-        let key = self.document.key().ok_or(ProjectionError::Unidentified)?;
-        let mut sources = ProjectionSources::new(core::mem::take(&mut self.document));
-        for source in core::mem::take(&mut self.request.sources) {
-            sources.push(source);
-        }
-        let request = &self.request;
-        let mut resolution = Resolution::new();
-        Resolver::new().resolve(
-            key,
-            &ResolveContext {
-                sources: &sources,
-                types: &request.types,
-                migrations: &request.migrations,
-                limits: request.resolve_limits,
-                expanded: &[],
+        let context = DocumentRead {
+            types: &request.types,
+            migrations: &request.migrations,
+            limits: request.document_limits,
+        };
+        let text = request.text.as_str();
+        Ok(match self.stage {
+            Stage::Head => {
+                cut_blocks(text, &mut self.blocks);
+                let format = self.document.begin_reading(
+                    (text, &self.blocks),
+                    &mut self.reading,
+                    &context,
+                    (&mut self.reader, &mut self.read),
+                )?;
+                Stage::Blocks { next: 0, format }
+            }
+            Stage::Blocks { next, format } => match self.blocks.objects.get(next..=next) {
+                Some(block) => {
+                    self.document.read_blocks(
+                        (text, block, format),
+                        &mut self.reading,
+                        &context,
+                        (&mut self.reader, &mut self.read),
+                    )?;
+                    Stage::Blocks {
+                        next: next + 1,
+                        format,
+                    }
+                }
+                None => {
+                    self.document
+                        .finish_reading(&mut self.reading, &context, &mut self.read);
+                    self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
+                    self.sources =
+                        Some(ProjectionSources::new(core::mem::take(&mut self.document)));
+                    Stage::Sources { next: 0 }
+                }
             },
-            &mut resolution,
-        )?;
+            Stage::Sources { next } => match request.source_texts.get(next) {
+                Some(source) => {
+                    let mut document = Document::new();
+                    let mut report = ReadReport::new();
+                    document.read(source, &context, &mut self.reader, &mut report)?;
+                    if let Some(sources) = self.sources.as_mut() {
+                        sources.push(document);
+                    }
+                    Stage::Sources { next: next + 1 }
+                }
+                None => Stage::Finish,
+            },
+            Stage::Finish => {
+                self.report =
+                    LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
+                let play = matches!(request.options.mode, ProjectionMode::Play);
+                if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
+                    return Err(ProjectionError::LoadFailed {
+                        errors: self.report.errors,
+                    });
+                }
+                Stage::Resolve
+            }
+            Stage::Resolve => {
+                let (Some(key), Some(sources)) = (self.key, self.sources.as_ref()) else {
+                    return Err(ProjectionError::Unidentified);
+                };
+                let mut expanded = Vec::new();
+                if let Some(partial) = request.partial.as_ref() {
+                    expanded.extend_from_slice(&partial.expanded);
+                    expanded.extend_from_slice(&partial.roots);
+                }
+                Resolver::new().resolve(
+                    key,
+                    &ResolveContext {
+                        sources,
+                        types: &request.types,
+                        migrations: &request.migrations,
+                        limits: request.resolve_limits,
+                        expanded: &expanded,
+                    },
+                    &mut self.resolution,
+                )?;
+                Stage::Plan
+            }
+            Stage::Plan => {
+                self.give_prepared()?;
+                Stage::Done
+            }
+            Stage::Done => Stage::Done,
+        })
+    }
+
+    /// The plan made and given to the track, with what the reading reported.
+    fn give_prepared(&mut self) -> Result<(), ProjectionError> {
+        let (Some(key), Some(sources)) = (self.key, self.sources.take()) else {
+            return Err(ProjectionError::Unidentified);
+        };
+        let request = &mut self.request;
+        let partial = request.partial.take();
         let mut plan = ProjectionPlan::new();
         plan.prepare(
-            &resolution,
+            &self.resolution,
             &sources,
             &request.types,
             PlanOptions {
                 identities: request.options.identities,
-                roots: None,
-                projected: None,
+                roots: partial.as_ref().map(|partial| partial.roots.as_slice()),
+                projected: partial.as_ref().map(|partial| &partial.projected),
             },
         )?;
+        let (roots, projected) = match partial {
+            Some(partial) => (partial.roots, Some(partial.projected)),
+            None => (Vec::new(), None),
+        };
         self.back.give(
             request.track,
             TrackWork::Prepared(Box::new(PreparedProjection {
                 document: key,
                 sources,
-                resolution,
+                resolution: core::mem::take(&mut self.resolution),
                 plan,
                 types: request.types.clone(),
                 options: request.options,
-                roots: Vec::new(),
-                report,
+                roots,
+                projected,
+                report: core::mem::take(&mut self.report),
             })),
         );
         Ok(())
+    }
+
+    /// Says that the loading ended before reaching its track, once.
+    fn refuse(&mut self, refusal: Option<ProjectionError>) {
+        if matches!(self.stage, Stage::Done) {
+            return;
+        }
+        self.stage = Stage::Done;
+        let refusal = refusal.map(|error| {
+            let report = LoadReport::of(
+                &self.read,
+                &self.request.not_hosted,
+                self.request.max_reported_errors,
+            );
+            (error, report)
+        });
+        self.back.failed(self.request.track, refusal);
     }
 }
 
 impl SteppedJob for LoadJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         if ctx.is_cancelled() {
-            self.back.failed(self.request.track, None);
+            self.refuse(None);
             return JobStep::Done;
         }
         match self.advance(ctx) {
@@ -216,12 +296,7 @@ impl SteppedJob for LoadJob {
                     error.code(),
                     self.request.track
                 );
-                let report = LoadReport::of(
-                    &self.read,
-                    &self.request.not_hosted,
-                    self.request.max_reported_errors,
-                );
-                self.back.failed(self.request.track, Some((error, report)));
+                self.refuse(Some(error));
                 JobStep::Done
             }
         }
@@ -229,5 +304,12 @@ impl SteppedJob for LoadJob {
 
     fn name(&self) -> &'static str {
         "scene.load"
+    }
+}
+
+impl Drop for LoadJob {
+    /// A job dropped before its end (the scheduler stopped) still says it ended.
+    fn drop(&mut self) {
+        self.refuse(None);
     }
 }

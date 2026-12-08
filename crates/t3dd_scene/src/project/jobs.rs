@@ -81,7 +81,7 @@ impl FillJob {
             handles: &order.handles,
             resolution: &prepared.resolution,
             sources: &prepared.sources,
-            projected: None,
+            projected: prepared.projected.as_ref(),
         };
         self.fill.fill(&inputs, batch, &mut || ctx.should_yield())
     }
@@ -98,6 +98,9 @@ impl SteppedJob for FillJob {
             Ok(true) => {
                 if let (Some(order), Some(batch)) = (self.order.take(), self.batch.take()) {
                     let FillOrder { prepared, handles } = order;
+                    // The entity of each object, known from the handles reserved in advance:
+                    // made here, off the frame.
+                    let made = prepared.plan.map_of(&handles);
                     self.back.give(
                         self.track,
                         TrackWork::Filled(Box::new(FilledProjection {
@@ -105,6 +108,7 @@ impl SteppedJob for FillJob {
                             handles,
                             batch,
                             dangling: self.fill.dangling(),
+                            made,
                         })),
                     );
                 }
@@ -126,5 +130,13 @@ impl SteppedJob for FillJob {
 
     fn name(&self) -> &'static str {
         "scene.fill"
+    }
+}
+
+impl Drop for FillJob {
+    /// A job dropped before its end (the scheduler stopped, a step that panicked) gives back
+    /// the handles it was given: the node gives them back to the world.
+    fn drop(&mut self) {
+        self.fail();
     }
 }

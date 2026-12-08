@@ -192,10 +192,10 @@ impl DiffEntry<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DiffWindow {
     /// The entries passed over first: the cursor of a page.
-    pub skip: u64,
+    skip: u64,
     /// The most entries given: at least one, so that a cursor that follows the pages always
     /// moves on.
-    pub limit: NonZeroU64,
+    limit: NonZeroU64,
 }
 
 impl DiffWindow {
@@ -209,16 +209,28 @@ impl DiffWindow {
     ///
     /// # Errors
     ///
-    /// A limit out of the range of `scene.diff.max_entries` (`setting.out_of_range`).
+    /// A limit of zero, or past the most `scene.diff.max_entries` admits (`setting.out_of_range`).
     pub fn new(skip: u64, limit: u64) -> Result<Self, SettingOutOfRange> {
+        // A page holds one entry at least (amendment 18 point 6), and never more than the
+        // setting admits.
         SettingOutOfRange::check(
             SceneDiffSettings::MAX_ENTRIES,
             limit,
-            &SceneDiffSettings::MAX_ENTRIES_RANGE,
+            &(1..=*SceneDiffSettings::MAX_ENTRIES_RANGE.end()),
         )?;
-        // The range of the setting starts above zero: a limit it admits is never zero.
+        // The range starts at one: a limit it admits is never zero.
         let limit = NonZeroU64::new(limit).unwrap_or(NonZeroU64::MIN);
         Ok(Self { skip, limit })
+    }
+
+    /// The entries passed over first.
+    pub fn skip(&self) -> u64 {
+        self.skip
+    }
+
+    /// The most entries given.
+    pub fn limit(&self) -> NonZeroU64 {
+        self.limit
     }
 
     /// The first page that `settings` bound (`scene.diff.max_entries`).

@@ -19,9 +19,9 @@ impl ModulesNotHosted {
     }
 
     /// The modules `names`.
-    pub fn of<'n>(names: impl IntoIterator<Item = &'n str>) -> Self {
+    pub fn of(names: &[&str]) -> Self {
         Self {
-            names: names.into_iter().map(str::to_owned).collect(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
 
@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn a_type_is_found_by_the_module_of_its_name() {
-        let list = ModulesNotHosted::of(["render", "audio"]);
+        let list = ModulesNotHosted::of(&["render", "audio"]);
         assert!(list.holds_type("render.mesh"));
         assert!(list.holds_type("audio.source"));
         assert!(!list.holds_type("physics.body"));

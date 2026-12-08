@@ -1,26 +1,29 @@
-//! The partial projection (docs/design/scene.md §3.20, « la charge différée »): a deferred
-//! object (`load = "deferred"`) and what lies under it are left out of the world until asked;
-//! `scene.projection.add {objects}` projects them into the world of the edit track of their
-//! document, which holds it, and `scene.projection.remove {objects}` takes them back out.
+//! The partial projection (docs/design/scene.md §3.15, §3.20, « la charge différée »): a
+//! deferred object (`load = "deferred"`) and what lies under it are left out of the world until
+//! asked; `scene.projection.add {objects}` projects them into the world of the edit track of
+//! their document, `scene.projection.remove {objects}` takes them back out.
 //!
-//! The objects are resolved again with those asked (`ResolveContext::expanded`), planned alone
-//! — their parents, and every object already projected, found in the map —, their handles
-//! reserved in slices, their batch filled and applied group by group, all at the scene node of
-//! the track and under its budget, the document never leaving its world.
+//! The node of the track only takes a snapshot of the document and of the documents it reads
+//! (their canonical text, until the snapshots by page of the saving), with a copy of the map of
+//! the objects already projected; a job of the background reads, resolves and plans the objects
+//! asked, as a loading does (`LoadJob`); their handles are then reserved in slices at the node,
+//! their batch filled off the frame, applied group by group. The objects asked are kept with the
+//! document only once their projection is installed: a projection that fails or is cancelled
+//! leaves nothing behind.
 
 use std::sync::Arc;
 
-use t3dd_base::StableId;
-use t3dd_ecs::{CreationBatch, EntityHandle, FrozenTypes, World};
+use t3dd_base::{StableId, TrackId};
+use t3dd_ecs::World;
 
-use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
-use crate::document::DocumentKey;
+use crate::compose::ResolveLimits;
+use crate::document::{DocumentKey, DocumentLimits, DocumentWriter};
+use crate::load::{LoadRequest, ModulesNotHosted};
 use crate::migrate::MigrationRegistry;
 use crate::project::error::ProjectionError;
-use crate::project::plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
-use crate::project::reserve::HandleReservation;
-use crate::project::resource::{Projected, SceneWorld};
-use crate::settings::StableIds;
+use crate::project::map::ProjectionMap;
+use crate::project::resource::{Projected, ProjectionOptions, SceneWorld};
+use crate::settings::OnError;
 
 /// What `scene.projection.add` asks of the node of the edit track of a document.
 pub struct AddRequest {
@@ -28,194 +31,80 @@ pub struct AddRequest {
     pub document: DocumentKey,
     /// The deferred objects to project, with what lies under them.
     pub objects: Vec<StableId>,
-    /// The migration steps of the present modules, which the resolution reads.
+    /// The migration steps of the present modules, which the reading and the resolution read.
     pub migrations: Arc<MigrationRegistry>,
+    /// The bounds of the reading.
+    pub document_limits: DocumentLimits,
     /// The bounds of the resolution.
-    pub limits: ResolveLimits,
-    /// The entities reserved between two looks at the deadline (`scene.load.reserve_chunk`).
-    pub reserve_chunk: u32,
+    pub resolve_limits: ResolveLimits,
+    /// How it is projected: edit.
+    pub options: ProjectionOptions,
+    /// The most errors reported in detail (`scene.load.max_reported_errors`).
+    pub max_reported_errors: u32,
+    /// The modules the host does not take.
+    pub not_hosted: ModulesNotHosted,
 }
 
-/// A partial projection under way at the node.
-pub(crate) struct Adding {
-    pub(crate) document: DocumentKey,
-    resolution: Resolution,
-    plan: ProjectionPlan,
-    types: FrozenTypes,
-    reserve_chunk: u32,
-    reservation: HandleReservation,
-    handles: Vec<EntityHandle>,
-    fill: BatchFill,
-    pub(crate) batch: Option<CreationBatch>,
-    filled: bool,
+/// What a loading of objects of a document already projected carries.
+pub struct PartialLoad {
+    /// The objects at the top of what is projected.
+    pub roots: Vec<StableId>,
+    /// The deferred objects already projected on demand, resolved with the roots.
+    pub expanded: Vec<StableId>,
+    /// The entities of the objects already projected.
+    pub projected: ProjectionMap,
 }
 
-/// Where a partial projection stands after a step.
-pub(crate) enum AddStep {
-    /// The budget is spent.
-    Stopped,
-    /// Its batch is filled: to apply.
-    Filled,
-}
-
-impl Adding {
-    /// Begins the projection `request` asks in `world`: the document resolved again with the
-    /// objects asked, those objects planned. `None` when the document is not edited in this
-    /// world, or nothing is left to project.
-    ///
-    /// # Errors
-    ///
-    /// The resolution or the plan refused.
-    pub(crate) fn begin(
-        world: &mut World,
-        request: AddRequest,
-    ) -> Result<Option<Box<Self>>, ProjectionError> {
-        let types = world.types().clone();
-        let mut state = world.resource_mut::<SceneWorld>()?;
-        let Some(Projected {
-            sources: Some(sources),
-            expanded,
-            map,
-            ..
-        }) = state.find_mut(request.document)
-        else {
-            return Ok(None);
-        };
-        for id in &request.objects {
-            if !expanded.contains(id) {
-                expanded.push(*id);
-            }
-        }
-        let mut resolution = Resolution::new();
-        Resolver::new().resolve(
-            request.document,
-            &ResolveContext {
-                sources,
-                types: &types,
-                migrations: &request.migrations,
-                limits: request.limits,
-                expanded,
-            },
-            &mut resolution,
-        )?;
-        let mut plan = ProjectionPlan::new();
-        plan.prepare(
-            &resolution,
-            sources,
-            &types,
-            PlanOptions {
-                identities: StableIds::Keep,
-                roots: Some(&request.objects),
-                projected: Some(map),
-            },
-        )?;
-        if plan.is_empty() {
-            return Ok(None);
-        }
-        let mut reservation = HandleReservation::new();
-        reservation.begin(plan.len());
-        Ok(Some(Box::new(Self {
-            document: request.document,
-            resolution,
-            plan,
-            types,
-            reserve_chunk: request.reserve_chunk,
-            reservation,
-            handles: Vec::new(),
-            fill: BatchFill::new(),
-            batch: None,
-            filled: false,
-        })))
+/// The snapshot that `request` asks of the node of `track`: the loading of its objects, for a
+/// job of the background.
+///
+/// # Errors
+///
+/// `WrongTrack`: the document is not edited in this world; a document the writer refuses.
+pub(crate) fn snapshot(
+    world: &World,
+    track: TrackId,
+    request: AddRequest,
+) -> Result<LoadRequest, ProjectionError> {
+    let state = world.resource::<SceneWorld>()?;
+    let Some(Projected {
+        sources: Some(sources),
+        map,
+        expanded,
+        ..
+    }) = state.find(request.document)
+    else {
+        return Err(ProjectionError::WrongTrack);
+    };
+    let mut writer = DocumentWriter::new();
+    let mut texts = Vec::with_capacity(sources.documents().len());
+    for document in sources.documents() {
+        let mut text = String::new();
+        writer.write_text(document, &mut text)?;
+        texts.push(text);
     }
-
-    /// Reserves its handles, then fills its batch, within `budget`: `spent` says when the
-    /// budget is spent. The handles reserved are counted in `reserved`.
-    pub(crate) fn step(
-        &mut self,
-        world: &mut World,
-        spent: &mut dyn FnMut() -> bool,
-        left: t3dd_base::NanoDuration,
-        reserved: &mut u32,
-    ) -> Result<AddStep, ProjectionError> {
-        if !self.reservation.is_done() {
-            let done = self.reservation.reserve(world, self.reserve_chunk, left)?;
-            *reserved = reserved.saturating_add(done.entities);
-            if !done.done {
-                return Ok(AddStep::Stopped);
-            }
-        }
-        if self.batch.is_none() {
-            self.handles = self.reservation.take();
-            self.batch = Some(self.fill.begin(&self.plan, &self.types, &self.handles)?);
-        }
-        if !self.filled {
-            let state = world.resource::<SceneWorld>()?;
-            let Some(Projected {
-                sources: Some(sources),
-                map,
-                ..
-            }) = state.find(self.document)
-            else {
-                return Err(ProjectionError::Compose(
-                    crate::compose::ComposeError::DocumentNotFound(self.document),
-                ));
-            };
-            let inputs = FillInputs {
-                plan: &self.plan,
-                handles: &self.handles,
-                resolution: &self.resolution,
-                sources,
-                projected: Some(map),
-            };
-            let Some(batch) = self.batch.as_mut() else {
-                return Ok(AddStep::Stopped);
-            };
-            self.filled = self.fill.fill(&inputs, batch, spent)?;
-            if !self.filled {
-                return Ok(AddStep::Stopped);
-            }
-        }
-        Ok(AddStep::Filled)
-    }
-
-    /// The projection applied: its entities those of its handles the world holds, added to
-    /// the map, and the resolution kept with the document. How many entities it made.
-    pub(crate) fn install(self: Box<Self>, world: &mut World) -> Result<u32, ProjectionError> {
-        let Self {
-            document,
-            resolution,
-            plan,
-            handles,
-            ..
-        } = *self;
-        let live = plan.live_rows(world, &handles);
-        let made = t3dd_base::noise::saturated_u32(live.len());
-        let mut state = world.resource_mut::<SceneWorld>()?;
-        if let Some(projected) = state.find_mut(document) {
-            for (id, entity) in live {
-                projected.map.insert(id, entity);
-            }
-            projected.resolution = resolution;
-        }
-        Ok(made)
-    }
-
-    /// Gives back what it reserved and never applied, and takes back out what it made: a
-    /// cancellation. The entities to destroy.
-    pub(crate) fn cancel(
-        mut self: Box<Self>,
-        world: &mut World,
-    ) -> Result<Vec<EntityHandle>, ProjectionError> {
-        if let Some(mut batch) = self.batch.take() {
-            world.cancel_creation_batch(&mut batch)?;
-        } else {
-            self.reservation.cancel(world)?;
-        }
-        Ok(self
-            .handles
-            .iter()
-            .copied()
-            .filter(|entity| world.contains(*entity))
-            .collect())
-    }
+    let text = if texts.is_empty() {
+        String::new()
+    } else {
+        texts.remove(0)
+    };
+    Ok(LoadRequest {
+        track,
+        text,
+        source_texts: texts,
+        types: world.types().clone(),
+        migrations: request.migrations,
+        document_limits: request.document_limits,
+        resolve_limits: request.resolve_limits,
+        options: request.options,
+        // A document edited always opens.
+        on_error: OnError::Continue,
+        max_reported_errors: request.max_reported_errors,
+        not_hosted: request.not_hosted,
+        partial: Some(PartialLoad {
+            roots: request.objects,
+            expanded: expanded.clone(),
+            projected: map.clone(),
+        }),
+    })
 }

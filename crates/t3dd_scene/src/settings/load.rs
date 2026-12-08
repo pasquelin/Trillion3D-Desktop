@@ -1,7 +1,10 @@
 //! The settings of the projection and of the loading (`scene.load.*`, `scene.play.*`),
 //! declared by the lot scene-L4 with their reader (docs/design/scene.md §9): each once, here,
-//! its default and its bounds in its attributes. `LoadLimits` is made from these sets, never
-//! from a number of its own.
+//! its default and its bounds in its attributes. Their readers take them from these sets, never
+//! a number of their own: `ProjectionOptions::from_settings` (the reveal, the resume, the
+//! identities, the slice of handles), `load::admit_loading` and `load::estimate_peak` (the
+//! margin and the peak of the reading), the request of a loading (`on_error`,
+//! `max_reported_errors`).
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings};
@@ -180,6 +183,12 @@ mod tests {
             value(&registry, "scene.load.memory_margin_fraction"),
             Some(SettingValue::Float(defaults.load.memory_margin_fraction))
         );
+        // The factor of the reading the bench measured (Q-SC3): 1.04 times the text.
+        assert_eq!(
+            value(&registry, "scene.load.read_peak_ratio"),
+            Some(SettingValue::Float(1.04))
+        );
+        assert_eq!(defaults.load.read_peak_ratio, 1.04);
         for name in [
             "scene.load.reveal",
             "scene.load.resume",

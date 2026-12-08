@@ -38,11 +38,11 @@ use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOu
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResolveLimits {
     /// The deepest nesting of instances (`scene.composition.max_depth`).
-    pub max_depth: u32,
+    max_depth: u32,
     /// How many texts of overrides no resolution uses any more the decoded values keep per
     /// text used before they are compacted (`scene.composition.decoded_keep_ratio`;
     /// amendment 16 point 2).
-    pub decoded_keep_ratio: u32,
+    decoded_keep_ratio: u32,
 }
 
 impl ResolveLimits {
@@ -66,6 +66,16 @@ impl ResolveLimits {
             max_depth,
             decoded_keep_ratio,
         })
+    }
+
+    /// The deepest nesting of instances.
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth
+    }
+
+    /// The texts of overrides kept unused per text used.
+    pub fn decoded_keep_ratio(&self) -> u32 {
+        self.decoded_keep_ratio
     }
 
     /// The bounds `settings` give.

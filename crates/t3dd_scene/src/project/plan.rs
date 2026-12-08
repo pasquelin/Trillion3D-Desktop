@@ -20,7 +20,7 @@ use t3dd_collections::{FastMap, NameId};
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{
-    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity, World,
+    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity,
 };
 use t3dd_reflect::Reflect;
 
@@ -109,6 +109,8 @@ pub struct ProjectionPlan {
     stamp: u64,
     /// Whether every row carries its identity (`StableIdentity`).
     identities: bool,
+    /// The components left out: of a type without a starting value, or of a type of link.
+    excluded: u32,
     /// The objects of the resolution, by final identity, whose reference is planned: their
     /// rank in the plan.
     by_id: FastMap<StableId, u32>,
@@ -141,23 +143,26 @@ impl ProjectionPlan {
         self.objects.is_empty()
     }
 
+    /// The components the plan left out (`scene.component_not_projected`): of a type without a
+    /// starting value, or of a type of link, which a batch does not carry as a column.
+    pub fn excluded(&self) -> u32 {
+        self.excluded
+    }
+
     /// The final identities planned, in the order of their rows: the order of the handles a
     /// reservation gives.
     pub fn ids(&self) -> impl ExactSizeIterator<Item = StableId> + '_ {
         self.objects.iter().map(|object| object.id)
     }
 
-    /// The objects planned whose entity `world` holds once their batch is applied, with it
-    /// (`handles`, one per object, in its order): a row refused holds none.
-    pub(crate) fn live_rows(
-        &self,
-        world: &World,
-        handles: &[EntityHandle],
-    ) -> Vec<(StableId, EntityHandle)> {
-        self.ids()
-            .zip(handles.iter().copied())
-            .filter(|(_, entity)| world.contains(*entity))
-            .collect()
+    /// The map of the objects planned, each with its handle (`handles`, one per object, in its
+    /// order): made off the frame, the handles being reserved in advance.
+    pub fn map_of(&self, handles: &[EntityHandle]) -> ProjectionMap {
+        let mut map = ProjectionMap::new();
+        for (object, &entity) in self.objects.iter().zip(handles) {
+            map.insert(object.id, entity, object.parent_id);
+        }
+        map
     }
 
     /// Plans the projection of `resolution` (its documents in `sources`) for a world of
@@ -279,13 +284,22 @@ impl ProjectionPlan {
             .and_then(|name| t3dd_collections::intern(name).ok());
         let start = t3dd_base::noise::saturated_u32(self.keys.len());
         let keys = &mut self.keys;
+        let excluded = &mut self.excluded;
         resolution.each_component(index, sources, &mut self.scratch, &mut |key| {
-            let authored = types
-                .decl(key)
-                .is_ok_and(|decl| matches!(decl.role, Role::Authored));
-            if authored && !derived.holds(key) {
-                keys.push(key);
+            let Ok(decl) = types.decl(key) else {
+                return;
+            };
+            if !matches!(decl.role, Role::Authored) || derived.holds(key) {
+                return;
             }
+            // A type without a starting value cannot be written from the document, and a type
+            // of link is no column of a batch: left out of the plan, counted and said, never a
+            // fault of the whole projection.
+            if decl.desc.default_value.is_none() || decl.relation.is_some() {
+                *excluded = excluded.saturating_add(1);
+                return;
+            }
+            keys.push(key);
         })?;
         let end = t3dd_base::noise::saturated_u32(self.keys.len());
         self.section_keys.clear();
@@ -344,6 +358,7 @@ impl ProjectionPlan {
         self.by_keys.clear();
         self.keys.clear();
         self.by_id.clear();
+        self.excluded = 0;
     }
 }
 
@@ -566,9 +581,11 @@ impl BatchFill {
         for &key in keys {
             let types = batch.types();
             let decl = types.decl(key)?;
-            let Some(make) = decl.desc.default_value else {
-                continue;
-            };
+            // The plan holds only types with a starting value (`plan_object`).
+            let make = decl
+                .desc
+                .default_value
+                .ok_or(ProjectionError::Ecs(t3dd_ecs::EcsError::WrongType))?;
             let value = self.values.entry(key).or_insert_with(make);
             let mut ids = PlannedIds {
                 plan,
