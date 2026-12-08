@@ -3,7 +3,7 @@
 //! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
 //! bound named by the constant of its crate.
 
-use t3dd_base::{HostProfile, NS_PER_US, NameKey, SessionSeed, US_PER_SECOND};
+use t3dd_base::{HostProfile, KIB, MIB, NS_PER_US, NameKey, SessionSeed, US_PER_SECOND};
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
@@ -67,6 +67,17 @@ pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
 pub const POST_RETRY_US_LOWEST: u64 = 100;
 /// Setting bound (engine.post_retry_us): a second, as the longest lot.
 pub const POST_RETRY_US_HIGHEST: u64 = US_PER_SECOND;
+
+/// Setting default (engine.conductor_stack_bytes): 8 MiB, the stack the main thread of macOS
+/// and of Linux gives, on which the conductor ran before a loop of the system took that thread.
+pub const DEFAULT_CONDUCTOR_STACK_BYTES: u64 = 8 * MIB;
+/// Setting bound (engine.conductor_stack_bytes): 256 KiB, the default stack of a dedicated thread
+/// of the scheduler (`task.stack_bytes.dedicated.*`), which only waits: the conductor never has
+/// less.
+pub const CONDUCTOR_STACK_BYTES_LOWEST: u64 = 256 * KIB;
+/// Setting bound (engine.conductor_stack_bytes): 64 MiB, the highest stack the settings of the
+/// scheduler give its threads (`task.stack_bytes.*`).
+pub const CONDUCTOR_STACK_BYTES_HIGHEST: u64 = 64 * MIB;
 
 /// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
 /// system leaves a program to end before it says it is stuck.
@@ -406,7 +417,8 @@ pub struct ModuleSettings {
     pub history_records: u32,
 }
 
-/// The settings `engine.*`: the project, the role, the warning of a slow preparation.
+/// The settings `engine.*`: the project, the role, the warning of a slow preparation, the delay
+/// of a post refused, the stack of the thread of the conductor.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "engine.settings", version = 1, default)]
 #[settings(domain = "engine", group = none)]
@@ -444,6 +456,16 @@ pub struct EngineSettings {
               sources = "project, session", writer = author,
               renamed_from = ["engine.service_only.drain_retry_us"])]
     pub post_retry_us: u64,
+
+    /// The stack of the thread of the conductor, when a loop of the system takes the main thread
+    /// and the conductor runs on a thread of its own (the module `window` present and on, a
+    /// profile with a window).
+    #[reflect(range(CONDUCTOR_STACK_BYTES_LOWEST..=CONDUCTOR_STACK_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = DEFAULT_CONDUCTOR_STACK_BYTES, machine = none,
+              origin = "reasoning: the stack the conductor had on the main thread of macOS and of Linux",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the thread of the conductor is made when the host starts"))]
+    pub conductor_stack_bytes: u64,
 }
 
 /// The settings `engine.service_only.*`: the loop of a host without a track.

@@ -1,0 +1,426 @@
+//! The main thread given to a loop of the system: a module of the tests named `window` gives the
+//! door a loop that records where it ran and what it saw, then leaves as each test asks — alone,
+//! by stopping the engine itself, or when the facade asks it to leave.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::thread::ThreadId;
+
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
+use t3dd_command::Registry;
+use t3dd_module::{
+    BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
+    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
+};
+use t3dd_tasks::{AttachedRole, DedicatedRole, SchedulerHandle, ThreadKind};
+
+use super::{CONDUCTOR_THREAD, ExitCause};
+use crate::engine_commands::StopAsk;
+use crate::run::tests::{RemovedFolder, launch_in};
+use crate::run::{Engine, EngineBuilder, EngineSide};
+use crate::service_only::test_host::ONE_AT_A_TIME;
+
+/// Fixed (test): the longest a loop of the tests waits to be asked to leave, far past the stop of
+/// a host on a loaded machine.
+const LEAVE_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Set by a test: the thread of the conductor panics once ordered to run.
+static PANIC_ON_RUN: AtomicBool = AtomicBool::new(false);
+
+/// Panics when a test asked it: a panic of the thread of the conductor, which no module can make
+/// there.
+pub(super) fn panic_if_asked() {
+    assert!(
+        !PANIC_ON_RUN.swap(false, Ordering::SeqCst),
+        "a panic of the thread of the conductor, asked by a test"
+    );
+}
+
+/// How the loop of the test leaves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Leaving {
+    /// At once, as when the system ends the program.
+    Alone,
+    /// After it stopped the engine itself, as a window closed with the policy `stop`.
+    StopsTheEngine,
+    /// When the facade asks it, after it asked the stop as `engine.stop` does.
+    AsksTheStop,
+    /// When the facade asks it, asking nothing.
+    WhenAsked,
+}
+
+/// What the loop of the test records.
+#[derive(Default)]
+struct Seen {
+    /// The thread it ran on.
+    ran_on: Option<ThreadId>,
+    /// Whether the thread of the conductor and its attachment were listed while it ran.
+    conductor_listed: bool,
+    /// The calls of `stop_and_wait` that returned.
+    ended_by_the_loop: u32,
+}
+
+/// The probe of a test: how its loop leaves, what it saw, and the requests to leave.
+struct Probe {
+    leaving: Mutex<Leaving>,
+    seen: Mutex<Seen>,
+    door_found: AtomicBool,
+    asked_to_leave: AtomicU32,
+    leave: (Mutex<bool>, Condvar),
+}
+
+/// The probe of the running test (the tests run one at a time).
+static PROBE: Probe = Probe {
+    leaving: Mutex::new(Leaving::Alone),
+    seen: Mutex::new(Seen {
+        ran_on: None,
+        conductor_listed: false,
+        ended_by_the_loop: 0,
+    }),
+    door_found: AtomicBool::new(false),
+    asked_to_leave: AtomicU32::new(0),
+    leave: (Mutex::new(false), Condvar::new()),
+};
+
+impl Probe {
+    /// Made ready for a test whose loop leaves as `leaving` says.
+    fn ready(&self, leaving: Leaving) {
+        *self.leaving.lock().unwrap_or_else(PoisonError::into_inner) = leaving;
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Seen::default();
+        self.door_found.store(false, Ordering::SeqCst);
+        self.asked_to_leave.store(0, Ordering::SeqCst);
+        *self.leave.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
+
+    /// Waits until the loop is asked to leave; fails past `LEAVE_BOUND`, the request never
+    /// come.
+    fn wait_for_leave(&self) {
+        let asked = self.leave.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (asked, waited) = self
+            .leave
+            .1
+            .wait_timeout_while(asked, LEAVE_BOUND, |asked| !*asked)
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            *asked && !waited.timed_out(),
+            "the loop is asked to leave within {LEAVE_BOUND:?}"
+        );
+    }
+}
+
+/// What asks the loop of the test to leave.
+struct ProbeLeave;
+
+impl LoopLeave for ProbeLeave {
+    fn leave(&self) {
+        PROBE.asked_to_leave.fetch_add(1, Ordering::SeqCst);
+        *PROBE.leave.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        PROBE.leave.1.notify_all();
+    }
+}
+
+/// The loop of the test: the scheduler and the registry, held weakly.
+struct ProbeLoop {
+    scheduler: Option<SchedulerHandle>,
+    commands: Weak<Registry>,
+}
+
+impl MainThreadLoop for ProbeLoop {
+    fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError> {
+        let listed = self
+            .scheduler
+            .as_ref()
+            .and_then(|handle| handle.scheduler().ok())
+            .is_some_and(|scheduler| {
+                let threads = scheduler.thread_list();
+                let dedicated = threads.iter().any(|thread| {
+                    thread.name == CONDUCTOR_THREAD
+                        && thread.kind == ThreadKind::Dedicated(DedicatedRole::Service)
+                });
+                let attached = threads
+                    .iter()
+                    .any(|thread| thread.kind == ThreadKind::Attached(AttachedRole::Conductor));
+                dedicated && attached
+            });
+        {
+            let mut seen = PROBE.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.ran_on = Some(std::thread::current().id());
+            seen.conductor_listed = listed;
+        }
+        let leaving = *PROBE.leaving.lock().unwrap_or_else(PoisonError::into_inner);
+        match leaving {
+            Leaving::Alone => {}
+            Leaving::StopsTheEngine => {
+                end.stop_and_wait();
+                // A second call returns at once.
+                end.stop_and_wait();
+                PROBE
+                    .seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .ended_by_the_loop += 1;
+            }
+            Leaving::AsksTheStop => {
+                if let Some(commands) = self.commands.upgrade()
+                    && let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
+                {
+                    let _first = ask.ask(ExitCause::Asked);
+                }
+                PROBE.wait_for_leave();
+            }
+            Leaving::WhenAsked => PROBE.wait_for_leave(),
+        }
+        Ok(())
+    }
+}
+
+/// The module of the tests named `window`: its preparation gives the door its loop, when the
+/// registry of commands holds a door.
+struct Window;
+
+impl ModuleDefinition for Window {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if let Some(door) = t3dd_command::published::<MainThreadDoor>(context.commands()) {
+            PROBE.door_found.store(true, Ordering::SeqCst);
+            let scheduler = t3dd_command::published::<SchedulerHandle>(context.commands())
+                .and_then(|handle| handle.scheduler().ok())
+                .map(|scheduler| SchedulerHandle::new(&scheduler));
+            let run = ProbeLoop {
+                scheduler,
+                commands: Arc::downgrade(&context.shared_commands()),
+            };
+            door.give(Box::new(run), Arc::new(ProbeLeave))?;
+        }
+        Ok(Box::new(Window))
+    }
+}
+
+impl PreparedModule for Window {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Window {
+    fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The module `window` of the tests, on at the start.
+static WINDOW: PresentModule = t3dd_module::test_support::present_module(
+    "window",
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Window,
+);
+
+/// The module `window` of the tests, left off at the start.
+static WINDOW_OFF: PresentModule = PresentModule {
+    initial_state: InitialState {
+        development: false,
+        shipped: false,
+    },
+    ..t3dd_module::test_support::present_module(
+        "window",
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &Window,
+    )
+};
+
+/// A module of the tests that is not the window.
+static OTHER: PresentModule = t3dd_module::test_support::present_module(
+    "watcher",
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Window,
+);
+
+static WITH_WINDOW: [&PresentModule; 1] = [&WINDOW];
+static WITH_WINDOW_OFF: [&PresentModule; 1] = [&WINDOW_OFF];
+static WITHOUT_WINDOW: [&PresentModule; 1] = [&OTHER];
+
+/// The directory of the engine of the tests: no module beyond those present.
+static DIRECTORY: [KnownModule; 0] = [];
+
+/// An engine of the profile `profile` with the modules `present`, started on the folder `name`
+/// of the test; the folder, removed at the end.
+fn started(
+    name: &str,
+    profile: HostProfile,
+    present: &'static [&'static PresentModule],
+) -> (Engine, RemovedFolder) {
+    let folder = std::env::temp_dir().join(format!("t3dd-main-{name}-{}", std::process::id()));
+    let removed = RemovedFolder(folder.clone());
+    let launch = launch_in(&folder, None);
+    let started = EngineBuilder::new(HostKind::Game, profile)
+        .arguments(launch.arguments)
+        .modules(present, &DIRECTORY, BuildMark(""))
+        .start()
+        .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+    (started, removed)
+}
+
+/// The watch of the thread of the conductor of `engine`, which runs away from the main thread.
+fn watch_of(engine: &Engine) -> t3dd_tasks::ThreadWatch {
+    match &engine.side {
+        EngineSide::Away(away) => away.watch.clone(),
+        EngineSide::Here(_) => panic!("the conductor runs on a thread of its own"),
+    }
+}
+
+/// With the module `window` on and a profile with a window, the conductor is attached on its own
+/// thread, `t3dd-conductor`, and the thread that runs the engine runs the loop the module gave;
+/// a loop that stops the engine is given the hand back once the stop is done, and the run, the
+/// stop and the end of the thread follow, nothing left.
+#[test]
+fn the_main_thread_runs_the_loop_and_the_conductor_its_own_thread() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::StopsTheEngine);
+    let (mut engine, _folder) = started("loop", HostProfile::Development, &WITH_WINDOW);
+    assert!(PROBE.door_found.load(Ordering::SeqCst));
+    let watch = watch_of(&engine);
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", crate::error_text(&error)));
+    assert_eq!(run.cause, ExitCause::Asked);
+    {
+        let seen = PROBE.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(seen.ran_on, Some(std::thread::current().id()));
+        assert!(
+            seen.conductor_listed,
+            "the conductor is attached on t3dd-conductor"
+        );
+        assert_eq!(seen.ended_by_the_loop, 1);
+    }
+    assert!(watch.is_finished(), "the thread of the conductor ended");
+    assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1);
+    let report = engine.stop();
+    assert_eq!(report.cause, ExitCause::Asked);
+    let stop = report
+        .stop
+        .unwrap_or_else(|| panic!("the stop gives its report"));
+    assert!(stop.registry_ended_here, "{stop:?}");
+    assert!(report.conductor.is_some());
+}
+
+/// A stop asked as `engine.stop` asks it ends the run of the conductor; the host stops in order
+/// while the loop still runs, then the facade asks the loop to leave, and the run returns.
+#[test]
+fn a_stop_asked_makes_the_loop_leave() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::AsksTheStop);
+    let (mut engine, _folder) = started("asked", HostProfile::Development, &WITH_WINDOW);
+    let watch = watch_of(&engine);
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", crate::error_text(&error)));
+    assert_eq!(run.cause, ExitCause::Asked);
+    assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1);
+    assert!(watch.is_finished(), "the thread of the conductor ended");
+    let report = engine.stop();
+    assert!(report.stop.is_some() && report.conductor.is_some());
+}
+
+/// A loop that leaves alone — the system ended the program — stops the engine: the run returns
+/// once the host stopped and its thread ended.
+#[test]
+fn a_loop_that_leaves_alone_stops_the_engine() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::Alone);
+    let (mut engine, _folder) = started("alone", HostProfile::Development, &WITH_WINDOW);
+    let watch = watch_of(&engine);
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", crate::error_text(&error)));
+    assert_eq!(run.cause, ExitCause::Asked);
+    assert!(watch.is_finished(), "the thread of the conductor ended");
+    // A run after the end gives the cause again, and runs nothing.
+    let again = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the second run: {}", crate::error_text(&error)));
+    assert_eq!(again.cause, ExitCause::Asked);
+    assert!(engine.stop().stop.is_some());
+}
+
+/// A panic of the thread of the conductor asks the loop to leave: the run gives
+/// `engine.conductor_panicked`, the stop says the panic, the thread ended, and a second engine
+/// starts in the process.
+#[test]
+fn a_panic_of_the_conductor_makes_the_loop_leave() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::WhenAsked);
+    let (mut engine, _folder) = started("panic", HostProfile::Development, &WITH_WINDOW);
+    let watch = watch_of(&engine);
+    PANIC_ON_RUN.store(true, Ordering::SeqCst);
+    let refused = engine
+        .run()
+        .err()
+        .unwrap_or_else(|| panic!("the run says the panic"));
+    assert_eq!(refused.code.as_str(), "engine.conductor_panicked");
+    assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1);
+    assert!(watch.is_finished(), "the thread of the conductor ended");
+    let report = engine.stop();
+    assert_eq!(report.cause, ExitCause::StoppedOnPanic);
+    assert_eq!(report.exit_code(), std::process::ExitCode::FAILURE);
+    PROBE.ready(Leaving::Alone);
+    let (second, _second_folder) = started("after", HostProfile::Development, &WITH_WINDOW);
+    assert!(second.stop().stop.is_some());
+}
+
+/// An engine whose conductor runs away, dropped without a run, stops in order: its loop never
+/// runs, is asked to leave, and a second engine starts.
+#[test]
+fn an_engine_away_dropped_without_a_run_stops_in_order() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    PROBE.ready(Leaving::Alone);
+    let (engine, _folder) = started("dropped", HostProfile::Development, &WITH_WINDOW);
+    let watch = watch_of(&engine);
+    drop(engine);
+    assert!(watch.is_finished(), "the thread of the conductor ended");
+    assert_eq!(
+        PROBE
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ran_on,
+        None
+    );
+    let (second, _second_folder) = started("again", HostProfile::Development, &WITH_WINDOW);
+    assert!(second.stop().stop.is_some());
+}
+
+/// Without the module `window`, with it off at the start, or in a profile without a window, the
+/// conductor stays on the thread that starts the engine, and no door is published.
+#[test]
+fn without_a_window_the_conductor_stays_on_the_calling_thread() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let cases: [(&str, HostProfile, &'static [&'static PresentModule]); 3] = [
+        ("headless", HostProfile::Headless, &WITH_WINDOW),
+        ("off", HostProfile::Development, &WITH_WINDOW_OFF),
+        ("none", HostProfile::Development, &WITHOUT_WINDOW),
+    ];
+    for (name, profile, present) in cases {
+        PROBE.ready(Leaving::Alone);
+        let (engine, _folder) = started(name, profile, present);
+        assert!(
+            matches!(engine.side, EngineSide::Here(_)),
+            "{name}: the conductor stays here"
+        );
+        assert!(!PROBE.door_found.load(Ordering::SeqCst), "{name}: no door");
+        assert!(engine.stop().stop.is_some(), "{name}");
+    }
+}

@@ -3,9 +3,12 @@
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
 //! until a stop is asked; [`Engine::stop`] stops the host in order, and an [`Engine`] dropped
-//! without it does the same.
+//! without it does the same. When a loop of the system takes the main thread (the module
+//! `window`, amendment 25 point 24, amendment 46), the conductor runs on a thread of its own and
+//! [`Engine::run`] gives the calling thread to that loop ([`main_thread`]).
 
 mod costs;
+mod main_thread;
 mod modules;
 mod pressure;
 pub(crate) mod role;
@@ -26,6 +29,7 @@ use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
 use t3dd_tasks::Scheduler;
 
+pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
 pub(crate) use world::{main_rate, step_period};
 
@@ -111,8 +115,12 @@ impl EngineBuilder {
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(self) -> Result<Engine, EngineError> {
-        let parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
-        start::with_conductor(parts)
+        let mut parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
+        let side = match parts.main_thread.take() {
+            None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
+            Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
+        };
+        Ok(Engine { side })
     }
 }
 
@@ -161,8 +169,49 @@ struct Running {
     commands: Arc<Registry>,
 }
 
-/// A host that runs a conductor, started.
+/// A host that runs a conductor, started: its conductor on the calling thread, or on a thread of
+/// its own when a loop of the system takes the main thread.
 pub struct Engine {
+    side: EngineSide,
+}
+
+/// Where the conductor of an engine runs.
+enum EngineSide {
+    /// On the thread that started the engine.
+    Here(Box<LocalEngine>),
+    /// On a thread of its own; the calling thread goes to the loop of the system.
+    Away(Box<main_thread::AwayEngine>),
+}
+
+impl Engine {
+    /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
+    /// thread of its own, the calling thread runs the loop a module gave it meanwhile, and the stop
+    /// of the host is done before the run returns, the loop still running while the modules stop
+    /// (amendment 46).
+    ///
+    /// # Errors
+    ///
+    /// A cycle of the conductor failed (`frame.lockstep_needs_output`); the thread of the conductor
+    /// ended on a panic (`engine.conductor_panicked`).
+    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        match &mut self.side {
+            EngineSide::Here(engine) => engine.run(),
+            EngineSide::Away(engine) => engine.run(),
+        }
+    }
+
+    /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
+    /// report of the stop and the last counts of the conductor.
+    pub fn stop(self) -> ExitReport {
+        match self.side {
+            EngineSide::Here(engine) => (*engine).stop(),
+            EngineSide::Away(engine) => (*engine).stop(),
+        }
+    }
+}
+
+/// A host whose conductor runs on the thread that holds it.
+pub(crate) struct LocalEngine {
     running: Option<Running>,
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
@@ -174,13 +223,20 @@ pub struct Engine {
     _journal_wake: IdleWakerHold,
 }
 
-impl Engine {
+impl LocalEngine {
+    /// The request to stop its conductor, while it runs.
+    pub(crate) fn stop_handle(&self) -> Option<t3dd_frame::conductor::ConductorStop> {
+        self.running
+            .as_ref()
+            .map(|running| running.conductor.stop_handle())
+    }
+
     /// Runs the conductor on the calling thread until a stop is asked; gives the cause.
     ///
     /// # Errors
     ///
     /// A cycle of the conductor failed (`frame.lockstep_needs_output`).
-    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+    pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
         if let Some(running) = self.running.as_mut() {
             running
                 .conductor
@@ -200,7 +256,7 @@ impl Engine {
 
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
-    pub fn stop(mut self) -> ExitReport {
+    pub(crate) fn stop(mut self) -> ExitReport {
         let (stop, conductor) = self.stop_in_order();
         ExitReport {
             cause: self.cause,
@@ -306,7 +362,7 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
+impl Drop for LocalEngine {
     fn drop(&mut self) {
         let _ = self.stop_in_order();
     }
@@ -362,7 +418,7 @@ mod tests {
     }
 
     /// An engine of `launch`, without a module, started on the calling thread.
-    fn engine_of(launch: &HostLaunch) -> super::Engine {
+    fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -376,7 +432,7 @@ mod tests {
     }
 
     /// A folder of a test, removed when the test ends, failed or not.
-    struct RemovedFolder(std::path::PathBuf);
+    pub(super) struct RemovedFolder(pub(super) std::path::PathBuf);
 
     impl Drop for RemovedFolder {
         fn drop(&mut self) {
@@ -850,7 +906,9 @@ mod tests {
     const SHORT_RUN: std::time::Duration = std::time::Duration::from_millis(20);
 
     /// The registry of commands of a running `engine`.
-    pub(super) fn commands_of(engine: &super::Engine) -> std::sync::Arc<t3dd_command::Registry> {
+    pub(super) fn commands_of(
+        engine: &super::LocalEngine,
+    ) -> std::sync::Arc<t3dd_command::Registry> {
         engine
             .running
             .as_ref()
@@ -859,7 +917,7 @@ mod tests {
     }
 
     /// Runs `engine` for a short run, ended by a stop asked from another thread.
-    pub(super) fn run_a_little(engine: &mut super::Engine) {
+    pub(super) fn run_a_little(engine: &mut super::LocalEngine) {
         let commands = commands_of(engine);
         let asker = std::thread::spawn(move || {
             std::thread::sleep(SHORT_RUN);
@@ -876,7 +934,7 @@ mod tests {
 
     /// Runs `engine` by short runs until its conductor gives its worlds the costs of the
     /// propagation: what it gives them. Bounded: past `BOUND`, the test fails.
-    fn run_until_costs(engine: &mut super::Engine) -> t3dd_ecs::spatial::PropagationCosts {
+    fn run_until_costs(engine: &mut super::LocalEngine) -> t3dd_ecs::spatial::PropagationCosts {
         let began = std::time::Instant::now();
         loop {
             run_a_little(engine);
