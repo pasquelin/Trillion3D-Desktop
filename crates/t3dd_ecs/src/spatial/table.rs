@@ -1121,15 +1121,7 @@ impl HierarchyTable {
             room = room.saturating_add(work.room_bytes());
         }
         let counted = self.counted.swap(room, Ordering::Relaxed);
-        if room == counted {
-            return;
-        }
-        if counted > 0 {
-            self.account.block_given_back(counted);
-        }
-        if room > 0 {
-            self.account.block_taken(room);
-        }
+        crate::held::recount_block(self.account, counted, room);
     }
 
     /// Makes the room of the lists of the plan of the propagation, out of a step: the chunks

@@ -46,15 +46,7 @@ impl PageTable {
     /// one block, given back at its old size and taken at its new one.
     fn recount_table(&mut self) {
         let now = self.table_room();
-        if now == self.table_counted {
-            return;
-        }
-        if self.table_counted > 0 {
-            self.account.block_given_back(self.table_counted);
-        }
-        if now > 0 {
-            self.account.block_taken(now);
-        }
+        crate::held::recount_block(self.account, self.table_counted, now);
         self.table_counted = now;
     }
 

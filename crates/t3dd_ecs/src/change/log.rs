@@ -235,11 +235,8 @@ impl StructureLog {
     /// Counts the room again in the account, when it changed.
     fn count(&mut self) {
         let room = self.room();
-        if room != self.counted {
-            self.account.block_given_back(self.counted);
-            self.account.block_taken(room);
-            self.counted = room;
-        }
+        self.account.block_resized(self.counted, room);
+        self.counted = room;
     }
 
     /// The window kept, in steps finished: the rule's, or a longer one a reader asked for.

@@ -1619,33 +1619,18 @@ mod apple {
                 && frames_near(&self.buttons, &other.buttons)
         }
 
-        /// The rectangle that holds the three buttons.
+        /// The rectangle that holds the three buttons (the plan's `button_group`).
         fn group(&self) -> Frame {
-            let left = self
-                .buttons
-                .iter()
-                .map(|b| b.left)
-                .fold(f64::INFINITY, f64::min);
-            let top = self
-                .buttons
-                .iter()
-                .map(|b| b.top)
-                .fold(f64::INFINITY, f64::min);
-            let right = self
-                .buttons
-                .iter()
-                .map(Frame::right)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let bottom = self
-                .buttons
-                .iter()
-                .map(|b| b.top + b.height)
-                .fold(f64::NEG_INFINITY, f64::max);
+            let [left, top, width, height] = button_group(
+                &self
+                    .buttons
+                    .map(|frame| [frame.left, frame.top, frame.width, frame.height]),
+            );
             Frame {
                 left,
                 top,
-                width: right - left,
-                height: bottom - top,
+                width,
+                height,
             }
         }
     }
