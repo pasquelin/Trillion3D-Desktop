@@ -319,28 +319,21 @@ impl JobTable {
 
     /// Gives a place reserved back, free: from its reserved word only.
     fn give_back(&self, place: ReservedPlace) {
-        if let Some(slot) = self.slot(place.id())
-            && slot
-                .state
-                .compare_exchange(
-                    RESERVED,
-                    JobState::Free as u8,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            self.release();
-        }
+        self.free_from(place.id(), RESERVED);
     }
 
     /// Frees the place of a job the runner refused before it ever ran.
     fn free_unrun(&self, id: JobId) {
+        self.free_from(id, JobState::Running as u8);
+    }
+
+    /// Frees the place of `id` from the state `from` only: one job less runs.
+    fn free_from(&self, id: JobId, from: u8) {
         if let Some(slot) = self.slot(id)
             && slot
                 .state
                 .compare_exchange(
-                    JobState::Running as u8,
+                    from,
                     JobState::Free as u8,
                     Ordering::AcqRel,
                     Ordering::Acquire,

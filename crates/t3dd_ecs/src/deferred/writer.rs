@@ -262,6 +262,16 @@ impl<'w> ValueCache<'w> {
     }
 }
 
+/// A creation staged by the writer: its first pending number, the place and count of its
+/// items, its row, and whether it is valid.
+struct Creation {
+    pending: u32,
+    items: u32,
+    count: u32,
+    row: u32,
+    valid: bool,
+}
+
 impl<'w> DeferredWriter<'w> {
     /// The row of the block the task is at now: the third term of the key of what follows.
     /// Said by the caller of the writer of a block (`StorageShare::write_deferred`): a node of
@@ -392,11 +402,13 @@ impl<'w> DeferredWriter<'w> {
     /// not taken: the pending entity is never born, and what names it is refused at the
     /// application.
     pub fn create(&mut self, values: &mut dyn ComponentBundle) -> PendingEntity {
-        let pending = self.log.next_pending;
-        self.log.next_pending = pending.saturating_add(1);
-        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
-        let (row, valid) = self.creation_row(values, false);
-        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
+        let Creation {
+            pending,
+            items,
+            count,
+            row,
+            valid,
+        } = self.creation(values, 1, false);
         self.push(
             row,
             Op::Create {
@@ -412,13 +424,15 @@ impl<'w> DeferredWriter<'w> {
     /// Records the creation of `n` entities of the components of `template`, each a copy of
     /// it (a type that does not copy refuses them, at the plan): one record.
     pub fn create_n(&mut self, template: &mut dyn ComponentBundle, n: u32) -> PendingRange {
-        let pending = self.log.next_pending;
-        self.log.next_pending = pending.saturating_add(n);
-        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
         // Each entity takes a copy: a value that does not copy refuses the whole record here,
         // never at the replay of its store (amendment 23 point 3).
-        let (row, valid) = self.creation_row(template, true);
-        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
+        let Creation {
+            pending,
+            items,
+            count,
+            row,
+            valid,
+        } = self.creation(template, n, true);
         self.push(
             row,
             Op::CreateMany {
@@ -432,6 +446,23 @@ impl<'w> DeferredWriter<'w> {
         PendingRange {
             first: pending,
             count: n,
+        }
+    }
+
+    /// A creation of `n` entities of `values` (`copied`: each takes a copy) staged: its first
+    /// pending number taken, its items, its row and whether it is valid.
+    fn creation(&mut self, values: &mut dyn ComponentBundle, n: u32, copied: bool) -> Creation {
+        let pending = self.log.next_pending;
+        self.log.next_pending = pending.saturating_add(n);
+        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
+        let (row, valid) = self.creation_row(values, copied);
+        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
+        Creation {
+            pending,
+            items,
+            count,
+            row,
+            valid,
         }
     }
 
@@ -460,11 +491,16 @@ impl<'w> DeferredWriter<'w> {
         stage.valid
     }
 
+    /// Records `op` alone, its row taken; refused when no row is left.
+    fn record(&mut self, op: Op) {
+        if let Some(row) = self.row_or_refuse() {
+            self.push(row, op);
+        }
+    }
+
     /// Records the destruction of `entity`, its links cleaned at the plan.
     pub fn destroy(&mut self, entity: EntityHandle) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::Destroy { entity });
-        }
+        self.record(Op::Destroy { entity });
     }
 
     /// Records `value` given to `target`; a component it already has is replaced.
@@ -489,9 +525,7 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the removal of the type `key` from `entity`.
     pub fn remove(&mut self, entity: EntityHandle, key: ComponentKey) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::Remove { entity, key });
-        }
+        self.record(Op::Remove { entity, key });
     }
 
     /// Records the pending entity `pending` written in the field at `field` of the component
@@ -572,9 +606,7 @@ impl<'w> DeferredWriter<'w> {
     /// Records the destruction of every entity of `filter`, unfolded at the plan in the order
     /// a query walks them: one record.
     pub fn destroy_matching(&mut self, filter: &'static QueryFilter) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::DestroyMatching { filter });
-        }
+        self.record(Op::DestroyMatching { filter });
     }
 
     /// Records `value` given to every entity of `filter`, the same for all: one record.
@@ -597,9 +629,7 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the removal of the type `key` from every entity of `filter`: one record.
     pub fn remove_matching(&mut self, filter: &'static QueryFilter, key: ComponentKey) {
-        if let Some(row) = self.row_or_refuse() {
-            self.push(row, Op::RemoveMatching { filter, key });
-        }
+        self.record(Op::RemoveMatching { filter, key });
     }
 
     /// Records `entity` moved to the group of `key`, the value of its group key: a change of

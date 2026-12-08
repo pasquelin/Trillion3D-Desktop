@@ -89,10 +89,6 @@ impl Path {
             Path::InboxAway => "inbox-away",
         }
     }
-
-    fn named(name: &str) -> Option<Path> {
-        Path::ALL.iter().copied().find(|path| path.name() == name)
-    }
 }
 
 /// The settings of the part.
@@ -511,7 +507,7 @@ fn inbox_posts(
 
 /// The part: the paths named in `params`, in the order of [`Path::ALL`].
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
-    let paths = common::paths_of(params, Path::ALL, Path::named)?;
+    let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let bound = Bound {
         workers: common::narrow(params, "workers")?,
         nodes: common::narrow(params, "nodes")?,
@@ -564,8 +560,11 @@ mod tests {
     #[test]
     fn a_path_is_read_by_its_name() {
         for &path in Path::ALL {
-            assert_eq!(Path::named(path.name()), Some(path));
+            assert_eq!(
+                common::named(Path::ALL, Path::name, path.name()),
+                Some(path)
+            );
         }
-        assert_eq!(Path::named("bound"), None);
+        assert_eq!(common::named(Path::ALL, Path::name, "bound"), None);
     }
 }

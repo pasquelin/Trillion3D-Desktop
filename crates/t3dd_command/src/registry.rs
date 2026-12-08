@@ -1557,15 +1557,20 @@ impl Registry {
     /// every source of the global work), and the conductor when it lowers a mark it found raised
     /// without work (`global_wake_taken`).
     pub(crate) fn wake_service(&self) -> bool {
+        // The work is in its list; against node S2 and the conductor, which lower the mark then
+        // read the lists: one of the two sees the other.
+        self.wake_by_mark(&self.global_wake_asked)
+    }
+
+    /// Wakes the service through `mark`, when the host set a waker: a barrier, then one read
+    /// of the mark when a wake is asked already; otherwise one exchange that raises it, and
+    /// the one that raised it calls the waker. Whether it woke.
+    fn wake_by_mark(&self, mark: &AtomicBool) -> bool {
         let Some(waker) = self.service_waker.get() else {
             return false;
         };
-        // The work is in its list; against node S2 and the conductor, which lower the mark then
-        // read the lists: one of the two sees the other.
         core::sync::atomic::fence(Ordering::SeqCst);
-        if self.global_wake_asked.load(Ordering::Relaxed)
-            || self.global_wake_asked.swap(true, Ordering::Relaxed)
-        {
+        if mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed) {
             return false;
         }
         waker.wake();
@@ -1597,10 +1602,7 @@ impl Registry {
     /// the read of `room_made` and the lowering would be swallowed. A mark already down costs
     /// one read, and no barrier.
     pub(crate) fn global_pass_begins(&self) {
-        if self.global_wake_asked.load(Ordering::Relaxed) {
-            self.global_wake_asked.store(false, Ordering::Relaxed);
-            core::sync::atomic::fence(Ordering::SeqCst);
-        }
+        lower_mark(&self.global_wake_asked);
         self.room_made.store(false, Ordering::Release);
     }
 
@@ -1650,19 +1652,10 @@ impl Registry {
     /// lets one wake. A mark never written down by a read needs no barrier there: a deposit
     /// that read misses finds it down and wakes, or raised by a later deposit, which woke.
     pub(crate) fn wake_service_for(&self, inbound: &TrackInbound) {
-        let Some(waker) = self.service_waker.get() else {
-            return;
-        };
         // The call is in its queue; against the boundary, which lowers the mark then reads
         // the queue (`calls_about_to_be_read`): one of the two sees the other, so a deposit
         // that finds the mark raised is read by the pass that lowers it.
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if inbound.wake_asked.load(Ordering::Relaxed)
-            || inbound.wake_asked.swap(true, Ordering::Relaxed)
-        {
-            return;
-        }
-        waker.wake();
+        self.wake_by_mark(&inbound.wake_asked);
     }
 
     /// The boundary of the track of `inbound` is about to read its queue: the wake asked is
@@ -1672,10 +1665,7 @@ impl Registry {
         // The proof is with `wake_service_for`: only a mark written down needs the barrier,
         // against a deposit that puts its call then reads the mark. Without a waker, the mark
         // is never raised: one read.
-        if inbound.wake_asked.load(Ordering::Relaxed) {
-            inbound.wake_asked.store(false, Ordering::Relaxed);
-            core::sync::atomic::fence(Ordering::SeqCst);
-        }
+        lower_mark(&inbound.wake_asked);
     }
 
     /// The boundary of the track of `inbound` ends: what it left asks for the service again,
@@ -1853,6 +1843,15 @@ static UNKNOWN_COMMAND: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate:
     Some("look for the command by what it does"),
     Some(crate::COMMAND_SEARCH),
 );
+
+/// Lowers `mark`, a wake asked, then passes a barrier, so that the next deposit asks a new one;
+/// a mark already down costs one read, and no barrier.
+fn lower_mark(mark: &AtomicBool) {
+    if mark.load(Ordering::Relaxed) {
+        mark.store(false, Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::SeqCst);
+    }
+}
 
 #[cfg(test)]
 mod tests {

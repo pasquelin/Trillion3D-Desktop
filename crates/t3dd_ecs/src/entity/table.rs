@@ -207,17 +207,28 @@ impl EntityTable {
         Ok(EntityHandle::from_raw(RawHandle::new(index, generation)))
     }
 
+    /// The entry of `handle`, of its generation and in a state `fits` accepts (read from its
+    /// archetype field); `Stale` otherwise.
+    fn entry_of(
+        &mut self,
+        handle: EntityHandle,
+        fits: impl Fn(u32) -> bool,
+    ) -> Result<&mut Entry, EcsError> {
+        let raw = handle.raw();
+        let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
+        if entry.generation != raw.generation().get() || !fits(entry.archetype) {
+            return Err(EcsError::Stale);
+        }
+        Ok(entry)
+    }
+
     /// Places the reserved entity of `handle` at `location`: it is live from now on.
     pub(crate) fn place_reserved(
         &mut self,
         handle: EntityHandle,
         location: Location,
     ) -> Result<(), EcsError> {
-        let raw = handle.raw();
-        let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
-        if entry.generation != raw.generation().get() || entry.archetype != RESERVED {
-            return Err(EcsError::Stale);
-        }
+        let entry = self.entry_of(handle, |archetype| archetype == RESERVED)?;
         entry.archetype = location.archetype.0;
         entry.row = location.row.raw();
         self.reserved -= 1;
@@ -231,11 +242,7 @@ impl EntityTable {
         handle: EntityHandle,
         location: Location,
     ) -> Result<(), EcsError> {
-        let raw = handle.raw();
-        let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
-        if entry.generation != raw.generation().get() || entry.archetype >= HELD {
-            return Err(EcsError::Stale);
-        }
+        let entry = self.entry_of(handle, |archetype| archetype < HELD)?;
         entry.archetype = location.archetype.0;
         entry.row = location.row.raw();
         Ok(())
@@ -244,24 +251,11 @@ impl EntityTable {
     /// Ends the life of the live or reserved entity `handle`: its generation moves on, and its
     /// index goes to the free list, or is retired at the end of the counter.
     pub(crate) fn release(&mut self, handle: EntityHandle) -> Result<(), EcsError> {
-        let raw = handle.raw();
         let free_head = self.free_head;
-        let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
-        if entry.generation != raw.generation().get()
-            || entry.archetype == FREE
-            || entry.archetype == HELD
-        {
-            return Err(EcsError::Stale);
-        }
+        let entry = self.entry_of(handle, |archetype| archetype != FREE && archetype != HELD)?;
         let was_reserved = entry.archetype == RESERVED;
-        entry.archetype = FREE;
-        let retired = entry.generation == u32::MAX;
-        if retired {
-            entry.row = NO_INDEX;
-        } else {
-            entry.generation += 1;
-            entry.row = free_head;
-            self.free_head = raw.index();
+        if free_entry(entry, free_head) {
+            self.free_head = handle.raw().index();
         }
         if was_reserved {
             self.reserved -= 1;
@@ -274,11 +268,7 @@ impl EntityTable {
     /// Ends the life of the live entity `handle` without freeing its index: a sink of removed
     /// rows holds it (`release_held` gives it back). Its handle reads `Stale` from now on.
     pub(crate) fn hold(&mut self, handle: EntityHandle) -> Result<(), EcsError> {
-        let raw = handle.raw();
-        let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
-        if entry.generation != raw.generation().get() || entry.archetype >= HELD {
-            return Err(EcsError::Stale);
-        }
+        let entry = self.entry_of(handle, |archetype| archetype < HELD)?;
         entry.archetype = HELD;
         entry.row = NO_INDEX;
         self.live -= 1;
@@ -293,12 +283,7 @@ impl EntityTable {
         if entry.archetype != HELD {
             return Err(EcsError::Stale);
         }
-        entry.archetype = FREE;
-        if entry.generation == u32::MAX {
-            entry.row = NO_INDEX;
-        } else {
-            entry.generation += 1;
-            entry.row = free_head;
+        if free_entry(entry, free_head) {
             self.free_head = index;
         }
         Ok(())
@@ -313,6 +298,20 @@ impl EntityTable {
         {
             entry.generation = generation;
         }
+    }
+}
+
+/// Frees `entry`: its generation moves on and it goes to the free list ahead of `free_head`
+/// (true: its index is the new head), or it is retired at the end of the counter (false).
+fn free_entry(entry: &mut Entry, free_head: u32) -> bool {
+    entry.archetype = FREE;
+    if entry.generation == u32::MAX {
+        entry.row = NO_INDEX;
+        false
+    } else {
+        entry.generation += 1;
+        entry.row = free_head;
+        true
     }
 }
 

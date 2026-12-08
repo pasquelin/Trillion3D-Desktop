@@ -164,9 +164,7 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
 
 /// The part: `fine-grain`, when `params` names it.
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
-    let paths = common::paths_of(params, &[FINE_GRAIN], |name| {
-        (name == FINE_GRAIN).then_some(FINE_GRAIN)
-    })?;
+    let paths = common::paths_of(params, &[FINE_GRAIN], |path| path)?;
     let grain = Grain {
         workers: common::narrow(params, "workers")?,
         blocks: common::narrow(params, "blocks")?,
