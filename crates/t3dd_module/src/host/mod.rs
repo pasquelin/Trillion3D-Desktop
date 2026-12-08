@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
-use t3dd_ecs::{AuthorityCheck, FrozenTypes};
+use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
 use t3dd_frame::step::{OwnedStepTarget, StepSystem};
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
@@ -639,6 +639,21 @@ impl ModuleHost {
     pub fn declarations(&self) -> HostDeclarations<'_> {
         HostDeclarations {
             modules: self.modules.iter(),
+        }
+    }
+
+    /// Declares to `types` the types of each module present, switched on or not, in the order
+    /// of the start: its components, then its resources and events. What the facade declares
+    /// before the freeze of the types of the main world, after those of the engine; written
+    /// once, for the facade and for the hosts of the tests.
+    pub fn declare_types(&self, types: &mut TypeRegistry) {
+        for module in &self.modules {
+            for set in module.declarations.component_sets() {
+                types.declare(set);
+            }
+            for set in module.declarations.resource_sets() {
+                types.declare_resources(set);
+            }
         }
     }
 

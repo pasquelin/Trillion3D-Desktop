@@ -351,7 +351,7 @@ impl ServiceOnlyLoop {
         // A batch again: the journal no longer wakes the loop, which drains at its lots.
         t3dd_journal::disarm_idle_wake();
         let now = self.clock.now();
-        let deadline = Nanos(now.0.saturating_add(self.lot_budget.0));
+        let deadline = now.saturating_add(self.lot_budget);
         let service = &mut self.lent.service;
         service.begin_lot(now, &self.commands);
         service.apply_waiting();
@@ -599,12 +599,9 @@ impl ServiceOnlyLoop {
         let poll = self.pressure.poll(!self.active_since_poll);
         self.active_since_poll = false;
         let now = self.clock.now();
-        self.next_pressure = poll.next_poll_ms.map(|ms| {
-            Nanos(
-                now.0
-                    .saturating_add(NanoDuration::from_millis(u64::from(ms)).0),
-            )
-        });
+        self.next_pressure = poll
+            .next_poll_ms
+            .map(|ms| now.saturating_add(NanoDuration::from_millis(u64::from(ms))));
         if poll.changed {
             self.pending_facts.get_or_insert_with(FactSet::new).set(
                 MEMORY_PRESSURE,
@@ -665,9 +662,7 @@ impl ServiceOnlyLoop {
     /// and decides again, still without a lot; any other outcome clears that due.
     fn post_drain_at_rest(&mut self) {
         self.drain_retry_due = match self.post_journal_drain() {
-            DrainPost::Refused => {
-                Some(Nanos(self.clock.now().0.saturating_add(self.drain_retry.0)))
-            }
+            DrainPost::Refused => Some(self.clock.now().saturating_add(self.drain_retry)),
             DrainPost::NoRecord | DrainPost::OnItsWay | DrainPost::Posted | DrainPost::Stopping => {
                 None
             }

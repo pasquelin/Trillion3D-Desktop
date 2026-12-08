@@ -72,15 +72,12 @@ pub const fn present_module(
     }
 }
 
-/// The types of the world of the tests, as the facade declares them at the launch: the resources
-/// each module of `host` declares, before the types are frozen.
+/// The types of the world of the tests, as the facade declares them at the launch: the
+/// components and the resources each module of `host` declares (`ModuleHost::declare_types`),
+/// before the types are frozen.
 pub fn types_of(host: &ModuleHost) -> TypeRegistry {
     let mut types = TypeRegistry::new();
-    for (_, declared) in host.declarations() {
-        for set in declared.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
+    host.declare_types(&mut types);
     types
 }
 

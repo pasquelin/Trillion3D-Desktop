@@ -44,14 +44,7 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
     let mut types = TypeRegistry::new();
     types.declare(&DISPLAY_SET_TYPES);
     types.declare_resources(&STEP_RESOURCES);
-    for (_, declarations) in host.declarations() {
-        for set in declarations.component_sets() {
-            types.declare(set);
-        }
-        for set in declarations.resource_sets() {
-            types.declare_resources(set);
-        }
-    }
+    host.declare_types(&mut types);
     types
         .freeze()
         .map_err(|refused| match refused_module(host, &refused) {
@@ -217,13 +210,13 @@ mod tests {
         components: &[Piece::DECL],
     };
 
-    /// A module that declares one set of one component; the test never prepares it.
-    struct Pieces;
+    /// A module that declares one set of components; the test never prepares it.
+    struct Pieces(&'static ComponentSet);
 
     impl ModuleDefinition for Pieces {
         fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
             let mut declared = ModuleDeclarations::new();
-            declared.components(&PIECES);
+            declared.components(self.0);
             Ok(declared)
         }
 
@@ -238,8 +231,36 @@ mod tests {
         }
     }
 
-    static P_PIECES: PresentModule =
-        present_module("pieces", &[], HostSet::of(&[HostKind::Game]), &Pieces);
+    static P_PIECES: PresentModule = present_module(
+        "pieces",
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &Pieces(&PIECES),
+    );
+
+    /// A component the module of the test declares outside its domain.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "elsewhere.piece")]
+    struct Stray {
+        count: u32,
+    }
+
+    impl Component for Stray {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Stray>();
+    }
+
+    /// The set of the module `pieces` that holds a component outside its domain.
+    static STRAYS: ComponentSet = ComponentSet {
+        module: "pieces",
+        components: &[Stray::DECL],
+    };
+
+    static P_STRAYS: PresentModule = present_module(
+        "pieces",
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &Pieces(&STRAYS),
+    );
 
     /// Fixed (structure): the module of the test opens no thread.
     const NO_THREAD: usize = 0;
@@ -258,6 +279,25 @@ mod tests {
             types.key_of::<Piece>().is_some(),
             "the component of the module is frozen with the main world"
         );
+        Ok(())
+    }
+
+    /// A component a module declares outside its domain is refused when the types freeze, the
+    /// refusal naming the module and the type.
+    #[test]
+    fn a_module_component_outside_its_domain_is_refused() -> Result<(), EngineError> {
+        let host = ModuleHost::declare(
+            &[&P_STRAYS],
+            &[],
+            host_values(NO_THREAD),
+            MonotonicClock::start(),
+        )?;
+        let Err(refused) = super::main_types(&host) else {
+            panic!("a component outside the domain of its module is refused");
+        };
+        let text = crate::error_text(&refused);
+        assert!(text.contains("module pieces"), "the module named: {text}");
+        assert!(text.contains("elsewhere.piece"), "the type named: {text}");
         Ok(())
     }
 }

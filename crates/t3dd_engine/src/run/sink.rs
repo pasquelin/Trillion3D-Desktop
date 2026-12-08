@@ -161,7 +161,8 @@ pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
 
 impl CoreSettingsSink for CoreSink {
     fn facts_moved(&mut self, registry: &SettingsRegistry) {
-        // Two reads of facts; a state that changed is deposited for the pump, which passes it
+        // The follower compares the generation of the facts and reads the two facts of the power
+        // only when it moved; a state that changed is deposited for the pump, which passes it
         // to the scheduler off the image (`core.md` amendment 30 point 2 (d)).
         if let Some(state) = self.energy.changed(registry) {
             self.upkeep.deposit_energy(state);
