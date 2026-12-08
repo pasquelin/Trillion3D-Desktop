@@ -36,6 +36,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert_eq!(serve(&mut host, &mut ctx).installed, 2);
     let mut recorded = Vec::new();

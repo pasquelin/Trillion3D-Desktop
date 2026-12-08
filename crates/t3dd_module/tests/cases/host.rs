@@ -48,6 +48,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,
+            output: None,
         };
         install_launch(&mut host, &mut ctx)?;
         assert_eq!(
@@ -114,6 +115,7 @@ fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(TRAIL_LOG.of(Step::Prepare), ["b_leading", "a_trailing"]);
@@ -158,6 +160,7 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (2, 1));
@@ -304,6 +307,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
@@ -398,6 +402,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     for _ in 0..100 {
@@ -446,6 +451,7 @@ fn switches_follow_requirements() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("leaf"), Some(ModuleState::Off));
@@ -526,6 +532,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
@@ -578,6 +585,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
@@ -663,6 +671,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut given = Vec::new();
@@ -723,6 +732,7 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
     let mut asked_by = Vec::new();

@@ -15,6 +15,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
+use super::activity::OutputBoard;
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
     SettingsRoute, exchange_room, reserve_total,
@@ -259,6 +260,9 @@ pub struct MainServiceLoad {
     pub modules_due: Option<Nanos>,
     /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
+    /// The board of the outputs of the conductor, lent to the modules installed in the lot
+    /// (`ServiceContext::output`, `frame.md` amendment 24 point 4).
+    pub output: Option<OutputBoard>,
     /// The swaps of the game code the hook made (for `frame.status`).
     pub swaps: u64,
     /// The swaps of the game code that failed (for `frame.status`).
@@ -327,6 +331,7 @@ impl MainServiceLoad {
             due: ServiceDue(None),
             modules_due: None,
             hook: None,
+            output: None,
             swaps: 0,
             swaps_failed: 0,
             swaps_overran: 0,

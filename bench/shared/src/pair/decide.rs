@@ -32,6 +32,45 @@ pub struct Words {
     pub extra: Vec<(&'static str, Value)>,
 }
 
+/// The words of issue 2 of a bench that cites no point of its design, the head slower on
+/// `slower`.
+fn plain_loss(slower: &[String]) -> String {
+    format!(
+        "issue {SLOWER}: the head is slower beyond the noise on {}: a loss (DEC-080); the change \
+         is not kept as it is: the head is read again, and the bench run again",
+        slower.join(", ")
+    )
+}
+
+/// The words of issue 1 of a bench that cites no point of its design, the head faster on
+/// `faster`.
+fn plain_not_slower(faster: &[String]) -> String {
+    if faster.is_empty() {
+        format!(
+            "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
+             path, at p50 nor at p99: no gain measured on this machine"
+        )
+    } else {
+        format!(
+            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
+             at p99, and faster beyond it on {}: a gain measured on this machine",
+            faster.join(", ")
+        )
+    }
+}
+
+impl Words {
+    /// The words of the issues 1 and 2 of a bench that cites no point of its design, nothing
+    /// besides: written once for `bench/gpu-plan` and `bench/gpu-encodage-copies`.
+    pub fn plain() -> Words {
+        Words {
+            loss: Box::new(plain_loss),
+            not_slower: Box::new(plain_not_slower),
+            extra: Vec::new(),
+        }
+    }
+}
+
 /// The decision of `frame` over the paths read `paths` and the `launches`, `control` what is
 /// known of the control of the session, said in the bench's `words`.
 pub fn decide(
@@ -116,9 +155,9 @@ pub fn decide(
         (
             UNDECIDED,
             format!(
-                "issue {UNDECIDED}: both builds hold the same crate {}, a control « A against \
+                "issue {UNDECIDED}: both builds hold the same {}, a control « A against \
                  A », which compares nothing; {read}{cite}",
-                frame.crate_name()
+                frame.crates_said()
             ),
         )
     } else if let Some(because) = control.missing_because() {
@@ -186,6 +225,52 @@ pub(crate) mod tests {
         decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
     }
 
+    /// The words of a bench that cites no point (`Words::plain`): issue 1 says no gain, or where
+    /// the head is faster; issue 2 says the loss and DEC-080.
+    #[test]
+    fn the_plain_words_say_each_issue() {
+        let plain = |launches: &[Launch]| {
+            let paths = vec![read_path(launches, "one-shot", TickRule::DividedByUnits)];
+            decide(&FRAME, &paths, launches, &passed(), &Words::plain())
+        };
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let decision = plain(&same);
+        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("no gain measured")),
+            "{decision}"
+        );
+        let faster = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+        );
+        let decision = plain(&faster);
+        assert_eq!(decision["issue"], json!(NOT_SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("faster beyond it on one-shot")),
+            "{decision}"
+        );
+        let slower = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let decision = plain(&slower);
+        assert_eq!(decision["issue"], json!(SLOWER), "{decision}");
+        assert!(
+            decision["words"]
+                .as_str()
+                .is_some_and(|w| w.contains("DEC-080")),
+            "{decision}"
+        );
+    }
+
     /// The words of a control name the crate of the frame; the bench's fields stand between
     /// `control` and `head_faster_on`.
     #[test]
@@ -195,7 +280,7 @@ pub(crate) mod tests {
             |e| lots(MIDDLE, tail_share(e, 0)),
         );
         let control = decision(&same, &Control::ThisRun);
-        let crate_named = format!("same crate {}", FRAME.crate_name());
+        let crate_named = format!("same {}", FRAME.crates_said());
         assert!(
             control["words"]
                 .as_str()
@@ -261,8 +346,9 @@ pub(crate) mod tests {
         assert_eq!(decided(&launches), SLOWER);
     }
 
-    /// The same crate on both sides is the control: the same values pass it, issue 3; the tail
-    /// of one side lengthened fails it on the path, named, issue 3, never 2.
+    /// The same crates on both sides (every crate of the frame) are the control: the same values
+    /// pass it, issue 3; the tail of one side lengthened fails it on the path, named, issue 3,
+    /// never 2.
     #[test]
     fn a_control_of_the_noise_tells_whether_the_rule_holds() {
         let same = run(

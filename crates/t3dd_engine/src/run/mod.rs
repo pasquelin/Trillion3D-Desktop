@@ -352,6 +352,7 @@ impl LocalEngine {
             let mut ctx = ServiceContext {
                 track: self.main,
                 world: &mut lot.world,
+                output: None,
             };
             let _left = host.stop_all(&mut ctx, ChangeCause::HostStop);
         }

@@ -219,6 +219,7 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -269,6 +270,7 @@ fn stop_wait_extends_the_grace() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -316,6 +318,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -373,6 +376,7 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -417,6 +421,7 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -490,6 +495,7 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -553,6 +559,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -685,6 +692,7 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "stalling", true, STALLING_INVOCATION)?;
     serve(&mut host, &mut ctx);
@@ -764,6 +772,7 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -814,6 +823,7 @@ fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,

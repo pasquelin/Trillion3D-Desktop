@@ -1268,6 +1268,7 @@ pub fn installed(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {

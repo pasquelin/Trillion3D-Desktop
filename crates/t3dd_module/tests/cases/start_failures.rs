@@ -76,6 +76,7 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!((report.installed, report.failed), (0, 1), "{report:?}");
@@ -97,6 +98,7 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("facade"), Some(ModuleState::On));

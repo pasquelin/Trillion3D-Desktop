@@ -1,0 +1,58 @@
+# What the measured programs of the benches share of the scheduler of `t3dd_tasks`, written once
+# (README.md): the topology of the machine read on it, the base settings of a scheduler of a
+# bench, the busy threads checked against the units of the machine, one run of a graph. Served by
+# `bench/ordonnanceur/timed` and, through `bench/timed-gpu`, by `bench/gpu-plan/timed` and
+# `bench/gpu-encodage-copies/timed`, which take it by its path; the copies of the frame of two
+# builds (`bench_runner::pair`) carry it with the bench's commit, and it builds against the
+# `t3dd_tasks` each copy holds. Nothing of the graphics layer enters it.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table); a library,
+# never a measure by itself.
+
+[package]
+name = "timed-tasks"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[lib]
+name = "timed_tasks"
+path = "src/lib.rs"
+
+[dependencies]
+# The scheduler, its configuration and the run of a graph.
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
+# The topology of the machine the scheduler starts from, and the line and the page it is read
+# with.
+t3dd_topology = { path = "../../crates/t3dd_topology" }
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does. A command that selects its targets (--lib, --bin) does not lint
+# [dependencies], nor do doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In
+# the workspace, tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

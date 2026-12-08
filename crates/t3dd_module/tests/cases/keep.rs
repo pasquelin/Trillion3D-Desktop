@@ -193,6 +193,7 @@ fn kept_after(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     first_ends(&mut host, &mut ctx, name, seen)?;
     assert!(
@@ -570,6 +571,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let latch = LATE_LATCH.held();
     ask(&host, "keeper_late", true, 1)?;

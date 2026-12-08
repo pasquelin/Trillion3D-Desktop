@@ -1471,6 +1471,7 @@ mod tests {
             let mut ctx = ServiceContext {
                 track: MAIN,
                 world: &mut self.world,
+                output: None,
             };
             let _report = host.serve(
                 &mut ctx,

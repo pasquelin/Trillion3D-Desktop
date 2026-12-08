@@ -184,6 +184,7 @@ fn nothing_published_costs_one_load() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
@@ -304,6 +305,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let first = KEPT_BY_LIFE

@@ -83,6 +83,7 @@ impl Told {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.running
             .settings_changed(LinkSettings::DECL, &self.every, settings, &mut ctx);
