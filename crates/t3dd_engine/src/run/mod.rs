@@ -325,6 +325,13 @@ impl LocalEngine {
             }
         };
         services.stop_applying(played);
+        // Whether the journal writes a file, read once no application of settings changes it any
+        // more: closed at the end of this stop, or, when another thread closes it, said to that
+        // thread now, so that a panic later in this stop leaves it to that thread all the same.
+        let holds_file = self.journal_file.load(Ordering::Relaxed);
+        if let Some(closer) = &self.journal_closed_by {
+            closer.store(holds_file, Ordering::Relaxed);
+        }
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
         // that the modules stop in order in the main world at home.
@@ -371,16 +378,7 @@ impl LocalEngine {
         {
             self.cause = ExitCause::StoppedOnPanic;
         }
-        // Whether the journal writes a file, read now: closed here, or, when another thread closes
-        // it, said to that thread.
-        let holds_file = self.journal_file.load(Ordering::Relaxed);
-        let close_here = match &self.journal_closed_by {
-            Some(closer) => {
-                closer.store(holds_file, Ordering::Relaxed);
-                false
-            }
-            None => holds_file,
-        };
+        let close_here = holds_file && self.journal_closed_by.is_none();
         finish(scheduler, commands, close_here, &mut report);
         (report, status)
     }
