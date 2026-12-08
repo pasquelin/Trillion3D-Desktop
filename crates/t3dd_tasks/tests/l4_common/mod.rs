@@ -1,5 +1,5 @@
 //! What the tests of lot L4 share: the bound of time, the wait for a condition, and machines
-//! given rather than read (the settings of the workers are in `workers`).
+//! given rather than read (the settings of the workers are `SchedulerConfig::for_tests`).
 
 use core::time::Duration;
 

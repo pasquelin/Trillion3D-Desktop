@@ -2033,11 +2033,8 @@ mod tests {
     #[test]
     fn worker_panics_are_listed() -> Result<(), crate::participant::TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        let mut config = SchedulerConfig::for_tests(1, 0);
         config.counters = false;
-        config.frame_workers = crate::participant::Count::Set(1);
-        config.service_workers = crate::participant::Count::Set(0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let mut me =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
@@ -2115,28 +2112,15 @@ mod tests {
 
     /// A machine of `levels` levels of four cores, given.
     fn machine(levels: &[&'static str]) -> CpuTopology {
-        let described = levels
-            .iter()
-            .map(|label| t3dd_topology::LevelDescription::cores(label, 4))
-            .collect();
-        match CpuTopology::from_description(&t3dd_topology::TopologyDescription::of_levels(
-            described, 128, 16_384,
-        )) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        }
+        let levels: Vec<(&str, u16)> = levels.iter().map(|&label| (label, 4)).collect();
+        t3dd_topology::test_support::levels_machine(&levels)
     }
 
     /// The list of the threads says, for a thread a module opened, the module, its life and
     /// its index; nothing for a thread of no module.
     #[test]
     fn listed_threads_say_their_module_life_and_index() {
-        let mut config = SchedulerConfig {
-            frame_workers: crate::participant::Count::Set(1),
-            service_workers: crate::participant::Count::Set(1),
-            ..SchedulerConfig::default()
-        };
-        config.throttle.probe = false;
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = match Scheduler::start(&config, &machine(&["Performance"])) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),

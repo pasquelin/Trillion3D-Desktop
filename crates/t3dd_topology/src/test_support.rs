@@ -43,7 +43,7 @@ impl CpuTopology {
     }
 }
 
-// Exception (1) of the rule (docs/design/ordonnanceur.md amendment 41, draft): under the barrier
+// Exception (1) of the rule (docs/design/ordonnanceur.md amendment 41): under the barrier
 // of the module alone, for the profile `bridge-alloc`, without debug assertions, under which the
 // tests of `t3dd_gpu_metal` call it.
 /// A machine given rather than read: one level of `cores` cores, for a test that cannot carry an
@@ -52,6 +52,9 @@ pub fn one_level_machine(cores: u16) -> CpuTopology {
     levels_machine(&[(ONE_LEVEL_LABEL, cores)])
 }
 
+// Exception (1) of the rule (docs/design/ordonnanceur.md amendment 44): under the barrier of the
+// module alone, because `one_level_machine`, which the tests of `t3dd_gpu_metal` call under the
+// profile `bridge-alloc`, takes it.
 /// A machine given rather than read: one level per `(label, cores)`, for a test that cannot
 /// carry an error; a description refused fails the test, saying why.
 pub fn levels_machine(levels: &[(&str, u16)]) -> CpuTopology {

@@ -8,7 +8,6 @@ mod l5_calls;
 mod l5_common;
 mod l5_events;
 mod poll;
-mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,9 +24,9 @@ use t3dd_tasks::{
 
 use l5_calls::result;
 use l5_common::bound::{LIMIT, within};
-use l5_common::{one_level, quiet, registry, start};
+use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
-use workers::workers;
+use t3dd_tasks::test_support::test_config;
 
 t3dd_base::error_code!(
     /// The fault the failing priming task of the tests gives.
@@ -191,7 +190,7 @@ const BURST: u64 = 200;
 #[test]
 fn each_worker_plays_a_priming_once_and_only_once() {
     within(|| {
-        let scheduler = start(&workers(2, 2), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(2, 2), &one_level(8));
         assert!(
             all_asleep(&scheduler),
             "every worker asleep before the enlistment"
@@ -228,7 +227,12 @@ fn each_worker_plays_a_priming_once_and_only_once() {
 fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
     within(|| {
         let topology = one_level(8);
-        let mut config = workers(1, 1);
+        // The places of the families grown later, the counts of the start.
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            ..SchedulerConfig::for_tests(3, 2)
+        };
         let scheduler = start(&config, &topology);
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
@@ -266,10 +270,11 @@ fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
 #[test]
 fn the_threadless_host_primes_on_the_caller() {
     within(|| {
-        let scheduler = match Scheduler::start_with(&quiet(), &one_level(4), Box::new(NoThreads)) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler =
+            match Scheduler::start_with(&test_config(), &one_level(4), Box::new(NoThreads)) {
+                Ok(scheduler) => scheduler,
+                Err(error) => panic!("{error}"),
+            };
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("caller"), CoreOccupancy::Sleeping)
             .unwrap_or_else(|error| panic!("{error}"));
@@ -338,7 +343,7 @@ fn a_frame_worker_never_plays_a_priming_inside_a_run() {
     within(|| {
         with_holds(|| {
             // One worker of frame alone: the run is its, and nobody else takes its work.
-            let scheduler = start(&workers(1, 0), &one_level(4));
+            let scheduler = start(&SchedulerConfig::for_tests(1, 0), &one_level(4));
             let at = tag();
             scheduler.open_frame_run();
             scheduler
@@ -364,7 +369,7 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
             let config = SchedulerConfig {
                 service_helps_frame: Choice::On,
                 tail_fast_only: Choice::Off,
-                ..workers(1, 1)
+                ..SchedulerConfig::for_tests(1, 1)
             };
             let scheduler = start(&config, &one_level(4));
             let at = tag();
@@ -390,7 +395,12 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
 fn a_failed_priming_is_reported_and_retired() {
     within(|| {
         let topology = one_level(8);
-        let mut config = workers(1, 1);
+        // The places of the families grown later, the counts of the start.
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            ..SchedulerConfig::for_tests(3, 1)
+        };
         let scheduler = start(&config, &topology);
         let mut ends = Ends::new(&scheduler);
         let at = tag();
@@ -553,7 +563,7 @@ impl Ends {
 #[test]
 fn a_fault_on_the_main_thread_after_played_is_told() {
     within(|| {
-        let scheduler = start(&workers(1, 1), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(8));
         let mut ends = Ends::new(&scheduler);
         let mut main = scheduler
             .attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)
@@ -571,7 +581,12 @@ fn a_fault_on_the_main_thread_after_played_is_told() {
 fn a_fault_on_a_worker_added_after_played_is_told() {
     within(|| {
         let topology = one_level(8);
-        let mut config = workers(1, 1);
+        // The places of the families grown later, the counts of the start.
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            ..SchedulerConfig::for_tests(2, 1)
+        };
         let scheduler = start(&config, &topology);
         let mut ends = Ends::new(&scheduler);
         let priming = enlist_failing_late(&scheduler, tag(), 2);
@@ -587,10 +602,11 @@ fn a_fault_on_a_worker_added_after_played_is_told() {
 #[test]
 fn a_fault_on_the_first_thread_attached_to_a_threadless_host_is_told() {
     within(|| {
-        let scheduler = match Scheduler::start_with(&quiet(), &one_level(4), Box::new(NoThreads)) {
-            Ok(scheduler) => Arc::new(scheduler),
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler =
+            match Scheduler::start_with(&test_config(), &one_level(4), Box::new(NoThreads)) {
+                Ok(scheduler) => Arc::new(scheduler),
+                Err(error) => panic!("{error}"),
+            };
         let mut ends = Ends::new(&scheduler);
         // No thread counted: played at once, by none.
         let priming = enlist_failing_late(&scheduler, tag(), 0);
@@ -607,7 +623,7 @@ fn a_fault_on_the_first_thread_attached_to_a_threadless_host_is_told() {
 #[test]
 fn a_panicking_priming_is_caught() {
     within(|| {
-        let scheduler = start(&workers(2, 1), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(2, 1), &one_level(8));
         let at = tag();
         let priming = enlist(&scheduler, &PANICKING, at);
         assert!(until(|| matches!(
@@ -634,7 +650,12 @@ fn a_panicking_priming_is_caught() {
 fn a_dropped_priming_is_never_played_again() {
     within(|| {
         let topology = one_level(8);
-        let mut config = workers(1, 1);
+        // The places of the families grown later, the counts of the start.
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            ..SchedulerConfig::for_tests(3, 1)
+        };
         let scheduler = start(&config, &topology);
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
@@ -663,7 +684,7 @@ fn priming_table_full_is_refused() {
         let two = start(
             &SchedulerConfig {
                 priming_max_entries: 2,
-                ..workers(1, 1)
+                ..SchedulerConfig::for_tests(1, 1)
             },
             &topology,
         );
@@ -679,7 +700,7 @@ fn priming_table_full_is_refused() {
         let none = start(
             &SchedulerConfig {
                 priming_max_entries: 0,
-                ..workers(1, 1)
+                ..SchedulerConfig::for_tests(1, 1)
             },
             &topology,
         );
@@ -690,7 +711,7 @@ fn priming_table_full_is_refused() {
         // Outside its range: refused at start, by its name.
         let past = SchedulerConfig {
             priming_max_entries: 257,
-            ..workers(1, 1)
+            ..SchedulerConfig::for_tests(1, 1)
         };
         assert!(matches!(
             Scheduler::start(&past, &topology),
@@ -705,7 +726,7 @@ fn priming_table_full_is_refused() {
 #[test]
 fn task_priming_list_reports_each_entry() {
     within(|| {
-        let scheduler = start(&workers(1, 1), &one_level(4));
+        let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(4));
         let mut ends = Ends::new(&scheduler);
         let registry = &ends.registry;
         let (good, bad) = (tag(), tag());
@@ -779,7 +800,7 @@ fn a_dedicated_thread_is_not_primed() {
     within(|| {
         static DEDICATED: Mutex<Option<ThreadId>> = Mutex::new(None);
         static LET_GO: AtomicBool = AtomicBool::new(false);
-        let scheduler = start(&workers(1, 1), &one_level(4));
+        let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(4));
         // One enlistment before the thread is made, one while it runs.
         let before = tag();
         let first = enlist(&scheduler, &RECORD, before);
@@ -814,7 +835,7 @@ fn played_comes_when_a_pending_worker_leaves() {
     within(|| {
         with_holds(|| {
             let topology = one_level(4);
-            let mut config = workers(2, 0);
+            let mut config = SchedulerConfig::for_tests(2, 0);
             let scheduler = start(&config, &topology);
             let at = tag();
             for _ in 0..2 {
@@ -848,7 +869,7 @@ fn played_comes_when_a_pending_worker_leaves() {
 #[test]
 fn two_enlistments_at_once_are_both_played_in_order() {
     within(|| {
-        let scheduler = start(&workers(2, 2), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(2, 2), &one_level(8));
         let registry = registry(Some(&scheduler));
         let (one, other) = (tag(), tag());
         let (first, second) = std::thread::scope(|scope| {
@@ -889,7 +910,7 @@ fn two_enlistments_at_once_are_both_played_in_order() {
 fn an_enlistment_from_a_service_task_is_played() {
     within(|| {
         static ENLISTED: Mutex<Option<Priming>> = Mutex::new(None);
-        let scheduler = start(&workers(1, 2), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(1, 2), &one_level(8));
         let at = tag();
         let from = Arc::clone(&scheduler);
         let blocking = TaskTraits {
@@ -934,7 +955,12 @@ static HELD_PLAY: PrimingKind = PrimingKind {
 fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
     within(|| {
         let topology = one_level(4);
-        let mut config = workers(1, 0);
+        // The places of the families grown later, the counts of the start.
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(0),
+            ..SchedulerConfig::for_tests(3, 0)
+        };
         let scheduler = start(&config, &topology);
         let registry = registry(Some(&scheduler));
         let at = tag();
@@ -958,7 +984,7 @@ fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
 #[test]
 fn attached_threads_play_at_attach_and_at_wait_and_pump() {
     within(|| {
-        let scheduler = start(&workers(1, 1), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(8));
         let (at_attach, at_pump, at_wait, at_main) = (tag(), tag(), tag(), tag());
         let first = enlist(&scheduler, &RECORD, at_attach);
         assert!(played(&first));
@@ -1019,7 +1045,7 @@ fn a_reused_case_is_never_played_nor_failed_for_the_old_enlistment() {
         let scheduler = start(
             &SchedulerConfig {
                 priming_max_entries: 1,
-                ..workers(2, 1)
+                ..SchedulerConfig::for_tests(2, 1)
             },
             &one_level(8),
         );
@@ -1050,7 +1076,7 @@ fn a_reused_case_is_never_played_nor_failed_for_the_old_enlistment() {
 #[test]
 fn an_idle_machine_reaches_played() {
     within(|| {
-        let scheduler = start(&workers(3, 2), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(3, 2), &one_level(8));
         assert!(all_asleep(&scheduler));
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
@@ -1082,7 +1108,7 @@ static LASTING: PrimingKind = PrimingKind {
 #[test]
 fn simultaneous_plays_of_one_case_count_once_each_and_reach_played() {
     within(|| {
-        let scheduler = start(&workers(4, 2), &one_level(8));
+        let scheduler = start(&SchedulerConfig::for_tests(4, 2), &one_level(8));
         assert!(all_asleep(&scheduler));
         AWAITED_INSIDE.store(6, Ordering::Release);
         let (lasts, fails) = (tag(), tag());
@@ -1105,7 +1131,7 @@ fn simultaneous_plays_of_one_case_count_once_each_and_reach_played() {
 #[test]
 fn after_the_stop_an_enlistment_is_awaited_nowhere() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))
             .unwrap_or_else(|error| panic!("{error}"));
         let priming = enlist(&scheduler, &RECORD, tag());
         assert!(played(&priming));

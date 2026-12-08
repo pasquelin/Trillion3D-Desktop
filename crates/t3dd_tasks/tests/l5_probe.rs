@@ -20,8 +20,9 @@ use t3dd_tasks::{
 
 use l5_calls::result;
 use l5_common::bound::within;
-use l5_common::{one_level, quiet, registry, start};
+use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
+use t3dd_tasks::test_support::test_config;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -135,7 +136,7 @@ fn the_probe_names_the_tasks_that_allocate() {
 }
 
 fn a_task_that_allocates_is_named() {
-    let scheduler = alone(quiet());
+    let scheduler = alone(test_config());
     let mut allocating = NodeSpec::new(
         "test.allocates",
         MODULE,
@@ -172,7 +173,7 @@ fn a_task_that_allocates_is_named() {
 fn a_task_run_inside_another_is_counted_for_itself() {
     // The smallest queues the settings admit: the tasks the parent posts past them run
     // inside it.
-    let mut config = quiet();
+    let mut config = test_config();
     config.local_queue_slots = LOCAL;
     config.global_queue_slots = Count::Set(GLOBAL);
     let scheduler = alone(config);

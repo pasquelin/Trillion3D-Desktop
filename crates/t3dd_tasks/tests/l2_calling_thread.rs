@@ -14,7 +14,8 @@ use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, DedicatedSpec, Scheduler,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread, on_conductor_thread,
+    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread,
+    on_conductor_thread,
 };
 
 /// The time a turn of `pump` may take.
@@ -133,9 +134,7 @@ fn the_conductor_reads_as_the_conductor() {
 #[test]
 fn a_frame_task_elsewhere_reads_as_a_frame_task() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = Choice::On;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         // The worker of service runs what is posted from outside.
@@ -190,9 +189,7 @@ fn a_frame_task_elsewhere_reads_as_a_frame_task() {
 #[test]
 fn a_task_of_service_the_conductor_plays_reads_as_service() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
+        let mut config = SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let _conductor =

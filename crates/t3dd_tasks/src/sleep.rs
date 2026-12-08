@@ -1087,15 +1087,7 @@ mod tests {
     use t3dd_base::Nanos;
 
     use super::{Deadline, Sleep};
-    use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::TaskContext;
-
-    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
-
-    static NOTHING: TaskKind = TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
+    use crate::fixed::TaskPayload;
 
     /// Deadlines set on one thread, taken on another: a task is only ever taken with its
     /// own deadline — the even payloads are due, the odd ones never.
@@ -1112,7 +1104,11 @@ mod tests {
                     } else {
                         Nanos(u64::MAX - 1)
                     };
-                    sleep.store_deadline(Some((at, &NOTHING, TaskPayload([round, 0, 0, 0]))));
+                    sleep.store_deadline(Some((
+                        at,
+                        &crate::test_support::DOES_NOTHING,
+                        TaskPayload([round, 0, 0, 0]),
+                    )));
                 }
             })
         };
@@ -1164,10 +1160,14 @@ mod tests {
         let sleep = Sleep::new(1);
         let deadline = |round| Deadline {
             at: Nanos(5),
-            kind: &NOTHING,
+            kind: &crate::test_support::DOES_NOTHING,
             payload: TaskPayload([round, 0, 0, 0]),
         };
-        sleep.store_deadline(Some((Nanos(5), &NOTHING, TaskPayload([0, 0, 0, 0]))));
+        sleep.store_deadline(Some((
+            Nanos(5),
+            &crate::test_support::DOES_NOTHING,
+            TaskPayload([0, 0, 0, 0]),
+        )));
         // The taker takes the deadline due.
         assert!(sleep.deadline_task.pop().is_some());
         // The depositor puts the new one in, reads the copy (the same instant), and holds
@@ -1204,7 +1204,11 @@ mod tests {
                     } else {
                         Nanos(round % 3)
                     };
-                    sleep.store_deadline(Some((at, &NOTHING, TaskPayload([round, 0, 0, 0]))));
+                    sleep.store_deadline(Some((
+                        at,
+                        &crate::test_support::DOES_NOTHING,
+                        TaskPayload([round, 0, 0, 0]),
+                    )));
                 }
             })
         };
@@ -1368,17 +1372,10 @@ mod rule_tests {
     use t3dd_topology::CpuTopology;
 
     use super::{Sleep, StopSearch, stop_searching, wake_worker};
-    use crate::fixed::{PooledTask, TaskKind, TaskPayload};
-    use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError};
+    use crate::fixed::{PooledTask, TaskPayload};
+    use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
     use crate::threads::NoThreads;
-
-    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
-
-    static NOTHING: TaskKind = TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
 
     /// A scheduler without threads whose places are played by hand: four places of
     /// workers (0 to 3), then the attached ones; the frame family said to have workers.
@@ -1399,7 +1396,7 @@ mod rule_tests {
         let posted = shared
             .pool
             .put(PooledTask::Fixed {
-                kind: &NOTHING,
+                kind: &crate::test_support::DOES_NOTHING,
                 payload: TaskPayload::default(),
             })
             .map_err(|_| TaskError::PoolFull)?;
@@ -1580,7 +1577,7 @@ mod rule_tests {
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
-            &NOTHING,
+            &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         )));
         let sleepers = &shared.sleep.sleepers[Family::Service.index()];
@@ -1602,7 +1599,7 @@ mod rule_tests {
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
-            &NOTHING,
+            &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         )));
         assert!(shared.sleep.become_keeper(2).is_some());
@@ -1622,7 +1619,7 @@ mod rule_tests {
         let shared = &scheduler.shared;
         let at = Some((
             t3dd_base::Nanos(u64::MAX - 1),
-            &NOTHING,
+            &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         ));
         let sleepers = &shared.sleep.sleepers[Family::Service.index()];

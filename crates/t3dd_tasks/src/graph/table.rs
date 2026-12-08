@@ -1291,7 +1291,7 @@ mod tests {
     use t3dd_base::NanoDuration;
 
     use super::{GraphSlot, locate, segment_size};
-    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::fixed::TaskPayload;
     use crate::graph::{
         ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
         NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
@@ -1301,27 +1301,13 @@ mod tests {
         TaskError, until,
     };
     use crate::queue::Band;
+    use crate::test_support::{FinishingNode, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
 
-    /// An exclusive node that finishes.
-    struct Finishes;
-
-    impl ExclusiveTask for Finishes {
-        fn run(
-            &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn RunInput,
-        ) -> Result<ExclusiveOutcome, TaskFault> {
-            Ok(ExclusiveOutcome::Finish)
-        }
-    }
-
-    /// A scheduler without workers nor threads, the probe off, its settings `adjust`ed.
+    /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)`, its
+    /// settings `adjust`ed.
     fn threadless(adjust: impl FnOnce(&mut SchedulerConfig)) -> Scheduler {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
+        let mut config = SchedulerConfig::for_tests(0, 0);
         adjust(&mut config);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
@@ -1339,7 +1325,7 @@ mod tests {
             vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Finishes)),
+                NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         )) else {
             panic!("not compiled");
@@ -1519,15 +1505,11 @@ mod tests {
     /// point 1 (e)).
     #[test]
     fn stop_here_frees_the_retired_graphs_on_its_thread() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
         let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) =
-            Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
+            start_without_workers(&topology, Box::new(crate::threads::NativeThreads))
         else {
             panic!("no scheduler");
         };
@@ -1553,10 +1535,7 @@ mod tests {
     /// freed whenever that thread leaves.
     #[test]
     fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::On;
         let Ok(topology) = CpuTopology::given_one_level(2) else {
             panic!("no topology");
@@ -1619,15 +1598,6 @@ mod tests {
         );
     }
 
-    /// A task that does nothing: what fills a shelf or the reserve.
-    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
-
-    /// The kind of `nothing`.
-    static NOTHING: TaskKind = TaskKind {
-        name: "test.nothing",
-        run: nothing,
-    };
-
     /// Plays a retirement whose participant rests while a shelf or the reserve is full: the
     /// scheduler of `adjust`, one participant, a body retired; its first task finds the
     /// participant behind and puts the body back; the band `Service` filled until a post is
@@ -1661,7 +1631,11 @@ mod tests {
         let most = scheduler.status().global_queue_slots;
         let refused = (0..=most).find_map(|_| {
             scheduler
-                .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Service)
+                .spawn_fixed(
+                    &crate::test_support::DOES_NOTHING,
+                    TaskPayload::default(),
+                    Band::Service,
+                )
                 .err()
         });
         assert_eq!(refused, Some(refusal));

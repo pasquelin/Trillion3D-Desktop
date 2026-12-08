@@ -1630,14 +1630,9 @@ pub(crate) mod tests {
     pub(crate) fn scheduler() -> Outcome<Scheduler> {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(1),
             max_participants: Count::Set(4),
             service_helps_frame: Choice::Off,
-            stack_bytes_frame: 256 << 10,
-            stack_bytes_service: 256 << 10,
-            arena_initial_bytes: Some(64 << 10),
-            ..SchedulerConfig::default()
+            ..SchedulerConfig::for_tests(1, 1)
         };
         Ok(Scheduler::start_with(
             &config,
@@ -1912,14 +1907,9 @@ pub(crate) mod tests {
     fn a_task_of_service_the_conductor_plays_submits_but_never_waits() -> Outcome {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig {
-            frame_workers: Count::Set(1),
-            service_workers: Count::Set(0),
             max_participants: Count::Set(4),
             service_helps_frame: Choice::Off,
-            stack_bytes_frame: 256 << 10,
-            stack_bytes_service: 256 << 10,
-            arena_initial_bytes: Some(64 << 10),
-            ..SchedulerConfig::default()
+            ..SchedulerConfig::for_tests(1, 0)
         };
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))?;
         let device = watched(&DeviceOptions::default(), &scheduler)?;

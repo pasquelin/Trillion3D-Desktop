@@ -1439,10 +1439,7 @@ pub(super) mod tests {
     #[test]
     fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(2);
-        config.service_workers = Count::Set(0);
+        let mut config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         for _ in 0..2 {
             scheduler.spawn_fixed(&HOLD, TaskPayload::default(), Band::Frame)?;
@@ -1462,10 +1459,7 @@ pub(super) mod tests {
     #[test]
     fn a_new_worker_never_takes_a_rank_held() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(8)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(4);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(4, 1);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
         let frame_places: Vec<usize> = (0..shared.worker_places)
@@ -1508,10 +1502,7 @@ pub(super) mod tests {
     #[test]
     fn a_worker_that_leaves_passes_its_wake_on() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(2);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
         let frame_sleepers = &shared.sleep.sleepers[Family::Frame.index()];
@@ -1584,10 +1575,7 @@ pub(super) mod tests {
     #[test]
     fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(2);
+        let config = SchedulerConfig::for_tests(1, 2);
         // The keepers of time are workers of service: no thread of the timekeeper.
         let scheduler = Scheduler::start_with(
             &config,
@@ -1645,10 +1633,7 @@ pub(super) mod tests {
     #[test]
     fn a_keeper_counted_when_it_finds_work_hands_nothing_over() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(6)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(3);
+        let config = SchedulerConfig::for_tests(1, 3);
         // The keepers of time are workers of service: no thread of the timekeeper.
         let scheduler = Scheduler::start_with(
             &config,
@@ -1747,8 +1732,9 @@ pub(super) mod tests {
     #[test]
     fn no_priming_reads_nothing() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(8)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        // Places for the families grown at half the rounds, two workers of frame and one of
+        // service at the start.
+        let mut config = SchedulerConfig::for_tests(4, 2);
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
@@ -1848,10 +1834,7 @@ pub(super) mod tests {
     #[test]
     fn a_frame_worker_with_a_request_reads_nothing_more_per_task() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         CHAIN_LEFT.store(CHAIN, Ordering::Release);
         scheduler.open_frame_run();
@@ -1922,10 +1905,7 @@ pub(super) mod tests {
     /// One worker of frame, none of service, the test thread attached as `Main` to wait.
     fn one_frame_worker() -> Result<(Scheduler, crate::participant::AttachedThread), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let me = scheduler.attach_current_thread(
             crate::participant::AttachedRole::Main,
@@ -2106,10 +2086,7 @@ pub(super) mod tests {
     #[test]
     fn on_system_stop_takes_up_no_panic() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let mut config = SchedulerConfig::for_tests(1, 0);
         config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
         let scheduler = Scheduler::start(&config, &topology)?;
         let place = (0..scheduler.shared.worker_places)
@@ -2165,10 +2142,7 @@ pub(super) mod tests {
     #[test]
     fn the_timekeeper_fires_what_is_due_on_its_own_place() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
         assert!(until(|| shared.sleep.timekeeper_place().is_some()));
@@ -2199,10 +2173,7 @@ pub(super) mod tests {
         provider: Box<dyn crate::threads::ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         change(&mut config);
         Scheduler::start_with(&config, &topology, provider)
     }
@@ -2425,10 +2396,7 @@ pub(super) mod tests {
     #[test]
     fn a_growth_inside_a_task_never_waits_for_the_timekeeper() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(HeldTimekeeper))?;
         let control = scheduler.control();
         let mut grown = config;
@@ -2488,10 +2456,7 @@ pub(super) mod tests {
             Some(t3dd_topology::ThreadClass::Standard)
         );
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
         scheduler.apply(&config, &topology)?;
         // A deadline posed wakes it too: its class is taken at that wake, never later.
@@ -2528,10 +2493,7 @@ pub(super) mod tests {
             "no timekeeper without a worker of service"
         );
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
         scheduler.apply(&config, &topology)?;
         assert!(
@@ -2582,10 +2544,7 @@ pub(super) mod tests {
     #[test]
     fn a_stop_written_before_the_timekeeper_is_asked_makes_no_thread() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(CountedTimekeeper))?;
         let shared = &scheduler.shared;
         crate::participant::rest::write_stop::<crate::atomics::Hardware>(&shared.stopping);
@@ -2638,10 +2597,7 @@ pub(super) mod tests {
     #[test]
     fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(2);
+        let config = SchedulerConfig::for_tests(1, 2);
         let scheduler = Scheduler::start_with(
             &config,
             &topology,
@@ -2685,10 +2641,7 @@ pub(super) mod tests {
     #[test]
     fn the_stop_clears_the_table_of_priming() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let priming = scheduler.enlist_priming(primed_spec())?;
         assert!(until(
@@ -2761,10 +2714,7 @@ pub(super) mod tests {
     fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
     {
         let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
+        let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let lane = scheduler.open_lane(crate::lane::LaneSpec {
             name: "test.lane_of_children",

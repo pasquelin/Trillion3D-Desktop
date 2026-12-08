@@ -13,12 +13,12 @@ use core::ops::Range;
 use t3dd_base::ModuleName;
 use t3dd_journal::test_support::settle;
 use t3dd_tasks::{
-    Count, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
-    TaskEvents, TaskFault, WorkPlan,
+    FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext, TaskEvents,
+    TaskFault, WorkPlan,
 };
 
 use l5_common::bound::within;
-use l5_common::{one_level, quiet, registry, start};
+use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
 
 /// The node that panics.
@@ -85,11 +85,7 @@ fn panicking_graph() -> GraphSpec {
 fn the_stack_of_a_panic_is_written_at_the_service_point() {
     within(|| {
         // One participant, the calling thread: the system panics on it.
-        let mut config = SchedulerConfig {
-            frame_workers: Count::Set(0),
-            service_workers: Count::Set(0),
-            ..quiet()
-        };
+        let mut config = SchedulerConfig::for_tests(0, 0);
         assert!(config.graph.capture_backtrace, "captured by default");
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));

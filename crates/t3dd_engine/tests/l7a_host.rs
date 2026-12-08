@@ -1047,13 +1047,6 @@ fn registry_ends_on_facade_thread() {
     );
 }
 
-/// A task that does nothing.
-fn nothing(_ctx: &t3dd_tasks::TaskContext<'_>, _payload: t3dd_tasks::TaskPayload) {}
-
-static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
-    name: "test.nothing",
-    run: nothing,
-};
 
 /// The stop of the host stops its scheduler from its own thread while another handle of it
 /// lives — held by a task of service under way, as a command of `task.*` holds it while it
@@ -1089,7 +1082,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
             // the test fails on what it reads.
             let stop = look_for(|| {
                 let post = ctx.spawn_fixed(
-                    &NOTHING,
+                    &t3dd_tasks::test_support::DOES_NOTHING,
                     t3dd_tasks::TaskPayload::default(),
                     t3dd_tasks::Band::Service,
                 );

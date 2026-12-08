@@ -488,7 +488,10 @@ mod tests {
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
-    use crate::test_support::{Outcome, threads_only_scheduler};
+    use crate::test_support::Outcome;
+    use t3dd_tasks::NativeThreads;
+    use t3dd_tasks::test_support::start_without_workers;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// A fault a producer of trial is made with.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -619,7 +622,7 @@ mod tests {
 
     #[test]
     fn input_conformance() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         let report = check_producer(&mut harness(Fault::None)?, setup()?, &scheduler)
             .map_err(|failure| format!("{failure:?}"))?;
         assert!(report.overflowed > 0);
@@ -644,7 +647,7 @@ mod tests {
 
     #[test]
     fn conformance_refuses_main_thread_producers() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         // The producers of the main thread have no thread of their own: refused, by name.
         for producer in [ProducerKind::Window, ProducerKind::GameController] {
             let main = ConformanceSetup {
@@ -664,7 +667,7 @@ mod tests {
 
     #[test]
     fn platform_producer_plugs_in_without_engine_change() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         // The first producer of the kit of a console plays the same suite, through the same
         // ring and the same boundary: its devices carry its number.
         let platform = ConformanceSetup {
@@ -687,7 +690,7 @@ mod tests {
 
     #[test]
     fn producer_releases_when_focus_falls() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         // The producer that keeps the rule passes `input_conformance`; one that keeps its
         // keys held and its axes away when the focus falls is caught, by name.
         let failure = check_producer(&mut harness(Fault::KeepHeld)?, setup()?, &scheduler)
@@ -702,7 +705,7 @@ mod tests {
 
     #[test]
     fn background_presses_dropped_releases_kept() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         // The producer that keeps the rule passes `input_conformance`; one that writes a
         // press while the process has not the focus is caught, by name.
         let failure = check_producer(&mut harness(Fault::IgnoreFocus)?, setup()?, &scheduler)
@@ -717,7 +720,7 @@ mod tests {
 
     #[test]
     fn background_axes_and_motions_dropped() -> Outcome {
-        let scheduler = threads_only_scheduler()?;
+        let scheduler = start_without_workers(&one_level_machine(2), Box::new(NativeThreads))?;
         // The producer that keeps the rule passes `input_conformance`; one that drops the
         // presses but writes an axis or a motion while the process has not the focus is
         // caught, by name.
