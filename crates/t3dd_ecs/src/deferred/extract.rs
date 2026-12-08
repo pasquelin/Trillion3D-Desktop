@@ -1075,6 +1075,10 @@ fn check_values(
     (placed, types): (&[Placed], &SectionTypes),
     references: &ReferenceTable,
 ) -> Result<(), EcsError> {
+    // No section with a type that may hold a reference: nothing to read.
+    if !types.entries.iter().any(|entry| entry.references) {
+        return Ok(());
+    }
     for placed in placed {
         let (_, entries, _) = types.of(placed.section)?;
         for entry in entries.iter().filter(|entry| entry.references) {

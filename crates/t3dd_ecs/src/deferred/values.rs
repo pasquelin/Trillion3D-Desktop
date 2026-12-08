@@ -8,6 +8,7 @@
 use core::any::Any;
 
 use t3dd_base::{FIELD_PATH_BYTES, FieldPath, RawHandle};
+use t3dd_collections::FastMap;
 use t3dd_reflect::{
     FieldDesc, FieldFlags, Reflect, ReflectError, Reflected, TypeDesc, TypeKind, ValueKind,
     value_as_mut,
@@ -294,17 +295,19 @@ impl Reach {
 
     /// The value of the description `desc` here, entered by a judged walk, which may enter a
     /// part that holds no reference (a judgment cut at its bounds): past `deepest_frames`,
-    /// refused when a reference is reachable through `desc`, exactly
-    /// (`reference_table::reaches_a_reference`), where the walk of the table, which enters the
-    /// same values down to it, refuses too; `None` otherwise, the part not entered, as the
-    /// table does not enter it. So the two walks refuse exactly the same values. Only past the
-    /// bound is the description read again, with an allocation: never on the way of a value
-    /// the bound admits.
+    /// refused when a reference is reachable through `desc`, exactly (`Judged::reaches`),
+    /// where the walk of the table, which enters the same values down to it, refuses too;
+    /// `None` otherwise, the part not entered, as the table does not enter it. So the two walks
+    /// refuse exactly the same values. Only past the bound is the description looked at again.
     #[inline]
-    pub(super) fn entered_judged(self, desc: &'static TypeDesc) -> Result<Option<Self>, EcsError> {
+    fn entered_judged(
+        self,
+        desc: &'static TypeDesc,
+        judged: &mut Judged,
+    ) -> Result<Option<Self>, EcsError> {
         match self.entered() {
             Ok(reach) => Ok(Some(reach)),
-            Err(error) if reaches_a_reference(desc) => Err(error),
+            Err(error) if judged.reaches(desc) => Err(error),
             Err(_) => Ok(None),
         }
     }
@@ -338,8 +341,8 @@ pub(super) fn step_bytes(rank: usize) -> usize {
 /// at its head, before any is walked. Inside it, a part whose description holds no reference
 /// is not walked: a list of numbers, or of composites of numbers, costs one look at its
 /// description, not one call per item; and each description is judged once for the value.
-/// Bounded, without an allocation: the verdicts kept in a fixed room
-/// (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
+/// Bounded, without an allocation for a value the bound admits: the verdicts kept in a fixed
+/// room (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
 ///
 /// Refused (`reflect.path_too_long`) for a reference deeper than a path can name
 /// (`FIELD_PATH_BYTES`), or for a value whose walk would enter more than `FIELD_PATH_BYTES` ×
@@ -373,7 +376,7 @@ fn walk_references(
     judged: &mut Judged,
     (followed, reach): (bool, Reach),
 ) -> Result<(), EcsError> {
-    let Some(reach) = reach.entered_judged(value.type_desc())? else {
+    let Some(reach) = reach.entered_judged(value.type_desc(), judged)? else {
         return Ok(());
     };
     #[cfg(test)]
@@ -402,7 +405,8 @@ fn walk_references(
 /// kind « reference to an entity » (an `EntityHandle` or a `RawHandle`, each given as an
 /// `EntityHandle`), the same judgments, so that a part that can hold no reference is not
 /// entered and a list of numbers, or of composites of numbers, costs one look at its
-/// description; bounded the same way, without an allocation but the growth of `path`. The
+/// description; bounded the same way, without an allocation but the growth of `path` for a
+/// value the bound admits. The
 /// caller reads first whether a value of its type may hold one
 /// (`FrozenTypes::may_hold_references`). The verdicts are kept in `judgments`, which the
 /// caller keeps for the values it reads in one pass (the rows of a column): each description
@@ -427,7 +431,8 @@ pub fn each_entity_reference(
 }
 
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
-/// value to the next by its caller, on its stack, without an allocation: a verdict rests on a
+/// value to the next by its caller, on its stack, without an allocation (but for the answers
+/// past the bound of a walk, `Judged::reaches`): a verdict rests on a
 /// description alone, the same for every value of its type. Kept for one pass over values (the
 /// rows of a column, the values one change reads), never across a reload of the modules, where
 /// the address of a description may be that of another.
@@ -455,7 +460,7 @@ fn read_references(
     judged: &mut Judged,
     (followed, reach): (bool, Reach),
 ) -> Result<(), EcsError> {
-    let Some(reach) = reach.entered_judged(value.type_desc())? else {
+    let Some(reach) = reach.entered_judged(value.type_desc(), judged)? else {
         return Ok(());
     };
     #[cfg(test)]
@@ -637,6 +642,8 @@ std::thread_local! {
     static ENTERED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The chains of containers `past_containers` followed on this thread.
     static FOLLOWED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The exact answers `Judged::reaches` made on this thread, past the bound of a walk.
+    pub(super) static REACHED_EXACTLY: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The description at the end of the containers of `desc` (lists and optional values, each
@@ -703,7 +710,8 @@ struct Kept {
 }
 
 /// The verdicts a walk of one value already has, by the address of their description, on the
-/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes): each description
+/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes; the answers past
+/// the bound of a walk aside, `beyond`): each description
 /// is judged once for the value, and a part already looked at by a judgment higher up is not
 /// looked at again. Kept: the verdict of each description the walk asks for, and « yes » for
 /// each composite a judgment entered on its way to a reference (exact); never the « no » of a
@@ -721,6 +729,10 @@ struct Judged {
     len: usize,
     /// The stamp of the next verdict kept.
     clock: u32,
+    /// Whether a reference is reachable through each description a walk asked past its bound
+    /// (`reaches`), exact, by address: made at the first such question only, never for a
+    /// value the bound admits, and kept for the walk whatever the room of the verdicts.
+    beyond: Option<FastMap<usize, bool>>,
 }
 
 impl Judged {
@@ -735,6 +747,7 @@ impl Judged {
             }; JUDGED_ROOM],
             len: 0,
             clock: 0,
+            beyond: None,
         }
     }
 
@@ -784,6 +797,30 @@ impl Judged {
             };
             self.clock = self.clock.wrapping_add(1);
         }
+    }
+
+    /// Whether a reference to an entity is reachable through `desc`, exactly: what a judged
+    /// walk asks past its bound (`Reach::entered_judged`). Read from the verdicts kept when one
+    /// of them is exact (« yes » or « no »), or from the answers already made past the bound
+    /// (`beyond`); otherwise answered by the exact walk of what `desc` reaches
+    /// (`reference_table::reaches_a_reference`) and kept in `beyond`: each description answered
+    /// once for the walk, never once per item of a list. Allocates past the bound only.
+    fn reaches(&mut self, desc: &'static TypeDesc) -> bool {
+        let address = core::ptr::from_ref(desc).addr();
+        match self.known(address) {
+            Some(Verdict::Yes) => return true,
+            Some(Verdict::No) => return false,
+            _ => {}
+        }
+        let beyond = self.beyond.get_or_insert_with(FastMap::default);
+        if let Some(&reaches) = beyond.get(&address) {
+            return reaches;
+        }
+        #[cfg(test)]
+        REACHED_EXACTLY.set(REACHED_EXACTLY.get().saturating_add(1));
+        let reaches = reaches_a_reference(desc);
+        beyond.insert(address, reaches);
+        reaches
     }
 
     /// Whether a value of `desc` may hold a reference to an entity, judged on its description

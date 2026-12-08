@@ -18,7 +18,7 @@ use crate::document::syntax_copy::{
     Replacement, copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing,
     shape_of,
 };
-use crate::document::walk::{each_handle_at, renumber};
+use crate::document::walk::{each_handle_at, renumber, unexpected_refusal};
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
@@ -702,8 +702,7 @@ impl Document {
             };
             // Read above with fresh verdicts, which refuse exactly what this walk refuses:
             // never refused here, so nothing is left half written.
-            let mapped = self.map_reference(key, row, (from, target));
-            debug_assert!(mapped.is_ok(), "a value read is refused: {mapped:?}");
+            unexpected_refusal(self.map_reference(key, row, (from, target)));
             self.forget(owner, key);
             self.refer(owner, key, row);
             self.touch(owner);

@@ -168,6 +168,14 @@ struct Rooted {
     hollow: Hollow,
 }
 
+/// A reference beside many hollow chains.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "table.grove_of_hollows")]
+struct Hollows {
+    target: EntityHandle,
+    many: Vec<Hollow>,
+}
+
 /// The same chain, a reference at each link.
 #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
 #[reflect(name = "table.barbed")]
@@ -226,7 +234,7 @@ macro_rules! components {
 
 components!(
     Plain, Pointed, Mixed, Listed, Wide, Ring, Back, L00, Numbers, Knot, Twig, Planted, Rooted,
-    Barbed, F00
+    Barbed, F00, Hollows
 );
 
 static FAR_TYPES: ComponentSet = ComponentSet {
@@ -251,6 +259,7 @@ static TABLE_TYPES: ComponentSet = ComponentSet {
         Planted::DECL,
         Rooted::DECL,
         Barbed::DECL,
+        Hollows::DECL,
     ],
 };
 
@@ -302,6 +311,32 @@ fn the_table_answers_each_type_exactly() -> Result<(), EcsError> {
         assert_eq!(types.reference_table().may_hold(key), holds, "{key:?}");
     }
     assert!(!types.may_hold_references(ComponentKey(u16::MAX)));
+    Ok(())
+}
+
+/// Past its bound, a judged walk answers whether a description reaches a reference once for
+/// the walk, never once per item: a list of 40 hollow chains deeper than the bound asks the
+/// exact answer of at most the 36 descriptions a chain holds (the link, its list, the 34
+/// structures of numbers), not of each item.
+#[test]
+fn past_its_bound_a_judged_walk_answers_each_description_once() -> Result<(), EcsError> {
+    let links = u32::try_from(deepest_frames()).unwrap_or(u32::MAX);
+    let mut hollow = Hollow::default();
+    for _ in 0..links {
+        hollow = Hollow {
+            next: vec![hollow],
+            numbers: N00::default(),
+        };
+    }
+    let mut hollows = Hollows {
+        target: handle(1),
+        many: vec![hollow; 40],
+    };
+    super::values::REACHED_EXACTLY.take();
+    map_entity_references(&mut hollows, &mut |held| handle(held.raw().index() + 1))?;
+    let reached = super::values::REACHED_EXACTLY.take();
+    assert_eq!(hollows.target, handle(2));
+    assert!((1..=36).contains(&reached), "{reached} exact answers");
     Ok(())
 }
 

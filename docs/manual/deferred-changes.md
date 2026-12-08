@@ -122,8 +122,10 @@ of a list or a variant and its field take one byte each, two past rank 127; an o
 takes none) is refused whole and counted in `refused` and in
 `world.status().values_refused`, its pending handle given back, with a `world.value_refused`
 warning in the journal: no change by a path (`set_ref`, a save, the replication) could ever
-name that reference. A change the check of the records refuses is refused by it first, and
-counted once. A reference to an entity created in the same block whose creation is refused
+name that reference. The count is one per record: a `create_n` whose model is refused
+counts once in `refused` and once in `values_refused`, whatever its count of entities, every
+pending handle of it given back. A change the check of the records refuses is refused by it
+first, and counted once. A reference to an entity created in the same block whose creation is refused
 afterwards keeps the handle given back: a stale handle, as that of an entity destroyed. A
 type whose reference lies that deep by the shape of its types alone (a chain of 32 nested
 structures, say) is refused when the types are frozen.

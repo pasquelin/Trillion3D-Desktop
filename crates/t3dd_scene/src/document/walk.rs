@@ -62,15 +62,29 @@ pub(crate) fn renumber(
 /// its types alone puts out of reach of a path (`ecs.md` amendment 42 point (g)); and a
 /// document never makes a value deeper, it only copies and renumbers. So this walk is never
 /// refused, and it gives every reference: what the index of who refers to whom and the
-/// dangling references read. A refusal would be a fault of the document, caught by the
-/// builds with assertions.
+/// dangling references read. A refusal would be a fault of the document: said by
+/// `unexpected_refusal`.
 pub(crate) fn each_held_handle(
     value: &dyn Reflect,
     buffers: (&mut ReferenceJudgments, &mut String),
     each: &mut dyn FnMut(RawHandle, &str),
 ) {
-    let walked = each_handle_at(value, buffers, each);
-    debug_assert!(walked.is_ok(), "a value of a document refused: {walked:?}");
+    unexpected_refusal(each_handle_at(value, buffers, each));
+}
+
+/// Says a refusal of a walk of the references that the document holds cannot come (a value
+/// of a document, or one read before with fresh verdicts): an internal fault, written to the
+/// journal in every build, caught by the builds with assertions.
+pub(crate) fn unexpected_refusal(walked: Result<(), EcsError>) {
+    if let Err(error) = walked {
+        t3dd_journal::journal!(
+            error,
+            "scene",
+            "scene.internal_fault: a walk of the references of a value of a document was refused ({}); the references past it were left as they were",
+            t3dd_base::HasErrorCode::code(&error).as_str()
+        );
+        debug_assert!(false, "a value of a document refused: {error}");
+    }
 }
 
 /// `renumber` over a value a document holds, or a copy of one: never refused, for the reason
@@ -80,8 +94,7 @@ pub(crate) fn renumber_held(
     holds: bool,
     map: &mut dyn FnMut(RawHandle) -> RawHandle,
 ) {
-    let walked = renumber(value, holds, map);
-    debug_assert!(walked.is_ok(), "a value of a document refused: {walked:?}");
+    unexpected_refusal(renumber(value, holds, map));
 }
 
 #[cfg(test)]

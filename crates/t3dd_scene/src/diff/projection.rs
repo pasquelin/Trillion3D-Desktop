@@ -19,6 +19,8 @@
 //! `Unwritable` and the comparison goes on; a reference, in the world, to an entity without
 //! identity makes only its field `Unwritable`, the other fields of the component compared.
 
+use core::cell::Cell;
+
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, EntityHandle, Name, ReferenceJudgments, Role, StableIdentity, World};
@@ -281,19 +283,40 @@ impl ProjectionDiff {
             return Some(());
         }
         let held = world.read_reflected(object.entity, key).ok()?;
-        // Before either tree is written, the references of the value of the world read once:
-        // a reference deeper than a path can name leaves both trees as they were, the
-        // component said `Unwritable` alone; a field that holds a reference to an entity
-        // without identity, which the world side writes with a stand-in, is said `Unwritable`
-        // and never compared.
-        let mark = self.unidentified.len();
+        // Before either tree is written, the depth of the references of the value of the world
+        // read once, nothing else: a reference deeper than a path can name leaves both trees
+        // as they were, the component said `Unwritable` alone.
         if world.types().may_hold_references(key) {
-            // A component the writer gives is a structure (`ComponentWriter::write_component`
-            // refuses any other kind, the whole component then said `Unwritable`): the first
-            // piece of a path is one of its own fields.
+            each_handle_at(
+                &*held,
+                (&mut ReferenceJudgments::new(), &mut self.path),
+                &mut |_, _| {},
+            )
+            .ok()?;
+        }
+        let marks = (self.document.mark(), self.world.mark());
+        // A value the writer refuses leaves its tree as it was. The world side resolves each
+        // reference once, while it is written, an entity without identity by a stand-in, which
+        // `used` reports.
+        self.writer
+            .write_component(&**value, ids, &mut self.document)
+            .ok()?;
+        let stand_in = WithStandIn {
+            ids,
+            used: Cell::new(false),
+        };
+        self.writer
+            .write_component(&*held, &stand_in, &mut self.world)
+            .ok()?;
+        // Only when a stand-in served, the fields that hold one: said `Unwritable`, never
+        // compared. A component the writer gave is a structure
+        // (`ComponentWriter::write_component` refuses any other kind, the whole component then
+        // said `Unwritable` above): the first piece of a path is one of its own fields.
+        if stand_in.used.get() {
+            let mark = self.unidentified.len();
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
-            each_handle_at(
+            let walked = each_handle_at(
                 &*held,
                 (&mut ReferenceJudgments::new(), &mut self.path),
                 &mut |handle, path| {
@@ -306,21 +329,14 @@ impl ProjectionDiff {
                         unidentified.push((desc.stable_name, field.name));
                     }
                 },
-            )
-            .ok()?;
-        }
-        // A value the writer refuses leaves its tree as it was. The world side resolves each
-        // reference once, while it is written, an entity without identity by a stand-in.
-        let written = self
-            .writer
-            .write_component(&**value, ids, &mut self.document)
-            .and_then(|_| {
-                self.writer
-                    .write_component(&*held, &WithStandIn { ids }, &mut self.world)
-            });
-        if written.is_err() {
-            self.unidentified.truncate(mark);
-            return None;
+            );
+            // Read above to its depth: never refused; were it, nothing of the component kept.
+            if walked.is_err() {
+                self.unidentified.truncate(mark);
+                self.document.rewind(marks.0);
+                self.world.rewind(marks.1);
+                return None;
+            }
         }
         Some(())
     }
@@ -379,9 +395,10 @@ impl EntityIds for WorldIds<'_> {
 }
 
 /// The handles of a world, for its side of a comparison: an entity without identity is
-/// written as `STAND_IN` rather than refused.
+/// written as `STAND_IN` rather than refused, and `used` says that it happened.
 struct WithStandIn<'i, 'w> {
     ids: &'i WorldIds<'w>,
+    used: Cell<bool>,
 }
 
 impl EntityIds for WithStandIn<'_, '_> {
@@ -390,7 +407,10 @@ impl EntityIds for WithStandIn<'_, '_> {
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
-        self.ids.id_of(handle).or(Some(STAND_IN))
+        self.ids.id_of(handle).or_else(|| {
+            self.used.set(true);
+            Some(STAND_IN)
+        })
     }
 }
 

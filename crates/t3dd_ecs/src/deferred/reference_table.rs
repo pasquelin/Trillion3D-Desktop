@@ -163,24 +163,25 @@ impl Reached {
                 .is_some_and(|rank| self.holds.get(at(rank)).copied().unwrap_or(false))
     }
 
-    /// The fewest bytes of a path from a value of `top` to each reference it may hold, by the
-    /// shape of its types alone (a field, its rank; an item, the rank 0; a variant then its
-    /// field, both; an optional value, nothing): the most of them, over every reference its
-    /// description names anywhere; 0 for a type without one. More than `FIELD_PATH_BYTES`:
-    /// some reference of it can never be named by a path (docs/design/ecs.md amendment 42
-    /// point (g)). The shortest ways from `top`, by the order of their bytes (a heap), each
-    /// description settled once.
-    fn farthest_reference(&self, top: &'static TypeDesc) -> usize {
+    /// Whether some reference a value of `top` may hold lies more than `bound` bytes of a path
+    /// away by the shape of its types alone (a field, its rank; an item, the rank 0; a variant
+    /// then its field, both; an optional value, nothing), each reference at the fewest bytes
+    /// of a path to it: with `FIELD_PATH_BYTES`, a reference no path can ever name
+    /// (docs/design/ecs.md amendment 42 point (g)). The shortest ways from `top`, by the order
+    /// of their bytes (a heap), each description settled once, the answer given at the first
+    /// reference past `bound`; `ways`, the room of the walk, kept from one type to the next.
+    fn names_past(&self, top: &'static TypeDesc, bound: usize, ways: &mut Ways) -> bool {
         let Some(root) = self.rank(top) else {
-            return 0;
+            return false;
         };
-        let mut best = vec![usize::MAX; self.met.len()];
-        let mut ahead = std::collections::BinaryHeap::new();
+        let (best, ahead) = ways;
+        best.clear();
+        best.resize(self.met.len(), usize::MAX);
+        ahead.clear();
         if let Some(slot) = best.get_mut(at(root)) {
             *slot = 0;
         }
         ahead.push(core::cmp::Reverse((0_usize, root)));
-        let mut farthest = 0_usize;
         while let Some(core::cmp::Reverse((bytes, rank))) = ahead.pop() {
             let Some(&desc) = self.met.get(at(rank)) else {
                 continue;
@@ -192,7 +193,9 @@ impl Reached {
                 let far = bytes.saturating_add(step);
                 let next = field.type_desc();
                 if is_reference(next) {
-                    farthest = farthest.max(far);
+                    if far > bound {
+                        return true;
+                    }
                 } else if self.holds(next)
                     && let Some(next) = self.rank(next)
                     && let Some(known) = best.get_mut(at(next))
@@ -203,9 +206,16 @@ impl Reached {
                 }
             }
         }
-        farthest
+        false
     }
 }
+
+/// The room of a walk of the shortest ways (`Reached::names_past`): the fewest bytes known to
+/// each description met, by rank, and the ways ahead, fewest bytes first.
+type Ways = (
+    Vec<usize>,
+    std::collections::BinaryHeap<core::cmp::Reverse<(usize, u32)>>,
+);
 
 /// The parts of `desc`, each with the fewest bytes a path to it takes from a value of `desc`:
 /// the item of a list at the rank 0, that of an optional value without a step, a field at
@@ -268,8 +278,9 @@ impl ReferenceTable {
             .map(|key| types.decl(key).ok().map(|decl| decl.desc))
             .collect();
         let reached = Reached::of(tops.iter().flatten().copied());
+        let mut ways = Ways::default();
         for &top in tops.iter().flatten() {
-            if reached.holds(top) && reached.farthest_reference(top) > FIELD_PATH_BYTES {
+            if reached.holds(top) && reached.names_past(top, FIELD_PATH_BYTES, &mut ways) {
                 t3dd_journal::journal!(
                     warn,
                     "ecs",
