@@ -96,9 +96,10 @@ impl ProjectionMap {
         }
     }
 
-    /// Whether the object `id` is projected.
+    /// Whether the object `id` is projected: its entity lives. A mark (a row the world
+    /// refused) is not, and can be asked again.
     pub fn contains(&self, id: StableId) -> bool {
-        self.by_id.contains_key(&id)
+        self.entity(id).is_some()
     }
 
     /// Records the entity of the object `id`, under `parent`: linked under it when the map

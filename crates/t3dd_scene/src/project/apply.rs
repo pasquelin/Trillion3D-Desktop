@@ -422,6 +422,12 @@ fn run(world: &mut World, (inbox, under_way): (&mut Inbox, &mut Current), node: 
             let Some((number, work)) = inbox.pop_front() else {
                 return;
             };
+            // Cancelled before it began: said, nothing launched.
+            if let Some(finished) = cancelled_before_start(inbox, number, &work) {
+                node.service.cancelled(node.track, &finished);
+                node.ended();
+                continue;
+            }
             let document = work.document();
             match start(world, work, node) {
                 Ok(next) => *under_way = next.map(|next| (number, next)),
@@ -474,6 +480,26 @@ fn removing(give_back: GiveBack, entities: Vec<EntityHandle>, end: RemovalEnd) -
     }))
 }
 
+/// The end of `work`, deposited under `number`, when its cancellation already waits in the
+/// inbox: a projection prepared, or a partial projection asked, is then not begun — no
+/// reservation, no job of the background — and the cancellation is taken out.
+fn cancelled_before_start(
+    inbox: &mut Inbox,
+    number: WorkNumber,
+    work: &TrackWork,
+) -> Option<ProjectionFinished> {
+    let (document, mode) = match work {
+        TrackWork::Add(request) => (request.document, request.options.mode),
+        TrackWork::Prepared(prepared) => (prepared.document, prepared.options.mode),
+        _ => return None,
+    };
+    let at = inbox
+        .iter()
+        .position(|(_, waiting)| matches!(waiting, TrackWork::Cancel(of) if *of == number))?;
+    inbox.remove(at);
+    Some(cancelled_finished(document, mode))
+}
+
 /// A work in fault with nothing made, said at once.
 fn failure(document: DocumentKey, error: ProjectionError) -> UnderWay {
     removing(
@@ -485,9 +511,14 @@ fn failure(document: DocumentKey, error: ProjectionError) -> UnderWay {
 
 /// The end of a work of `document` in `mode` cancelled.
 fn cancelled_end(document: DocumentKey, mode: ProjectionMode) -> RemovalEnd {
+    RemovalEnd::Cancelled(cancelled_finished(document, mode))
+}
+
+/// What a work of `document` in `mode` cancelled says.
+fn cancelled_finished(document: DocumentKey, mode: ProjectionMode) -> ProjectionFinished {
     let mut finished = ProjectionFinished::begun(document, mode);
     finished.cancelled = true;
-    RemovalEnd::Cancelled(finished)
+    finished
 }
 
 /// The end of a work of `document` in `mode` waiting for the background, whose job ended in
@@ -747,7 +778,10 @@ fn give_back_batch(world: &mut World, filled: &mut FilledProjection) -> GiveBack
                 &error,
                 "the handles of a batch of the scene could not be given back",
             );
-            GiveBack::of(filled.handles.clone(), filled.prepared.options.reserve_chunk)
+            GiveBack::of(
+                filled.handles.clone(),
+                filled.prepared.options.reserve_chunk,
+            )
         }
     }
 }
@@ -927,12 +961,20 @@ fn remove_slices(
             .len()
             .saturating_sub(give_back.slice.max(1) as usize);
         let slice = give_back.handles.get(keep..).unwrap_or_default();
-        if world.cancel_reserved(slice).is_err() {
+        if let Err(error) = world.cancel_reserved(slice) {
+            said_fault(
+                &error,
+                "a slice of handles of the scene could not be given back",
+            );
             // The world stopped within the slice: the rest is given back one handle at a time
-            // (one already given back is no longer reserved, and is skipped).
-            for handle in slice.chunks(1) {
-                if let Err(error) = world.cancel_reserved(handle) {
-                    said_fault(&error, "a handle of the scene could not be given back");
+            // (one already given back is no longer reserved, and is skipped) — unless the
+            // first fails the same way, the fault being the world's, not a handle's.
+            for (rank, handle) in slice.chunks(1).enumerate() {
+                if let Err(again) = world.cancel_reserved(handle) {
+                    said_fault(&again, "a handle of the scene could not be given back");
+                    if rank == 0 && again == error {
+                        break;
+                    }
                 }
             }
         }

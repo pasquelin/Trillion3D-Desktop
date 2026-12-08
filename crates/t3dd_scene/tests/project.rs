@@ -16,7 +16,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
-use t3dd_command::{JobPriority, JobStep};
+use t3dd_command::JobPriority;
 use t3dd_ecs::spatial::{ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
@@ -32,7 +32,9 @@ use t3dd_scene::document::{
 use t3dd_scene::format::syntax::{Blocks, cut_blocks};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{IssueDocument, LoadJob, LoadReport, LoadRequest, ModulesNotHosted};
-use t3dd_scene::migrate::MigrationRegistry;
+use t3dd_scene::migrate::{
+    BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
+};
 use t3dd_scene::project::{
     AddRequest, ApplyProgress, BatchFill, FillInputs, FillJob, FillOrder, FilledProjection,
     PlanOptions, PreparedProjection, ProjectionError, ProjectionFinished, ProjectionMode,
@@ -45,7 +47,7 @@ use t3dd_scene::settings::{
 };
 use t3dd_tasks::{
     ExclusiveOutcome, JobHandle, JobSpawner, JobTraits, Scheduler, SchedulerConfig, SteppedJob,
-    TaskContext, TaskError,
+    TaskError,
 };
 use t3dd_topology::CpuTopology;
 
@@ -1390,6 +1392,59 @@ fn a_row_the_world_refuses_keeps_what_lies_under_it() -> Outcome {
 }
 
 #[test]
+fn a_row_the_world_refused_can_be_asked_again() -> Outcome {
+    // The box refused by the world stays a mark: asked again, it is made, under its floor.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    queue(&mut world, ROOM, options(ProjectionMode::Edit))?;
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    for work in service.take_back() {
+        if let TrackWork::Filled(filled) = &work {
+            let crate_box = filled.made.entity(id(0x11)).ok_or("the box reserved")?;
+            assert_eq!(world.cancel_reserved(&[crate_box])?, 1);
+        }
+        deposit(&mut world, work)?;
+    }
+    settle(&mut world, &service, AMPLE)?;
+    assert!(world.find_stable(id(0x11)).is_none(), "the box refused");
+    add(&mut world, &service, &[id(0x11)])?;
+    let crate_box = world.find_stable(id(0x11)).ok_or("the box asked again")?;
+    assert_eq!(entity_of(&world, KEY, id(0x11)), Some(crate_box));
+    assert_eq!(projected_len(&world, KEY), 3);
+    // It goes with its floor.
+    remove(&mut world, &service, &[id(0x10)])?;
+    assert!(!world.contains(crate_box));
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+#[test]
+fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
+    // An addition and its cancellation deposited together: the cancellation is said, no job
+    // of the background is launched, nothing is reserved.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
+    let number = deposit(
+        &mut world,
+        TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
+    )?;
+    deposit(&mut world, TrackWork::Cancel(number))?;
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    assert!(!service.kept.running(), "no job launched");
+    assert!(!has_work(&world));
+    assert_eq!(lock(&service.heard).cancelled.len(), 1);
+    assert!(world.find_stable(id(0x11)).is_none());
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+#[test]
 fn a_cancellation_names_its_work() -> Outcome {
     // An addition waits for its preparation; a whole projection of the same document comes,
     // and its cancellation: the addition is not the work cancelled, and ends.
@@ -1414,7 +1469,13 @@ fn a_cancellation_names_its_work() -> Outcome {
         2,
         "the projection and the addition"
     );
-    assert!(lock(&service.heard).cancelled.is_empty());
+    // The work cancelled is the whole projection, in play, before it began: never the
+    // addition, in edit.
+    let heard = lock(&service.heard);
+    let modes: Vec<_> = heard.cancelled.iter().map(|done| done.mode).collect();
+    assert_eq!(modes, [ProjectionMode::Play]);
+    assert!(heard.failed.is_empty());
+    drop(heard);
     assert!(world.find_stable(id(0x11)).is_some());
     assert_eq!(world.status()?.reserved, 0);
     Ok(())
@@ -1568,28 +1629,46 @@ fn a_source_without_identity_is_named_by_its_rank() -> Outcome {
     Ok(())
 }
 
-/// A loading whose first step, once started on its worker, waits until the test lets it go
-/// on: the cancellation the test sends meanwhile comes while the job runs, every time.
-struct Gate {
-    inner: LoadJob,
-    started: std::sync::mpsc::Sender<()>,
-    go: std::sync::mpsc::Receiver<()>,
-    waited: bool,
+/// Whether the reading of `a_loading_cancelled_between_two_stages_says_it_ended` is held in its
+/// migration, and whether the test let it go on.
+static HELD: AtomicBool = AtomicBool::new(false);
+static RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// A migration that holds the reading of its block until the test lets it go on: the
+/// cancellation the test sends meanwhile comes between two stages of the same step.
+fn hold_the_reading(_: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    HELD.store(true, Ordering::Release);
+    for _ in 0..PASSAGES_MOST {
+        if RELEASED.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
 }
 
-impl SteppedJob for Gate {
-    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
-        if !self.waited {
-            self.waited = true;
-            let _ = self.started.send(());
-            let _ = self.go.recv();
+static HOLD: &[MigrationStep] = &[MigrationStep {
+    type_name: "test.crate",
+    from: 0,
+    to: 1,
+    summary: "holds the reading until the test lets it go on",
+    action: StepAction::Run(hold_the_reading),
+    fixture: ("", ""),
+}];
+
+/// Waits until `done` holds, at most `PASSAGES_MOST` looks.
+fn wait_until(done: impl Fn() -> bool) -> bool {
+    for _ in 0..PASSAGES_MOST {
+        if done() {
+            return true;
         }
-        self.inner.step(ctx)
+        std::thread::sleep(POLL);
     }
+    done()
 }
 
 #[test]
-fn a_loading_cancelled_after_its_start_says_it_ended() -> Outcome {
+fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(1, 1),
         &CpuTopology::given_one_level(4)?,
@@ -1597,12 +1676,17 @@ fn a_loading_cancelled_after_its_start_says_it_ended() -> Outcome {
     let spawner = scheduler.job_spawner();
     let world = world()?;
     let kept = Kept::default();
+    let mut migrations = MigrationRegistry::new();
+    migrations.declare(HOLD)?;
+    // The floor's block is of the version before: its migration holds the reading, the
+    // other blocks still to read after it.
+    let text = format!("{ROOM}{}", crates(400)).replacen("test.crate@1", "test.crate@0", 1);
     let request = LoadRequest {
         track: TRACK,
-        text: format!("{ROOM}{}", crates(400)),
+        text,
         source_texts: Vec::new(),
         types: world.types().clone(),
-        migrations: Arc::new(MigrationRegistry::new()),
+        migrations: Arc::new(migrations),
         document_limits: DocumentLimits::default(),
         resolve_limits: ResolveLimits::default(),
         options: options(ProjectionMode::Play),
@@ -1611,25 +1695,15 @@ fn a_loading_cancelled_after_its_start_says_it_ended() -> Outcome {
         not_hosted: ModulesNotHosted::new(),
         partial: None,
     };
-    let (started, started_here) = std::sync::mpsc::channel();
-    let (go_there, go) = std::sync::mpsc::channel();
-    let job = Gate {
-        inner: LoadJob::new(request, Box::new(kept.clone())),
-        started,
-        go,
-        waited: false,
-    };
+    let job = LoadJob::new(request, Box::new(kept.clone()));
     let handle = kept.spawn(&spawner, Box::new(job))?;
-    started_here.recv()?;
+    assert!(
+        wait_until(|| HELD.load(Ordering::Acquire)),
+        "the reading held"
+    );
     assert!(spawner.cancel_job(handle));
-    go_there.send(())?;
-    for _ in 0..PASSAGES_MOST {
-        if !kept.running() {
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
-    assert!(!kept.running(), "its end said");
+    RELEASED.store(true, Ordering::Release);
+    assert!(wait_until(|| !kept.running()), "its end said");
     assert!(
         matches!(lock(&kept.failed).as_slice(), [None]),
         "{:?}",

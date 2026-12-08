@@ -334,6 +334,8 @@ impl LoadJob {
         let request = &self.request;
         let play = matches!(request.options.mode, ProjectionMode::Play);
         if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
+            // The report is whole: the refusal gives it as it is.
+            self.tallied = true;
             return Err(ProjectionError::LoadFailed {
                 errors: self.report.errors,
             });
