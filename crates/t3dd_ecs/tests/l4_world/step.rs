@@ -550,7 +550,10 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
     let mut last = None;
     let read = world.log_since(WorldVersion(9), &mut |version, _| last = Some(version))?;
     assert!(read.gap.is_some());
-    assert!(read.records > 60_000, "{} records", read.records);
+    // The two rings of the log share `ecs.log.max_bytes`, each destruction written in both
+    // (docs/design/ecs.md amendment 31 point 45): of the 65 536 records the bound holds, some
+    // two thirds are left to the ring of every record.
+    assert!(read.records > 40_000, "{} records", read.records);
     assert_eq!(last, Some(boundary));
     // Counted once: the next step does not count it again.
     world.open_step(nodes(15), crate::track::next(&world))?;
