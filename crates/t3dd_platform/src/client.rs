@@ -195,6 +195,9 @@ const LAST_READ_BITS: u32 = 16;
 /// The place of the count of the displays added, above those removed and changed.
 const LAST_READ_ADDED: u32 = LAST_READ_BITS + LAST_READ_BITS;
 
+/// The most a count of the word of the last read holds: all its bits set.
+const LAST_READ_MOST: u64 = (1 << LAST_READ_BITS) - 1;
+
 /// What the last read of the displays found: added, removed, changed.
 pub(crate) struct LastRead {
     pub(crate) added: u32,
@@ -205,8 +208,7 @@ pub(crate) struct LastRead {
 impl PumpCounts {
     /// Notes what the last read of the displays found.
     pub(crate) fn note_last_read(&self, added: u32, removed: u32, changed: u32) {
-        let most = (1_u64 << LAST_READ_BITS) - 1;
-        let field = |count: u32| u64::from(count).min(most);
+        let field = |count: u32| u64::from(count).min(LAST_READ_MOST);
         let word =
             (field(added) << LAST_READ_ADDED) | (field(removed) << LAST_READ_BITS) | field(changed);
         self.last_read.store(word, Ordering::Relaxed);
@@ -215,8 +217,8 @@ impl PumpCounts {
     /// What the last read of the displays found: added, removed, changed.
     pub(crate) fn last_read(&self) -> LastRead {
         let word = self.last_read.load(Ordering::Relaxed);
-        let most = (1_u64 << LAST_READ_BITS) - 1;
-        let field = |shift: u32| u32::try_from((word >> shift) & most).unwrap_or(u32::MAX);
+        let field =
+            |shift: u32| u32::try_from((word >> shift) & LAST_READ_MOST).unwrap_or(u32::MAX);
         LastRead {
             added: field(LAST_READ_ADDED),
             removed: field(LAST_READ_BITS),
@@ -512,6 +514,27 @@ impl PumpShared {
         Ok(())
     }
 
+    /// Whether a window can be asked: the loop serves, and its last read of the displays did not
+    /// find none (`window.loop_failed`, then `window.no_display`).
+    pub(crate) fn takes_windows(&self) -> Result<(), WindowError> {
+        self.serving()?;
+        if self.link.displays_seen() == DisplaysSeen::None {
+            return Err(no_display());
+        }
+        Ok(())
+    }
+
+    /// Pushes `request`, a creation or a change of the window `id`, noted waiting until the loop
+    /// applies it.
+    fn post_for(&self, id: WindowId, request: Request) -> Result<(), WindowError> {
+        self.board.note_pending(id);
+        let posted = self.post(request);
+        if posted.is_err() {
+            self.board.done_pending(id);
+        }
+        posted
+    }
+
     /// Pushes `request` and wakes the loop.
     pub(crate) fn post(&self, request: Request) -> Result<(), WindowError> {
         self.serving()?;
@@ -634,18 +657,13 @@ impl WindowClient {
     /// `window.table_full`; `window.no_display` (the last read of the displays found none);
     /// `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
-        self.shared.serving()?;
-        if self.shared.link.displays_seen() == DisplaysSeen::None {
-            return Err(no_display());
-        }
+        self.shared.takes_windows()?;
         let id = self.shared.board.claim().ok_or_else(table_full)?;
         let request = Request::Create {
             id,
             spec: spec.clone(),
         };
-        self.shared.board.note_pending(id);
-        if let Err(refused) = self.shared.post(request) {
-            self.shared.board.done_pending(id);
+        if let Err(refused) = self.shared.post_for(id, request) {
             self.shared.board.unclaim(id);
             return Err(refused);
         }
@@ -663,21 +681,13 @@ impl WindowClient {
         changes: &[WindowChange],
     ) -> Result<(), WindowError> {
         self.live(id)?;
-        self.shared.board.note_pending(id);
-        let posted = self.shared.post(Request::Change {
+        self.shared.post_for(
             id,
-            changes: changes.into(),
-        });
-        if posted.is_err() {
-            self.shared.board.done_pending(id);
-        }
-        posted
-    }
-
-    /// Whether a creation or a change of the window `id` waits in the queue: what the table says
-    /// of it is behind what was asked.
-    pub(crate) fn has_pending(&self, id: WindowId) -> bool {
-        self.shared.board.has_pending(id)
+            Request::Change {
+                id,
+                changes: changes.into(),
+            },
+        )
     }
 
     /// Asks the destruction of a window: its surface first, then the window, on the main thread.

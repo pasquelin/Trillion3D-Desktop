@@ -522,10 +522,7 @@ impl WindowState {
         &self,
         spec: impl FnOnce(&Self) -> Result<WindowSpec, CommandError>,
     ) -> Result<WindowSpec, CommandError> {
-        self.serving()?;
-        if self.client.shared.link.displays_seen() == crate::client::DisplaysSeen::None {
-            return Err(refused(crate::client::no_display()));
-        }
+        self.client.shared.takes_windows().map_err(refused)?;
         let spec = spec(self)?;
         self.known_display(spec.mode)?;
         Ok(spec)
@@ -545,15 +542,13 @@ impl WindowState {
                 self.known_display(*mode)?;
             }
         }
-        let settled = view.created && !self.client.has_pending(view.id);
-        if settled {
+        if !view.created {
+            return Ok(SetValues::default());
+        }
+        if !self.client.shared.board.has_pending(view.id) {
             focus_given(view, changes)?;
         }
-        Ok(if view.created {
-            SetValues::of(changes, Some(view))
-        } else {
-            SetValues::default()
-        })
+        Ok(SetValues::of(changes, Some(view)))
     }
 
     /// The refusal of a display no display of the list the loop last read has, named by `mode`.
