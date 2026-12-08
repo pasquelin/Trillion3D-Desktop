@@ -437,7 +437,10 @@ mod tests {
         let realization = "metal";
         /// The bytes of the longest name Vulkan writes, its closing zero included.
         const NAME_BYTES: usize = 256;
-        /// The rounds of draining the journal before its history is read.
+        /// The rounds of draining the journal before its history is read. Written here rather
+        /// than taken from `t3dd_journal::test_support::settle`: the tests of this crate also
+        /// build under the profile `bridge-alloc`, without debug assertions, where the aids of
+        /// the journal are not compiled (two barriers, `docs/regles/07-conventions-rust.md`).
         const DRAINS: u32 = 2;
         let below = |family, missing| bridge::AdapterInfo {
             floor: bridge::FloorVerdict::Below { missing },

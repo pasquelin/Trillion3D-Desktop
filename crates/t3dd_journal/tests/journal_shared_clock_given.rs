@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use t3dd_base::MonotonicClock;
-use t3dd_journal::{drain, journal, set_clock, shared_clock};
+use t3dd_journal::{journal, set_clock, shared_clock};
 
 /// Fixed (test): how long the clock given runs before it is given.
 const GIVEN_AHEAD: Duration = Duration::from_millis(20);
@@ -26,9 +26,7 @@ fn shared_clock_is_the_clock_given() {
     let before = shared.now();
     journal!(info, "test.shared", "dated on the shared clock");
     let after = shared.now();
-    while drain().busy {
-        std::thread::yield_now();
-    }
+    t3dd_journal::test_support::drain_until_idle();
     let seen = t3dd_journal::test_support::instants_after(0, Some("test.shared"));
     assert_eq!(seen.len(), 1);
     assert!(before <= seen[0] && seen[0] <= after, "{:?}", seen);

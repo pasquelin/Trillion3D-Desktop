@@ -328,7 +328,7 @@ impl RecordAtRest {
             subject: Some(SubjectFilter::Tick(self.tick)),
             ..JournalFilter::ALL
         };
-        t3dd_journal::test_support::count_matching(self.after, &filter) > 0
+        t3dd_journal::test_support::count_matching(self.after, &filter).0 > 0
     }
 }
 

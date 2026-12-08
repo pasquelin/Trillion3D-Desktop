@@ -57,6 +57,24 @@ impl JournalSink for TextSearch<'_> {
     fn gap(&mut self, _gap: &JournalGap) {}
 }
 
+/// Drains the journal until a drain finds nothing more to take, yielding the core meanwhile: a
+/// mark taken after it is past every record this thread wrote before.
+pub fn drain_until_idle() {
+    let _idle = drain_until_idle_by(None);
+}
+
+/// [`drain_until_idle`] until `deadline` at most (none: no bound): whether the journal was idle
+/// by then.
+fn drain_until_idle_by(deadline: Option<Instant>) -> bool {
+    while drain().busy {
+        if deadline.is_some_and(|deadline| Instant::now() > deadline) {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
 /// Drains the journal until two drains of this thread ended one after the other: every record
 /// written before the call is then in the history.
 pub fn settle() {
@@ -66,13 +84,10 @@ pub fn settle() {
 /// Drains the journal as [`settle`] does, for at most `limit`: whether every record written
 /// before the call is in the history by then. Waits for drains, never for a time, but the bound.
 pub fn settle_within(limit: Duration) -> bool {
-    let started = Instant::now();
+    let deadline = Instant::now().checked_add(limit);
     for _ in 0..SETTLING_DRAINS {
-        while drain().busy {
-            if started.elapsed() > limit {
-                return false;
-            }
-            std::thread::yield_now();
+        if !drain_until_idle_by(deadline) {
+            return false;
         }
         std::thread::sleep(SETTLING_PAUSE);
     }
@@ -102,9 +117,9 @@ impl JournalSink for LinesSince {
             return;
         }
         let mut line = String::new();
-        if entry.write_line(&mut line).is_ok() {
-            self.0.push(line);
-        }
+        // A line cut by a failed write still says the record was written.
+        let _written = entry.write_line(&mut line);
+        self.0.push(line);
     }
 
     fn gap(&mut self, _gap: &JournalGap) {}
@@ -154,11 +169,12 @@ impl JournalSink for Counted {
     fn gap(&mut self, _gap: &JournalGap) {}
 }
 
-/// How many records numbered past `after` `filter` keeps. Read as it stands, as [`count_after`].
-pub fn count_matching(after: u64, filter: &JournalFilter<'_>) -> usize {
+/// How many records numbered past `after` `filter` keeps, and what the read did. Read as it
+/// stands, as [`count_after`].
+pub fn count_matching(after: u64, filter: &JournalFilter<'_>) -> (usize, ReadReport) {
     let mut counted = Counted(0);
-    let _read = read_after(after, filter, &mut counted);
-    counted.0
+    let read = read_after(after, filter, &mut counted);
+    (counted.0, read)
 }
 
 /// The records of the channel `channel` (of every channel when `None`) numbered past `after`
