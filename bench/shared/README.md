@@ -56,6 +56,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
   dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
   `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance).
+  `ParamsReader::whole_u32`, un entier des paramètres sur 32 bits, refusé au-delà avec le même
+  message partout, sert les programmes mesurés de `ordonnanceur`, `gpu-plan` et
+  `gpu-encodage-copies`. `bounded_whole_setting` (un réglage borné des deux côtés) et `at_most`
+  (le refus d'un réglage au-delà de sa borne) servent la commande de `gpu-encodage-copies` et
+  celle de `ordonnanceur` (`at_most`).
   `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
   `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
   `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
@@ -106,10 +111,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-pistes` (`timed/`), `prep-reglages-formats` (sa commande), `prep-reglages-lecture`
   (`timed/`), `prep-temps-rationnel` (`timed/`). Gardent leur écriture, faute de dépendre de cette
   bibliothèque : les programmes mesurés de `prep-ecs` (`loops/`), `prep-maths` (`kernels/`),
-  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`) ; la prendre unifierait
-  les options de leur `serde_json` avec celles du workspace (`preserve_order`,
-  `float_roundtrip`), ce qui change la bibliothèque que deux d'entre eux mesurent et la lecture
-  des réglages de tous.
+  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`). Un programme mesuré prend
+  cette bibliothèque par son seul côté commun (`default-features = false`, comme les programmes
+  de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, et `bench/timed-gpu`) : il n'ajoute
+  alors aucune option à son `serde_json` (`preserve_order`, `float_roundtrip` sont celles du
+  côté qui conduit un banc) ; ces quatre programmes pourraient donc la prendre ainsi, ce qui
+  n'est pas fait.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
@@ -143,6 +150,26 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   de leur défaut, les nombres de lots et de lancements compris). Servent : `ordonnanceur` et
   `gpu-plan` (une crate chacun), `gpu-encodage-copies` (trois : `t3dd_gpu`, `t3dd_gpu_metal`,
   `t3dd_metal_bridge`).
+
+  Le cadre donne aussi, une fois pour tous :
+  - **la partie commune de la commande** (`src/pair/command.rs`, `PairCommand`,
+    `PairSettings`, `Rules`) : les réglages que le cadre emploie, gardés ; l'environnement des
+    builds lu et écrit avec eux ; le fichier de résultat nommé d'après la variante ; les deux
+    builds ; la mesure. Un banc n'y donne que ses noms, ses réglages lus, sa règle et ses
+    `Fields`. Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
+  - **les mots des issues 1 et 2 d'un banc qui ne cite aucun point de son design**
+    (`Words::plain`, `src/pair/decide.rs`, essayés là). Servent : `gpu-plan`,
+    `gpu-encodage-copies` (l'ordonnanceur cite son point 30 (e) et garde ses mots) ;
+  - **le contrôle des parts d'une image** (`parts_fit`, `units`, `PROGRAM_THREADS`,
+    `src/pair/settings.rs`) : des parts qui divisent les bandes, et pas plus de fils occupés (les
+    parts et le fil du programme mesuré, `PROGRAM_THREADS`) que d'unités du processus (`units`,
+    lu au départ, le programme relisant la topologie à chaque lancement). Servent : les commandes
+    de `gpu-plan` et `gpu-encodage-copies` ; `PROGRAM_THREADS` sert aussi `bench/timed-gpu`, qui
+    le relit dans chaque programme mesuré : un seul compte du fil du programme ;
+  - **les aides d'essai** (`src/pair/test_support.rs`, sous les deux barrières des aides
+    d'essai) : un chemin `one-shot` et ses lots, et le chemin d'un banc dont la valeur somme des
+    lectures (`PathShape`, `launch_of`, `spread_lots`, `run_of`). Servent : les essais du cadre,
+    de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`.
 
   **Les treize conditions d'un contrôle** (`src/pair/control.rs`). Une mesure dont les deux bâtis
   ont des crates différentes ne tranche qu'avec le contrôle « A contre A » de sa séance, lu au

@@ -184,13 +184,16 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
    graphe d'une image de chaque forme — les fils occupés contrôlés, l'ordonnanceur de P parts et
    ses workers, le fil du programme rattaché, le graphe et ses deux nœuds enveloppés installés,
    puis chaque image (cases réservées, bandes prêtées et reprises, valeur propre attendue) —,
-   la dernière valeur soumise, la topologie de la machine et les options d'un appareil de P parts
+   les lots d'une forme et le lot refusé (`play_lots`, `Refused` : le programme ne donne que ce
+   qu'il somme d'une image), la topologie de la machine et les options d'un appareil de P parts
    sont ceux que partagent les programmes mesurés de `t3dd_gpu`, écrits une fois dans
-   `bench/timed-gpu` (`ImageGraph`, `Bands`), que le programme prend par chemin : les copies
+   `bench/timed-gpu` (`ImageGraph`, `Bands`), elle-même appuyée sur `bench/timed-tasks` pour ce
+   qui ne touche qu'à l'ordonnanceur ; le programme la prend par chemin : les copies
    l'emportent avec le commit du banc, et il se bâtit contre les crates remises de chaque copie
    (les commits contre lesquels c'est vérifié : `bench/timed-gpu/README.md`). Les mots des issues
-   1 et 2 (`Words::plain`), le contrôle des parts et des fils (`pair::parts_fit`, `pair::units`)
-   sont ceux du cadre commun ; la lecture d'un entier de 32 bits des paramètres
+   1 et 2 (`Words::plain`), le contrôle des parts et des fils (`pair::parts_fit`, `pair::units`),
+   la partie commune de la commande (`PairCommand`) et les aides d'essai (`pair::test_support`)
+   sont ceux du cadre commun ; un réglage borné des deux côtés, `bounded_whole_setting` ; la lecture d'un entier de 32 bits des paramètres
    (`ParamsReader::whole_u32`), celle de `bench/shared`. Ce programme ne lit que les parts ; le
    plan et la soumission y sont chronométrés aussi, sans être lus.
 

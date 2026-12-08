@@ -1,7 +1,9 @@
 # What the measured programs of the benches of `t3dd_gpu` share, written once (README.md): the
-# graph of an image — the crate's node that encodes and its node that submits, each wrapped and
-# timed — on a scheduler of the machine read on it, its installation and one run of it, the
-# options of a device of P parts, and the check of an image run as asked. Served by
+# graph of an image of a shape (`ImageGraph`) — the crate's node that encodes and its node that
+# submits, each wrapped and timed, on a scheduler of P parts, the threads checked, the thread of
+# the program attached; each image's cases, bands lent and taken back, value of its own waited
+# for —, the lots of a shape and the lot refused (`play_lots`, `Refused`), the options of a device
+# of P parts, and the check of an image run as asked. Served by
 # `bench/gpu-plan/timed` and `bench/gpu-encodage-copies/timed`, which take it by its path; the
 # copies of the frame of two builds (`bench_runner::pair`) carry it with the bench's commit, and it
 # builds against the crates of the commit each copy puts back.
