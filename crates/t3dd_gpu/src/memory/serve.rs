@@ -23,7 +23,7 @@ use crate::backend::objects::EpochHold;
 use crate::commands::memory::{EPOCH_STALLED, PRESSURE_CHANGED, TRIMMED};
 use crate::commands::status::GpuState;
 use crate::device::GpuDevice;
-use crate::memory::budget::MemoryPressure;
+use crate::memory::budget::{MemoryPressure, pressure_code};
 use crate::memory::heap::TrimReport;
 use crate::module::GPU_CHANNEL;
 
@@ -169,7 +169,7 @@ impl ObjectService {
 fn pressure_words(pressure: MemoryPressure, device: &GpuDevice) -> EventWords {
     let status = device.memory_status();
     let mut words = [0; EVENT_PAYLOAD_WORDS];
-    words[0] = u64::from(pressure as u8);
+    words[0] = u64::from(pressure_code(pressure));
     words[1] = status.budget_bytes;
     words[2] = status.used_bytes.unwrap_or(status.taken_bytes);
     words[3] = u64::from(status.used_bytes.is_some());
