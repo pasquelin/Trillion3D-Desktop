@@ -1024,6 +1024,17 @@ pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
+    take_class_said(shared, place, class).0
+}
+
+/// `take_class`, and whether the system refused the class (`refused` in the record of the
+/// thread): what a waited worker reads, for which a refusal it cannot read back is a refusal
+/// (amendment 42 point 5 (f)).
+pub(crate) fn take_class_said(
+    shared: &Shared,
+    place: usize,
+    class: ThreadClass,
+) -> (ReadBack, bool) {
     note_posed_class(class);
     let (read_back, refused, refusal) =
         class_outcome(apply_class_to_current_thread(class), current_thread_class);
@@ -1065,7 +1076,7 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
             class.name()
         );
     }
-    read_back
+    (read_back, refused)
 }
 
 /// What posing a class gave, as the record of the thread keeps it: the class read back,

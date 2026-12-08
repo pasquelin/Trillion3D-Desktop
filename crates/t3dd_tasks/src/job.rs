@@ -1190,10 +1190,18 @@ fn count_step(shared: &Shared, name: &'static str, spent: NanoDuration) -> bool 
 }
 
 /// The start of a step of the job of `held` at `started`: a token posted on the shelf of the
-/// waited steps gives its wait, kept when it is the longest (amendment 42 point 16). One
-/// exchange, and a maximum only for a waited step.
+/// waited steps gives its wait, kept when it is the longest (amendment 42 point 16). One read
+/// for a step that is not waited; the exchange, and a maximum, only for a waited step.
+///
+/// The read before the exchange is safe: only the post of the token of this place writes the
+/// date, before the token is pushed on its shelf, and only the participant that took the token
+/// clears it, here; the next post of the place comes after this step answers. Nothing writes the
+/// date between the read and the exchange.
 #[inline]
 fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
+    if held.waited_posted_at.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     let posted = held.waited_posted_at.swap(0, Ordering::Relaxed);
     if posted != 0 {
         shared
@@ -1205,10 +1213,17 @@ fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
 
 /// A step of the job `name` of `held` played on a waited worker, `spent` long (amendment 42
 /// point 5 (e)): counted, and its time added to the job's; past `task.waited_job_budget_ms`,
-/// the job goes back to the service until its end, said once. The step is never cut: a job of
-/// one long step passes the budget by one step at most. Two writes of the place, a read of the
-/// budget; the journal once per job.
-fn count_waited_step(shared: &Shared, held: &JobPlace, name: &'static str, spent: NanoDuration) {
+/// the job goes back to the service until its end, said once — never when `goes_on` says the
+/// step was its last: nothing would go back. The step is never cut: a job of one long step
+/// passes the budget by one step at most. Two writes of the place, a read of the budget; the
+/// journal once per job.
+fn count_waited_step(
+    shared: &Shared,
+    held: &JobPlace,
+    name: &'static str,
+    spent: NanoDuration,
+    goes_on: bool,
+) {
     let table = &shared.jobs;
     table.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
     let total = held
@@ -1218,7 +1233,7 @@ fn count_waited_step(shared: &Shared, held: &JobPlace, name: &'static str, spent
     // Only the participant that plays the step writes it: one step of a job at a time.
     held.waited_spent_ns.store(total, Ordering::Relaxed);
     let budget = shared.tunables.waited_budget_ns.load(Ordering::Relaxed);
-    if total > budget && !held.demoted.swap(true, Ordering::Relaxed) {
+    if goes_on && total > budget && !held.demoted.swap(true, Ordering::Relaxed) {
         table.waited_demotions.fetch_add(1, Ordering::Relaxed);
         demoted_from_the_waited_workers(name, total);
     }
@@ -1337,7 +1352,7 @@ pub(crate) fn run_step(
             let spent = shared.clock.now().saturating_since(started);
             count_step(shared, name, spent);
             if waited {
-                count_waited_step(shared, held, name, spent);
+                count_waited_step(shared, held, name, spent, continues);
             }
             if continues {
                 requeue(shared, held, place, generation, by);
@@ -1381,7 +1396,7 @@ pub(crate) fn run_step(
             let spent = shared.clock.now().saturating_since(started);
             let overran = count_step(shared, name, spent);
             if waited {
-                count_waited_step(shared, held, name, spent);
+                count_waited_step(shared, held, name, spent, step == JobStep::Continue);
             }
             demote_on_overruns(shared, held, name, overran);
             match step {

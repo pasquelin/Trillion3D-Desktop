@@ -1055,9 +1055,10 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub waited_class: DedicatedClass,
 
-    /// The waited workers of the service family, apart from its other workers: each takes a
-    /// place of participant, the last one; 0 runs the steps of the commands a person waits for
-    /// on the workers of service.
+    /// The waited workers of the service family, apart from its other workers: each holds a
+    /// place of participant of its own, reserved at the start beside those of
+    /// `task.max_participants`; 0 runs the steps of the commands a person waits for on the
+    /// workers of service.
     #[reflect(range(0..=4095), unit = "count(workers)")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: one thread at a class that is not held back is enough for a write a person waits for; when it is held, the workers of service take the work",
@@ -1427,8 +1428,9 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the attached threads and the two places kept (`KEPT_PLACES`): that of the
-/// conductor's player and that of the timekeeper. What names a place in a word holds it.
+/// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
+/// the attached threads and the two places kept (`KEPT_PLACES`): that of the conductor's player
+/// and that of the timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1440,7 +1442,10 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     } else {
         frame + service
     };
-    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + KEPT_PLACES as u64
+    workers
+        + *TaskSettings::WAITED_WORKERS_RANGE.end() as u64
+        + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+        + KEPT_PLACES as u64
 };
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps

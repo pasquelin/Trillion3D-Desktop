@@ -385,6 +385,7 @@ impl SchedulerControl {
         let wanted = resolved.counts.waited;
         let have = shared.occupants_staying(Occupant::WaitedWorker);
         let mut absence = resolved.waited_absence;
+        let mut grew = false;
         let applied = if wanted > have {
             if !super::creator_reaches(shared.tunables.waited_class()) {
                 absence = WaitedAbsence::WaitingForAHigherCreator;
@@ -399,6 +400,7 @@ impl SchedulerControl {
                 );
                 shared.occupants_staying(Occupant::WaitedWorker)
             } else {
+                grew = true;
                 wanted
             }
         } else {
@@ -411,11 +413,21 @@ impl SchedulerControl {
             .tunables
             .wanted_waited
             .store(applied, Ordering::Relaxed);
-        shared.set_waited_absence(if applied > 0 {
-            WaitedAbsence::None
+        if applied == 0 {
+            shared.set_waited_absence(absence);
+        } else if grew {
+            shared.set_waited_absence(WaitedAbsence::None);
         } else {
-            absence
-        });
+            // Nothing grew: a waited worker that refused its class after `have` was read keeps
+            // its reason, written after its departure (`waited_class_refused`), by one exchange.
+            let _kept =
+                shared
+                    .waited_absence
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+                        (now != WaitedAbsence::ClassRefused as u8)
+                            .then_some(WaitedAbsence::None as u8)
+                    });
+        }
     }
 
     /// Takes new settings or a new topology (§3.15, from `settings_changed`): the rule is
@@ -738,6 +750,28 @@ fn waited_of(
     } else {
         (config.waited_workers, WaitedAbsence::None)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the places of the shelf of the waited steps of a scheduler started on this
+    /// thread, in place of those of the table of the jobs (test (o)); `None`: the table's.
+    pub(crate) static WAITED_SHELF_SLOTS_FOR_TESTS: core::cell::Cell<Option<NonZeroUsize>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// The places of the shelf of the waited steps: those of the jobs of the commands in the table
+/// of the jobs, `job.max_running` and one per place of participant (`JobTable::new`, amendment
+/// 23 point 1), `places` of them. Only the steps of the jobs of the commands go there, one token
+/// per place at a time (amendment 42 point 5 (b)): the shelf is never full, and its list of
+/// resumes stays for the rule of every background shelf (amendment 21 point 8).
+fn waited_shelf_slots(config: &SchedulerConfig, places: usize) -> NonZeroUsize {
+    #[cfg(test)]
+    if let Some(slots) = WAITED_SHELF_SLOTS_FOR_TESTS.with(core::cell::Cell::get) {
+        return slots;
+    }
+    NonZeroUsize::new((config.jobs.command_places as usize).saturating_add(places))
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Resolves `config` on `topology` (`resolve_all`), with its participants by the rule of the
@@ -1154,9 +1188,7 @@ impl Scheduler {
                     config.global_queue_rule,
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
-                // Only the steps of the jobs of the commands go to the shelf of the waited
-                // steps, one token per place at a time (amendment 42 point 5 (b)).
-                NonZeroUsize::new(config.jobs.command_places as usize).unwrap_or(NonZeroUsize::MIN),
+                waited_shelf_slots(config, places),
             ),
             pool: TaskPool::new(
                 per_place(
