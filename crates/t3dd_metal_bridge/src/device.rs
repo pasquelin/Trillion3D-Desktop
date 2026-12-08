@@ -3475,14 +3475,64 @@ pub(crate) mod tests {
         };
         let buffer_view = view(buffer, 0);
         let texture_view = view(texture, 1);
+        let (_layer, layer_texture) = crate::surface::layer_texture_for_tests(device);
         let holds = |slot: NativeSlot| {
             device
                 .table()
                 .with_object(slot.rank(), |object| object.map(NativeObject::holds_native))
         };
+        // A texture of a layer is its layer's: not counted in `kept_at_close` (amendment 46 line
+        // 2). Fault seen failing: the texture of a layer said to hold a native object.
         assert_eq!(
-            [buffer, texture, texture_view, buffer_view, heap.anchor].map(holds),
-            [Some(true), Some(true), Some(true), Some(false), Some(false)]
+            [
+                buffer,
+                texture,
+                texture_view,
+                buffer_view,
+                heap.anchor,
+                layer_texture
+            ]
+            .map(holds),
+            [
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false)
+            ]
+        );
+    }
+
+    /// `a_texture_of_a_layer_has_no_view_and_takes_no_count` (`docs/design/gpu.md` amendment 16
+    /// line 15 (i), amendment 46 line 2): on a device whose textures are at their limit, a view of
+    /// a texture of a layer is refused by `gpu.usage_mismatch`, before any count is taken. Fault
+    /// seen failing: the refusal left to the making of the view, after the count, which refuses
+    /// first by `gpu.table_full`.
+    #[test]
+    fn a_texture_of_a_layer_has_no_view_and_takes_no_count() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let full = OpenOptions {
+            max_textures: 1,
+            ..options(ApiPath::Metal3)
+        };
+        let opened = open(adapter.registry_id, &full).must();
+        let device = &opened.device;
+        device
+            .create_texture(&texture_desc(TextureUsage::SHADER_READ, MemoryKind::Device))
+            .must();
+        let (_layer, layer_texture) = crate::surface::layer_texture_for_tests(device);
+        assert_eq!(
+            device
+                .create_view(&ViewDesc {
+                    resource: layer_texture,
+                    case: 0,
+                    writable: false,
+                })
+                .err(),
+            Some(BridgeError::UsageMismatch)
         );
     }
 

@@ -2357,25 +2357,24 @@ impl NativeBatch {
     /// [`SurfaceImage::slot`]) are encoded in this batch, before its submission, so that under
     /// Metal 4 they run after the queue waited for the drawable; a write of the slot encoded in
     /// another batch, or after this presentation, is a fault of the caller the boundary does not
-    /// check (the contract of [`SurfaceImage::slot`]). Refused: an image of another
-    /// surface or of a generation of the chain passed (`gpu.stale_handle`); its texture not of the
-    /// size, the format and the path of the layer (`BridgeSurface::fits`), the image then let go,
-    /// never held (`gpu.surface.image_stale`: made before a change of the layer, delivered after
-    /// it); an output given on the path `compose` or none on the path `copy`
-    /// (`gpu.invalid_description`); on the path `copy`, the output not a live texture of this
-    /// device with the use of copy source and the format of the layer (`gpu.usage_mismatch`) or
-    /// not of the size of the image (`gpu.out_of_bounds`); one image per batch
-    /// (`gpu.invalid_description`). A time `at` is
-    /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
-    /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
-    /// image is given to the API or its batch thrown away, so that no order of calls in safe code
-    /// presents at a time with a link. The images presented before are not read here: they were
-    /// read at the beginning of the turn (`link_update` or `acquire`, P149). The image is presented
-    /// by the submission of the batch, after its commands: Metal 4, the queue waits for the
-    /// drawable before the command buffer, signals it after, then the drawable is presented;
-    /// Metal 3, the command buffer presents it. `at`, a time of the clock of Core Animation in
-    /// seconds, is when it is to show; a time already past presents at once, counted
-    /// (`SurfaceCounters::past_times`, P158).
+    /// check (the contract of [`SurfaceImage::slot`]). Refused: an image of another surface or of a
+    /// generation of the chain passed (`gpu.stale_handle`); its texture not of the size, the format
+    /// and the path of the layer (`BridgeSurface::fits`), or, on the path `compose`, not inscribed
+    /// ([`SurfaceImage::slot`]), the image then let go, never held (`gpu.surface.image_stale`: made
+    /// before a change of the layer, delivered after it); an output given on the path `compose` or
+    /// none on the path `copy` (`gpu.invalid_description`); on the path `copy`, the output not a
+    /// live texture of this device with the use of copy source and the format of the layer
+    /// (`gpu.usage_mismatch`) or not of the size of the image (`gpu.out_of_bounds`); one image per
+    /// batch (`gpu.invalid_description`). A time `at` is refused while the surface has a display
+    /// link (`gpu.surface.target_time_with_link`: Apple asserts on a presentation at a time with
+    /// the link); accepted, no link is accepted until the image is given to the API or its batch
+    /// thrown away, so that no order of calls in safe code presents at a time with a link. The
+    /// images presented before are not read here: they were read at the beginning of the turn
+    /// (`link_update` or `acquire`, P149). The image is presented by the submission of the batch,
+    /// after its commands: Metal 4, the queue waits for the drawable before the command buffer,
+    /// signals it after, then the drawable is presented; Metal 3, the command buffer presents it.
+    /// `at`, a time of the clock of Core Animation in seconds, is when it is to show; a time
+    /// already past presents at once, counted (`SurfaceCounters::past_times`, P158).
     ///
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
@@ -2420,6 +2419,13 @@ impl NativeBatch {
             // held.
             let drawn = image.texture().ok_or(BridgeError::SurfaceImageStale)?;
             if !surface.fits(&drawn) {
+                image.retire();
+                return Err(BridgeError::SurfaceImageStale);
+            }
+            // On the path `compose`, an image whose texture is not inscribed (taken on the path
+            // `copy` before a `configure`, or its inscription refused) is written by no batch: let
+            // go, never presented with a content not drawn (`docs/design/gpu.md` amendment 46).
+            if desc.final_copy == FinalCopy::Compose && !image.is_inscribed() {
                 image.retire();
                 return Err(BridgeError::SurfaceImageStale);
             }
