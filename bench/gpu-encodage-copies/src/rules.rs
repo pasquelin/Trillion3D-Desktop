@@ -4,8 +4,10 @@
 //! interquartile range of the quantity compared, the noise rule of bench/shared (DEC-103), the
 //! control « A against A » and the issues 1 to 3. What is this bench's own: the step of a path,
 //! the step of the clock times the readings of the clock one value sums (the calls of the parts of
-//! an image for an encoding, two for a turn of the surface); the words of its issues; the fields a
-//! launch writes; the text of its rule; the figures per command of the encoding paths.
+//! an image for an encoding, the calls of `link_update` of a turn and the interval of its
+//! acquisition and its present for a turn of the surface, the most one turn made); the words of its
+//! issues; the fields a launch writes; the text of its rule; the figures per command of the
+//! encoding paths.
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::reading::SUMMARY;
@@ -67,8 +69,9 @@ pub fn noise_rule() -> String {
     format!(
         "{}; the step given is the resolution of one value: the largest step of the clock the \
          launches wrote, times the readings of the clock that value sums (the calls of the parts \
-         of an image for an encoding path, two for a turn of the surface, its acquisition and its \
-         present); an encoding path is read in ns per image, its figure per command given beside \
+         of an image for an encoding path; for a turn of the surface, its calls of `link_update` \
+         until the update, the sleep between them never timed, and the interval of its \
+         acquisition and its present, the most one turn of the launch made); an encoding path is read in ns per image, its figure per command given beside \
          it, never decided on; the head is first, the reference second; at p50, the median of \
          all the values of a build with their interquartile range; at p99, the median of the \
          99th percentiles of the executions of a build, each from its own lots, with the \

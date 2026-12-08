@@ -9,7 +9,7 @@ use super::Frame;
 use crate::{Stop, git, setting_text};
 
 /// The part of the name of the result file of a control « A against A » (the two builds hold the
-/// same crate): never the published name, which its measure takes.
+/// same crates, every crate of the frame): never the published name, which its measure takes.
 const CONTROL_PART: &str = "control";
 
 /// What a run of a pair is built from: the bench's commit, the tree of both copies and the commit
@@ -81,6 +81,7 @@ pub fn revisions(
     root: &Path,
     default_mainline: &str,
 ) -> Result<(Revision, Revision, String), Stop> {
+    frame.check_crates()?;
     let head_named = setting_text(frame.head)?.ok_or_else(|| {
         Stop::Usage(format!(
             "{} must name the revision of the build under test (a branch or a commit)",

@@ -187,7 +187,8 @@ pub fn config(parts: u32) -> SchedulerConfig {
     }
 }
 
-/// Why `reading` is not an image as asked: `expected` blocks, one plan and one submission.
+/// Why `reading` is not an image as asked: `expected` blocks, one plan, one submission, and a call
+/// of the parts at least.
 pub fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
     if reading.plans != ONE_PER_IMAGE {
         return Some(format!("{} plans, not one", reading.plans));
@@ -201,6 +202,9 @@ pub fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
              than asked",
             reading.blocks
         ));
+    }
+    if reading.part_calls == 0 {
+        return Some("no call of the parts".to_owned());
     }
     None
 }
@@ -303,6 +307,16 @@ mod tests {
         assert!(not_as_asked(&Reading { submits: 0, ..good }, 8).is_some());
         assert!(not_as_asked(&Reading { blocks: 0, ..good }, 8).is_some());
         assert!(not_as_asked(&Reading { blocks: 7, ..good }, 8).is_some());
+        assert!(
+            not_as_asked(
+                &Reading {
+                    part_calls: 0,
+                    ..good
+                },
+                8
+            )
+            .is_some()
+        );
     }
 
     /// The scheduler of a shape runs P workers of frame and none of service, the probe off.

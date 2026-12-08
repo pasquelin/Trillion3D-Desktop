@@ -9,10 +9,10 @@ use t3dd_alloc::declare_account;
 use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::{
-    AdapterChoice, BackendOptions, BackgroundSubmit, BufferDesc, BufferId, BufferUsage,
-    CommandTape, DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, GpuSystem, MemoryKind,
-    PassHeader, PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadbackRing,
-    TextureDesc, TextureFormat, TextureId, TextureUsage, TimelinePoint,
+    AdapterChoice, BackendOptions, BackgroundState, BackgroundSubmit, BackgroundTicket, BufferDesc,
+    BufferId, BufferUsage, CommandTape, DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, GpuSystem,
+    MemoryKind, PassHeader, PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource,
+    ReadbackRing, TextureDesc, TextureFormat, TextureId, TextureUsage, TimelinePoint,
 };
 
 /// The account of the objects the shapes make.
@@ -135,16 +135,39 @@ pub fn run_outside(
         .map_err(|e| format!("a tape outside an image: {e}"))?;
     let point = match device.submit_background(QueueRole::Main, &[&tape], &[], None) {
         Ok(BackgroundSubmit::Submitted(point)) => point,
-        Ok(BackgroundSubmit::Queued(_)) => {
-            // Nothing holds the main queue outside an image: its value is the last submitted.
-            last_submitted(device)
-        }
+        Ok(BackgroundSubmit::Queued(ticket)) => submitted_later(device, ticket, limit)?,
         Err(e) => return Err(format!("a submission outside an image: {e}")),
     };
     device
         .wait_until(point, limit)
         .map_err(|e| format!("the value {} outside an image: {e}", point.value))?;
     serve(device)
+}
+
+/// The point a submission deposited behind a held token leaves at: service points played, which
+/// drain the deposits, until its ticket says it submitted, at most `limit`.
+fn submitted_later(
+    device: &GpuDevice,
+    ticket: BackgroundTicket,
+    limit: NanoDuration,
+) -> Result<TimelinePoint, String> {
+    let until = std::time::Instant::now() + core::time::Duration::from_nanos(limit.0);
+    loop {
+        match device.background_state(ticket) {
+            Ok(BackgroundState::Submitted(point)) => return Ok(point),
+            Ok(BackgroundState::Pending) => {}
+            Ok(BackgroundState::Lost) => return Err("the device was lost".to_owned()),
+            Ok(BackgroundState::Refused(code)) => {
+                return Err(format!("a submission outside an image refused: {code}"));
+            }
+            Err(e) => return Err(format!("a submission outside an image, deposited: {e}")),
+        }
+        if std::time::Instant::now() >= until {
+            return Err("a submission outside an image stayed deposited".to_owned());
+        }
+        serve(device)?;
+        std::thread::yield_now();
+    }
 }
 
 /// The point of the last value submitted on the main queue.

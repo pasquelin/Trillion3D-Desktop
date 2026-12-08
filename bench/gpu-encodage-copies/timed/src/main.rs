@@ -18,6 +18,8 @@
 mod device;
 #[cfg(target_os = "macos")]
 mod encode;
+// Read on the systems of Apple alone, where the shapes are played; its tests run everywhere.
+#[cfg(any(target_os = "macos", test))]
 mod setup;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -26,15 +28,14 @@ use bench_runner::{ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
-use setup::Setup;
-
-/// Plays every shape `setup` names, the encoding shapes first, then the surface, which keeps the
+/// Plays every shape `params` names, the encoding shapes first, then the surface, which keeps the
 /// main thread to its end; then reads the step of the clock once, outside any lot: each path's
 /// resolution (`resolution_ns`), the finest one reading of its time is read to.
 #[cfg(target_os = "macos")]
-fn measure(setup: &Setup) -> Result<Value, String> {
-    use setup::Shape;
+fn measure(params: &ParamsReader) -> Result<Value, String> {
+    use setup::{Setup, Shape};
 
+    let setup = &Setup::read(params)?;
     let topology = timed_gpu::machine()?;
     let mut paths = Vec::new();
     for &shape in &setup.shapes {
@@ -53,7 +54,7 @@ fn measure(setup: &Setup) -> Result<Value, String> {
 
 /// Off the systems of Apple: the realization measured does not exist there.
 #[cfg(not(target_os = "macos"))]
-fn measure(_: &Setup) -> Result<Value, String> {
+fn measure(_: &ParamsReader) -> Result<Value, String> {
     Err(
         "the realization of Metal exists on the systems of Apple alone: nothing is measured on \
          this system"
@@ -73,8 +74,7 @@ fn run() -> Result<(), String> {
         .map(|(_, v)| v.as_str())
         .ok_or("--params is required")?;
     let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let setup = Setup::read(&ParamsReader(&params))?;
-    let result = measure(&setup)?;
+    let result = measure(&ParamsReader(&params))?;
     println!(
         "{}",
         json!({ "compiled": build_description(), "params": params, "result": result })

@@ -35,7 +35,7 @@ const COPY_BYTES: &str = "T3DD_GPU_COPIES_COPY_BYTES";
 const ROW_TEXELS: &str = "T3DD_GPU_COPIES_ROW_TEXELS";
 /// R, the images of a lot (bench.gpu_copies.images).
 const IMAGES: &str = "T3DD_GPU_COPIES_IMAGES";
-/// The turns of a lot of the surface (bench.gpu_copies.turns).
+/// T, the turns of a lot of the surface (bench.gpu_copies.turns).
 const TURNS: &str = "T3DD_GPU_COPIES_TURNS";
 /// The lots kept in a launch (bench.gpu_copies.lots).
 pub const LOTS: &str = "T3DD_GPU_COPIES_LOTS";
@@ -105,8 +105,9 @@ pub const LEAST_ROW_TEXELS: u64 = 1;
 pub const DEFAULT_IMAGES: u64 = 16;
 /// Setting bound (bench.gpu_copies.images): one image at least in a lot.
 pub const LEAST_IMAGES: u64 = 1;
-/// Setting default (bench.gpu_copies.turns): the turns of a lot of the surface, 2: a turn waits
-/// for an update of the display link, so a lot of the surface lasts R updates of the screen.
+/// Setting default (bench.gpu_copies.turns): T, the turns of a lot of the surface, 2: a turn
+/// waits for an update of the display link, so a lot of the surface lasts T updates of the
+/// screen.
 pub const DEFAULT_TURNS: u64 = 2;
 /// Setting bound (bench.gpu_copies.turns): one turn at least in a lot.
 pub const LEAST_TURNS: u64 = 1;
@@ -150,6 +151,11 @@ pub const DEFAULT_RATE_HZ: u64 = 60;
 pub const LEAST_RATE_HZ: u64 = 1;
 /// Setting bound (bench.gpu_copies.rate_hz): 1000 Hz at most, past any screen made.
 pub const MOST_RATE_HZ: u64 = 1000;
+/// Setting bound (bench.gpu_copies.bands, copies, row_texels, side, and the rows of the texture,
+/// the bands times the copies): what a count of 32 bits holds, the type of these counts in the
+/// layer (`TextureDesc`, `TextureRegion`) and in the measured program; past it, refused at the
+/// reading, never cut later.
+pub const MOST_COUNT: u64 = u32::MAX as u64;
 /// Setting default (bench.gpu_copies.link_latency): the latency of the display link, 2 images: one
 /// image on the screen and one being made, as the test of the surface on the card asks
 /// (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`).
@@ -231,6 +237,18 @@ fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
     Ok(value)
 }
 
+/// Refuses more commands in an image, the bands times the copies, than a count of 32 bits holds:
+/// they are the rows of the texture of the shape `rows`.
+fn rows_fit(bands: u64, copies: u64) -> Result<(), Stop> {
+    match bands.checked_mul(copies) {
+        Some(rows) if rows <= MOST_COUNT => Ok(()),
+        _ => Err(Stop::Usage(format!(
+            "{BANDS} × {COPIES} ({bands} × {copies}) must be at most {MOST_COUNT}: the rows of \
+             the texture of the shape rows"
+        ))),
+    }
+}
+
 /// Fixed (format): a copy of buffer holds whole words of four bytes, as `t3dd_gpu` asks
 /// (`FILL_ALIGN`; the measured program checks it again on the crate it is built against).
 const WORD_BYTES: u64 = 4;
@@ -270,8 +288,17 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .filter(|name| given.iter().any(|g| g == *name))
         .map(|name| (*name).to_owned())
         .collect();
-    let bands = whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?;
-    let copies = whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES)?;
+    let bands = at_most(
+        BANDS,
+        whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?,
+        MOST_COUNT,
+    )?;
+    let copies = at_most(
+        COPIES,
+        whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES)?,
+        MOST_COUNT,
+    )?;
+    rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
     parts_fit(bands, parts, units().unwrap_or(u64::MAX))?;
     let copy_bytes = whole_words(whole_setting(
@@ -279,7 +306,11 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         DEFAULT_COPY_BYTES,
         LEAST_COPY_BYTES,
     )?)?;
-    let row_texels = whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS)?;
+    let row_texels = at_most(
+        ROW_TEXELS,
+        whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS)?,
+        MOST_COUNT,
+    )?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
@@ -294,7 +325,11 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         trial,
     )?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
-    let side = whole_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE)?;
+    let side = at_most(
+        SIDE,
+        whole_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE)?,
+        MOST_COUNT,
+    )?;
     let rate_hz = at_most(
         RATE_HZ,
         whole_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ)?,
@@ -455,6 +490,10 @@ mod tests {
         assert!(whole_words(256).is_ok());
         assert!(matches!(whole_words(6), Err(Stop::Usage(_))));
         assert!(at_most(LINK_LATENCY, MOST_LINK_LATENCY, MOST_LINK_LATENCY).is_ok());
+        assert!(rows_fit(8, 64).is_ok());
+        assert!(rows_fit(1, MOST_COUNT).is_ok());
+        assert!(matches!(rows_fit(2, MOST_COUNT), Err(Stop::Usage(_))));
+        assert!(matches!(rows_fit(u64::MAX, 2), Err(Stop::Usage(_))));
         assert!(matches!(
             at_most(LINK_LATENCY, MOST_LINK_LATENCY + 1, MOST_LINK_LATENCY),
             Err(Stop::Usage(_))

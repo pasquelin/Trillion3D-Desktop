@@ -51,7 +51,7 @@ référence, au p50 et au p99 ?
 |-------|--------|----------------------|--------|
 | `buffer` | `buffer-encode` | l'encodage d'une image de B bandes, chacune une passe de N copies de tampon (`copy_buffer`, `T3DD_GPU_COPIES_COPY_BYTES` octets chacune, d'un tampon source dans la place propre de la bande d'un tampon destination) | **ligne 1** : par commande, deux ressources cherchées |
 | `rows` | `rows-encode` | l'encodage d'une image de B bandes, chacune une passe de N copies d'une rangée (`copy_texture`, `TextureCopy::BufferToTexture`, une rangée de `T3DD_GPU_COPIES_ROW_TEXELS` texels `Rgba8Unorm` d'un tampon dans la rangée propre de la bande d'une texture) | **ligne 1** : un tampon et une texture cherchés, les métadonnées de la texture lues |
-| `surface` | `surface-turn` | un tour d'une surface sur une fenêtre : l'acquisition de l'image d'une mise à jour du lien d'affichage puis sa présentation (la copie d'une sortie dans l'image, une petite soumission à elle) | **ligne 2 (c)** dans l'acquisition (la prise des heures) ; **ligne 1 (e)** dans la présentation (la sortie cherchée) |
+| `surface` | `surface-turn` | un tour d'une surface sur une fenêtre : les lectures du lien d'affichage jusqu'à sa mise à jour (`link_update`), puis l'acquisition de l'image de cette mise à jour et sa présentation (la copie d'une sortie dans l'image, une petite soumission à elle) | **ligne 2 (c)** dans `link_update` et l'acquisition (la prise des heures) ; **ligne 10 (b)** dans l'acquisition et la présentation (l'identité de l'image lue une fois) ; **ligne 1 (e)** dans la présentation (la sortie cherchée) |
 
 **L'encodage, dans le graphe d'une image**, tel que le moteur le joue : le nœud qui encode par
 blocs (`NativeEncodeTask`), puis le nœud qui soumet (`SubmitTask`), sur un ordonnanceur de la
@@ -61,15 +61,24 @@ graphe, reprend les bandes, **attend la valeur de l'image**, puis joue un point 
 (`t3dd_gpu::conformance::service_point`, comme le module en joue un entre deux images). Le nœud
 qui encode est celui de la crate, **enveloppé** : le programme lit l'horloge (`Instant`) juste
 avant et juste après **chaque appel de ses parts** (`FrameTask::run`, l'encodage des bandes dans
-le lot natif, là où la réalisation cherche chaque ressource). Rien d'autre n'est chronométré : ni
-le plan, ni l'enregistrement des bandes, ni la soumission, ni l'attente, ni le point de service.
+le lot natif, là où la réalisation cherche chaque ressource). L'enveloppe est celle que partagent
+les programmes mesurés de `t3dd_gpu` (`bench/timed-gpu`) : elle chronomètre aussi le plan et la
+soumission, chacun entre ses deux `Instant`, **hors de la fenêtre des parts** ; ce banc ne lit pas
+ces deux temps. Rien d'autre n'est chronométré : ni l'enregistrement des bandes, ni l'attente, ni
+le point de service.
 
 **La vérification des copies.** Avant la première image, le tampon source est rempli d'un mot
 (`0xA5A5_A5A5`, ses quatre octets égaux : Metal remplit par octet) et la destination effacée (tampon) ou passée à la disposition d'une destination de
 copie (texture). Après le dernier lot, la destination est relue (`ReadbackRing`) : **chaque place
-écrite doit tenir le mot de la source**. Sinon des commandes ont été sautées à l'encodage (une
-ressource pas encore résidente, par exemple), le temps lu n'est pas celui des copies demandées,
-et le lancement s'arrête sans rien mesurer. Le résultat l'écrit (`table.copies_checked`).
+écrite doit tenir le mot de la source**, sinon le lancement s'arrête sans rien mesurer. Le
+résultat l'écrit (`table.copies_checked`). **Ce qu'elle prouve, et rien de plus** : que chaque
+commande des bandes a été encodée et exécutée **au moins une fois** depuis l'effacement, par
+l'une des images du lancement ; un défaut qui saute toutes les commandes d'une ressource (une
+ressource jamais résidente, une passe toujours refusée) arrête donc le lancement. Elle ne prouve
+pas que **chaque image** a encodé toutes ses commandes : la destination n'est pas effacée entre
+deux images ou deux lots, et une commande sautée dans une image, puis encodée dans une autre,
+laisse la même place écrite. Une image qui ne tourne pas comme demandé (pas un plan, pas une
+soumission, pas P blocs, aucun appel des parts, aucune valeur neuve) refuse, elle, son lot.
 
 **Le tour d'une surface.** La réalisation de Metal ne fait aucune surface hors écran (une couche
 vit dans une vue : `gpu.surface.window_kind_unsupported`) : le tour est celui d'une **fenêtre** de
@@ -77,12 +86,15 @@ vit dans une vue : `gpu.surface.window_kind_unsupported`) : le tour est celui d'
 que la même source se bâtisse sur les deux commits (amendement 44 point (5)), comme l'essai du
 moteur sur la carte la fait (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`) : le fil principal
 du programme tient la fenêtre et le lien d'affichage (`display_link`, à `T3DD_GPU_COPIES_RATE_HZ`,
-latence `T3DD_GPU_COPIES_LINK_LATENCY`), un fil de présentation joue les tours. Un tour attend la
-mise à jour suivante du lien (non chronométré), puis chronomètre d'un seul tenant
+latence `T3DD_GPU_COPIES_LINK_LATENCY`), un fil de présentation joue les tours. Un tour lit le
+lien jusqu'à sa mise à jour suivante (`GpuSurface::link_update` : sous Metal, la réalisation y
+prend les heures de présentation que la frontière lui donne, la ligne 2 (c), et marque le tour
+lu) : **chaque appel est chronométré** entre deux `Instant`, le temps où le fil dort entre deux
+appels (`park_timeout`) jamais. Puis, non chronométrés, la présentation du tour d'avant est
+attendue et un point de service joué, qui rend sa réserve de fond (ce que fait le point de
+service du module une fois la carte arrivée à sa valeur). Puis il chronomètre d'un seul tenant
 `GpuSurface::acquire` et `GpuSurface::present` (le chemin `copy`, d'une sortie `Bgra8Unorm` de la
-taille de la surface) ; avant eux, non chronométrés, la présentation du tour d'avant est attendue
-et un point de service joué, qui rend sa réserve de fond (ce que fait le point de service du
-module une fois la carte arrivée à sa valeur). La cadence de l'écran
+taille de la surface). Le temps d'un tour est la somme de ces durées. La cadence de l'écran
 rythme les tours ; elle n'entre pas dans le temps lu.
 
 **Ce que le banc ne mesure pas** :
@@ -182,7 +194,8 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
   `bench/shared/src/noise.rs`), **avec pour pas la résolution d'une valeur** : le pas de
   l'horloge (`clock_step_ns`, lu une fois par lancement, hors des lots), fois les lectures qu'une
   valeur somme (`readings_per_unit`) : les appels des parts d'une image pour un chemin
-  d'encodage (1 aux défauts), une pour un tour. Aucun seuil relatif (DEC-130).
+  d'encodage (1 aux défauts) ; pour un tour, ses appels de `link_update` plus une, le plus grand
+  nombre d'un tour du lancement. Aucun seuil relatif (DEC-130).
 - **Affichage** : une fenêtre de 256 × 256 pixels (aux défauts), lien d'affichage à 60 Hz,
   latence 2, chemin `copy`, sans réglage de mode de présentation (celui de la couche par défaut).
 
@@ -213,16 +226,21 @@ contre `develop`, sa base) :
   les tables qu'elle évite.
 - `surface-turn` : la présentation cherche sa sortie par la frontière au lieu de la table de la
   réalisation (ligne 1 (e)) : attendu dans le bruit à côté d'une soumission ; plus lent au-delà
-  du bruit, une perte.
+  du bruit, une perte. La tête du lot de la ligne 1 et sa base portent toutes deux les lignes 2 (c)
+  et 10 (b) : elles ne séparent pas les deux bâtis.
 
-**Ce que dit chaque chiffre pour la ligne 2 (c)** (mesure : `develop`, après la fusion de
-`lot/P2-audit-metal`, contre `c087f19c4`, avant) :
+**Ce que dit chaque chiffre pour la ligne 2 (c)** (mesure : la fusion de `lot/P2-audit-metal`,
+`188289216`, après, contre `c087f19c4`, avant) :
 
-- `surface-turn` plus rapide au-delà du bruit : **la ligne 2 paie**, mesuré (quatre lectures
-  atomiques et le calcul des deux morceaux de moins par acquisition, une sortie de file par
-  heure). Dans le bruit : le gain ne se voit pas à côté d'une présentation ; le rapport l'écrit.
-  Plus lent au-delà du bruit : une perte (DEC-080) à reprendre, la ligne étant déjà dans
-  `develop`.
+- `surface-turn` plus rapide au-delà du bruit : **les lignes 2 (c) et 10 (b) paient ensemble**,
+  mesuré. Le lot `P2-audit-metal` les porte toutes deux, et `surface-turn` les lit toutes deux : la
+  ligne 2 (c), quatre lectures atomiques et le calcul des deux morceaux de moins par prise des
+  heures (dans `link_update` et dans l'acquisition), une sortie de file par heure ; la ligne
+  10 (b), l'identité de l'image (`drawableID`) lue une fois à l'acquisition, plus relue à la
+  présentation ni au renvoi. Le banc ne les sépare pas (un commit de chacune n'existe pas) ; le
+  rapport les nomme ensemble. Dans le bruit : le gain ne se voit pas à côté d'une présentation ;
+  le rapport l'écrit. Plus lent au-delà du bruit : une perte (DEC-080) à reprendre, les lignes
+  étant déjà dans `develop`.
 - `buffer-encode` et `rows-encode` : des témoins ; la ligne 2 ne touche pas l'encodage, attendus
   dans le bruit. Plus lents au-delà du bruit : une perte à lire (le lot `P2-audit-metal` a aussi
   changé le veilleur, ligne 10 (c)).
@@ -252,18 +270,18 @@ demandée au lien un défaut du banc qu'une série règle pour un écran plus ra
 | `T3DD_GPU_COPIES_WORK` | le dossier temporaire du système | hors du dépôt | où se font les copies et leurs builds |
 | `T3DD_GPU_COPIES_CONTROL` | aucun | un résultat de contrôle | le contrôle de la séance, lu par une mesure |
 | `T3DD_GPU_COPIES_SHAPES` | `buffer,rows,surface` | parmi ces trois | les formes jouées |
-| `T3DD_GPU_COPIES_BANDS` | 8 | 1 au moins ; au plus `gpu.tape.tapes_per_image`, vérifié à chaque lancement | B, les bandes d'une image |
-| `T3DD_GPU_COPIES_COPIES` | 64 | 1 au moins ; B × N rangées au plus la hauteur d'une texture que la carte accepte (refusé à sa création) | N, les copies d'une bande |
+| `T3DD_GPU_COPIES_BANDS` | 8 | de 1 à 2³² − 1 ; au plus `gpu.tape.tapes_per_image`, vérifié à chaque lancement | B, les bandes d'une image |
+| `T3DD_GPU_COPIES_COPIES` | 64 | de 1 à 2³² − 1, et B × N aussi, refusé dès la lecture ; B × N rangées au plus la hauteur d'une texture que la carte accepte (refusé à sa création) | N, les copies d'une bande |
 | `T3DD_GPU_COPIES_PARTS` | 1 | 1 au moins ; divise B ; au plus les unités du processus moins une | P, les parts (workers de frame) |
 | `T3DD_GPU_COPIES_COPY_BYTES` | 256 | 4 au moins, multiple de 4 | les octets d'une copie de tampon |
-| `T3DD_GPU_COPIES_ROW_TEXELS` | 64 | 1 au moins ; au plus la largeur d'une texture que la carte accepte | les texels d'une rangée copiée (`Rgba8Unorm`) |
+| `T3DD_GPU_COPIES_ROW_TEXELS` | 64 | de 1 à 2³² − 1 ; au plus la largeur d'une texture que la carte accepte | les texels d'une rangée copiée (`Rgba8Unorm`) |
 | `T3DD_GPU_COPIES_IMAGES` | 16 | 1 au moins | R, les images d'un lot d'encodage |
-| `T3DD_GPU_COPIES_TURNS` | 2 | 1 au moins | les tours d'un lot de la surface |
+| `T3DD_GPU_COPIES_TURNS` | 2 | 1 au moins | T, les tours d'un lot de la surface |
 | `T3DD_GPU_COPIES_LOTS` | 200 | 100 au moins en mesure, 1 en essai | les lots gardés par forme et par lancement |
 | `T3DD_GPU_COPIES_WARMUP_LOTS` | 20 | 1 au moins en mesure, 0 en essai | les lots d'échauffement |
 | `T3DD_GPU_COPIES_EXECUTIONS` | 10 | 4 au moins en mesure, 1 en essai | les lancements de chaque bâti |
 | `T3DD_GPU_COPIES_WAIT_LIMIT_MS` | 10 000 | 1 au moins | l'attente la plus longue d'une valeur ; au-delà, le lancement s'arrête |
-| `T3DD_GPU_COPIES_SIDE` | 256 | 1 au moins | le côté de la fenêtre, en pixels |
+| `T3DD_GPU_COPIES_SIDE` | 256 | de 1 à 2³² − 1 | le côté de la fenêtre, en pixels |
 | `T3DD_GPU_COPIES_RATE_HZ` | 60 | de 1 à 1 000 | la cadence demandée au lien d'affichage |
 | `T3DD_GPU_COPIES_LINK_LATENCY` | 2 | de 1 à 255 | la latence du lien, en images |
 | `T3DD_GPU_COPIES_UPDATE_LIMIT_MS` | 2 000 | 1 au moins | l'attente la plus longue d'une mise à jour du lien ; au-delà, la forme `surface` s'arrête |
@@ -292,7 +310,7 @@ Niveau de rendu : sans objet (aucune image rendue ; la surface présente une sor
 |----------|-------|-------------------|
 | valeur d'un lot, `buffer-encode`, `rows-encode` | ns par image | somme des durées de tous les appels `FrameTask::run` des parts des R images du lot, chacune entre deux `Instant`, divisée par R |
 | `per_command` | ns par commande | le p50 de chaque bâti d'un chemin d'encodage divisé par B × N |
-| valeur d'un lot, `surface-turn` | ns par tour | somme des durées des R tours, chacune entre deux `Instant` autour de `acquire` puis `present`, divisée par R |
+| valeur d'un lot, `surface-turn` | ns par tour | somme des durées des T tours du lot (`T3DD_GPU_COPIES_TURNS`), divisée par T ; la durée d'un tour est celle de ses appels de `link_update` jusqu'à la mise à jour, chacun entre deux `Instant` (le sommeil entre deux appels exclu), plus celle d'`acquire` puis `present`, entre deux `Instant` ; `readings_per_unit` est le plus grand nombre de lectures d'un tour (ses appels de `link_update`, plus une) |
 | p50, p99 d'un chemin et d'un bâti | comme la valeur | voir « Protocole » |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles |
 

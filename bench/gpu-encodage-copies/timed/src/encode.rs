@@ -480,7 +480,8 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         objects,
         lists: Some(device.new_image_tapes()),
         region: 0,
-        submitted: 0,
+        // The last value the preparation submitted: an image must submit one past it.
+        submitted: device::last_submitted(&device).value,
         setup,
         wait_limit: device::millis(setup.wait_limit_ms),
     };
@@ -499,7 +500,11 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         "copies_per_band": setup.copies,
         "parts_asked": setup.parts,
         "images_per_lot": setup.images,
-        "source_bytes_per_copy": objects.copy,
+        "bytes_per_copy": match objects.destination {
+            Destination::Buffer(_) => objects.copy,
+            Destination::Rows(_) => u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
+        },
+        "source_step_bytes": objects.step,
         "row_texels": if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
         "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,

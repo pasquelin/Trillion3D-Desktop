@@ -9,7 +9,7 @@ chacun de leur côté (décision du conducteur du 2026-12-08 : pas de doublon) :
 | `Clocks`, `Reading` | les compteurs qu'une image écrit (temps du plan, des appels des parts, de la soumission ; plans, blocs, participants, appels, soumissions), lus et remis à zéro par le fil du programme à la fin de l'image |
 | `install` | le graphe d'une image : le nœud qui encode de la crate (`NativeEncodeTask`) et son nœud qui soumet (`SubmitTask`), chacun enveloppé par un nœud qui lit l'horloge juste avant et juste après l'appel de la crate, rien entre les deux ; compilé, lié, installé |
 | `run_once` | une course du graphe dans la bande d'une image, jusqu'à sa fin |
-| `not_as_asked` | une image qui n'a pas tourné comme demandé : pas un plan, pas une soumission, pas P blocs |
+| `not_as_asked` | une image qui n'a pas tourné comme demandé : pas un plan, pas une soumission, pas P blocs, aucun appel des parts |
 | `machine` | la topologie de la machine, lue sur elle (DEC-148) |
 | `config` | l'ordonnanceur d'une forme : P workers d'image, aucun de service, la sonde éteinte, le reste aux défauts déclarés de `t3dd_tasks` |
 | `options_for` | les options d'un appareil de P parts : P cases d'image au moins, la réserve d'une file relevée au plancher que la crate exige |
@@ -23,7 +23,10 @@ du banc, que les copies prennent en entier ; elle dépend par chemin de `crates/
 `t3dd_tasks`, `t3dd_topology`, `t3dd_alloc` et `t3dd_base`, si bien que chaque copie la bâtit
 contre les crates qu'elle a remises (la tête dans l'une, la référence dans l'autre). Elle ne
 nomme que l'interface publique de la couche que les lignes mesurées ne changent pas ; vérifié le
-2026-12-08 contre les crates de `c087f19c4` (le « avant » de `gpu-encodage-copies`). **Si une
+2026-12-08 : pour `gpu-encodage-copies`, contre les trois crates de `c087f19c4` (son « avant ») et de
+`188289216` (son « après »), le programme bâti et lancé à la main ; pour `gpu-plan`, contre la
+`t3dd_gpu` du commit du banc (`develop` à `dd6bc2cf2` et plus, la base commune de tout lot qui en
+part, sa référence par défaut) et contre celle de `0d8c542b3` (avant `lot/doublons-7`), bâti. **Si une
 tête change cette interface**, le bâti d'une des copies échoue et le banc s'arrête : il ne mesure
 jamais un autre programme.
 

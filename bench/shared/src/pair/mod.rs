@@ -120,6 +120,50 @@ impl Frame {
         format!("{kind} {}", names.join(", "))
     }
 
+    /// Why the crates of the frame cannot be put back as one set, if they cannot: none, a folder
+    /// named twice, a folder inside another, two folders of the same name (their trees would be
+    /// written under one key) or a folder that ends with `/`.
+    pub(crate) fn crates_refused(&self) -> Option<String> {
+        if self.crates.is_empty() {
+            return Some("no crate".to_owned());
+        }
+        for (rank, dir) in self.crates.iter().enumerate() {
+            if dir.is_empty() || dir.ends_with('/') {
+                return Some(format!("the folder '{dir}' is empty or ends with '/'"));
+            }
+            let name = dir.rsplit('/').next().unwrap_or(dir);
+            for other in self.crates.iter().skip(rank + 1) {
+                let other_name = other.rsplit('/').next().unwrap_or(other);
+                let nested = |outer: &str, inner: &str| {
+                    inner
+                        .strip_prefix(outer)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                };
+                if dir == other {
+                    return Some(format!("'{dir}' named twice"));
+                }
+                if nested(dir, other) || nested(other, dir) {
+                    return Some(format!("'{dir}' and '{other}' are one inside the other"));
+                }
+                if name == other_name {
+                    return Some(format!("'{dir}' and '{other}' end with the same name"));
+                }
+            }
+        }
+        None
+    }
+
+    /// The crates of the frame, refused by [`Frame::crates_refused`]: a fault of the bench.
+    pub(crate) fn check_crates(&self) -> Result<(), Stop> {
+        match self.crates_refused() {
+            None => Ok(()),
+            Some(why) => Err(Stop::Failed(format!(
+                "{}: the crates of the frame cannot be put back: {why}",
+                self.bench
+            ))),
+        }
+    }
+
     /// The folders of the crates measured, as a message says them.
     pub(crate) fn crate_dirs(&self) -> String {
         self.crates.join(", ")
@@ -362,6 +406,7 @@ impl Pair {
             session.reference.commit.as_str(),
         );
         let work: &Resolved = &session.work;
+        frame.check_crates()?;
         still_the_bench_commit(commits.0, &bench_commit(root)?)?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
@@ -747,6 +792,30 @@ pub(crate) mod tests {
                 .built_as_asked(&described(&on, false, "abort"), &m2)
                 .is_ok()
         );
+    }
+
+    /// A list of crates that cannot be put back as one set is refused: empty, a folder twice,
+    /// one inside another, two of the same name, a final '/'.
+    #[test]
+    fn crates_that_cannot_be_put_back_together_are_refused() {
+        let with = |crates: &'static [&'static str]| Frame { crates, ..FRAME };
+        assert_eq!(FRAME.crates_refused(), None);
+        assert_eq!(
+            with(&["crates/t3dd_gpu", "crates/t3dd_gpu_metal"]).crates_refused(),
+            None
+        );
+        for refused in [
+            &[][..],
+            &["crates/a", "crates/a"][..],
+            &["crates/a", "crates/a/b"][..],
+            &["crates/a/b", "crates/a"][..],
+            &["crates/a", "tools/a"][..],
+            &["crates/a/"][..],
+        ] {
+            let frame = with(refused);
+            assert!(frame.crates_refused().is_some(), "{refused:?}");
+            assert!(matches!(frame.check_crates(), Err(Stop::Failed(_))));
+        }
     }
 
     #[test]

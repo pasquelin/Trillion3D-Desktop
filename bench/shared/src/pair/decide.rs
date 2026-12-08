@@ -261,7 +261,7 @@ pub(crate) mod tests {
         assert_eq!(decided(&launches), SLOWER);
     }
 
-    /// The same crate on both sides is the control: the same values pass it, issue 3; the tail
+    /// The same crates on both sides (every crate of the frame) are the control: the same values pass it, issue 3; the tail
     /// of one side lengthened fails it on the path, named, issue 3, never 2.
     #[test]
     fn a_control_of_the_noise_tells_whether_the_rule_holds() {

@@ -7,13 +7,19 @@
 //! same source builds against the crates of both commits (docs/design/gpu.md amendment 44,
 //! point (5)).
 //!
-//! A turn waits for the next update of the display link (not timed), then times, an instant before
-//! and one after, the acquisition of the image of that update (`GpuSurface::acquire`, where the
-//! realization takes the times of presentation the boundary gives, line 2 (c)) and its present
+//! A turn reads the display link until its next update (`GpuSurface::link_update`: under Metal the
+//! realization takes there the times of presentation the boundary gives, line 2 (c), and marks the
+//! turn read), each call timed, an instant before and one after, the thread asleep between two
+//! calls (`park_timeout`) never timed; then, not timed, the present of the turn before is waited
+//! for and a service point played, which gives its background reserve back, as the module's service
+//! point does once the card reached it; then it times, between two instants, the acquisition of
+//! the image of the update (`GpuSurface::acquire`, which takes the times again) and its present
 //! (`GpuSurface::present`, the copy of an output into the image, a small submission of its own,
-//! where the realization finds the output by its tables, line 1 (e)). Before it, not timed, the
-//! present of the turn before is waited for and a service point played, which gives its
-//! background reserve back, as the module's service point does once the card reached it. A lot is R turns; its value is their time, summed, divided by R: ns per turn.
+//! where the realization finds the output by its tables, line 1 (e), and the identity of the
+//! drawable read once, line 10 (b)). The time of a turn sums those readings: the calls of
+//! `link_update` and the interval of the acquisition and the present. A lot is T turns; its value
+//! is their time, summed, divided by T: ns per turn; one value sums at most one reading more than
+//! the most calls of `link_update` a turn made.
 //!
 //! Without a screen, without an adapter at the floor, or without an update of the display link
 //! within its limit (the screen asleep or locked, the window hidden), the launch stops with the
@@ -40,7 +46,7 @@ use t3dd_gpu::{
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use crate::device::{self, Maker};
@@ -50,12 +56,9 @@ use crate::setup::{Setup, Shape};
 const NAME: &str = "bench.gpu_copies.surface";
 /// Fixed (format): the format of the surface and of its output, which every API announces.
 const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-/// Fixed (structure): one reading of the clock a turn, its acquisition and its present between
-/// two instants.
-const ONE_READING: u64 = 1;
-/// Fixed (structure): the slice the main thread sleeps between two looks at the thread of
-/// presentation; it times nothing.
-const LOOK: Duration = Duration::from_millis(5);
+/// Fixed (structure): the reading of the clock of a turn around its acquisition and its present,
+/// added to those of its calls of `link_update`.
+const PRESENT_READING: u64 = 1;
 /// Fixed (structure): the first level and layer, the only ones of the output.
 const FIRST_LEVEL: SubresourceRange = SubresourceRange {
     first_mip: 0,
@@ -91,12 +94,21 @@ impl HasDisplayHandle for ShownWindow {
 
 impl SurfaceWindow for ShownWindow {}
 
-/// What the thread of presentation gives: the values of the lots kept, the lot refused when one
-/// was, and what the surface says at the end.
+/// What the thread of presentation gives: the values of the lots kept, the most readings of the
+/// clock a turn summed, the lot refused when one was, and what the surface says at the end.
 struct Played {
     values: Vec<f64>,
+    most_readings: u64,
     refused: Option<Value>,
     table: Value,
+}
+
+/// The lots of the surface as the thread plays them.
+#[derive(Default)]
+struct Lots {
+    values: Vec<f64>,
+    most_readings: u64,
+    refused: Option<Value>,
 }
 
 /// The work of the thread of presentation.
@@ -111,27 +123,35 @@ struct Presenter {
 }
 
 impl Presenter {
-    /// Waits for the next update of the link of `surface`, parked between two looks, at most
-    /// the limit of the settings; whether one came.
-    fn next_update(&self, surface: &mut GpuSurface) -> bool {
+    /// Reads the link of `surface` until its next update, parked between two calls, at most the
+    /// limit of the settings: whether one came, the time of the calls of `link_update` summed (each
+    /// between two instants; the sleep never timed), and how many calls were made.
+    fn next_update(&self, surface: &mut GpuSurface) -> (bool, u64, u64) {
         let until = Instant::now() + Duration::from_millis(self.setup.update_limit_ms);
+        let (mut ns, mut calls) = (0_u64, 0_u64);
         loop {
-            if surface.link_update().is_some() {
-                return true;
+            let start = Instant::now();
+            let update = surface.link_update();
+            ns = ns.saturating_add(timed_gpu::nanos(start.elapsed()));
+            calls = calls.saturating_add(1);
+            if update.is_some() {
+                return (true, ns, calls);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || self.stop.load(Ordering::Acquire) {
-                return false;
+                return (false, ns, calls);
             }
             std::thread::park_timeout(left);
         }
     }
 
-    /// One turn: the update waited for, the present before reached and a service point played,
-    /// then the acquisition and the present timed. The inner error refuses the lot (no image at an
-    /// update); the outer one stops the launch.
-    fn turn(&mut self, surface: &mut GpuSurface) -> Result<Result<u64, String>, String> {
-        if !self.next_update(surface) {
+    /// One turn: the link read until its update, each call timed; the present before reached and
+    /// a service point played, not timed; then the acquisition and the present timed. Its time and
+    /// the readings of the clock it sums. The inner error refuses the lot (no image at an update);
+    /// the outer one stops the launch.
+    fn turn(&mut self, surface: &mut GpuSurface) -> Result<Result<(u64, u64), String>, String> {
+        let (updated, link_ns, calls) = self.next_update(surface);
+        if !updated {
             return Err(if self.visible.load(Ordering::Acquire) {
                 "no update of the display link while the window is visible: the path \
                  surface-turn is not measured"
@@ -173,49 +193,57 @@ impl Presenter {
                 None,
             )
             .map_err(|e| format!("a present: {e}"))?;
-        let took = start.elapsed();
+        let took = timed_gpu::nanos(start.elapsed());
         self.last = Some(ticket.point);
-        Ok(Ok(timed_gpu::nanos(took)))
+        Ok(Ok((
+            link_ns.saturating_add(took),
+            calls.saturating_add(PRESENT_READING),
+        )))
     }
 
     /// The first turn, the warm-up, then the lots kept.
-    fn lots(&mut self, surface: &mut GpuSurface) -> Result<(Vec<f64>, Option<Value>), String> {
+    fn lots(&mut self, surface: &mut GpuSurface) -> Result<Lots, String> {
         let (warmup_lots, turns) = (self.setup.warmup_lots, self.setup.turns);
         let all = warmup_lots.saturating_add(self.setup.lots);
-        let mut values = Vec::new();
+        let mut out = Lots::default();
         if let Err(why) = self.turn(surface)? {
-            return Ok((values, Some(json!({ "lot": null, "turn": 0, "why": why }))));
+            out.refused = Some(json!({ "lot": null, "turn": 0, "why": why }));
+            return Ok(out);
         }
         for lot in 0..all {
-            let mut sum = 0_u64;
+            let (mut sum, mut readings) = (0_u64, 0_u64);
             for turn in 0..turns {
                 match self.turn(surface)? {
-                    Ok(ns) => sum = sum.saturating_add(ns),
+                    Ok((ns, read)) => {
+                        sum = sum.saturating_add(ns);
+                        readings = readings.max(read);
+                    }
                     Err(why) => {
-                        return Ok((
-                            values,
-                            Some(json!({ "lot": lot, "turn": turn, "why": why })),
-                        ));
+                        out.refused = Some(json!({ "lot": lot, "turn": turn, "why": why }));
+                        return Ok(out);
                     }
                 }
             }
             if lot >= warmup_lots {
-                values.push(sum as f64 / turns as f64);
+                out.values.push(sum as f64 / turns as f64);
+                out.most_readings = out.most_readings.max(readings);
             }
         }
-        Ok((values, None))
+        Ok(out)
     }
 
     /// The body of the thread: the lots, then the last present waited for, and what the surface
     /// says.
     fn run(mut self, mut surface: GpuSurface) -> Result<Played, String> {
         let played = self.lots(&mut surface);
-        if let Some(point) = self.last {
+        let waited = self.last.map_or(Ok(()), |point| {
             self.device
                 .wait_until(point, device::millis(self.setup.wait_limit_ms))
-                .map_err(|e| format!("the value of the last present: {e}"))?;
-        }
-        let (values, refused) = played?;
+                .map_err(|e| format!("the value of the last present: {e}"))
+        });
+        // The failure that stopped the lots first; then that of the wait.
+        let lots = played?;
+        waited?;
         let table = json!({
             "turns_per_lot": self.setup.turns,
             "extent": surface.extent(),
@@ -227,8 +255,9 @@ impl Presenter {
             "adapter": format!("{:?}", self.device.identity()),
         });
         Ok(Played {
-            values,
-            refused,
+            values: lots.values,
+            most_readings: lots.most_readings,
+            refused: lots.refused,
             table,
         })
     }
@@ -244,8 +273,14 @@ struct OnMain {
     stop: Arc<AtomicBool>,
     /// Whether the window is known visible, as its last occlusion said; false until one comes.
     visible: Arc<AtomicBool>,
+    /// What wakes the loop of the main thread when the thread of presentation ends.
+    proxy: EventLoopProxy<Ended>,
     ran: Option<Result<Played, String>>,
 }
+
+/// The event the thread of presentation sends the loop of the main thread at its end.
+#[derive(Debug)]
+struct Ended;
 
 impl OnMain {
     /// Makes the window, the surface, its output, its link and the thread of presentation.
@@ -305,13 +340,18 @@ impl OnMain {
             frame: 0,
             last: None,
         };
+        let proxy = self.proxy.clone();
         let thread = std::thread::Builder::new()
             .name("presentation".into())
             .spawn(move || {
-                let surface = lent
+                let ran = lent
                     .recv()
-                    .map_err(|_| "the surface never came".to_owned())?;
-                presenter.run(surface)
+                    .map_err(|_| "the surface never came".to_owned())
+                    .and_then(|surface| presenter.run(surface));
+                // The loop asleep on `ControlFlow::Wait` is woken to join this thread; a loop
+                // already closed needs no wake.
+                let _ = proxy.send_event(Ended);
+                ran
             })
             .map_err(|e| format!("the thread of presentation: {e}"))?;
         let rate = self.setup.rate_hz as f32;
@@ -360,13 +400,20 @@ impl OnMain {
     }
 }
 
-impl ApplicationHandler for OnMain {
+impl ApplicationHandler<Ended> for OnMain {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.presenter.is_some() || self.ran.is_some() {
             return;
         }
+        event_loop.set_control_flow(ControlFlow::Wait);
         if let Err(e) = self.open(event_loop) {
             self.end(event_loop, Err(e));
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Ended) {
+        if self.ran.is_none() {
+            self.end(event_loop, Ok(()));
         }
     }
 
@@ -375,23 +422,15 @@ impl ApplicationHandler for OnMain {
             self.visible.store(!hidden, Ordering::Release);
         }
     }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.ran.is_some() {
-            return;
-        }
-        if self.presenter.as_ref().is_some_and(JoinHandle::is_finished) {
-            self.end(event_loop, Ok(()));
-        } else {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LOOK));
-        }
-    }
 }
 
 /// Plays the shape `surface` with `setup` on the main thread: its path, as the command reads it.
 pub fn play(setup: &Setup) -> Result<Value, String> {
-    let event_loop = EventLoop::new().map_err(|e| format!("an event loop: {e}"))?;
+    let event_loop = EventLoop::<Ended>::with_user_event()
+        .build()
+        .map_err(|e| format!("an event loop: {e}"))?;
     let mut on_main = OnMain {
+        proxy: event_loop.create_proxy(),
         setup: setup.clone(),
         device: None,
         window: None,
@@ -410,7 +449,7 @@ pub fn play(setup: &Setup) -> Result<Value, String> {
     let readings = if played.values.is_empty() {
         Value::Null
     } else {
-        json!(ONE_READING)
+        json!(played.most_readings)
     };
     Ok(json!({
         "path": Shape::Surface.path(),

@@ -168,9 +168,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   8. **Il écrit ses réglages par variable** (`bench_settings.settings_by_variable` est un objet) ;
      sans eux, une seule raison est donnée, pas une par réglage.
   9. **Sa référence est sa tête** : la variable de la référence y est écrite et vaut celle de la
-     tête, deux commits résolus. C'est plus strict que « la même crate des deux
-     côtés », qui fait d'un lancement un contrôle : un lancement dont la référence est un autre
-     commit à la même crate se joue comme un contrôle, mais ne sert pas à une mesure.
+     tête, deux commits résolus. C'est plus strict que « les mêmes crates des deux
+     côtés » (toutes celles du cadre, chacune au même arbre), qui fait d'un lancement un
+     contrôle : un lancement dont la référence est un autre commit aux mêmes crates se joue comme
+     un contrôle, mais ne sert pas à une mesure.
   10. **Tous ses autres réglages par variable valent ceux de la mesure**, sauf la référence et le
       fichier du contrôle : la tête (donc « une autre tête »), et chaque réglage du banc, que sa
       fiche nomme ; chacun tel qu'en vigueur (un défaut écrit comme sa valeur ; la tête et
