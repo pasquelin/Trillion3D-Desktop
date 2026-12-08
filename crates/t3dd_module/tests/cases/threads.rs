@@ -100,12 +100,12 @@ struct Lingering {
 
 impl ModuleDefinition for Lingering {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        if self.stop_wait {
-            declared.settings(LingerSettings::DECL);
-            declared.stop_wait("linger.wait_ms");
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            if self.stop_wait {
+                declared.settings(LingerSettings::DECL);
+                declared.stop_wait("linger.wait_ms");
+            }
+        })
     }
 
     fn prepare(

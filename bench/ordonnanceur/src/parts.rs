@@ -521,13 +521,6 @@ pub fn read() -> Result<AllParts, Stop> {
         by_variable.insert(variable.to_owned(), value);
     }
 
-    let differ = |pairs: &[(u64, u64, &str)]| -> Vec<String> {
-        pairs
-            .iter()
-            .filter(|(value, default, _)| value != default)
-            .map(|(_, _, short)| (*short).to_owned())
-            .collect()
-    };
     let mut played = match part {
         Part::Fire => PartSettings {
             units: fire_paths
@@ -541,11 +534,11 @@ pub fn read() -> Result<AllParts, Stop> {
                 "period_ns": period_ns,
                 "tolerance_ns": tolerance_ns,
             }),
-            differing: differ(&[
-                (timers, DEFAULT_TIMERS, "timers"),
-                (rounds, DEFAULT_ROUNDS, "rounds"),
-                (period_ns, DEFAULT_PERIOD_NS, "period"),
-                (tolerance_ns, DEFAULT_TOLERANCE_NS, "tolerance"),
+            differing: bench_runner::pair::differing(&[
+                ("timers", timers, DEFAULT_TIMERS),
+                ("rounds", rounds, DEFAULT_ROUNDS),
+                ("period", period_ns, DEFAULT_PERIOD_NS),
+                ("tolerance", tolerance_ns, DEFAULT_TOLERANCE_NS),
             ]),
             all_paths: fire_paths.len() == FIRE.len(),
             paths: fire_paths,
@@ -571,11 +564,11 @@ pub fn read() -> Result<AllParts, Stop> {
                 "rounds": bound_rounds,
                 "posts": bound_posts,
             }),
-            differing: differ(&[
-                (workers, DEFAULT_WORKERS, "workers"),
-                (bound_nodes, DEFAULT_BOUND_NODES, "nodes"),
-                (bound_rounds, DEFAULT_BOUND_ROUNDS, "rounds"),
-                (bound_posts, DEFAULT_BOUND_POSTS, "posts"),
+            differing: bench_runner::pair::differing(&[
+                ("workers", workers, DEFAULT_WORKERS),
+                ("nodes", bound_nodes, DEFAULT_BOUND_NODES),
+                ("rounds", bound_rounds, DEFAULT_BOUND_ROUNDS),
+                ("posts", bound_posts, DEFAULT_BOUND_POSTS),
             ]),
             all_paths: bound_paths.len() == BOUND.len(),
             paths: bound_paths,
@@ -596,10 +589,10 @@ pub fn read() -> Result<AllParts, Stop> {
                     "rounds": grain_rounds,
                 }),
                 // B is named only when given otherwise than its default at these workers.
-                differing: differ(&[
-                    (workers, DEFAULT_WORKERS, "workers"),
-                    (grain_blocks, most_blocks, "blocks"),
-                    (grain_rounds, DEFAULT_GRAIN_ROUNDS, "rounds"),
+                differing: bench_runner::pair::differing(&[
+                    ("workers", workers, DEFAULT_WORKERS),
+                    ("blocks", grain_blocks, most_blocks),
+                    ("rounds", grain_rounds, DEFAULT_GRAIN_ROUNDS),
                 ]),
                 // Its one path.
                 all_paths: true,
@@ -619,10 +612,10 @@ pub fn read() -> Result<AllParts, Stop> {
                 "tasks": steal_tasks,
                 "sweep_ns": steal_sweep_ns,
             }),
-            differing: differ(&[
-                (workers, DEFAULT_WORKERS, "workers"),
-                (steal_tasks, DEFAULT_STEAL_TASKS, "tasks"),
-                (steal_sweep_ns, DEFAULT_STEAL_SWEEP_NS, "sweep"),
+            differing: bench_runner::pair::differing(&[
+                ("workers", workers, DEFAULT_WORKERS),
+                ("tasks", steal_tasks, DEFAULT_STEAL_TASKS),
+                ("sweep", steal_sweep_ns, DEFAULT_STEAL_SWEEP_NS),
             ]),
             all_paths: steal_paths.len() == STEAL.len(),
             paths: steal_paths,
@@ -639,7 +632,11 @@ pub fn read() -> Result<AllParts, Stop> {
                 let counts: Vec<String> = retake_posters.iter().map(u64::to_string).collect();
                 differing.push(format!("posters-{}", counts.join("-")));
             }
-            differing.extend(differ(&[(retake_chain, DEFAULT_RETAKE_CHAIN, "chain")]));
+            differing.extend(bench_runner::pair::differing(&[(
+                "chain",
+                retake_chain,
+                DEFAULT_RETAKE_CHAIN,
+            )]));
             PartSettings {
                 units: retake_paths
                     .iter()

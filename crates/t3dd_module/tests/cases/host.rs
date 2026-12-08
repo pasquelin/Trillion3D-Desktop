@@ -602,11 +602,11 @@ struct Capable {
 
 impl ModuleDefinition for Capable {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        for &capability in self.gives {
-            declared.capability(capability);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            for &capability in self.gives {
+                declared.capability(capability);
+            }
+        })
     }
 
     fn prepare(
