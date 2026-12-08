@@ -215,3 +215,8 @@ pub fn reload_waits(
         })
         .collect()
 }
+
+/// A list of `count` short texts, as JSON: a list value long enough to meet a cap of lists.
+pub fn notes_json(count: usize) -> String {
+    format!("[{}]", vec!["\"n\""; count].join(","))
+}
