@@ -31,7 +31,7 @@ use std::process::{Command, Stdio};
 
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
-pub use reading::{Launch, Reading, Side, Summary, TickRule, blocked_on, read_path};
+pub use reading::{Launch, Reading, SUMMARY, Side, Summary, TickRule, blocked_on, read_path};
 pub use settings::{Revision, bench_commit, enough_for_a_tail, revisions, still_the_bench_commit};
 
 /// The build folder, at the root of a copy.
@@ -39,13 +39,13 @@ const BUILD_FOLDER: &str = "target";
 /// The name of a run folder in the bench's own folder: this, then the number of the process.
 const RUN_PREFIX: &str = "run-";
 /// Where the CPU level of the builds is read, written in the result with it.
-pub const CPU_READ_IN: &str =
+const CPU_READ_IN: &str =
     "the folder of the measured program in the copy of the reference (its toolchain)";
 /// The part of the name of the result file of a control « A against A » (the two builds hold the
 /// same crate): never the published name, which its measure takes.
 pub const CONTROL_PART: &str = "control";
 /// The order of the launches, as a result writes it.
-pub const LAUNCH_ORDER: &str = "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next";
+const LAUNCH_ORDER: &str = "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next";
 
 /// What a bench of two builds is: its names, the crate it measures, its measured program, the
 /// variables of the settings the frame reads, and its build.

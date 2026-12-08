@@ -180,7 +180,7 @@ impl Bench for Ordonnanceur {
         let decision = rules::decide(s.part, &read, &launches, &s.control);
         let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches);
         let cpu = self.pair.cpu()?;
-        let built = self.pair.written()?;
+        let mut built = self.pair.written()?;
         let written: Vec<Value> = launches
             .iter()
             .map(|l| l.written(paths, rules::LAUNCH_FIELDS))
@@ -193,13 +193,13 @@ impl Bench for Ordonnanceur {
             "noise_rule": rules::noise_rule(),
             "clock_step_ns": step,
             "bench_commit": s.bench_commit,
-            "copies": built["copies"],
-            "toolchain": built["toolchain"],
-            "cpu_level": built["cpu_level"],
-            "build": built["build"],
+            "copies": built["copies"].take(),
+            "toolchain": built["toolchain"].take(),
+            "cpu_level": built["cpu_level"].take(),
+            "build": built["build"].take(),
             "profile": copies::PROFILE,
-            "compiled": built["compiled"],
-            "launch_order": built["launch_order"],
+            "compiled": built["compiled"].take(),
+            "launch_order": built["launch_order"].take(),
             "scheduler_config": rules::scheduler_configs(&launches),
             "launches": written,
             "designed_not_measured_here": designed_not_measured_here(&cpu.arch, s.part),

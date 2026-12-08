@@ -161,7 +161,7 @@ impl Bench for GpuPlan {
             "cpu_level": built["cpu_level"],
             "build": built["build"],
             "profile": copies::PROFILE,
-            "pinned_profile": copies::pinned_profile(),
+            "pinned_profile": bench_runner::PINNED_RELEASE,
             "compiled": built["compiled"],
             "launch_order": built["launch_order"],
             "launches": written,

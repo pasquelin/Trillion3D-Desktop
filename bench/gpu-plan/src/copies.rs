@@ -3,8 +3,8 @@
 //! pinned (`bench_runner::PINNED_RELEASE`); and the check of what each build was compiled for.
 //! The copies, the builds and the launches in turn are the common frame's.
 
+use bench_runner::CpuLevel;
 use bench_runner::pair::Frame;
-use bench_runner::{CpuLevel, PINNED_RELEASE};
 use serde_json::Value;
 
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
@@ -44,11 +44,6 @@ pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args(cpu, &FRAME.target_dir())
 }
 
-/// The pinned profile, as the result writes it.
-pub fn pinned_profile() -> Vec<&'static str> {
-    PINNED_RELEASE.to_vec()
-}
-
 /// Whether a build is the one asked for, or why not: the check every bench shares, its level and
 /// no debug assertions (`CpuLevel::check_release_described`).
 pub fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
@@ -58,6 +53,7 @@ pub fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::PINNED_RELEASE;
     use bench_runner::test_support::{self, cpu_level, pinned_profile_mismatch};
 
     /// The pinned profile is the release profile of the measured program's manifest.

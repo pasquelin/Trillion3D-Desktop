@@ -9,12 +9,11 @@
 //! scheduler of each build; the contrasts of two paths of one build; the text of its rule.
 
 use bench_runner::noise_rule_text_with_the_clock;
-use bench_runner::pair::reading::SUMMARY;
-use bench_runner::pair::{self, Build, Launch, Side, TickRule, Words, blocked_on};
+use bench_runner::pair::{
+    self, Build, Control, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, TickRule, Words, blocked_on,
+};
 use bench_runner::{Gap, noise_gap, noise_threshold};
 use serde_json::{Value, json};
-
-pub use bench_runner::pair::{Control, NOT_SLOWER, SLOWER};
 
 use crate::copies::FRAME;
 use crate::parts::Part;
@@ -202,7 +201,7 @@ mod tests {
     use super::*;
     use crate::settings::{CONTROL, HEAD, REFERENCE};
     use bench_runner::hide_personal;
-    use bench_runner::pair::{Measure, Summary, UNDECIDED};
+    use bench_runner::pair::{Measure, UNDECIDED};
 
     /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
     const STEP: f64 = 41.67;
@@ -657,19 +656,6 @@ mod tests {
             written["paths"][0]["scheduler_config"],
             json!("reference build")
         );
-    }
-
-    #[test]
-    fn a_summary_reads_its_values_sorted() {
-        let s = Summary::of(&[5.0, 1.0, 3.0, 2.0, 4.0]);
-        assert_eq!((s.p50, s.iqr, s.count), (3.0, 2.0, 5));
-        assert_eq!((s.min, s.max), (1.0, 5.0));
-        // None: every figure but the count written `null`, never 0.
-        let written = Summary::of(&[]).written();
-        assert_eq!(written["count"], json!(0));
-        for figure in ["p50_ns", "p99_ns", "iqr_ns", "min_ns", "max_ns"] {
-            assert_eq!(written[figure], json!(null), "{figure}");
-        }
     }
 
     /// The same values on both sides: in the noise, issue 1.

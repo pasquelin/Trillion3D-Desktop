@@ -288,8 +288,12 @@ pub fn blocked_on(
                         None => readings_missing = true,
                     }
                 }
-                // A value kept, as `Side::of` counts it.
-                if !kept.contains(&launch.build) && !launch.values(path).is_empty() {
+                // A value kept, as `Side::of` counts it (`Launch::values`), without collecting them.
+                if !kept.contains(&launch.build)
+                    && one["values"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|x| x.as_f64().is_some()))
+                {
                     kept.push(launch.build);
                 }
             }
@@ -395,6 +399,19 @@ mod tests {
             "values": values,
             "refused": null,
         })
+    }
+
+    #[test]
+    fn a_summary_reads_its_values_sorted() {
+        let s = Summary::of(&[5.0, 1.0, 3.0, 2.0, 4.0]);
+        assert_eq!((s.p50, s.iqr, s.count), (3.0, 2.0, 5));
+        assert_eq!((s.min, s.max), (1.0, 5.0));
+        // None: every figure but the count written `null`, never 0.
+        let written = Summary::of(&[]).written();
+        assert_eq!(written["count"], json!(0));
+        for figure in ["p50_ns", "p99_ns", "iqr_ns", "min_ns", "max_ns"] {
+            assert_eq!(written[figure], json!(null), "{figure}");
+        }
     }
 
     /// The step is the resolution divided by N, or times the readings a value sums.

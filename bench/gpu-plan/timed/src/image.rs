@@ -290,16 +290,25 @@ fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
     None
 }
 
-/// One shape played: its device, its scheduler, its images.
-struct Played {
-    shape: Shape,
+/// The lots of a shape: their values, and the lot refused, when one was.
+#[derive(Default)]
+struct Lots {
+    /// The values of the lots kept, of the plans.
     plan: Vec<f64>,
+    /// The values of the lots kept, of the parts.
     parts: Vec<f64>,
     /// The most calls of the parts in one image of a lot kept: the readings a value of `parts`
     /// sums, per image.
     most_part_calls: u64,
+    /// The participants the last plan saw.
     participants: u64,
     refused: Option<Refused>,
+}
+
+/// One shape played: its device, its scheduler, its images.
+struct Played {
+    shape: Shape,
+    lots: Lots,
     table: Value,
     scheduler_config: String,
 }
@@ -559,13 +568,14 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
         wait_limit: setup.wait_limit,
     };
     let played = lots(&mut stage, setup);
+    let defaults = DeviceOptions::default();
     let table = json!({
         "bands": setup.bands,
         "parts_asked": setup.parts,
         "images_per_lot": setup.images,
-        "image_cases_default": DeviceOptions::default().tapes.pools.image_cases,
+        "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,
-        "max_per_queue_default": DeviceOptions::default().tapes.pools.max_per_queue,
+        "max_per_queue_default": defaults.tapes.pools.max_per_queue,
         "max_per_queue_opened": options.tapes.pools.max_per_queue,
         "kept_max_tapes": options.tapes.kept.max_tapes,
         "tapes_per_image": options.tapes.tape.tapes_per_image,
@@ -579,31 +589,19 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     scheduler.stop();
     drop(device);
     drop(system);
-    let (plan, parts, most_part_calls, participants, refused) = played?;
     Ok(Played {
         shape,
-        plan,
-        parts,
-        most_part_calls,
-        participants,
-        refused,
+        lots: played?,
         table,
         scheduler_config: format!("{scheduler_config:?}"),
     })
 }
 
-/// The values of a shape's lots: of its plans, of its parts, the most calls of the parts of an
-/// image of a lot kept, the participants the last plan saw, and the lot refused, when one was.
-type Lots = (Vec<f64>, Vec<f64>, u64, u64, Option<Refused>);
-
 /// Plays the lots of `setup` on `stage`: the warm-up, then the lots kept. The blocks expected of
 /// every plan are the parts asked: the bands are more than the parts and the floor of a block is
 /// 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
-    let mut plan = Vec::new();
-    let mut parts = Vec::new();
-    let mut most_part_calls = 0;
-    let mut participants = 0;
+    let mut out = Lots::default();
     let expected = u64::from(setup.parts.min(setup.bands));
     let all = setup.warmup_lots.saturating_add(setup.lots);
     // The first image of a device plans for the parts the one before wanted: none; its cases
@@ -614,21 +612,21 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
         for image in 0..setup.images {
             let reading = stage.image()?;
             if let Some(why) = not_as_asked(&reading, expected) {
-                let refused = Refused { lot, image, why };
-                return Ok((plan, parts, most_part_calls, participants, Some(refused)));
+                out.refused = Some(Refused { lot, image, why });
+                return Ok(out);
             }
             plan_ns = plan_ns.saturating_add(reading.plan_ns);
             parts_ns = parts_ns.saturating_add(reading.parts_ns);
             calls = calls.max(reading.part_calls);
-            participants = reading.participants;
+            out.participants = reading.participants;
         }
         if lot >= setup.warmup_lots {
-            plan.push(plan_ns as f64 / setup.images as f64);
-            parts.push(parts_ns as f64 / setup.images as f64);
-            most_part_calls = most_part_calls.max(calls);
+            out.plan.push(plan_ns as f64 / setup.images as f64);
+            out.parts.push(parts_ns as f64 / setup.images as f64);
+            out.most_part_calls = out.most_part_calls.max(calls);
         }
     }
-    Ok((plan, parts, most_part_calls, participants, None))
+    Ok(out)
 }
 
 impl Played {
@@ -636,7 +634,8 @@ impl Played {
     /// `readings_per_unit` is the readings of the clock one image's value sums: one for a plan,
     /// the calls of the parts for the parts. A lot holds `images` images.
     fn written(&self, images: u64) -> Vec<Value> {
-        let refused = self
+        let lots = &self.lots;
+        let refused = lots
             .refused
             .as_ref()
             .map(|r| json!({ "lot": r.lot, "image": r.image, "why": r.why }));
@@ -646,15 +645,15 @@ impl Played {
                 "units_per_lot": images,
                 "values": values,
                 "readings_per_unit": readings,
-                "participants_seen": self.participants,
+                "participants_seen": lots.participants,
                 "refused": refused,
                 "table": self.table,
                 "scheduler_config": self.scheduler_config,
             })
         };
         vec![
-            path("plan", &self.plan, ONE_PLAN),
-            path("parts", &self.parts, self.most_part_calls),
+            path("plan", &lots.plan, ONE_PLAN),
+            path("parts", &lots.parts, lots.most_part_calls),
         ]
     }
 }

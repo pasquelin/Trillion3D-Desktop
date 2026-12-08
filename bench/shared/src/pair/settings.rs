@@ -116,7 +116,9 @@ pub fn enough_for_a_tail(
     (least_lots, least_executions): (u64, u64),
     trial: bool,
 ) -> Result<(), Stop> {
-    // A trial lowers both to one lot and one launch: it proves the bench runs.
+    // A trial lowers both to one lot and one launch: it proves the bench runs. The reason says
+    // the measure's least, whatever the bound in force.
+    let measure_executions = least_executions;
     let (least_lots, least_executions, what) = if trial {
         (1, 1, "a trial")
     } else {
@@ -132,7 +134,8 @@ pub fn enough_for_a_tail(
     if executions < least_executions {
         return Err(Stop::Usage(format!(
             "{} must be at least {least_executions} in {what}, not {executions}: the quartiles \
-             of the 99th percentiles of the launches of a measure need four of them",
+             of the 99th percentiles of the launches of a measure need {measure_executions} of \
+             them",
             frame.executions
         )));
     }

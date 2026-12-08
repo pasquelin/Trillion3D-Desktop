@@ -22,7 +22,7 @@ pub const MAINLINE: &str = "T3DD_ORDONNANCEUR_MAINLINE";
 /// The folder of the copies and their builds (bench.ordonnanceur.work).
 pub const WORK: &str = "T3DD_ORDONNANCEUR_WORK";
 /// The result file of the control « A against A » of the session (bench.ordonnanceur.control):
-/// no default; read by a measure whose two builds hold different crates (`rules::Control`).
+/// no default; read by a measure whose two builds hold different crates (`bench_runner::pair::Control`).
 pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
 /// The lots kept in a launch (bench.ordonnanceur.lots).
 pub const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
