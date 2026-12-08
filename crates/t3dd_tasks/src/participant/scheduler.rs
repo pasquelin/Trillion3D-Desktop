@@ -1307,11 +1307,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
-                class_floor: AtomicU8::new(
-                    super::CLASS_FLOOR_FOR_TESTS
-                        .with(core::cell::Cell::get)
-                        .map_or(0, |floor| super::class_index(floor) + 1),
-                ),
+                class_floor: super::CLASS_FLOOR_FOR_TESTS.with(core::cell::Cell::get),
                 ..super::WaitedTestHooks::default()
             },
             stopping: AtomicBool::new(false),
@@ -2045,14 +2041,17 @@ fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
         if workers_left && !shared.sleep.timekeeper_alive() {
             return;
         }
-        let awaited = shared
+        // A hold of a worker it waits for, held: waited on until it lets it go, as it leaves.
+        let held = shared
             .slots
             .iter()
             .zip(left.iter())
-            .find(|(slot, left)| !**left && holds_worker(slot))
+            .find(|(slot, left)| {
+                !**left
+                    && holds_worker(slot)
+                    && matches!(slot.life.try_lock(), Err(TryLockError::WouldBlock))
+            })
             .map(|(slot, _)| &slot.life);
-        // Held by the worker: waited on until it lets it go, as it leaves.
-        let held = awaited.filter(|life| matches!(life.try_lock(), Err(TryLockError::WouldBlock)));
         match held {
             Some(life) => drop(lock(life)),
             None => std::thread::park(),

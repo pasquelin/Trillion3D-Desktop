@@ -214,11 +214,12 @@ impl ModuleHost {
     /// the work of the background it may take — a preparation not yet taken by a worker among
     /// it — and says whether it played any; when `help` played nothing, the thread sleeps until
     /// the next outcome wakes it. A wait that never hangs on a worker of the service the system
-    /// keeps off the cores for its class, under a load of other programs. Between two ranks, `between_ranks` is called with the board: the
-    /// facade takes there the facts the rank published, so that the next rank reads them. The
-    /// switch-ons of the launch are marked generation 1: node S3 installs them once the graphs
-    /// of that generation are in force. Once, at the start of the program, before the first
-    /// service lot; the spawner and the opener are kept for the preparations asked later.
+    /// keeps off the cores for its class, under a load of other programs. Between two ranks,
+    /// `between_ranks` is called with the board: the facade takes there the facts the rank
+    /// published, so that the next rank reads them. The switch-ons of the launch are marked
+    /// generation 1: node S3 installs them once the graphs of that generation are in force.
+    /// Once, at the start of the program, before the first service lot; the spawner and the
+    /// opener are kept for the preparations asked later.
     ///
     /// # Errors
     ///

@@ -1031,25 +1031,20 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_apply: AtomicBool,
     /// An application is held there now.
     pub(crate) held_in_apply: AtomicBool,
-    /// The lowest class posed on the system, by its place in `ThreadClass::ALL` plus one; 0:
-    /// none. A class asked lower is recorded and noted as asked, and the system is given this
-    /// one: a test whose logic needs a class as low as `idle` runs its threads where a loaded
-    /// machine still gives them the cores. Taken from `CLASS_FLOOR_FOR_TESTS` at the start.
-    pub(crate) class_floor: AtomicU8,
+    /// The lowest class posed on the system; `None`: none. A class asked lower is recorded and
+    /// noted as asked, and the system is given this one: a test whose logic needs a class as
+    /// low as `idle` runs its threads where a loaded machine still gives them the cores. Taken
+    /// from `CLASS_FLOOR_FOR_TESTS` at the start, never changed after.
+    pub(crate) class_floor: Option<ThreadClass>,
 }
 
 #[cfg(test)]
 impl WaitedTestHooks {
     /// The class given to the system for `class`: `class`, or the floor when it is higher.
     fn on_system(&self, class: ThreadClass) -> ThreadClass {
-        match self.class_floor.load(Ordering::Acquire) {
-            0 => class,
-            floor => ThreadClass::ALL
-                .get(usize::from(floor - 1))
-                .copied()
-                .filter(|floor| floor.rank() > class.rank())
-                .unwrap_or(class),
-        }
+        self.class_floor
+            .filter(|floor| floor.rank() > class.rank())
+            .unwrap_or(class)
     }
 }
 
