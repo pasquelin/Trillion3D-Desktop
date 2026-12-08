@@ -313,6 +313,9 @@ pub struct FrameRing {
     /// with the slots: it changes places with the list of the lot, so that neither the lending
     /// nor the taking back allocates on the conductor.
     lent: Vec<FrameSlot>,
+    /// The slots lent to the lot of service that trims (`lend_free`), until it gives them back
+    /// (`take_back_lent`): free for the image that asks whether the track keeps a slot.
+    lent_count: usize,
     waiting: VecDeque<Waiting>,
     slots: usize,
     capacity: usize,
@@ -354,6 +357,7 @@ impl FrameRing {
                 .map(|_| FrameSlot::new(track, capacity))
                 .collect(),
             lent: Vec::with_capacity(slots),
+            lent_count: 0,
             waiting: VecDeque::with_capacity(slots),
             slots,
             capacity,
@@ -472,6 +476,7 @@ impl FrameRing {
     /// track plays no lot of steps; a slot an image gives back meanwhile goes to the free ones,
     /// reserved for every slot. No allocation, no memory given back here.
     pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>) {
+        self.lent_count = self.free.len();
         self.lent.append(&mut self.free);
         core::mem::swap(&mut self.lent, into);
     }
@@ -479,8 +484,10 @@ impl FrameRing {
     /// Takes back the slots the lot of service lent by `lend_free` carried, `from` its list: free
     /// again (within the room of the free list, reserved for every slot), and the list, empty,
     /// back in the ring with its room, unless the ring grew meanwhile and reserved a larger one
-    /// (`grow_to`). No allocation.
+    /// (`grow_to`): the list of the lot keeps its room then, never given back here. No
+    /// allocation.
     pub(crate) fn take_back_lent(&mut self, from: &mut Vec<FrameSlot>) {
+        self.lent_count = 0;
         self.free.append(from);
         if from.capacity() >= self.lent.capacity() {
             core::mem::swap(&mut self.lent, from);
@@ -736,6 +743,7 @@ impl FrameRing {
         };
         let spare = (skips || (stage == 0 && master_spares))
             && self.free.is_empty()
+            && self.lent_count == 0
             && !self
                 .waiting
                 .iter()
@@ -1405,6 +1413,22 @@ mod tests {
         assert_eq!(ring.waiting_slots(), 0);
         assert_eq!(ring.free_slots(), 3);
         assert_eq!(ring.pending_ticks(), 0);
+    }
+
+    /// While the free slots are lent to the lot of service that trims, the track still has
+    /// them: an image of the master takes its newest slot, never leaving it behind to show a
+    /// step late.
+    #[test]
+    fn an_image_takes_its_newest_slot_while_the_free_ones_are_lent() {
+        let mut ring = ring_of(3, ONE);
+        publish_lot(&mut ring, 0, 1);
+        let mut lent = Vec::new();
+        ring.lend_free(&mut lent);
+        assert_eq!((ring.free_slots(), lent.len()), (0, 2));
+        assert_eq!(image(&mut ring, 0), vec![0], "the newest slot is shown");
+        ring.take_back_lent(&mut lent);
+        assert_eq!(ring.free_slots(), 3);
+        assert!(lent.is_empty());
     }
 
     /// An image of the master leaves its newest slot when it would leave the track nothing to

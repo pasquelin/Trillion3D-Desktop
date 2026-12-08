@@ -4,11 +4,10 @@
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_alloc::{FrameBuffer, TrimReport, TrimScope};
+use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
-use t3dd_ecs::{Component, ComponentSet, ReflectedValues, TypeRegistry, World, component_set};
-use t3dd_reflect::Reflect;
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
 use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
 use t3dd_tasks::RunInput;
@@ -26,6 +25,7 @@ use crate::step::tests::commands::{
     SAVES_SOURCE, project_write, test_commands, test_settings_service,
 };
 use crate::step::tests::facts::{registry_of, session_write};
+use crate::step::tests::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 use crate::step::{FRAME_MODULE, StepTarget};
 
@@ -348,40 +348,23 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
     Ok(())
 }
 
-/// A value of the entities of the trim tests: one store of columns.
-#[derive(Clone, Copy, Default, Reflect, Component)]
-#[reflect(name = "frame_trim_test.weight")]
-struct Weight {
-    value: u64,
-}
-
-/// The types of the trim tests.
-static TRIM_TYPES: ComponentSet = component_set!(frame_trim_test: Weight);
-
 /// The entities made then destroyed in a world of the trim tests: chunks emptied well past the
 /// spare ones.
 const EMPTIED: u64 = 50_000;
 
-/// A world of the types of the trim tests whose store keeps emptied chunks: `EMPTIED` entities
-/// made then destroyed.
+/// A world of the types of the trim tests whose store keeps emptied chunks.
 fn emptied_world() -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare(&TRIM_TYPES);
     let mut world = World::new(&types.freeze()?, &crate::step::tests::facts::test_rules())?;
-    let mut made = Vec::new();
-    for value in 0..EMPTIED {
-        made.push(world.create_now(&mut ReflectedValues(&[(Weight::DECL, &Weight { value })]))?);
-    }
-    for entity in made {
-        world.destroy_now(entity)?;
-    }
+    leave_room(&mut world, EMPTIED, |value| Weight { value })?;
     Ok(world)
 }
 
 /// A lot of service without the trim, in a graph compiled for the world with the nodes of the
-/// trim of its stores, allocates nothing and walks no store, even with the request left raised
-/// by a lot before that failed before node S5 (`ecs.md` amendment 31 point 31 (c)): the node
-/// before the nodes of the stores writes the request of its own lot.
+/// trim of its stores, allocates nothing and walks no store, even with the request of the world
+/// raised: the nodes of the stores are absent but in a lot that trims, the scheduler ends them
+/// on the spot.
 #[test]
 fn a_lot_without_trim_allocates_nothing_and_walks_nothing() -> Outcome {
     let world = emptied_world()?;
@@ -399,18 +382,11 @@ fn a_lot_without_trim_allocates_nothing_and_walks_nothing() -> Outcome {
     )?;
     let lot = lot_in(&mut *input)?;
     assert_eq!(lot.world.take_trimmed_by_nodes(), 0, "no store walked");
-    let mut report = TrimReport::new();
-    lot.world.trim(TrimScope::Pools, &mut report)?;
     assert!(
-        report.total_bytes() > 0,
+        still_given_back(&mut lot.world, TrimScope::Pools) > 0,
         "the store kept its emptied chunks"
     );
     Ok(())
-}
-
-/// The account of the lanes of the slots of the trim tests.
-fn lanes_account() -> Outcome<t3dd_alloc::MemoryAccount> {
-    Ok(t3dd_alloc::declare_account("test.frame.trim_lanes")?)
 }
 
 /// What a lot of `records` records leaves in the first lane of `slot`, through the case `case`,
@@ -427,7 +403,7 @@ fn publish_into(slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, r
 
 /// The room of the first lane of `slot`, read by exchanging it against an empty case.
 fn first_lane_room(slot: &mut FrameSlot) -> Outcome<usize> {
-    let mut case = FrameBuffer::new(lanes_account()?, 0);
+    let mut case = FrameBuffer::new(lanes_account(), 0);
     slot.publication_mut().transforms_mut().exchange(&mut case);
     Ok(case.capacity())
 }
@@ -440,7 +416,7 @@ const PEAK: usize = 8_192;
 /// `PEAK`, and the case of the step that filled it.
 fn swollen_slot() -> Outcome<(FrameSlot, FrameBuffer<TransformRecord>)> {
     let mut slot = FrameSlot::new(TrackId::from_raw(0), 8);
-    let mut case = FrameBuffer::new(lanes_account()?, PEAK);
+    let mut case = FrameBuffer::new(lanes_account(), PEAK);
     publish_into(&mut slot, &mut case, NEED);
     Ok((slot, case))
 }

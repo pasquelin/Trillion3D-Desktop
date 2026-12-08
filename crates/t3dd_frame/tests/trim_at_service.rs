@@ -1,9 +1,10 @@
-//! The trim of a track at its lot of service (`docs/design/frame.md` amendment 13 point 98 (d)
-//! and amendment 21 point 5; `ecs.md` amendment 31 points 19 and 31 (c)): the nodes of the trim
-//! of the stores in the graph of service, bound to the world of the track, which walk nothing
-//! without the trim asked, even after a request left raised; the free slots of the track lent to
-//! the lot that trims, whose room goes back on a worker, and only there where memory returns to
-//! the system; the mode of authority free to change while the graph of service is bound.
+//! The trim of a track at its lot of service (`docs/design/frame.md` amendment 13 point 98 (d),
+//! amendment 21 point 5 and amendment 37; `ecs.md` amendment 31 points 19 and 31 (c)): the nodes
+//! of the trim of the stores in the graph of service, bound to the world of the track, present
+//! only in a lot that trims, so that any other lot plans none of them, even after a request left
+//! raised; the free slots of the track lent to the lot that trims, whose room goes back on a
+//! worker, and only there where memory returns to the system; the mode of authority free to
+//! change while the graph of service is bound.
 
 #[expect(
     dead_code,
@@ -15,11 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use t3dd_alloc::{FrameBuffer, MemoryAccount, TrimReport, TrimScope, declare_account};
+use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
-use t3dd_ecs::{
-    AuthorityCheck, Component, ComponentSet, ReflectedValues, TypeRegistry, World, component_set,
-};
+use t3dd_ecs::{AuthorityCheck, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
@@ -28,27 +27,16 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{STEP_RESOURCES, StepTarget, StepTemplate};
-use t3dd_reflect::Reflect;
 use t3dd_tasks::ExclusiveOutcome;
 use t3dd_tasks::test_support::exclusive_task;
 
 use l2_common::facts::test_rules;
 use l2_common::journal::journal_lines_after;
+use l2_common::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use l2_common::{
-    INNER_LIMIT, MODULE, Probe, Rig, STEP_120, locked, lot, spec, step_graph, within, within_alone,
-    world_of,
+    INNER_LIMIT, MODULE, Probe, Rig, STEP_120, TrimOnce, locked, lot, spec, step_graph, within,
+    within_alone, world_of,
 };
-
-/// A value the entities of the tests hold: one store of columns, which the nodes of the trim
-/// of the stores empty.
-#[derive(Clone, Copy, Default, Reflect, Component)]
-#[reflect(name = "vidage.weight")]
-struct Weight {
-    value: u64,
-}
-
-/// The types of the tests.
-static VIDAGE: ComponentSet = component_set!(vidage: Weight);
 
 /// The entities made then destroyed, so that the world keeps emptied chunks well past its spare
 /// ones.
@@ -67,16 +55,8 @@ struct Seen {
     lent: Mutex<Vec<usize>>,
     /// The threads the nodes before and after node S5 ran on.
     threads: Mutex<Vec<ThreadId>>,
-    /// The room of the first lane of each lent slot after node S5.
+    /// The room of the lanes of each lent slot after node S5, in records.
     kept: Mutex<Vec<usize>>,
-}
-
-/// The account of the lanes the tests give the lent slots.
-fn lanes_account() -> MemoryAccount {
-    match declare_account("test.vidage.lanes") {
-        Ok(account) => account,
-        Err(error) => panic!("an account: {error:?}"),
-    }
 }
 
 /// Gives the first lane of `slot` `ROOM` records of room, `NEED` of them held: what a lot of
@@ -89,18 +69,17 @@ fn swell(slot: &mut FrameSlot) {
     slot.publication_mut().transforms_mut().exchange(&mut case);
 }
 
-/// The room of the first lane of `slot`, read by exchanging it against an empty case.
-fn first_lane_room(slot: &mut FrameSlot) -> usize {
-    let mut case = FrameBuffer::new(lanes_account(), 0);
-    slot.publication_mut().transforms_mut().exchange(&mut case);
-    case.capacity()
+/// The room the lanes of `slot` kept at node S5, in records: what a trim that keeps nothing
+/// gives back after it.
+fn room_kept(slot: &mut FrameSlot) -> usize {
+    slot.release_capacity_keeping(0) / size_of::<TransformRecord>()
 }
 
 /// A world of the types of the tests and of the step, under rules where memory given back
 /// returns to the system or not.
 fn trial_world(returns_to_system: bool) -> World {
     let mut types = TypeRegistry::new();
-    types.declare(&VIDAGE);
+    types.declare(&TRIM_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut rules = test_rules();
     rules.facts.returns_to_system = returns_to_system;
@@ -116,7 +95,7 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
         .for_world(&StepTarget::of(world))
         .with_node(
             ServicePlace::BeforeTrim(0),
-            "vidage.before_trim",
+            "trim_test.before_trim",
             MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
@@ -128,13 +107,13 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
         )
         .with_node(
             ServicePlace::AfterTrim,
-            "vidage.after_trim",
+            "trim_test.after_trim",
             MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
                 locked(&after.threads).push(std::thread::current().id());
                 let mut kept = locked(&after.kept);
-                kept.extend(lot.service.trim_slots.iter_mut().map(first_lane_room));
+                kept.extend(lot.service.trim_slots.iter_mut().map(room_kept));
                 Ok(ExclusiveOutcome::Continue)
             }),
         );
@@ -166,30 +145,6 @@ fn add_trimmed_track(
     }
 }
 
-/// A facade that asks the trim of `track` once.
-struct TrimOnce {
-    track: Option<TrackId>,
-}
-
-impl ServiceSource for TrimOnce {
-    fn pending(&self, track: TrackId) -> ServiceDemand {
-        if self.track == Some(track) {
-            ServiceDemand::TRIM
-        } else {
-            ServiceDemand::NONE
-        }
-    }
-
-    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
-        if demand.contains(ServiceDemand::TRIM) {
-            self.track = None;
-        }
-        ServiceBundle::new(track, demand)
-    }
-
-    fn give_back(&mut self, _bundle: ServiceBundle) {}
-}
-
 /// Plays one lot of service of `track` that trims, at `now`, until it came back.
 fn trim_once(rig: &mut Rig, track: TrackId, now: Nanos) {
     let mut facade = TrimOnce { track: Some(track) };
@@ -215,31 +170,17 @@ fn serve_once(rig: &mut Rig, track: TrackId, now: Nanos) {
 
 /// Makes then destroys `ENTITIES` entities in the world of `track`, at home: chunks emptied,
 /// which the world keeps until it is trimmed.
-fn leave_room(rig: &mut Rig, track: TrackId) {
+fn empty_chunks(rig: &mut Rig, track: TrackId) {
     let world = &mut rig.home_lot(track).world;
-    let mut made = Vec::new();
-    for value in 0..ENTITIES {
-        match world.create_now(&mut ReflectedValues(&[(Weight::DECL, &Weight { value })])) {
-            Ok(entity) => made.push(entity),
-            Err(error) => panic!("an entity: {error}"),
-        }
-    }
-    for entity in made {
-        assert!(world.destroy_now(entity).is_ok());
+    if let Err(error) = leave_room(world, ENTITIES, |value| Weight { value }) {
+        panic!("the entities: {error}");
     }
 }
 
 /// What the stores of the world of `track` still give back when the test trims them: their
 /// emptied chunks past the reserve, which the nodes of the stores give back when they walk.
-fn still_given_back(rig: &mut Rig, track: TrackId) -> u64 {
-    let mut report = TrimReport::new();
-    assert!(
-        rig.home_lot(track)
-            .world
-            .trim(TrimScope::Pools, &mut report)
-            .is_ok()
-    );
-    report.total_bytes()
+fn stores_given_back(rig: &mut Rig, track: TrackId) -> u64 {
+    still_given_back(&mut rig.home_lot(track).world, TrimScope::Pools)
 }
 
 /// The free slots of the ring of `track`.
@@ -254,44 +195,76 @@ fn free_slots(rig: &Rig, track: TrackId) -> usize {
 const STORES_GAVE: &str = "by the nodes of the stores";
 const STORES_GAVE_NOTHING: &str = "bytes: 0 by the nodes of the stores";
 
-/// Without the trim asked, the nodes of the trim of the stores plan nothing and walk no store,
-/// even when a lot before left the request raised (a lot that failed before node S5): the node
-/// before them writes the request of their own lot. With the trim asked, they give the emptied
-/// chunks back, before node S5.
+/// The batches each node of the trim of the stores of the graph of service of `track` ran in its
+/// last run, and whether the graph holds any other node than those of the template and of the
+/// tests (a node that asks the trim): read from the scheduler.
+fn store_batches(rig: &Rig, track: TrackId) -> (Vec<u32>, bool) {
+    let Some(slot) = rig.conductor.track_slots(track).map(|slots| slots.service) else {
+        panic!("the slots of the track");
+    };
+    let nodes = match rig.scheduler.graph_nodes(slot) {
+        Ok(nodes) => nodes,
+        Err(error) => panic!("the nodes of the graph of service: {error}"),
+    };
+    let stores = nodes
+        .iter()
+        .filter(|node| node.name == STORE_NODE)
+        .map(|node| node.last_batches)
+        .collect();
+    let asking = nodes.iter().any(|node| node.name.contains("request"));
+    (stores, asking)
+}
+
+/// The name of each node of the trim of the stores (`trim_nodes`).
+const STORE_NODE: &str = "ecs.trim.store";
+
+/// A lot of service without the trim holds no node that asks it, and plans none of the nodes of
+/// the trim of the stores: they are absent but in a lot that trims, and walk no store, even when
+/// a lot before left the request of the world raised (a lot that failed before node S5). With
+/// the trim asked, they give the emptied chunks back, before node S5.
 #[test]
 fn trim_nodes_plan_nothing_without_trim() {
     within_alone(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.nodes", true, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.nodes", true, &seen);
         let start = rig.conductor.time();
         // A request left raised by a lot that failed, and chunks emptied: a lot of service
         // without the trim walks no store, and the world keeps its room.
-        leave_room(&mut rig, track);
+        empty_chunks(&mut rig, track);
         rig.home_lot(track).world.set_trim_requested(true);
         let said = journal_lines_after(0, "frame", STORES_GAVE);
         let lots = l2_common::service_lots(&rig, track);
         serve_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 1);
+        let (batches, asking) = store_batches(&rig, track);
+        assert!(
+            !batches.is_empty(),
+            "the graph holds the nodes of the stores"
+        );
+        assert!(batches.iter().all(|ran| *ran == 0), "{batches:?}");
+        assert!(!asking, "no node asks the trim");
         assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said);
         assert_eq!(rig.home_lot(track).world.take_trimmed_by_nodes(), 0);
         assert!(
-            still_given_back(&mut rig, track) > 0,
+            stores_given_back(&mut rig, track) > 0,
             "the stores kept their room"
         );
         // A lot with the trim: the nodes of the stores gave the chunks back, the world nothing
         // left.
-        leave_room(&mut rig, track);
+        empty_chunks(&mut rig, track);
         let nothing = journal_lines_after(0, "frame", STORES_GAVE_NOTHING);
         trim_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 2);
+        let (batches, _) = store_batches(&rig, track);
+        assert!(batches.iter().any(|ran| *ran > 0), "{batches:?}");
         assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said + 1);
         assert_eq!(
             journal_lines_after(0, "frame", STORES_GAVE_NOTHING),
             nothing,
             "the nodes of the stores gave something back"
         );
-        assert_eq!(still_given_back(&mut rig, track), 0);
+        assert_eq!(stores_given_back(&mut rig, track), 0);
     });
 }
 
@@ -304,7 +277,7 @@ fn free_slots_are_trimmed_on_a_worker() {
         let conductor = std::thread::current().id();
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.slots", true, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.slots", true, &seen);
         let start = rig.conductor.time();
         rig.settle(start);
         let free = free_slots(&rig, track);
@@ -329,7 +302,7 @@ fn no_slot_moves_without_the_trim_request() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.no_request", true, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.no_request", true, &seen);
         let start = rig.conductor.time();
         rig.settle(start);
         let free = free_slots(&rig, track);
@@ -347,7 +320,7 @@ fn no_slot_moves_where_memory_never_returns() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.kept", false, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.kept", false, &seen);
         let start = rig.conductor.time();
         rig.settle(start);
         let free = free_slots(&rig, track);
@@ -397,7 +370,7 @@ fn an_authority_switch_passes_with_the_service_graph_bound() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.authority", true, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.authority", true, &seen);
         let start = rig.conductor.time();
         rig.settle(start);
         let Some(home) = rig.conductor.track_lot(track) else {
@@ -463,7 +436,7 @@ fn a_trim_allocates_nothing_on_the_conductor() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "vidage.conductor", true, &seen);
+        let track = add_trimmed_track(&mut rig, "trim_test.conductor", true, &seen);
         let start = rig.conductor.time();
         rig.settle(start);
         let free = free_slots(&rig, track);

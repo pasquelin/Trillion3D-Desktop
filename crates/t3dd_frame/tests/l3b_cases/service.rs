@@ -365,6 +365,7 @@ pub(crate) fn service_with_node(
     ServiceGraph {
         graph: t3dd_tasks::test_support::bound(&rig.scheduler, spec),
         main,
+        trim: None,
     }
 }
 

@@ -32,6 +32,11 @@ use t3dd_topology::CpuTopology;
 #[path = "../../tests/l2_common/facts.rs"]
 pub(crate) mod facts;
 
+/// What the tests of the trim share with the tests of integration: entities of one store,
+/// chunks emptied, the account of the lanes of the slots.
+#[path = "../../tests/l2_common/trim.rs"]
+pub(crate) mod trim;
+
 /// The commands of the tests and the entry of a file of the project, shared with the tests of
 /// L3.
 #[path = "../../tests/l3_cases/commands.rs"]

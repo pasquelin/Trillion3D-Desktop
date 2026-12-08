@@ -188,7 +188,9 @@ pub struct ServiceLoad {
     /// The free slots of the track, lent by its ring to a lot of service whose demand carries the
     /// trim where memory given back returns to the system (`FrameRing::lend_free`): node S5 gives
     /// back the room of their lanes above their need, on the worker; the conductor takes them
-    /// back on the return. Empty, without room, in every other lot.
+    /// back on the return. Empty in every other lot; without room, but after a lot that trimmed
+    /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
+    /// given back on the thread of the conductor, until the next lot that trims takes it.
     pub trim_slots: Vec<FrameSlot>,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,

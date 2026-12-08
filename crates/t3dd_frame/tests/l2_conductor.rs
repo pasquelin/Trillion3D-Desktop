@@ -3,4 +3,8 @@
 //! conductor and the test tracks and stages of `l2_common`.
 
 mod l2_cases;
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the conductor, shared whole: this program uses all of them but those of the trim of a track, which the programs of the trim use"
+)]
 mod l2_common;

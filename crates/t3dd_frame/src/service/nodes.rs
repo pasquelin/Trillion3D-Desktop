@@ -379,30 +379,10 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
 }
 
-/// The node before the parallel nodes of the trim of the stores, in a graph compiled for the
-/// world of its track (`ServiceTemplate::for_world`): it writes in the world whether the trim is
-/// asked by the demand of this lot (`World::set_trim_requested`). Written at each lot, so that a
-/// request a lot left raised — a lot that failed before node S5, which lets it down — is let down
-/// here, before any node of the stores reads it: they never walk a store unless the lot they run
-/// in asked it. One read of the demand and one store of a flag.
-pub(crate) struct TrimRequest;
-
-impl ExclusiveTask for TrimRequest {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        let lot = lot_of(input)?;
-        let asked = trim_asked(lot);
-        lot.world.set_trim_requested(asked);
-        Ok(ExclusiveOutcome::Continue)
-    }
-}
-
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
 /// track's steps; when the demand of the lot carries the trim (`ServiceDemand::TRIM`), and only
-/// then, the request of the nodes of the stores is let down, the world of the track gives back
+/// then, the request of the nodes of the stores, which the conductor raised at the launch, is let
+/// down, the world of the track gives back
 /// what it keeps beyond its need (`World::trim`), the free slots the conductor lent the lot give
 /// back the room of their lanes above their need (`FrameSlot::release_capacity_keeping`, by
 /// `frame.pipeline.trim_keep_permille`), and the journal says how much, the stores' nodes
