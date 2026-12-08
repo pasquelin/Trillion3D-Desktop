@@ -26,7 +26,7 @@ use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_tasks::BindError;
 
-use crate::change::log::{LOG_ACCOUNT, StructureLog};
+use crate::change::log::{LOG_ACCOUNT, LastRemoval, StructureLog, is_removal};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
@@ -175,6 +175,9 @@ pub(crate) struct WorldCells {
     /// The structure log (docs/design/ecs.md §3.6), written by the exclusive code, read by the
     /// readers of the steps and of the boundary.
     pub(crate) log: AtomicRefCell<StructureLog>,
+    /// The version of the last removal given to the log, read without borrowing it
+    /// (docs/design/ecs.md amendment 31 point 45).
+    pub(crate) last_removal: LastRemoval,
     /// The gaps the readers of the log met (`log_gaps` of `world.status`).
     pub(crate) log_gaps: AtomicU64,
     /// The versions under this one may miss records the log could not take while it was read
@@ -585,6 +588,7 @@ impl World {
                 rules.log_window(),
                 rules.log_max_bytes,
             )?),
+            last_removal: LastRemoval::default(),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),
@@ -686,7 +690,7 @@ impl World {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
-        match self.cells.log.exclusive() {
+        let removal = match self.cells.log.exclusive() {
             Ok(mut log) => log.append(self.version, records, bound),
             // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
             // rather than lost in silence.
@@ -694,7 +698,13 @@ impl World {
                 self.cells
                     .log_unwritten_until
                     .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
+                records.iter().any(is_removal)
             }
+        };
+        // Once the records are in the log, or their gap said: a reader of the removals that
+        // sees the version borrows the log and finds them, or the gap.
+        if removal {
+            self.cells.last_removal.note(self.version);
         }
         if self.observers.is_empty() {
             return;
