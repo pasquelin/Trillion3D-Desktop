@@ -182,8 +182,8 @@ fn a_pressure_reading_on_the_apple_systems_allocates_nothing() -> Outcome {
     let values = t3dd_alloc::test_support::desktop_values(facts.page_bytes, facts.allowed_bytes);
     let mut watcher =
         t3dd_alloc::PressureWatcher::new(&values, facts.total_bytes, facts.allowed_bytes)?;
-    // At the normal level, whatever the machine's own level now; the source is not active in
-    // the tests, so no event of the machine changes it.
+    // At the normal level, whatever the machine's own level now; the post sets the bit of the
+    // tests, so that no real event of the machine changes it from then on.
     t3dd_apple_pressure_signal::deliver_for_test(
         t3dd_apple_pressure_signal::SystemPressure::Normal,
     );

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use dispatch2::{
     _dispatch_source_type_memorypressure, DispatchObject, DispatchRetained, DispatchSource,
-    dispatch_source_memorypressure_flags_t, dispatch_source_type_t,
+    dispatch_function_t, dispatch_source_memorypressure_flags_t, dispatch_source_type_t,
 };
 
 /// A memory pressure level the system posts.
@@ -33,12 +33,20 @@ const LEVEL_BITS: u32 = 0b11;
 /// Fixed (format): the bit of the word that marks a level to read again: an event came whose
 /// flags did not tell the level.
 const TO_READ_AGAIN: u32 = 0b100;
+/// Fixed (format): the level and its mark, what tells the reader whether to read the key.
+const LEVEL_AND_MARK: u32 = LEVEL_BITS | TO_READ_AGAIN;
+/// Fixed (format): the bit of the word that says the tests hold the level: set only by
+/// [`deliver_for_test`], under the two barriers of the test aids; while it is set, the handler
+/// writes nothing, so that no real event of the machine changes a level a test posted. In a
+/// build without the test aids it is never set, and its check is one AND.
+const TESTS_HOLD: u32 = 0b1000;
 /// Fixed (format): the shift of the generation in the word, above the level and its mark.
 const GENERATION_SHIFT: u32 = 8;
 /// Fixed (format): one step of the generation in the word; it wraps after 2^24 events, far
 /// more than can come between a load and its compare-and-set.
 const ONE_GENERATION: u32 = 1 << GENERATION_SHIFT;
-/// Fixed (format): the bits of the word below its generation: the level and its mark.
+/// Fixed (format): the bits of the word below its generation: the level, its mark and the bit
+/// of the tests.
 const STATE_BITS: u32 = ONE_GENERATION - 1;
 
 impl SystemPressure {
@@ -119,7 +127,7 @@ impl Posted {
     /// again, or a level other than normal (an event the system never sent would freeze it; at
     /// normal, the system tells a rise).
     pub const fn to_read(self) -> bool {
-        self.word & STATE_BITS != HELD_NORMAL
+        self.word & LEVEL_AND_MARK != HELD_NORMAL
     }
 
     /// `level`, marked to read again or not, at the first generation, for the tests of the
@@ -141,7 +149,8 @@ impl Posted {
 }
 
 /// The word the signal holds, `NOTHING_POSTED` before the first event or reading: the level in
-/// its low bits, the mark of a level to read again, and above them a generation every event of
+/// its low bits, the mark of a level to read again, the bit of the tests (`TESTS_HOLD`, never
+/// set outside the test aids), and above them a generation every event of
 /// the source increments, so that one compare-and-set on the whole word tells any event since a
 /// load, even one that put back the same level. Relaxed everywhere: a value read alone, which
 /// orders nothing else; the reader changes it only by a compare-and-set on the whole word.
@@ -157,7 +166,7 @@ pub fn arm() -> bool {
     let mut created = false;
     let source = SOURCE.get_or_init(|| {
         created = true;
-        create()
+        create(on_pressure_event)
     });
     if created && let Some(source) = source {
         // Activated once it is in `SOURCE`.
@@ -181,33 +190,30 @@ pub fn settle(seen: Posted, read: Option<SystemPressure>) -> bool {
     settle_in(&WORD, seen, read)
 }
 
-/// [`settle`] on `word`.
+/// [`settle`] on `word`; the bit of the tests is kept as it is.
 fn settle_in(word: &AtomicU32, seen: Posted, read: Option<SystemPressure>) -> bool {
-    let generation = seen.word & !STATE_BITS;
-    let new = read.map_or(seen.word | TO_READ_AGAIN, |level| generation | level.held());
+    let kept = seen.word & !(STATE_BITS & !TESTS_HOLD);
+    let new = read.map_or(seen.word | TO_READ_AGAIN, |level| kept | level.held());
     word.compare_exchange(seen.word, new, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
 }
 
-/// Whether the tests own the level: set by [`deliver_for_test`], it makes the handler leave the
-/// word to them, so that no real event of the machine changes a level a test posted.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-static TESTS_OWN_THE_LEVEL: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Posts `level` as an event of a single flag does, for the tests of the readers of the level;
-/// from then on, the real events of the machine are left out.
+/// Posts `level` as an event of a single flag does, for the tests of the readers of the level,
+/// and sets the bit of the tests in the same update: from then on, the handler writes nothing.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub fn deliver_for_test(level: SystemPressure) {
-    TESTS_OWN_THE_LEVEL.store(true, Ordering::Relaxed);
-    take_level(&WORD, Some(level));
+    let _previous = WORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+        Some(after_event(held, Some(level)) | TESTS_HOLD)
+    });
 }
 
-/// The source of the memory pressure events, inactive, its handler set. `None` only when the
+/// The source of the memory pressure events, inactive, its handler `handler` set: the handler
+/// that writes the word is given to the source of [`arm`] alone, so that it reads the flags of
+/// that source only. `None` only when the
 /// mask of the three levels does not fit the system's word (it always does on these systems):
 /// that is the one case the reader's fallback to the key covers. Were the system to give back
 /// NULL, `dispatch2` would panic; it does not with these arguments (the `// SAFETY:` below).
-fn create() -> Option<DispatchRetained<DispatchSource>> {
+fn create(handler: dispatch_function_t) -> Option<DispatchRetained<DispatchSource>> {
     let mask = LEVEL_FLAGS
         .into_iter()
         .try_fold(0_usize, |mask, (flag, _)| {
@@ -225,18 +231,14 @@ fn create() -> Option<DispatchRetained<DispatchSource>> {
     // system asks; the source of `arm` is then kept for the whole process (it lives in a
     // `static`).
     let source = unsafe { DispatchSource::new(kind, 0, mask, None) };
-    source.set_event_handler_f(on_pressure_event);
+    source.set_event_handler_f(handler);
     Some(source)
 }
 
-/// The handler the system calls on a thread of its own at each event, outside any frame. It
-/// reads nothing of the system and allocates nothing: the flags of the event, one atomic
-/// update. No lock, nothing that can unwind.
+/// The handler of the source of [`arm`], which the system calls on a thread of its own at each
+/// event, outside any frame. It reads nothing of the system and allocates nothing: the flags of
+/// the event, one atomic update. No lock, nothing that can unwind.
 extern "C" fn on_pressure_event(_context: *mut c_void) {
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    if TESTS_OWN_THE_LEVEL.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(Some(source)) = SOURCE.get() else {
         return;
     };
@@ -245,15 +247,22 @@ extern "C" fn on_pressure_event(_context: *mut c_void) {
 
 /// Takes an event into `word`, its generation incremented: the level of its single flag, its
 /// mark cleared (`Some`); else (`None`, merged flags) the level held kept and marked to read
-/// again, which the reader settles at its next pass from the key.
+/// again, which the reader settles at its next pass from the key. Nothing is written while the
+/// bit of the tests is set: the check and the write are one update.
 fn take_level(word: &AtomicU32, level: Option<SystemPressure>) {
     let _previous = word.try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
-        let generation = (held & !STATE_BITS).wrapping_add(ONE_GENERATION);
-        Some(match level {
-            Some(level) => generation | level.held(),
-            None => generation | (held & LEVEL_BITS) | TO_READ_AGAIN,
-        })
+        (held & TESTS_HOLD == 0).then(|| after_event(held, level))
     });
+}
+
+/// The word after an event on `held`: its generation incremented; the level of the event, its
+/// mark cleared (`Some`), or the level held, marked (`None`); the bit of the tests kept.
+const fn after_event(held: u32, level: Option<SystemPressure>) -> u32 {
+    let kept = (held & !STATE_BITS).wrapping_add(ONE_GENERATION) | (held & TESTS_HOLD);
+    match level {
+        Some(level) => kept | level.held(),
+        None => kept | (held & LEVEL_BITS) | TO_READ_AGAIN,
+    }
 }
 
 #[cfg(test)]
@@ -332,9 +341,32 @@ mod tests {
     }
 
     #[test]
+    fn while_the_tests_hold_the_level_an_event_writes_nothing() {
+        let word = AtomicU32::new(HELD_CRITICAL | TESTS_HOLD);
+        let before = held(&word);
+        // A real event of the machine, read in the same update as the bit: nothing written.
+        take_level(&word, Some(SystemPressure::Normal));
+        assert_eq!(held(&word), before);
+        // The reader still reads the key under pressure, and its settling keeps the bit.
+        assert!(before.to_read());
+        assert!(settle_in(&word, before, Some(SystemPressure::Normal)));
+        assert_eq!(held(&word).word & TESTS_HOLD, TESTS_HOLD);
+        // At normal, held by the tests, the key is not read.
+        assert!(!held(&word).to_read());
+        // A test's own post keeps the bit and counts as an event.
+        assert_eq!(
+            after_event(HELD_NORMAL | TESTS_HOLD, Some(SystemPressure::Warning)),
+            ONE_GENERATION | HELD_WARNING | TESTS_HOLD
+        );
+    }
+
+    /// A handler that writes nothing, for a source of a test's own.
+    extern "C" fn ignore_event(_context: *mut c_void) {}
+
+    #[test]
     fn a_source_of_its_own_activates() {
         // A source of this test alone, activated without anything posted: the system takes it.
-        let source = create();
+        let source = create(ignore_event);
         assert!(source.is_some());
         if let Some(source) = source {
             source.activate();

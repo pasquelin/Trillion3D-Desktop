@@ -34,6 +34,10 @@ fn a_level_without_its_event_back_is_read_again_from_the_key()
     let poll = watcher.poll(false);
     let after = kernel_pressure_now();
     assert_eq!(poll.reading.source, PressureSource::KernelLevel);
+    // Both readings around the pass come from the key, not from a failed reading taken as
+    // normal.
+    assert_eq!(before.source, PressureSource::KernelLevel);
+    assert_eq!(after.source, PressureSource::KernelLevel);
     let read = poll.reading.level;
     assert!(read == before.level || read == after.level, "{read:?}");
     assert_eq!(poll.in_force, read);

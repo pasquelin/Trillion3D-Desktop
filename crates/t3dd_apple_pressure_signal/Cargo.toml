@@ -23,7 +23,9 @@ dispatch2 = { workspace = true, features = ["alloc"] }
 
 [features]
 # For the tests of `t3dd_alloc` only, asked by a dev-dependency: `deliver_for_test`, which
-# posts a level as the system's handler does. What it opens is under
+# posts a level as an event of a single flag does and sets the bit of the tests in the same
+# update, so that the source, active as everywhere, writes nothing from then on; and
+# `Posted::for_test`. What it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build
 # holds it (docs/regles/07-conventions-rust.md).
 test-support = []
