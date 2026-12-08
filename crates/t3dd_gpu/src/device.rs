@@ -9,6 +9,7 @@ use std::sync::Arc;
 use t3dd_base::MonotonicClock;
 use t3dd_collections::BoundedQueue;
 
+use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
@@ -176,6 +177,13 @@ impl GpuDevice {
             widen_limit(limits.upload_align_bytes),
             widen_limit(limits.copy_row_pitch_align_bytes),
         )
+    }
+
+    /// The table of the native objects of its realization now (`native_table` of `gpu.status`):
+    /// its slots, those whose generations are spent, the epoch reached where the realization
+    /// keeps epochs. One indirect call and a few atomic loads, off the image.
+    pub fn native_table(&self) -> NativeTableReading {
+        self.backend.native_table()
     }
 
     /// The realization's device, cold, never on the path of an image: only the realization

@@ -1394,6 +1394,13 @@ fn the_reference_carries_every_method() {
         ReserveCount { free: 0, places: 0 },
         "count_background_reserves: no reservoir on another queue"
     );
+    // The sixteenth method of the objects: its table, without epochs.
+    let table = reference.native_table();
+    assert_eq!(
+        (table.slots, table.reached_epoch),
+        (u64::from(reference.objects.capacity()), None),
+        "native_table: {table:?}"
+    );
 }
 
 #[test]

@@ -18,8 +18,8 @@ use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64};
 use t3dd_collections::RankStock;
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, Released, ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot,
+    NativeTableReading, NativeWait, NotYet, Released, ResourceDesc,
 };
 use crate::binding::ViewResource;
 use crate::memory::kinds::{BufferUsage, MemoryKind, TextureUsage};
@@ -182,6 +182,9 @@ pub(super) struct ReferenceObjects {
     neutral_buffer_bytes: u32,
     budget: AtomicU64,
     used: AtomicU64,
+    /// The slots whose generation reached its end, never given back: `spent_slots` of
+    /// `native_table`.
+    spent: AtomicU64,
 }
 
 impl core::fmt::Debug for ReferenceObjects {
@@ -267,6 +270,7 @@ impl ReferenceObjects {
             neutral_buffer_bytes: sizes.neutral_buffer_bytes,
             budget: AtomicU64::new(budget),
             used: AtomicU64::new(0),
+            spent: AtomicU64::new(0),
         })
     }
 
@@ -631,6 +635,19 @@ impl ReferenceObjects {
         self.words[rank].store(freed.pack(), Ordering::SeqCst);
         if next.is_some() {
             self.give_back(rank);
+        } else {
+            // Relaxed: a count shown by `gpu.status`, never a proof; off the image.
+            self.spent.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Its table now: its capacity and its slots spent; it keeps no epochs.
+    pub(super) fn native_table(&self) -> NativeTableReading {
+        NativeTableReading {
+            slots: u64::from(self.capacity()),
+            // Relaxed: a count shown, never a proof.
+            spent_slots: self.spent.load(Ordering::Relaxed),
+            reached_epoch: None,
         }
     }
 
@@ -789,5 +806,47 @@ fn content_of(cell: &AtomicU64) -> CaseContent {
             rank: u32::try_from(held & u64::from(u32::MAX)).unwrap_or(0),
             generation: u32::try_from(held >> u32::BITS).unwrap_or(0),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::retire::tests::{buffer_desc, device, reference};
+
+    /// Fixed (test): the bytes of the buffer of the test.
+    const BYTES: u64 = 256;
+
+    /// `spent_slots` of `native_table` (`docs/design/gpu.md` amendment 34 line 9 (d)): a slot
+    /// led to the end of its generations, then released, is counted once and never given back.
+    /// Fault seen failing: the counter never written, `spent_slots` stays 0.
+    #[test]
+    fn the_reference_counts_its_spent_slots() {
+        let device = device(&DeviceOptions::default());
+        let table = &reference(&device).objects;
+        let before = table.native_table();
+        assert_eq!(before.spent_slots, 0);
+        assert_eq!(before.slots, u64::from(table.capacity()));
+        assert_eq!(before.reached_epoch, None);
+        let desc = buffer_desc(BYTES);
+        let made = table
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: false,
+            })
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        // Its word carried to its last generation, as the end of its many lives leaves it.
+        let rank = widen(made.rank());
+        let last = Word {
+            generation: u32::MAX,
+            ..Word::unpack(table.words[rank].load(Ordering::SeqCst))
+        };
+        table.words[rank].store(last.pack(), Ordering::SeqCst);
+        let slot = NativeSlot::new(made.rank(), u32::MAX, made.device());
+        assert_eq!(table.retire(slot), Ok(()));
+        assert_eq!(table.release(slot), Ok(Released::Gone));
+        assert_eq!(table.native_table().spent_slots, 1);
     }
 }
