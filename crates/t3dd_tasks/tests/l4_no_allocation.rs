@@ -197,21 +197,25 @@ fn waited_steps() -> Result<usize, TaskError> {
     for _ in 0..WAITED_WARM_ROUNDS {
         round()?;
     }
+    // Read before the window: reading the status allocates.
+    let warm = scheduler.status().jobs;
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     for _ in 0..WAITED_COUNTED_ROUNDS {
         round()?;
     }
     let allocated = window.allocated_bytes();
     // Under a load, a first step may go to a worker of service while the waited worker is not
-    // free yet, and its job is then never sent back: the phase asks that some were.
+    // free yet, and its job is then never sent back: the counted rounds, the window open, must
+    // have played some on the waited worker and sent some back — never nothing, which would
+    // prove nothing.
     let jobs = scheduler.status().jobs;
     assert!(
-        jobs.waited_tasks_run > 0,
-        "no step played by the waited worker"
+        jobs.waited_tasks_run > warm.waited_tasks_run,
+        "no step played by the waited worker in the window"
     );
     assert!(
-        jobs.waited_jobs_demoted > 0,
-        "no job sent back to the service"
+        jobs.waited_jobs_demoted > warm.waited_jobs_demoted,
+        "no job sent back to the service in the window"
     );
     drop(scheduler);
     Ok(allocated)
