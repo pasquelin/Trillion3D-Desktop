@@ -69,6 +69,7 @@ pub type BackendMaker = fn() -> Result<Box<dyn WindowBackend>, WindowError>;
 
 /// The module `window`, over the maker of its realisation: winit here, a kit elsewhere, the
 /// reference realisation in the tests.
+#[derive(Debug)]
 pub struct WindowModule {
     make_backend: BackendMaker,
 }
@@ -77,12 +78,6 @@ impl WindowModule {
     /// The module whose loop runs on the realisation `make_backend` makes.
     pub const fn new(make_backend: BackendMaker) -> Self {
         Self { make_backend }
-    }
-}
-
-impl core::fmt::Debug for WindowModule {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("WindowModule").finish_non_exhaustive()
     }
 }
 
@@ -370,20 +365,14 @@ impl RunningModule for Running {
     ) {
         let shared = &self.client.shared;
         if let Some(base) = value_as::<WindowBaseSettings>(values) {
-            shared.apply_base(
-                base.close_policy,
-                base.initial_size_permille,
-                shared.pixels_per_line(),
-            );
+            shared.apply_base(base.close_policy, base.initial_size_permille);
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
                 state.follow(base);
             }
         } else if let Some(display) = value_as::<WindowDisplaySettings>(values) {
             shared.displays.set_read_retries(display.read_retries);
         } else if let Some(scroll) = value_as::<WindowScrollSettings>(values) {
-            shared
-                .pixels_per_line
-                .store(scroll.pixels_per_line.to_bits(), Ordering::Relaxed);
+            shared.set_pixels_per_line(scroll.pixels_per_line);
         }
     }
 

@@ -92,10 +92,12 @@ impl ModeNumber {
 
     /// The mode of its number, on `display`.
     fn mode(number: u8, display: Option<DisplayKey>) -> WindowMode {
-        match number {
-            1 => WindowMode::Borderless { display },
-            2 => WindowMode::Exclusive { display },
-            _ => WindowMode::Windowed,
+        if number == Self::Borderless as u8 {
+            WindowMode::Borderless { display }
+        } else if number == Self::Exclusive as u8 {
+            WindowMode::Exclusive { display }
+        } else {
+            WindowMode::Windowed
         }
     }
 }
@@ -187,11 +189,7 @@ pub(crate) enum BoardRead {
 
 /// The longest prefix of `title` of at most `bytes` bytes, cut at the bound of a character.
 pub(crate) fn bounded_title(title: &str, bytes: usize) -> &str {
-    let mut end = title.len().min(bytes);
-    while !title.is_char_boundary(end) {
-        end -= 1;
-    }
-    &title[..end]
+    &title[..title.floor_char_boundary(bytes)]
 }
 
 /// The shared side of the table.
@@ -386,7 +384,8 @@ impl WindowBoard {
             return BoardRead::Read(WindowView {
                 id,
                 created: state != SlotState::Asked,
-                title: String::from_utf8_lossy(&title).into_owned(),
+                title: String::from_utf8(title)
+                    .unwrap_or_else(|torn| String::from_utf8_lossy(torn.as_bytes()).into_owned()),
                 size_px: [width, height],
                 position_px: [x.cast_signed(), y.cast_signed()],
                 scale,
@@ -550,7 +549,7 @@ impl WindowTable {
     /// Notes for every window the display that holds its centre in `displays`, the list just
     /// read.
     pub(crate) fn place_on(&mut self, displays: &[DisplayInfo]) {
-        for slot in &mut self.slots {
+        for slot in self.slots.iter_mut().filter(|slot| slot.id.is_some()) {
             let centre = centre_of(slot.described.position_px, slot.described.size_px);
             slot.on_display = displays
                 .iter()

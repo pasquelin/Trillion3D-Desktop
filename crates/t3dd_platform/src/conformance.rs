@@ -566,6 +566,15 @@ mod tests {
                 .display_reads
                 .load(Ordering::Relaxed)
         }
+
+        /// The changes of the displays the loop published.
+        fn display_changes(&self) -> u64 {
+            self.client
+                .shared
+                .counts
+                .display_changes_published
+                .load(Ordering::Relaxed)
+        }
     }
 
     /// The fronts of keys in `records`: (code, down, synthetic, window).
@@ -779,15 +788,7 @@ mod tests {
         // change does: the facts and the events are never lost at the start.
         let driven = Driven::on(1, vec![display()], 1.0);
         assert_eq!(driven.display_reads(), 1);
-        assert_eq!(
-            driven
-                .client
-                .shared
-                .counts
-                .display_changes_published
-                .load(Ordering::Relaxed),
-            1
-        );
+        assert_eq!(driven.display_changes(), 1);
     }
 
     #[test]

@@ -310,20 +310,37 @@ impl PumpCore {
         let Some(next) = self.shared.link.next.pop() else {
             return;
         };
-        let Ok(life) = next.downcast::<LifeState>() else {
-            return;
-        };
         self.close_all(out);
         self.finish();
-        let clock = self.clock;
-        #[cfg(any(test, feature = "conformance"))]
-        let writer = self.turn_writer.take();
-        let report = self.report;
-        *self = Self::new(*life, clock);
-        self.report = report;
+        // The fields of a life replaced, those of the loop (its clock, its report, its writer of
+        // turns) kept: the destructuring names every field, so that a new one is placed here.
+        let Self {
+            shared,
+            table,
+            displays,
+            clock: _,
+            producers,
+            translator,
+            outlets,
+            displays_dirty,
+            started,
+            report: _,
+            #[cfg(any(test, feature = "conformance"))]
+                turn_writer: _,
+            #[cfg(any(test, feature = "conformance"))]
+            due,
+        } = Self::new(*next, self.clock);
+        self.shared = shared;
+        self.table = table;
+        self.displays = displays;
+        self.producers = producers;
+        self.translator = translator;
+        self.outlets = outlets;
+        self.displays_dirty = displays_dirty;
+        self.started = started;
         #[cfg(any(test, feature = "conformance"))]
         {
-            self.turn_writer = writer;
+            self.due = due;
         }
         // The waker of the loop is the link's, which the new life shares: nothing to set.
     }
@@ -530,7 +547,7 @@ impl PumpCore {
         while let Some(request) = self.shared.requests.pop() {
             applied = true;
             match request {
-                Request::Create { id, spec } => self.create(id, &spec, out),
+                Request::Create { id, spec } => self.create(id, spec, out),
                 Request::Change { id, changes } => self.change(id, &changes, out),
                 Request::Destroy { id } => self.close(id, out),
                 Request::RereadDisplays => self.displays_dirty = true,
@@ -637,11 +654,10 @@ impl PumpCore {
 
     /// Creates the window `id`, its slot reserved by its client; what the system gave it is what
     /// the commands read.
-    fn create(&mut self, id: WindowId, spec: &WindowSpec, out: &mut dyn NativeWindows) {
+    fn create(&mut self, id: WindowId, mut spec: WindowSpec, out: &mut dyn NativeWindows) {
         if self.displays_dirty {
             self.reread_displays(out);
         }
-        let mut spec = spec.clone();
         if spec.size_px.is_none() {
             spec.size_px = self.initial_size();
         }
@@ -690,48 +706,53 @@ impl PumpCore {
         let Some(native) = self.table.native_of(id) else {
             return;
         };
+        let Some((slot, _)) = self.table.find(native) else {
+            return;
+        };
+        let Some(described) = self.table.described_mut(slot) else {
+            return;
+        };
+        // Every change applied to one description, written to the board once, then told.
+        let mut title = None;
+        let mut visible = None;
+        let mut mode_changed = false;
         for change in changes {
             if out.change(native, change).is_err() {
                 continue;
             }
-            let Some((slot, _)) = self.table.find(native) else {
-                return;
-            };
-            let Some(described) = self.table.described_mut(slot) else {
-                return;
-            };
             match change {
+                WindowChange::Title(text) => title = Some(&**text),
                 WindowChange::Cursor(mode) => described.cursor = *mode,
                 WindowChange::Ime(on) => set_flag(&mut described.flags, flag::IME, *on),
                 WindowChange::Decorations(on) => {
                     set_flag(&mut described.flags, flag::DECORATED, *on);
                 }
-                WindowChange::Visible(on) => set_flag(&mut described.flags, flag::VISIBLE, *on),
+                WindowChange::Visible(on) => {
+                    set_flag(&mut described.flags, flag::VISIBLE, *on);
+                    visible = Some(*on);
+                }
                 WindowChange::Minimized(on) => {
                     set_flag(&mut described.flags, flag::MINIMIZED, *on);
                 }
                 WindowChange::Maximized(on) => {
                     set_flag(&mut described.flags, flag::MAXIMIZED, *on);
                 }
-                WindowChange::Mode(mode) => described.set_mode(*mode),
-                WindowChange::Title(_)
-                | WindowChange::Size(_)
+                WindowChange::Mode(mode) => {
+                    described.set_mode(*mode);
+                    mode_changed = true;
+                }
+                WindowChange::Size(_)
                 | WindowChange::Position(_)
                 | WindowChange::Focus
                 | WindowChange::Attention(_) => {}
             }
-            let title = match change {
-                WindowChange::Title(title) => Some(&**title),
-                _ => None,
-            };
-            self.shared.board.describe(slot, described, title);
-            match change {
-                WindowChange::Visible(on) => {
-                    self.tell(facts::Topic::VisibilityChanged, id, u64::from(*on));
-                }
-                WindowChange::Mode(_) => self.tell(facts::Topic::ModeChanged, id, 0),
-                _ => {}
-            }
+        }
+        self.shared.board.describe(slot, described, title);
+        if let Some(on) = visible {
+            self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
+        }
+        if mode_changed {
+            self.tell(facts::Topic::ModeChanged, id, 0);
         }
     }
 
@@ -765,9 +786,10 @@ impl PumpCore {
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
         while let Some(id) = self.table.first_open() {
             self.close(id, out);
-            if self.table.native_of(id).is_some() {
-                // A window whose slot moved under it: forget it, never loop on it.
-                self.table.close(id);
+            // A window the board no longer says open: its window of the system destroyed all the
+            // same, never left behind, never looped on.
+            if let Some(native) = self.table.close(id) {
+                out.destroy(native);
             }
         }
     }
@@ -776,11 +798,8 @@ impl PumpCore {
 /// Applies the settings of a life the loop reads on the board it shares with the commands.
 fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
     shared.displays.set_read_retries(settings.read_retries);
-    shared.apply_base(
-        settings.close_policy,
-        settings.initial_size_permille,
-        settings.pixels_per_line,
-    );
+    shared.apply_base(settings.close_policy, settings.initial_size_permille);
+    shared.set_pixels_per_line(settings.pixels_per_line);
 }
 
 /// Sets or clears `bit` in `flags`.

@@ -177,7 +177,7 @@ pub(crate) struct PumpCounts {
 }
 
 /// What a life of the module hands the loop already running when it is switched on again.
-pub(crate) type NextLife = Box<dyn core::any::Any + Send>;
+pub(crate) type NextLife = Box<crate::pump::LifeState>;
 
 /// What every life of the module shares with the loop, for the life of the engine: what wakes it,
 /// what asks it to leave, whether it left on a fault, and the state of a next life.
@@ -296,19 +296,18 @@ impl PumpShared {
         }
     }
 
-    /// Applies `window.close_policy`, `window.initial_size_permille` and
-    /// `window.scroll.pixels_per_line`, as the module last read them: by the loop as it is made,
-    /// by the module when the settings change.
-    pub(crate) fn apply_base(
-        &self,
-        close_policy: ClosePolicy,
-        initial_size_permille: u16,
-        pixels_per_line: f32,
-    ) {
+    /// Applies `window.close_policy` and `window.initial_size_permille`, as the module last read
+    /// them: by the loop as it is made, by the module when the settings change.
+    pub(crate) fn apply_base(&self, close_policy: ClosePolicy, initial_size_permille: u16) {
         self.close_stops
             .store(close_policy == ClosePolicy::Stop, Ordering::Relaxed);
         self.size_permille
             .store(u32::from(initial_size_permille), Ordering::Relaxed);
+    }
+
+    /// Applies `window.scroll.pixels_per_line`, as the module last read it: by the loop as it is
+    /// made, by the module when the setting changes.
+    pub(crate) fn set_pixels_per_line(&self, pixels_per_line: f32) {
         self.pixels_per_line
             .store(pixels_per_line.to_bits(), Ordering::Relaxed);
     }
@@ -541,11 +540,8 @@ impl WindowClient {
         }
     }
 
-    /// Whether `id` names a window asked or open, the loop serving.
+    /// Whether `id` names a window asked or open; whether the loop serves is `post`'s to say.
     fn live(&self, id: WindowId) -> Result<(), WindowError> {
-        if self.shared.link.failed.load(Ordering::Acquire) {
-            return Err(loop_failed());
-        }
         match self.shared.board.state_of(id) {
             Some(SlotState::Asked | SlotState::Open) => Ok(()),
             _ => Err(stale()),

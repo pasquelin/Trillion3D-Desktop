@@ -80,7 +80,7 @@ mod set {
             state
                 .client
                 .window(id)
-                .map(|view| WindowEntry::of(&view))
+                .map(WindowEntry::of)
                 .map_err(refused)
         })?
     }
@@ -281,7 +281,7 @@ mod set {
         result.window = ctx.with_module_state::<WindowState, _>(|state| {
             let view = state.client.window(id).map_err(refused)?;
             state.client.request_destroy(id).map_err(refused)?;
-            Ok::<WindowEntry, CommandError>(WindowEntry::of(&view))
+            Ok::<WindowEntry, CommandError>(WindowEntry::of(view))
         })??;
         Ok(Applied::Done)
     }

@@ -140,12 +140,12 @@ pub(crate) struct WindowEntry {
 }
 
 impl WindowEntry {
-    /// The entry of `view`.
-    pub(crate) fn of(view: &WindowView) -> Self {
+    /// The entry of `view`, its title moved in.
+    pub(crate) fn of(view: WindowView) -> Self {
         Self {
             id: id_text(view.id),
             state: if view.created { "open" } else { "asked" }.to_owned(),
-            title: view.title.clone(),
+            title: view.title,
             size_px: view.size_px.to_vec(),
             position_px: view.position_px.to_vec(),
             scale: view.scale,
@@ -296,7 +296,7 @@ impl WindowState {
         let mut views = Vec::new();
         self.client.windows(&mut views);
         WindowList {
-            windows: views.iter().map(WindowEntry::of).collect(),
+            windows: views.into_iter().map(WindowEntry::of).collect(),
         }
     }
 
@@ -319,17 +319,6 @@ impl WindowState {
     }
 }
 
-/// The mode of its name, on `display`: a display named for a mode that takes none is refused.
-pub(crate) fn mode_of(name: &str, display: Option<DisplayKey>) -> Result<WindowMode, CommandError> {
-    match (name, display) {
-        ("windowed", None) => Ok(WindowMode::Windowed),
-        ("windowed", Some(_)) => Err(bad_argument("display")),
-        ("borderless", _) => Ok(WindowMode::Borderless { display }),
-        ("exclusive", _) => Ok(WindowMode::Exclusive { display }),
-        _ => Err(bad_argument("mode")),
-    }
-}
-
 /// The mode of the arguments `mode` and `display`: a display without a mode that takes it is
 /// refused.
 pub(crate) fn mode_arg(
@@ -337,10 +326,13 @@ pub(crate) fn mode_arg(
     display: Option<u64>,
 ) -> Result<Option<WindowMode>, CommandError> {
     let display = display.map(DisplayKey);
-    match mode {
-        Some(name) => mode_of(name, display).map(Some),
-        None if display.is_some() => Err(bad_argument("display")),
-        None => Ok(None),
+    match (mode, display) {
+        (None, None) => Ok(None),
+        (None | Some("windowed"), Some(_)) => Err(bad_argument("display")),
+        (Some("windowed"), None) => Ok(Some(WindowMode::Windowed)),
+        (Some("borderless"), _) => Ok(Some(WindowMode::Borderless { display })),
+        (Some("exclusive"), _) => Ok(Some(WindowMode::Exclusive { display })),
+        (Some(_), _) => Err(bad_argument("mode")),
     }
 }
 
@@ -435,27 +427,16 @@ impl SetAsked<'_> {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
-    use std::sync::Arc;
 
     use super::{WindowEntry, WindowState, mode_arg, spec_of, window_of};
-    use crate::client::{
-        LoopLink, PumpShared, Sizes, WindowClient, WindowId, WindowMode, WindowView,
-    };
+    use crate::client::{WindowId, WindowMode, WindowView};
     use crate::cursor::CursorMode;
     use crate::display::DisplayKey;
     use crate::settings::WindowBaseSettings;
 
     fn state() -> WindowState {
         let one = NonZeroUsize::MIN;
-        let sizes = Sizes {
-            windows: one,
-            requests: one,
-            displays: one,
-            title_bytes: one,
-        };
-        let client = WindowClient {
-            shared: Arc::new(PumpShared::new(sizes, Arc::new(LoopLink::new()))),
-        };
+        let client = crate::conformance::test_client(one, one, one, one);
         let base = WindowBaseSettings {
             title_max_bytes: 8,
             ..WindowBaseSettings::default()
@@ -514,7 +495,7 @@ mod tests {
             decorations: false,
             holders: 1,
         };
-        let entry = WindowEntry::of(&view);
+        let entry = WindowEntry::of(view.clone());
         let mode = mode_arg(Some(&entry.mode), entry.display).ok().flatten();
         let Ok(spec) = spec_of(
             &state,

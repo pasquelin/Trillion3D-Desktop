@@ -37,23 +37,13 @@ use crate::backend::{
 };
 use crate::client::{AttentionKind, WindowChange, WindowMode, WindowSpec};
 use crate::codes;
-use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
+use crate::cursor::{CursorGrab, CursorMode, CursorPlan, cursor_plan};
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable, HdrCaps,
 };
 
 /// Fixed (math): the millihertz of a hertz.
 const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
-
-/// Fixed (format): the buttons of the mouse winit names, in the order of their positions, 0 the
-/// first.
-const BUTTONS: &[MouseButton] = &[
-    MouseButton::Left,
-    MouseButton::Right,
-    MouseButton::Middle,
-    MouseButton::Back,
-    MouseButton::Forward,
-];
 
 /// Fixed (format): the first code of a button of evdev (`BTN_MOUSE`, 0x110), which winit gives
 /// as is for a button it does not name under Wayland: such a button is its position past it.
@@ -319,6 +309,7 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(entry) = self.windows.get(&id)
                     && entry.focused
+                    && entry.held != Held::BySystem
                 {
                     hold_cursor(&entry.window, entry.held, position);
                 }
@@ -425,18 +416,19 @@ fn hold_cursor(window: &Window, held: Held, at: PhysicalPosition<f64>) {
     }
 }
 
-/// The button of the mouse by its position: the buttons winit names, then, past them, its
-/// number, a code of evdev brought back to its position.
+/// The button of the mouse by its position. Fixed (format): the buttons winit names, 0 the first;
+/// past them, its number, a code of evdev brought back to its position.
 fn button_of(button: MouseButton) -> u8 {
-    if let MouseButton::Other(n) = button {
-        let position = n.checked_sub(EVDEV_FIRST_BUTTON).unwrap_or(n);
-        return u8::try_from(position).unwrap_or(u8::MAX);
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        MouseButton::Other(n) => {
+            u8::try_from(n.checked_sub(EVDEV_FIRST_BUTTON).unwrap_or(n)).unwrap_or(u8::MAX)
+        }
     }
-    BUTTONS
-        .iter()
-        .position(|named| *named == button)
-        .and_then(|at| u8::try_from(at).ok())
-        .unwrap_or(u8::MAX)
 }
 
 /// The windows of winit, lent to the shared code for a batch of requests.
@@ -567,28 +559,30 @@ impl NativeWindows for Natives<'_> {
 /// lock the system refuses is a confinement by the system, hidden and recentred; a confinement
 /// the system refuses (macOS) is held by the engine, on the inner edge.
 fn set_cursor(window: &Window, mode: CursorMode) -> Held {
+    let grab = |plan: &CursorPlan| {
+        window
+            .set_cursor_grab(match plan.grab {
+                CursorGrab::Free => CursorGrabMode::None,
+                CursorGrab::Confined => CursorGrabMode::Confined,
+                CursorGrab::Locked => CursorGrabMode::Locked,
+            })
+            .is_ok()
+    };
     let mut plan = cursor_plan(mode, true);
-    let grabbed = match plan.grab {
-        CursorGrab::Free => window.set_cursor_grab(CursorGrabMode::None),
-        CursorGrab::Confined => window.set_cursor_grab(CursorGrabMode::Confined),
-        CursorGrab::Locked => window.set_cursor_grab(CursorGrabMode::Locked),
-    };
-    let held = match (grabbed, plan.grab) {
-        (Ok(()), _) => Held::BySystem,
-        (Err(_), CursorGrab::Locked) => {
-            plan = cursor_plan(mode, false);
-            // Confined by the system when it can; recentred by the engine either way, which keeps
-            // the cursor inside too.
-            let _confined = window.set_cursor_grab(CursorGrabMode::Confined);
-            Held::Recentred
-        }
-        (Err(_), _) => Held::Confined,
-    };
+    let mut grabbed = grab(&plan);
+    if !grabbed && plan.grab == CursorGrab::Locked {
+        plan = cursor_plan(mode, false);
+        // Confined by the system when it can; recentred by the engine either way, which keeps
+        // the cursor inside too.
+        grabbed = grab(&plan);
+    }
     window.set_cursor_visible(plan.visible);
-    if plan.recenter && held == Held::BySystem {
+    if plan.recenter {
         Held::Recentred
+    } else if grabbed {
+        Held::BySystem
     } else {
-        held
+        Held::Confined
     }
 }
 
@@ -655,170 +649,179 @@ fn info_of(monitor: &MonitorHandle) -> DisplayInfo {
     }
 }
 
-/// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
-/// position, the code of its records; a key without a usage there is not written. One key per
-/// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
-const USAGES: &[(KeyCode, u16)] = &[
-    (KeyCode::KeyA, 0x04),
-    (KeyCode::KeyB, 0x05),
-    (KeyCode::KeyC, 0x06),
-    (KeyCode::KeyD, 0x07),
-    (KeyCode::KeyE, 0x08),
-    (KeyCode::KeyF, 0x09),
-    (KeyCode::KeyG, 0x0A),
-    (KeyCode::KeyH, 0x0B),
-    (KeyCode::KeyI, 0x0C),
-    (KeyCode::KeyJ, 0x0D),
-    (KeyCode::KeyK, 0x0E),
-    (KeyCode::KeyL, 0x0F),
-    (KeyCode::KeyM, 0x10),
-    (KeyCode::KeyN, 0x11),
-    (KeyCode::KeyO, 0x12),
-    (KeyCode::KeyP, 0x13),
-    (KeyCode::KeyQ, 0x14),
-    (KeyCode::KeyR, 0x15),
-    (KeyCode::KeyS, 0x16),
-    (KeyCode::KeyT, 0x17),
-    (KeyCode::KeyU, 0x18),
-    (KeyCode::KeyV, 0x19),
-    (KeyCode::KeyW, 0x1A),
-    (KeyCode::KeyX, 0x1B),
-    (KeyCode::KeyY, 0x1C),
-    (KeyCode::KeyZ, 0x1D),
-    (KeyCode::Digit1, 0x1E),
-    (KeyCode::Digit2, 0x1F),
-    (KeyCode::Digit3, 0x20),
-    (KeyCode::Digit4, 0x21),
-    (KeyCode::Digit5, 0x22),
-    (KeyCode::Digit6, 0x23),
-    (KeyCode::Digit7, 0x24),
-    (KeyCode::Digit8, 0x25),
-    (KeyCode::Digit9, 0x26),
-    (KeyCode::Digit0, 0x27),
-    (KeyCode::Enter, 0x28),
-    (KeyCode::Escape, 0x29),
-    (KeyCode::Backspace, 0x2A),
-    (KeyCode::Tab, 0x2B),
-    (KeyCode::Space, 0x2C),
-    (KeyCode::Minus, 0x2D),
-    (KeyCode::Equal, 0x2E),
-    (KeyCode::BracketLeft, 0x2F),
-    (KeyCode::BracketRight, 0x30),
-    (KeyCode::Backslash, 0x31),
-    (KeyCode::Semicolon, 0x33),
-    (KeyCode::Quote, 0x34),
-    (KeyCode::Backquote, 0x35),
-    (KeyCode::Comma, 0x36),
-    (KeyCode::Period, 0x37),
-    (KeyCode::Slash, 0x38),
-    (KeyCode::CapsLock, 0x39),
-    (KeyCode::F1, 0x3A),
-    (KeyCode::F2, 0x3B),
-    (KeyCode::F3, 0x3C),
-    (KeyCode::F4, 0x3D),
-    (KeyCode::F5, 0x3E),
-    (KeyCode::F6, 0x3F),
-    (KeyCode::F7, 0x40),
-    (KeyCode::F8, 0x41),
-    (KeyCode::F9, 0x42),
-    (KeyCode::F10, 0x43),
-    (KeyCode::F11, 0x44),
-    (KeyCode::F12, 0x45),
-    (KeyCode::PrintScreen, 0x46),
-    (KeyCode::ScrollLock, 0x47),
-    (KeyCode::Pause, 0x48),
-    (KeyCode::Insert, 0x49),
-    (KeyCode::Home, 0x4A),
-    (KeyCode::PageUp, 0x4B),
-    (KeyCode::Delete, 0x4C),
-    (KeyCode::End, 0x4D),
-    (KeyCode::PageDown, 0x4E),
-    (KeyCode::ArrowRight, 0x4F),
-    (KeyCode::ArrowLeft, 0x50),
-    (KeyCode::ArrowDown, 0x51),
-    (KeyCode::ArrowUp, 0x52),
-    (KeyCode::NumLock, 0x53),
-    (KeyCode::NumpadDivide, 0x54),
-    (KeyCode::NumpadMultiply, 0x55),
-    (KeyCode::NumpadSubtract, 0x56),
-    (KeyCode::NumpadAdd, 0x57),
-    (KeyCode::NumpadEnter, 0x58),
-    (KeyCode::Numpad1, 0x59),
-    (KeyCode::Numpad2, 0x5A),
-    (KeyCode::Numpad3, 0x5B),
-    (KeyCode::Numpad4, 0x5C),
-    (KeyCode::Numpad5, 0x5D),
-    (KeyCode::Numpad6, 0x5E),
-    (KeyCode::Numpad7, 0x5F),
-    (KeyCode::Numpad8, 0x60),
-    (KeyCode::Numpad9, 0x61),
-    (KeyCode::Numpad0, 0x62),
-    (KeyCode::NumpadDecimal, 0x63),
-    (KeyCode::IntlBackslash, 0x64),
-    (KeyCode::ContextMenu, 0x65),
-    (KeyCode::Power, 0x66),
-    (KeyCode::NumpadEqual, 0x67),
-    (KeyCode::F13, 0x68),
-    (KeyCode::F14, 0x69),
-    (KeyCode::F15, 0x6A),
-    (KeyCode::F16, 0x6B),
-    (KeyCode::F17, 0x6C),
-    (KeyCode::F18, 0x6D),
-    (KeyCode::F19, 0x6E),
-    (KeyCode::F20, 0x6F),
-    (KeyCode::F21, 0x70),
-    (KeyCode::F22, 0x71),
-    (KeyCode::F23, 0x72),
-    (KeyCode::F24, 0x73),
-    (KeyCode::Help, 0x75),
-    (KeyCode::Select, 0x77),
-    (KeyCode::Again, 0x79),
-    (KeyCode::Undo, 0x7A),
-    (KeyCode::Cut, 0x7B),
-    (KeyCode::Copy, 0x7C),
-    (KeyCode::Paste, 0x7D),
-    (KeyCode::Find, 0x7E),
-    (KeyCode::AudioVolumeMute, 0x7F),
-    (KeyCode::AudioVolumeUp, 0x80),
-    (KeyCode::AudioVolumeDown, 0x81),
-    (KeyCode::NumpadComma, 0x85),
-    (KeyCode::IntlRo, 0x87),
-    (KeyCode::KanaMode, 0x88),
-    (KeyCode::IntlYen, 0x89),
-    (KeyCode::Convert, 0x8A),
-    (KeyCode::NonConvert, 0x8B),
-    (KeyCode::Lang1, 0x90),
-    (KeyCode::Lang2, 0x91),
-    (KeyCode::Lang3, 0x92),
-    (KeyCode::Lang4, 0x93),
-    (KeyCode::Lang5, 0x94),
-    (KeyCode::NumpadParenLeft, 0xB6),
-    (KeyCode::NumpadParenRight, 0xB7),
-    (KeyCode::NumpadBackspace, 0xBB),
-    (KeyCode::NumpadHash, 0xCC),
-    (KeyCode::NumpadMemoryStore, 0xD0),
-    (KeyCode::NumpadMemoryRecall, 0xD1),
-    (KeyCode::NumpadMemoryClear, 0xD2),
-    (KeyCode::NumpadMemoryAdd, 0xD3),
-    (KeyCode::NumpadMemorySubtract, 0xD4),
-    (KeyCode::NumpadClear, 0xD8),
-    (KeyCode::NumpadClearEntry, 0xD9),
-    (KeyCode::ControlLeft, 0xE0),
-    (KeyCode::ShiftLeft, 0xE1),
-    (KeyCode::AltLeft, 0xE2),
-    (KeyCode::SuperLeft, 0xE3),
-    (KeyCode::ControlRight, 0xE4),
-    (KeyCode::ShiftRight, 0xE5),
-    (KeyCode::AltRight, 0xE6),
-    (KeyCode::SuperRight, 0xE7),
-];
+/// Writes the table of the usages once, as the lookup of a key and, for the tests, as a list.
+macro_rules! usages {
+    ($($key:ident => $usage:literal,)*) => {
+        /// The usage of a key on the page of the keyboard of HID: one jump, at a key only.
+        const fn usage_of(key: KeyCode) -> Option<u16> {
+            match key {
+                $(KeyCode::$key => Some($usage),)*
+                _ => None,
+            }
+        }
 
-/// The usage of a key on the page of the keyboard of HID: a search of the table, at a key only.
-fn usage_of(key: KeyCode) -> Option<u16> {
-    USAGES
-        .iter()
-        .find(|(named, _)| *named == key)
-        .map(|(_, usage)| *usage)
+        /// The table of `usage_of`, as a list the tests walk.
+        #[cfg(test)]
+        const USAGES: &[(KeyCode, u16)] = &[$((KeyCode::$key, $usage),)*];
+    };
+}
+
+// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
+// position, the code of its records; a key without a usage there is not written. One key per
+// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
+usages! {
+    KeyA => 0x04,
+    KeyB => 0x05,
+    KeyC => 0x06,
+    KeyD => 0x07,
+    KeyE => 0x08,
+    KeyF => 0x09,
+    KeyG => 0x0A,
+    KeyH => 0x0B,
+    KeyI => 0x0C,
+    KeyJ => 0x0D,
+    KeyK => 0x0E,
+    KeyL => 0x0F,
+    KeyM => 0x10,
+    KeyN => 0x11,
+    KeyO => 0x12,
+    KeyP => 0x13,
+    KeyQ => 0x14,
+    KeyR => 0x15,
+    KeyS => 0x16,
+    KeyT => 0x17,
+    KeyU => 0x18,
+    KeyV => 0x19,
+    KeyW => 0x1A,
+    KeyX => 0x1B,
+    KeyY => 0x1C,
+    KeyZ => 0x1D,
+    Digit1 => 0x1E,
+    Digit2 => 0x1F,
+    Digit3 => 0x20,
+    Digit4 => 0x21,
+    Digit5 => 0x22,
+    Digit6 => 0x23,
+    Digit7 => 0x24,
+    Digit8 => 0x25,
+    Digit9 => 0x26,
+    Digit0 => 0x27,
+    Enter => 0x28,
+    Escape => 0x29,
+    Backspace => 0x2A,
+    Tab => 0x2B,
+    Space => 0x2C,
+    Minus => 0x2D,
+    Equal => 0x2E,
+    BracketLeft => 0x2F,
+    BracketRight => 0x30,
+    Backslash => 0x31,
+    Semicolon => 0x33,
+    Quote => 0x34,
+    Backquote => 0x35,
+    Comma => 0x36,
+    Period => 0x37,
+    Slash => 0x38,
+    CapsLock => 0x39,
+    F1 => 0x3A,
+    F2 => 0x3B,
+    F3 => 0x3C,
+    F4 => 0x3D,
+    F5 => 0x3E,
+    F6 => 0x3F,
+    F7 => 0x40,
+    F8 => 0x41,
+    F9 => 0x42,
+    F10 => 0x43,
+    F11 => 0x44,
+    F12 => 0x45,
+    PrintScreen => 0x46,
+    ScrollLock => 0x47,
+    Pause => 0x48,
+    Insert => 0x49,
+    Home => 0x4A,
+    PageUp => 0x4B,
+    Delete => 0x4C,
+    End => 0x4D,
+    PageDown => 0x4E,
+    ArrowRight => 0x4F,
+    ArrowLeft => 0x50,
+    ArrowDown => 0x51,
+    ArrowUp => 0x52,
+    NumLock => 0x53,
+    NumpadDivide => 0x54,
+    NumpadMultiply => 0x55,
+    NumpadSubtract => 0x56,
+    NumpadAdd => 0x57,
+    NumpadEnter => 0x58,
+    Numpad1 => 0x59,
+    Numpad2 => 0x5A,
+    Numpad3 => 0x5B,
+    Numpad4 => 0x5C,
+    Numpad5 => 0x5D,
+    Numpad6 => 0x5E,
+    Numpad7 => 0x5F,
+    Numpad8 => 0x60,
+    Numpad9 => 0x61,
+    Numpad0 => 0x62,
+    NumpadDecimal => 0x63,
+    IntlBackslash => 0x64,
+    ContextMenu => 0x65,
+    Power => 0x66,
+    NumpadEqual => 0x67,
+    F13 => 0x68,
+    F14 => 0x69,
+    F15 => 0x6A,
+    F16 => 0x6B,
+    F17 => 0x6C,
+    F18 => 0x6D,
+    F19 => 0x6E,
+    F20 => 0x6F,
+    F21 => 0x70,
+    F22 => 0x71,
+    F23 => 0x72,
+    F24 => 0x73,
+    Help => 0x75,
+    Select => 0x77,
+    Again => 0x79,
+    Undo => 0x7A,
+    Cut => 0x7B,
+    Copy => 0x7C,
+    Paste => 0x7D,
+    Find => 0x7E,
+    AudioVolumeMute => 0x7F,
+    AudioVolumeUp => 0x80,
+    AudioVolumeDown => 0x81,
+    NumpadComma => 0x85,
+    IntlRo => 0x87,
+    KanaMode => 0x88,
+    IntlYen => 0x89,
+    Convert => 0x8A,
+    NonConvert => 0x8B,
+    Lang1 => 0x90,
+    Lang2 => 0x91,
+    Lang3 => 0x92,
+    Lang4 => 0x93,
+    Lang5 => 0x94,
+    NumpadParenLeft => 0xB6,
+    NumpadParenRight => 0xB7,
+    NumpadBackspace => 0xBB,
+    NumpadHash => 0xCC,
+    NumpadMemoryStore => 0xD0,
+    NumpadMemoryRecall => 0xD1,
+    NumpadMemoryClear => 0xD2,
+    NumpadMemoryAdd => 0xD3,
+    NumpadMemorySubtract => 0xD4,
+    NumpadClear => 0xD8,
+    NumpadClearEntry => 0xD9,
+    ControlLeft => 0xE0,
+    ShiftLeft => 0xE1,
+    AltLeft => 0xE2,
+    SuperLeft => 0xE3,
+    ControlRight => 0xE4,
+    ShiftRight => 0xE5,
+    AltRight => 0xE6,
+    SuperRight => 0xE7,
 }
 
 #[cfg(test)]
