@@ -71,21 +71,41 @@ const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
 /// the bound.
 const RING_GROWTH: usize = 2;
 
-/// Sets the room of `ring`, out of a step, for `incoming` records more, within `most`
-/// records, unless the records it must take need more: it grows by `RING_GROWTH` as it would,
-/// never past that ceiling; a room already past it gives back what passes it, so that the two
-/// rings together never hold more than the bound.
-fn fit_within(ring: &mut VecDeque<StructureRecord>, incoming: usize, most: usize) {
-    let needed = ring.len().saturating_add(incoming);
-    let ceiling = most.max(needed);
-    if needed > ring.capacity() {
-        let grown = ring
-            .capacity()
-            .saturating_mul(RING_GROWTH)
-            .clamp(needed, ceiling);
-        ring.reserve_exact(grown - ring.len());
-    } else if ring.capacity() > ceiling {
-        ring.shrink_to(ceiling);
+/// Fixed (structure): the two rings of the log, by rank: every record, then the removals; a
+/// removal is written in both, so a record cut frees at most this many.
+const RINGS: usize = 2;
+
+/// Fixed (structure): the rank of the ring of every record.
+const CHANGES: usize = 0;
+
+/// Fixed (structure): the rank of the ring of the removals.
+const REMOVALS: usize = 1;
+
+/// What a cut out of a step leaves at most: the bytes of the bound, and the records of each
+/// ring (`CHANGES`, `REMOVALS`).
+#[derive(Clone, Copy, Debug)]
+struct CutLimits {
+    bytes: u64,
+    records: [usize; RINGS],
+}
+
+impl CutLimits {
+    /// The bound of bytes alone.
+    const fn bytes(bytes: u64) -> Self {
+        Self {
+            bytes,
+            records: [usize::MAX; RINGS],
+        }
+    }
+}
+
+/// Sets the room of `ring` to `room` records, out of a step: grown when it is more, given back
+/// when it is less (its records then fit in it); nothing when it is the room it has.
+fn set_room(ring: &mut VecDeque<StructureRecord>, room: usize) {
+    if room > ring.capacity() {
+        ring.reserve_exact(room - ring.len());
+    } else if room < ring.capacity() {
+        ring.shrink_to(room.max(ring.len()));
     }
 }
 
@@ -571,20 +591,19 @@ impl StructureLog {
             let mark = if fits { 0 } else { size_of::<Segment>() };
             let incoming = bytes_of(records.len().saturating_add(removals), RECORD_BYTES)
                 .saturating_add(bytes_of(1, mark));
-            self.bound_out_of_step(max_bytes.saturating_sub(incoming));
+            let bytes = max_bytes.saturating_sub(incoming);
+            self.cut_oldest(CutLimits::bytes(bytes));
             if records.is_empty() {
                 self.count();
                 return given > 0;
             }
-            // The rings grow as they would, but never past the records the bound holds: each
-            // within what the other holds or needs, whichever is more, so that their rooms
-            // together stay under the bound.
-            let removals_need = self.removals.len().saturating_add(removals);
-            let changes_most = most.saturating_sub(self.removals.capacity().max(removals_need));
-            fit_within(&mut self.records, records.len(), changes_most);
-            let changes_need = self.records.len().saturating_add(records.len());
-            let removals_most = most.saturating_sub(self.records.capacity().max(changes_need));
-            fit_within(&mut self.removals, removals, removals_most);
+            self.make_room(
+                [records.len(), removals],
+                CutLimits {
+                    bytes,
+                    records: [most; RINGS],
+                },
+            );
         }
         if !fits {
             self.segments.push_back(Segment {
@@ -598,35 +617,81 @@ impl StructureLog {
             return given > 0;
         };
         let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
-        self.records
-            .extend(records.iter().map(|record| record.at_node(node)));
-        let before = self.removals.len();
-        self.removals.extend(
-            records
-                .iter()
-                .filter(|record| is_removal(record))
-                .map(|record| record.at_node(node)),
-        );
-        let written = self.removals.len() - before;
+        // One walk writes both rings: each record in the first, a removal in the second too.
+        self.records.reserve(records.len());
+        let mut written = 0_usize;
+        for record in records {
+            let record = record.at_node(node);
+            self.records.push_back(record);
+            if is_removal(&record) {
+                self.removals.push_back(record);
+                written += 1;
+            }
+        }
         last.len = last.len.saturating_add(records.len());
         last.removals = last.removals.saturating_add(written);
         self.promised = self.promised.saturating_sub(records.len());
         self.promised_removals = self.promised_removals.saturating_sub(written);
         self.bound_promises();
         if let Some(max_bytes) = bound {
-            self.bound_out_of_step(max_bytes);
+            self.cut_oldest(CutLimits::bytes(max_bytes));
         }
         self.count();
         given > 0 || written > 0
     }
 
-    /// Out of a step: the oldest segments past `max_bytes` go, but the segment of the last step
-    /// and the last segment, which lose only the oldest records the bound asks for: a step that
+    /// Out of a step, before `incoming` records come in each ring (`CHANGES`, `REMOVALS`):
+    /// makes room in each ring that needs more — its records, and the more of what comes and of
+    /// what a loader was promised —, the two rings together within `limits.records`. A ring
+    /// that grows doubles (`RING_GROWTH`), so that a long run of changes at the boundary moves
+    /// the rings a logarithmic count of times. Where the bound leaves no room to double, the
+    /// other ring gives room back only when this ring cannot even take what it must, or when
+    /// the other takes records now and holds more room than this ring wants: the rings come
+    /// to share the bound, and stay so. A ring that takes nothing now keeps its room (a
+    /// creation leaves the ring of the removals as it is; `trim` gives that room back). Then
+    /// the oldest records go until each ring holds its own in its room, and the rooms are set:
+    /// their sum never passes the bound.
+    fn make_room(&mut self, incoming: [usize; RINGS], limits: CutLimits) {
+        let most = limits.records[CHANGES];
+        let promised = [self.promised, self.promised_removals];
+        let lens = [self.records.len(), self.removals.len()];
+        let mut room = [self.records.capacity(), self.removals.capacity()];
+        // What each ring must take now or was promised, and what it must hold with its records.
+        let least: [usize; RINGS] = core::array::from_fn(|at| incoming[at].max(promised[at]));
+        let need: [usize; RINGS] = core::array::from_fn(|at| lens[at].saturating_add(least[at]));
+        for (grows, other) in [(CHANGES, REMOVALS), (REMOVALS, CHANGES)] {
+            if need[grows] <= room[grows] {
+                continue;
+            }
+            let want = room[grows].saturating_mul(RING_GROWTH).max(need[grows]);
+            let free = most.saturating_sub(room[other]);
+            let starved = free < least[grows];
+            let holds_more = incoming[other] > 0 && room[other] > want;
+            if want > free && (starved || holds_more) {
+                // The other ring keeps its records and its promise, but those it must lose so
+                // that this one takes what it must.
+                let kept = if starved { least[other] } else { need[other] };
+                room[other] = room[other].min(most.saturating_sub(want).max(kept));
+            }
+            room[grows] = room[grows].max(want.min(most.saturating_sub(room[other])));
+        }
+        self.cut_oldest(CutLimits {
+            bytes: limits.bytes,
+            records: core::array::from_fn(|at| room[at].saturating_sub(least[at])),
+        });
+        set_room(&mut self.records, room[CHANGES]);
+        set_room(&mut self.removals, room[REMOVALS]);
+    }
+
+    /// Out of a step: the oldest segments past `limits` go, but the segment of the last step
+    /// and the last segment, which lose only the oldest records the limits ask for: a step that
     /// passed the bound alone keeps its newest records for the readers of the boundary.
-    fn bound_out_of_step(&mut self, max_bytes: u64) {
+    fn cut_oldest(&mut self, limits: CutLimits) {
         loop {
-            let over = self.bound_bytes().saturating_sub(max_bytes);
-            if over == 0 {
+            let over = self.bound_bytes().saturating_sub(limits.bytes);
+            let over_changes = self.records.len().saturating_sub(limits.records[CHANGES]);
+            let over_removals = self.removals.len().saturating_sub(limits.records[REMOVALS]);
+            if over == 0 && over_changes == 0 && over_removals == 0 {
                 return;
             }
             let alone = self.segments.len() == 1;
@@ -638,14 +703,17 @@ impl StructureLog {
                 self.drop_oldest();
                 continue;
             }
-            // The oldest records the bound asks for, in one cut, a removal freeing its second
+            // The oldest records the limits ask for, in one cut, a removal freeing its second
             // record too: the versions of a segment only grow, so the last one cut is the
-            // newest lost. The removals among them are the first ones of their ring.
-            // A record frees at most two: the cut starts at that lower bound, its removals
-            // counted, and only the rest is walked one by one.
+            // newest lost. The removals among them are the first ones of their ring. A record
+            // cut frees at most two records, one of each ring: the first `least` go whatever
+            // they are, read once in a tight pass for the count of their removals; the rest is
+            // read one by one, until the cut frees enough.
             let len = segment.len.min(self.records.len());
-            let least = usize::try_from(over.div_ceil(bytes_of(2, RECORD_BYTES)))
+            let least = usize::try_from(over.div_ceil(bytes_of(RINGS, RECORD_BYTES)))
                 .unwrap_or(usize::MAX)
+                .max(over_changes)
+                .max(over_removals)
                 .min(len);
             let mut cut_removals = self
                 .records
@@ -655,7 +723,7 @@ impl StructureLog {
             let mut cut = least;
             let mut freed = bytes_of(least.saturating_add(cut_removals), RECORD_BYTES);
             for record in self.records.range(least..len) {
-                if freed >= over {
+                if freed >= over && cut_removals >= over_removals {
                     break;
                 }
                 let removal = usize::from(is_removal(record));
@@ -1348,6 +1416,55 @@ mod tests {
         }
         // The rings still say what they keep.
         check_removals(&log, &[0, 1, 2]);
+        Ok(())
+    }
+
+    /// The moves of the rings, out of a step at the bound, while `run` appends each its
+    /// records at the same version of the boundary: the allocations counted, each move of a
+    /// ring one of them; the room held checked after each.
+    fn moves_of(
+        log: &mut StructureLog,
+        run: usize,
+        records: &[StructureRecord],
+        max_bytes: u64,
+    ) -> u64 {
+        let table = bytes_of(log.segments.capacity(), size_of::<Segment>());
+        let mut held_most = 0_u64;
+        let moves = allocation_counter::measure(|| {
+            for _ in 0..run {
+                log.append(1, records, Some(max_bytes));
+                held_most = held_most.max(log.held());
+            }
+        })
+        .count_total;
+        assert!(held_most <= max_bytes + table, "{held_most} bytes");
+        moves
+    }
+
+    /// Out of a step at the bound, a long run of destructions of one record each, then a long
+    /// run of creations alone, moves the rings a logarithmic count of times, never once per
+    /// change: a ring that grows doubles, the other gives its room back only once per doubling,
+    /// and a ring that takes nothing keeps its room.
+    #[test]
+    fn a_long_run_at_the_bound_moves_the_rings_a_logarithmic_count_of_times() -> Outcome {
+        const RUN: usize = 100_000;
+        const MOST: usize = 4096;
+        let max_bytes = bytes_of(MOST, RECORD_BYTES);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.moves")?,
+            FEWEST_STEPS,
+            max_bytes,
+        )?;
+        // Each ring doubles to the bound, then may give back once per doubling of the other.
+        let logarithmic = 4 * halving_probes(MOST);
+        let destroyed = mixed(1, 0, 1);
+        let moves = moves_of(&mut log, RUN, &destroyed, max_bytes);
+        assert!(moves <= logarithmic, "{moves} moves for the destructions");
+        let born = mixed(1, 1, usize::MAX);
+        let moves = moves_of(&mut log, RUN, &born, max_bytes);
+        assert!(moves <= logarithmic, "{moves} moves for the creations");
+        // The rings still say what they keep.
+        check_removals(&log, &[0, 1]);
         Ok(())
     }
 

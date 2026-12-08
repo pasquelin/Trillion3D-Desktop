@@ -360,8 +360,13 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     assert!(report.total_bytes() > 0);
-    let trimmed = world.status()?.resident_bytes - log_held(&world)?;
+    let log = log_held(&world)?;
+    let trimmed = world.status()?.resident_bytes - log;
     assert!(trimmed < full, "{trimmed} < {full}");
+    // The log itself stays bounded: what it keeps of the 1024 creations and destructions, the
+    // destructions in both rings, and its table.
+    let kept = log_room(2 * 1024)?;
+    assert!(log <= kept, "{log} bytes held by the log, past {kept}");
     // What is kept still serves: the population comes back.
     populate(&mut world, 1024)?;
     Ok(())
