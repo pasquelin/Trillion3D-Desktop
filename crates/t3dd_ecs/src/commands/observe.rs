@@ -21,7 +21,9 @@ use crate::commands::write::{seed_of, seed_text};
 use crate::entity::EntityHandle;
 use crate::entity::world::{WorldCells, index_of};
 use crate::fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
-use crate::registry::decl::{ComponentDecl, Role, Storage, Tracking};
+use crate::registry::decl::{
+    ComponentDecl, RelationDecl, RelationTargets, Role, Storage, Tracking,
+};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -115,15 +117,11 @@ pub(crate) fn entity_search(
             let held = cells.index().map_err(refused)?.find(id);
             if let Some(entity) = held {
                 let named = match name {
-                    Some(name) => {
-                        let mut same = Vec::new();
-                        if let Some(name) = find_name(name) {
-                            cells
-                                .entities_named(name, usize::MAX, &mut same)
-                                .map_err(refused)?;
-                        }
-                        same.contains(&entity)
-                    }
+                    // A name never interned names no entity.
+                    Some(name) => match find_name(name) {
+                        Some(name) => cells.is_named(entity, name).map_err(refused)?,
+                        None => false,
+                    },
                     None => true,
                 };
                 if named {
@@ -277,32 +275,62 @@ pub(crate) fn entity_set_parent_plan(
     })
 }
 
+/// The type of link `args` names, its declaration of link, its source and its target.
+pub(crate) fn pair_of(
+    cells: &WorldCells,
+    args: &RelationArgs,
+) -> Result<(ComponentKey, RelationDecl, EntityHandle, EntityHandle), CommandError> {
+    let key = type_of(cells, &args.r#type)?;
+    let link = cells
+        .types
+        .decl(key)
+        .map_err(refused)?
+        .relation
+        .ok_or_else(|| refused(EcsError::NotRelation))?;
+    Ok((
+        key,
+        link,
+        entity_of(cells, &args.source)?,
+        entity_of(cells, &args.target)?,
+    ))
+}
+
+/// Whether `source` is linked to `target` by `key` already, and otherwise, for a type of one
+/// target, the target whose pair a link to `target` replaces: the same answer for the plan
+/// and the write.
+pub(crate) fn link_state(
+    cells: &WorldCells,
+    key: ComponentKey,
+    link: RelationDecl,
+    source: EntityHandle,
+    target: EntityHandle,
+) -> Result<(bool, Option<EntityHandle>), CommandError> {
+    let mut linked = false;
+    let mut first = None;
+    cells
+        .pairs_of(key, source, Side::Source, &mut |other| {
+            linked |= other == target;
+            first.get_or_insert(other);
+        })
+        .map_err(refused)?;
+    let replaced = first.filter(|_| !linked && link.targets == RelationTargets::One);
+    Ok((linked, replaced))
+}
+
 /// The plan of `entity.relation.add` (`add`) or `entity.relation.remove`.
 pub(crate) fn relation_plan(
     cells: &WorldCells,
     args: &RelationArgs,
     add: bool,
 ) -> Result<Plan, CommandError> {
-    let key = type_of(cells, &args.r#type)?;
-    let decl = cells.types.decl(key).map_err(refused)?;
-    let link = decl
-        .relation
-        .ok_or_else(|| refused(EcsError::NotRelation))?;
-    let source = entity_of(cells, &args.source)?;
-    let target = entity_of(cells, &args.target)?;
-    let mut targets = Vec::new();
-    cells
-        .pairs_of(key, source, Side::Source, &mut |other| targets.push(other))
-        .map_err(refused)?;
-    let linked = targets.contains(&target);
+    let (key, link, source, target) = pair_of(cells, args)?;
+    let (linked, replaced) = link_state(cells, key, link, source, target)?;
     let mut changes = Vec::new();
     let summary = if add {
         if linked {
             format!("{source} is linked to {target} already")
         } else {
-            if link.targets == crate::registry::decl::RelationTargets::One
-                && let Some(old) = targets.first()
-            {
+            if let Some(old) = replaced {
                 changes.push(format!("the pair of {source} to {old} would be replaced"));
             }
             format!("{source} would be linked to {target}")
@@ -648,11 +676,6 @@ pub(crate) fn change_list(
     })
 }
 
-/// The text of a fingerprint, in hexadecimal.
-fn hash_text(hash: ContentHash) -> String {
-    hash.to_string()
-}
-
 /// `world.get_fingerprint`.
 pub(crate) fn fingerprint(
     cells: &WorldCells,
@@ -685,12 +708,12 @@ pub(crate) fn fingerprint(
             .into_iter()
             .map(|(name, hash)| FingerprintRow {
                 r#type: name.to_owned(),
-                fingerprint: hash_text(hash),
+                fingerprint: hash.to_string(),
             })
             .collect();
     }
     Ok(FingerprintResult {
-        fingerprint: hash_text(whole),
+        fingerprint: whole.to_string(),
         components,
     })
 }

@@ -93,12 +93,9 @@ impl WorldCells {
                 continue;
             }
             let rows = u64::from(layouts.rows(archetype)?);
-            // A whole archetype before the page, without a row filter: counted, not walked.
-            if !per_row && kept.saturating_add(rows) <= page.skip {
-                kept = kept.saturating_add(rows);
-                continue;
-            }
-            if !per_row && out.len() >= page.limit {
+            // A whole archetype before or after the page, without a row filter: counted, not
+            // walked.
+            if !per_row && (kept.saturating_add(rows) <= page.skip || out.len() >= page.limit) {
                 kept = kept.saturating_add(rows);
                 continue;
             }
@@ -209,6 +206,23 @@ impl WorldCells {
             }
         }
         Ok(more)
+    }
+
+    /// Whether the readable name of `entity` is `name`: one read of its row.
+    pub(crate) fn is_named(&self, entity: EntityHandle, name: NameId) -> Result<bool, EcsError> {
+        let key = self
+            .types
+            .key_of_decl(Name::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let at = self.entities()?.locate(entity)?;
+        if !self.archetypes.shared()?.get(at.archetype)?.has(key) {
+            return Ok(false);
+        }
+        let mut named = false;
+        self.stores.read(key, at.archetype, at.row, &mut |value| {
+            named = value_as::<Name>(value).is_some_and(|held| held.0 == name);
+        })?;
+        Ok(named)
     }
 
     /// Calls `f` with each pair `entity` is on the side `side` of, by the type of link `key`:

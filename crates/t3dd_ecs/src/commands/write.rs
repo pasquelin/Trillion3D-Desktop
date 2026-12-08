@@ -10,13 +10,11 @@ use crate::commands::forms::{
     EntityDestroyArgs, EntityDestroyResult, RandomSetArgs, RandomSetResult, RelationArgs,
     RelationResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult, TypesReloadResult,
 };
-use crate::commands::observe::{children_of, destroyed_and_detached, rank_of};
+use crate::commands::observe::{children_of, destroyed_and_detached, link_state, pair_of, rank_of};
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
-use crate::commands::reads::Side;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
 use crate::identity::WorldSeed;
-use crate::registry::decl::RelationTargets;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
 use crate::spatial::{ChildPlace, GlobalPlacement, Placement};
@@ -176,49 +174,23 @@ pub(crate) fn entity_set_parent(
     })
 }
 
-/// The type of link `args` names, its source and its target.
-fn pair_of(
-    world: &World,
-    args: &RelationArgs,
-) -> Result<(crate::registry::ComponentKey, EntityHandle, EntityHandle), CommandError> {
-    let key = type_of(&world.cells, &args.r#type)?;
-    if world.types().decl(key).map_err(refused)?.relation.is_none() {
-        return Err(refused(EcsError::NotRelation));
-    }
-    Ok((
-        key,
-        entity_of(&world.cells, &args.source)?,
-        entity_of(&world.cells, &args.target)?,
-    ))
-}
-
 /// `entity.relation.add`: the pair made with the starting value of its payload.
 pub(crate) fn relation_add(
     world: &mut World,
     args: &RelationArgs,
 ) -> Result<RelationResult, CommandError> {
-    let (key, source, target) = pair_of(world, args)?;
-    let decl = world.types().decl(key).map_err(refused)?;
-    let one_target = decl
-        .relation
-        .is_some_and(|link| link.targets == RelationTargets::One);
-    let made = decl
+    let (key, link, source, target) = pair_of(&world.cells, args)?;
+    let made = world
+        .types()
+        .decl(key)
+        .map_err(refused)?
         .desc
         .default_value
         .ok_or_else(|| refused(EcsError::NotCopyable))?;
-    let mut targets = Vec::new();
-    world
-        .cells
-        .pairs_of(key, source, Side::Source, &mut |other| targets.push(other))
-        .map_err(refused)?;
-    if targets.contains(&target) {
+    let (linked, replaced) = link_state(&world.cells, key, link, source, target)?;
+    if linked {
         return Ok(RelationResult::default());
     }
-    let replaced = if one_target {
-        targets.first().copied()
-    } else {
-        None
-    };
     world
         .relate_now(key, source, target, &*made())
         .map_err(refused)?;
@@ -233,7 +205,7 @@ pub(crate) fn relation_remove(
     world: &mut World,
     args: &RelationArgs,
 ) -> Result<RelationResult, CommandError> {
-    let (key, source, target) = pair_of(world, args)?;
+    let (key, _, source, target) = pair_of(&world.cells, args)?;
     Ok(RelationResult {
         changed: world.unrelate_now(key, source, target).map_err(refused)?,
         replaced_target: None,
