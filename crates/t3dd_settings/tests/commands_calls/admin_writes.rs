@@ -1479,12 +1479,7 @@ fn a_marked_setting_of_the_start_is_applied() -> Outcome {
     assert!(line.errors.is_empty(), "{:?}", line.errors);
     builder.add_command_line(&line.settings);
     let (registry, _) = builder.freeze()?;
-    let value = |name: &str| match registry.decl_index().lookup(name) {
-        Lookup::Found { key, .. } => registry
-            .effective(key, t3dd_settings::Address::Common)
-            .cloned(),
-        _ => None,
-    };
+    let value = |name: &str| t3dd_settings::test_support::common_value(&registry, name);
     assert_eq!(
         value(SCOPES),
         Some(SettingValue::List(Box::new([SettingValue::Text(
