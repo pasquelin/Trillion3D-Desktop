@@ -3797,6 +3797,8 @@ mod waited_tests {
             ran_meanwhile,
             "the waited step waited for the next task of the worker"
         );
+        // On the other worker of service, woken: never on the waited worker, still held.
+        assert_eq!(roles(&log, "test.second"), ["service"]);
         assert!(until(|| ended(&scheduler, holder)));
         held_waited.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, first)));
