@@ -49,10 +49,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, CommandError, Envelope, InvocationId, JsonMeasure,
-    KeyTaking, MAIN_TRACK, NearestWait, OutboundWaker, Registry, Status, codes,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, MAIN_TRACK,
+    NearestWait, OutboundWaker, Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -61,41 +60,6 @@ use crate::settings::McpSettings;
 
 /// The name of the thread that hands the envelopes to the calls that wait for them.
 const ROUTER_THREAD: &str = "t3dd-mcp-answers";
-
-/// The refusal of a call again of a key whose first call still waits in the gate (amendment 43
-/// point 42).
-static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
-    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered, in {retry_after_ms} ms at the earliest",
-    &["retry_after_ms"],
-    None,
-    None,
-);
-
-/// The answer of a call again joined under its key whose wait ran out, its first call running
-/// still: nothing kept, the key left in flight.
-static FIRST_RUNS_STILL: MessageTemplate = MessageTemplate::checked(
-    "the first call of this key runs still, and did not answer within the wait: call again by the same key in {retry_after_ms} ms to wait for its answer",
-    &["retry_after_ms"],
-    None,
-    None,
-);
-
-/// The refusal kept under a key in the place of an answer longer than
-/// `mcp.request_keys_bytes` (amendment 43 point 30 (c)).
-static TOO_LONG_TO_KEEP: MessageTemplate = MessageTemplate::checked(
-    "the call was applied, and its answer is too long to keep under its key: do not call it again; read its result again, in parts smaller than mcp.request_keys_bytes",
-    &[],
-    None,
-    None,
-);
-
-/// The refusal kept under a key in the place of an answer without JSON (amendment 43 point 43).
-static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
-    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
-    &[],
-    None,
-    None,
-);
 
 /// What a key of request keeps of an answer, measured once, off every lock of the table: the
 /// answer itself when `in_place` is empty, or that short envelope; the bytes it counts; and
@@ -124,61 +88,6 @@ fn remember(source: &mut CallSource, envelope: &Envelope, kept: Option<&Kept>) {
         Some(taken) => source.remember_taken(taken, given, kept.bytes),
         None => source.remember(given, kept.bytes),
     }
-}
-
-/// The short envelope a key keeps in the place of `envelope`, said with `code` and the text of
-/// `template`: for an answer `pending` (the call runs still), a short `pending` of the same
-/// invocation and job, without result, which the end of the call replaces; for an answer of
-/// end, its refusal, not worth retrying, since the call ran.
-fn in_place_of(
-    envelope: &Envelope,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-) -> Envelope {
-    let mut kept = refusal(envelope.invocation, code, template, MessageArgs::EMPTY);
-    if envelope.status == Status::Pending {
-        kept.status = Status::Pending;
-        kept.error = None;
-        kept.job = envelope.job;
-    }
-    kept.command = envelope.command;
-    kept.track = envelope.track;
-    kept.request_key.clone_from(&envelope.request_key);
-    kept
-}
-
-/// The answer, worth retrying by the same key and never kept, of a call again joined under its
-/// key: the refusal `busy` of one whose first call still waits (of no invocation,
-/// `CALL_AGAIN_WAITS`), or the `command.timeout` of one whose own wait ran out
-/// (`FIRST_RUNS_STILL`).
-fn call_again_refused(
-    invocation: InvocationId,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-    args: MessageArgs,
-) -> Box<Envelope> {
-    let mut refused = refusal(invocation, code, template, args);
-    refused.error = refused.error.map(CommandError::worth_retrying);
-    Box::new(refused)
-}
-
-/// The answer of a call again joined under its key to the call `invocation`, its own wait run
-/// out or none asked: `command.timeout`, worth retrying by the same key after
-/// `retry_after_ms`, never kept.
-fn first_runs_still(invocation: InvocationId, retry_after_ms: u64) -> Box<Envelope> {
-    call_again_refused(
-        invocation,
-        codes::TIMEOUT,
-        &FIRST_RUNS_STILL,
-        retry_args(retry_after_ms),
-    )
-}
-
-/// The arguments of a refusal worth retrying: the delay it advises, `retry_after_ms`.
-fn retry_args(retry_after_ms: u64) -> MessageArgs {
-    let mut args = MessageArgs::EMPTY;
-    args.writer().write_all(&[&retry_after_ms]);
-    args
 }
 
 /// The wait `call` asked: the field `wait_ms` of the arguments of `command.call`, the one way a
@@ -253,23 +162,6 @@ impl serde::de::Visitor<'_> for WaitFieldVisitor {
     fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WaitField, E> {
         Ok(WaitField(name == t3dd_command::CALL_BY_NAME_WAIT_FIELD))
     }
-}
-
-/// A refusal the gate makes of the call `invocation`, with `code` and the text of `template`
-/// filled with `args`:
-/// an envelope that never enters the registry.
-fn refusal(
-    invocation: InvocationId,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-    args: MessageArgs,
-) -> Envelope {
-    let mut refusal = Envelope::link_interrupted(invocation);
-    refusal.error = Some(CommandError::new(
-        code,
-        ErrorMessage::Encoded { template, args },
-    ));
-    refusal
 }
 
 /// One place of the table of the answers.
@@ -516,25 +408,10 @@ impl Answers {
                 taken: None,
             });
         }
-        let (code, template) = match envelope.measure_json(registry, most) {
-            JsonMeasure::Fits(bytes) => {
-                return Some(Kept {
-                    in_place: None,
-                    bytes,
-                    taken: None,
-                });
-            }
-            JsonMeasure::Past => (codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP),
-            JsonMeasure::Unwritable => (codes::IO_FAILED, &UNWRITABLE),
-        };
-        let short = in_place_of(envelope, code, template);
-        // Unbounded, a short envelope always fits.
-        let bytes = match short.measure_json(registry, u64::MAX) {
-            JsonMeasure::Fits(bytes) => bytes,
-            JsonMeasure::Past | JsonMeasure::Unwritable => 0,
-        };
+        // No head: this host writes the envelope alone.
+        let (in_place, bytes) = envelope.kept_measure(registry, most, 0);
         Some(Kept {
-            in_place: Some(Box::new(short)),
+            in_place: in_place.map(Box::new),
             bytes,
             taken: None,
         })
@@ -621,12 +498,7 @@ impl Answers {
             .joined
             .is_some_and(|invocation| awaited(table, invocation));
         let (deposited, other) = if refused {
-            let busy = call_again_refused(
-                InvocationId::NONE,
-                codes::BUSY,
-                &CALL_AGAIN_WAITS,
-                retry_args(gave.retry_after_ms),
-            );
+            let busy = Box::new(Envelope::call_again_waits(gave.retry_after_ms));
             (Deposited::Now(busy), held)
         } else {
             match gave.ticket {
@@ -648,7 +520,8 @@ impl Answers {
                     // A call again that asked no wait never takes a place to wait in: answered
                     // now, as a poll without a wait is.
                     other if gave.rejoined && gave.wait.is_none() => {
-                        let now = first_runs_still(invocation, gave.retry_after_ms);
+                        let now =
+                            Box::new(Envelope::first_runs_still(invocation, gave.retry_after_ms));
                         (Deposited::Now(now), other)
                     }
                     other => (wait_in(table, rank, invocation, gave.caller), other),
@@ -1368,7 +1241,10 @@ impl GateHost {
                     Awaited::Given(envelope) => Some(envelope),
                     Awaited::Interrupted => Some(Self::interrupted(Some(invocation))),
                     // The delay `busy` advises, so that a client never loops on the lock.
-                    Awaited::RanOut => Some(first_runs_still(invocation, retry_after_ms)),
+                    Awaited::RanOut => Some(Box::new(Envelope::first_runs_still(
+                        invocation,
+                        retry_after_ms,
+                    ))),
                     Awaited::Left => {
                         self.left(rank, invocation, rejoined);
                         None
@@ -1487,31 +1363,6 @@ mod tests {
         // `GateHost::left`, once the wait left the source.
         answers.free(&mut answers.table(), 0);
         assert!(!awaited(&answers.table(), invocation));
-    }
-
-    /// What a key keeps of an answer `pending` that does not hold in its bound: a short
-    /// `pending` of the same invocation and key, without error, which the end replaces; of an
-    /// answer of end, its refusal, not worth retrying.
-    #[test]
-    fn a_short_envelope_kept_in_place_keeps_pending_or_says_the_call_ran() {
-        let mut pending = Envelope::link_interrupted(InvocationId::NONE);
-        pending.status = Status::Pending;
-        pending.error = None;
-        pending.request_key = Some("key".to_owned());
-        let short = in_place_of(&pending, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
-        assert_eq!(short.status, Status::Pending);
-        assert!(short.error.is_none());
-        assert_eq!(short.request_key.as_deref(), Some("key"));
-        let mut ended = pending.duplicate();
-        ended.status = Status::Done;
-        let refused = in_place_of(&ended, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
-        assert_eq!(refused.error_code(), Some(codes::ANSWER_TOO_LARGE));
-        assert!(
-            refused
-                .error
-                .as_ref()
-                .is_some_and(|error| !error.0.retryable)
-        );
     }
 
     /// The wait a call by name asks is read alone, whatever comes around it; nothing for a call

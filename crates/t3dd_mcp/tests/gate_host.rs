@@ -2622,3 +2622,14 @@ fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
     assert_eq!(NUMBER_RUNS.load(Ordering::Relaxed), runs);
     Ok(())
 }
+
+/// Every refusal the keys of request make (`busy` of a call again, the `timeout` of a call again
+/// joined, the short refusals kept in the place of an answer) is taken from `t3dd_command`, where
+/// each is written once: none is written again in the code of this host.
+#[test]
+fn each_refusal_of_a_key_is_written_once() -> Outcome {
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let again = t3dd_command::test_support::refusals_written_again(&sources)?;
+    assert!(again.is_empty(), "{again:?}");
+    Ok(())
+}

@@ -328,7 +328,7 @@ pub struct LinkSettings {
 
     /// The longest message read or written: a longer one read is refused `limit_exceeded`
     /// without being read; a longer answer is not written, its call refused
-    /// `link.answer_too_large`. Takes effect when the module starts again.
+    /// `command.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",

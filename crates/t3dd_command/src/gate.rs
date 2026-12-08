@@ -1450,11 +1450,7 @@ impl Registry {
     /// rate. One atomic read, no lock, no search by name. A track that has passed no boundary
     /// yet has the delay of a new track.
     pub(crate) fn busy(&self, track: TrackId) -> CommandError {
-        let retry_after_ms = self.tracks.get(usize::from(track.to_raw())).map_or_else(
-            || self.new_track_retry_after_ms(),
-            |inbound| inbound.retry_after_ms.load(Ordering::Relaxed),
-        );
-        busy_after(retry_after_ms)
+        busy_after(self.retry_after_ms(track))
     }
 
     /// `busy` at the boundary of a track, with the delay of the budget it holds.

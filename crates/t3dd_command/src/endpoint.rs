@@ -738,12 +738,8 @@ impl crate::Registry {
     /// when the host lets no caller wait. The gate queues such a call on the first call's
     /// invocation and registers no wait for it: its host bounds it.
     pub fn joined_wait(&self, wait_ms: u32) -> Option<core::time::Duration> {
-        if !self.host.caller_may_wait || wait_ms == 0 {
-            return None;
-        }
-        let most = crate::settings::LiveSettings::get(&self.live.job_wait_max_ms);
-        let bounded = wait_ms.min(most);
-        (bounded > 0).then(|| core::time::Duration::from_millis(u64::from(bounded)))
+        self.bounded_wait_ms(wait_ms, &self.live.job_wait_max_ms)
+            .map(|bounded| core::time::Duration::from_millis(u64::from(bounded)))
     }
 
     /// The delay a refusal worth retrying advises on `track`, as `busy` advises it: the

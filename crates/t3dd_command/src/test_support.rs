@@ -30,6 +30,56 @@ use crate::{
     apply_surface_writes,
 };
 
+/// The files under `sources`, a folder of the code of a host, that write again a refusal its keys
+/// of request make (the refusal `busy` of a call again, the `timeout` of a call again joined, the
+/// short refusals kept in the place of an answer: `Envelope::call_again_waits`,
+/// `Envelope::first_runs_still`, `Envelope::in_place`), each found by the words of its text
+/// before its first colon; with the words found. Empty when the host takes every one from this
+/// crate, where each is written once. Its folders of tests are left out. Read whole, off any
+/// frame.
+///
+/// # Errors
+///
+/// A folder or a file that cannot be read.
+pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let ended = Envelope::link_interrupted(crate::InvocationId::NONE);
+    let refusals = [
+        Envelope::call_again_waits(0),
+        Envelope::first_runs_still(crate::InvocationId::NONE, 0),
+        ended.in_place(crate::InPlace::TooLong, 0),
+        ended.in_place(crate::InPlace::Unwritable, 0),
+    ];
+    let words: Vec<&'static str> = refusals
+        .iter()
+        .filter_map(|refused| refused.error.as_ref())
+        .filter_map(|error| error.0.message.template().text.split(':').next())
+        .collect();
+    let mut found = Vec::new();
+    let mut folders = vec![sources.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    folders.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            found.extend(
+                words
+                    .iter()
+                    .filter(|words| text.contains(**words))
+                    .map(|words| format!("{}: {words}", path.display())),
+            );
+        }
+    }
+    Ok(found)
+}
+
 /// The source of the calls of a person at a terminal of the machine, numbered 1: every class
 /// granted, and `admin` when `admin`. The one source of the tests that call as a person.
 pub fn local_person(admin: bool) -> CallSource {

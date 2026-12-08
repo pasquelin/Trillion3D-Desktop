@@ -188,11 +188,12 @@ fn a_call_again_before_the_end_of_the_first_runs_it_once() -> Outcome {
 }
 
 /// Whether `envelope` is the refusal of a call again whose call already waits on its
-/// connection: `busy`, worth retrying.
+/// connection: `busy`, worth retrying after the delay it says.
 fn busy_again(envelope: &str) -> bool {
     envelope.contains(r#""code":"command.busy""#)
         && envelope.contains(r#""retryable":true"#)
         && envelope.contains("already waits on this connection")
+        && envelope.contains(r#""retry_after_ms":"#)
 }
 
 #[test]
@@ -473,7 +474,8 @@ fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
     let (id, refused) = answered(&mut back)?;
     assert_eq!(id, Some(2));
     assert!(
-        refused.starts_with("link.answer_too_large") && refused.contains("max_message_bytes"),
+        refused.starts_with("command.answer_too_large")
+            && refused.contains(&advised_under(crate::MESSAGE_BYTES_LEAST)),
         "{refused}"
     );
     assert_eq!(jobs.given(), 1);
@@ -510,7 +512,7 @@ fn an_answer_past_the_bytes_of_the_keys_is_kept_as_its_refusal() -> Outcome {
     let (id, refused) = answered(&mut raw)?;
     assert_eq!(id, Some(2));
     assert!(
-        refused.starts_with("link.answer_too_large") && refused.contains("do not call it again"),
+        refused.starts_with("command.answer_too_large") && refused.contains("do not call it again"),
         "{refused}"
     );
     assert_eq!(jobs.given(), 1);
@@ -561,7 +563,8 @@ fn a_late_answer_past_both_bounds_keeps_the_one_text() -> Outcome {
     let mut back = taken_back(&mut stepped, start, source, &[])?;
     jobs.finish(&registry);
     stepped.turn_now(start)?;
-    // Called again: the one text, which never advises a read again that would pass the bound.
+    // Called again: the one text, which advises the lower bound, never a read again that would
+    // pass one.
     let mut again = Vec::new();
     push_keyed_call(&mut again, 2, "probe.text.run", &args);
     send_raw(&mut back, &again)?;
@@ -569,12 +572,18 @@ fn a_late_answer_past_both_bounds_keeps_the_one_text() -> Outcome {
     let (id, refused) = answered(&mut back)?;
     assert_eq!(id, Some(2));
     assert!(
-        refused.starts_with("link.answer_too_large")
-            && refused.contains("in parts smaller than link.max_message_bytes"),
+        refused.starts_with("command.answer_too_large")
+            && refused.contains(&advised_under(crate::MESSAGE_BYTES_LEAST)),
         "{refused}"
     );
     assert_eq!(jobs.given(), 1);
     Ok(())
+}
+
+/// What the refusal of an answer too long advises: a read again in parts under `most` bytes,
+/// the lower bound of the endpoint.
+fn advised_under(most: u64) -> String {
+    format!("in parts smaller than {most} bytes")
 }
 
 /// The settings whose bytes a key keeps are the least: an answer past them is kept as a
@@ -813,9 +822,12 @@ fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
         "{}",
         text(&asked)?
     );
-    // Called again without a cut, nothing else happening: it joins the call parked, and
-    // hears its expiry at its hour.
-    let joined = client.call(&remove)?;
+    // Called again without a cut, nothing else happening, waiting longer than a person has: it
+    // joins the call parked, and hears its expiry at its hour.
+    let joined = client.call(&ClientCall {
+        wait_ms: WAITS_FOR_ITS_JOB_MS,
+        ..remove
+    })?;
     assert!(
         text(&joined)?.contains("command.confirmation_expired"),
         "{}",
@@ -829,6 +841,57 @@ fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
         text(&again)?
     );
     assert_ne!(again, asked);
+    Ok(())
+}
+
+#[test]
+fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcome {
+    // Fixed (structure): a wait far shorter than the time a person has to confirm.
+    const SHORT_WAIT_MS: u32 = 20;
+    let (registry, _jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    let remove = ClientCall {
+        request_key: Some(KEY),
+        ..ClientCall::new("probe.text.remove", r#"{"bytes":1}"#)
+    };
+    let asked = client.call(&remove)?;
+    assert!(
+        text(&asked)?.contains("command.needs_confirmation"),
+        "{}",
+        text(&asked)?
+    );
+    // Called again with a wait of its own, which nobody answers: it waits it, then hears that its
+    // first call runs still, worth retrying after the delay `busy` advises.
+    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let runs_still = |answer: &[u8]| -> Result<bool, Box<dyn Error>> {
+        let answer = text(answer)?;
+        Ok(answer.contains(r#""code":"command.timeout""#)
+            && answer.contains(r#""retryable":true"#)
+            && answer.contains("the first call of this key runs still")
+            && answer.contains(&advised))
+    };
+    let started = Instant::now();
+    let bounded = client.call(&ClientCall {
+        wait_ms: SHORT_WAIT_MS,
+        ..remove
+    })?;
+    assert!(started.elapsed() >= Duration::from_millis(u64::from(SHORT_WAIT_MS)));
+    assert!(runs_still(&bounded)?, "{}", text(&bounded)?);
+    // Called again with no wait: answered at once, the same way, never asking a person again.
+    let at_once = client.call(&remove)?;
+    assert!(runs_still(&at_once)?, "{}", text(&at_once)?);
+    Ok(())
+}
+
+/// Every refusal the keys of request make (`busy` of a call again, the `timeout` of a call again
+/// joined, the short refusals kept in the place of an answer) is taken from `t3dd_command`, where
+/// each is written once, as `t3dd_mcp` takes it: none is written again in the code of the link.
+#[test]
+fn each_refusal_of_a_key_is_written_once() -> Outcome {
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let again = t3dd_command::test_support::refusals_written_again(&sources)?;
+    assert!(again.is_empty(), "{again:?}");
     Ok(())
 }
 
