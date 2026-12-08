@@ -70,6 +70,8 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 # The generator of numbers of the tests (`test_support::Draws`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# Its own aids of tests, for its integration tests (`CpuTopology::given_levels`).
+t3dd_topology = { path = ".", features = ["test-support"] }
 allocation-counter = { workspace = true }
 
 [lints]
