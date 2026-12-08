@@ -39,6 +39,4 @@ pub use records::{
 #[cfg(feature = "engine")]
 pub use translate::{EntityIds, NoEntities};
 #[cfg(feature = "engine")]
-pub(crate) use values::WORLD_AXES;
-#[cfg(feature = "engine")]
 pub use values::{ComponentWriter, WriteReport};

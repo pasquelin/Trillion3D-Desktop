@@ -22,8 +22,8 @@ use crate::compose::overrides::{
     write_decode_item, written_field,
 };
 use crate::compose::resolution::{
-    AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
-    Resolution, final_id, push_decimal,
+    AddedEntry, Compaction, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds,
+    ObjectEntry, Resolution, final_id, push_decimal,
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
@@ -328,14 +328,12 @@ impl Resolver {
     /// Nothing is read again, nor allocated, while the texts stay the same.
     fn decode(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
         // The types and the steps known by their stamps: others, and every value is read
-        // again (amendment 16 point 1).
-        out.type_marks.know(context.types);
+        // again (amendment 16 point 1). The reader, which keeps a value per rank of type,
+        // knows the freeze of its values itself and keeps its buffers (amendment 23 point 1).
         let made_with = (context.types.stamp(), context.migrations.stamp());
         if out.decoded.made_with != Some(made_with) {
-            // Other types: their columns too go (amendment 16 point 12), and so does the
-            // reader, which keeps a value per rank of type.
+            // Other types: their columns too go (amendment 16 point 12).
             out.forget_decoded_types();
-            self.reader = RecordReader::new();
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
@@ -345,19 +343,33 @@ impl Resolver {
         if self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio) {
             // The texts no override uses any more outnumber those used, by the ratio kept:
             // the values used copied apart, the others gone, nothing read again.
-            if out.compact_decoded() {
-                for slot in &mut self.slots {
-                    if *slot != NONE {
-                        *slot = out
-                            .decoded
-                            .renumber
-                            .get(*slot as usize)
-                            .copied()
-                            .unwrap_or(NONE);
+            let forgotten = match out.compact_decoded(context.types) {
+                Compaction::Kept => {
+                    for slot in &mut self.slots {
+                        if *slot != NONE {
+                            *slot = out
+                                .decoded
+                                .renumber
+                                .get(*slot as usize)
+                                .copied()
+                                .unwrap_or(NONE);
+                        }
                     }
+                    false
                 }
-            } else {
-                out.forget_decoded();
+                // A row out of its column: the values go, every text decoded again.
+                Compaction::RowAstray => {
+                    out.forget_decoded();
+                    true
+                }
+                // Columns of another freeze: their columns go too, every text decoded again
+                // into columns of these types.
+                Compaction::OtherFreeze => {
+                    out.forget_decoded_types();
+                    true
+                }
+            };
+            if forgotten {
                 self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio);
             }
         }
@@ -578,9 +590,7 @@ impl Resolver {
                         let key = types
                             .type_by_name(type_name(out.text(entry.component)))
                             .ok()
-                            .filter(|key| {
-                                out.type_marks.holds(usize::from(key.raw())) == Some(true)
-                            });
+                            .filter(|&key| types.may_hold_references(key));
                         if key.is_none() {
                             out.decoded.insert(Decoded {
                                 key: None,
@@ -1765,6 +1775,9 @@ mod tests {
     use t3dd_ecs::TypeRegistry;
 
     use super::*;
+    use crate::compose::ValueScratch;
+    use crate::compose::resolution::may_hold_references;
+    use crate::document::walk::RENUMBERED;
     use crate::document::{DocumentLimits, DocumentRead};
     use crate::identity::derived_id;
     use crate::test_support::Shelf;
@@ -1897,6 +1910,72 @@ mod tests {
         assert_eq!(out.affected(level_key, own).count(), 1);
         assert_eq!(out.steps.get(), 1);
         assert_eq!(out.affected(source_key, own).count(), 0);
+        Ok(())
+    }
+
+    /// A type the freeze does not know, a key outside its table, is walked for references:
+    /// nothing is missed; a type of numbers it knows is not (amendment 25 point 1).
+    #[test]
+    fn a_type_the_freeze_does_not_know_is_walked() -> Result<(), Box<dyn std::error::Error>> {
+        let socle = TypeRegistry::new().freeze()?;
+        let things = crate::document::things()?;
+        let pointer = things.type_by_name("test.pointer")?;
+        let thing = things.type_by_name("test.thing")?;
+        for key in [pointer, thing] {
+            assert!(usize::from(key.raw()) >= socle.len(), "outside the socle");
+        }
+        assert!(may_hold_references(&socle, pointer));
+        assert!(may_hold_references(&socle, thing));
+        assert!(may_hold_references(&things, pointer));
+        assert!(!may_hold_references(&things, thing));
+        Ok(())
+    }
+
+    /// The text of an override written again walks its value for references only when its
+    /// type can hold one: never for a type of numbers (amendment 23 point 3).
+    #[test]
+    fn an_override_of_a_type_without_references_is_not_walked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = crate::document::things()?;
+        let migrations = MigrationRegistry::new();
+        let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n\n[object.\"test.thing@1\"]\nlevel = 1\n\n[object.\"test.pointer@1\"]\ntarget = \"00000000000000aa-0000000000000010\"\n";
+        let level = "format = \"t3dd.scene.v1\"\nid = \"00000000000000bb-0000000000000001\"\n\n[[object]]\nid = \"00000000000000bb-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"00000000000000aa-0000000000000001\" }\n\n[[object.override]]\ntarget = \"00000000000000aa-0000000000000010\"\ncomponent = \"test.thing@1\"\nfield = \"level\"\nvalue = 5\n\n[[object.override]]\ntarget = \"00000000000000aa-0000000000000010\"\ncomponent = \"test.pointer@1\"\nfield = \"target\"\nvalue = \"00000000000000aa-0000000000000010\"\n";
+        let shelf = Shelf(vec![
+            open(source, &types, &migrations)?,
+            open(level, &types, &migrations)?,
+        ]);
+        let context = ResolveContext {
+            sources: &shelf,
+            types: &types,
+            migrations: &migrations,
+            limits: ResolveLimits::default(),
+            expanded: &[],
+        };
+        let mut out = Resolution::new();
+        Resolver::new().resolve(
+            DocumentKey(StableId::from_parts(0xbb, 1)),
+            &context,
+            &mut out,
+        )?;
+        let mut scratch = ValueScratch::new();
+        let mut text = String::new();
+        // The walks of each override written again, by the type it sets.
+        let mut walks = Vec::new();
+        for rank in 0..2 {
+            let component = out.override_at(rank).ok_or("an override")?.component;
+            let before = RENUMBERED.get();
+            let written = out.override_text(rank, &types, &mut scratch, &|id| id, &mut text)?;
+            assert!(written, "{component}: written again");
+            walks.push((component.to_owned(), RENUMBERED.get() - before));
+        }
+        walks.sort();
+        assert_eq!(
+            walks,
+            vec![
+                ("test.pointer@1".to_owned(), 1),
+                ("test.thing@1".to_owned(), 0)
+            ]
+        );
         Ok(())
     }
 }

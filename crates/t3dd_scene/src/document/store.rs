@@ -11,10 +11,10 @@ use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
-use t3dd_reflect::{Reflect, ReflectError, TypeDesc};
+use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
-use crate::document::walk::{holds_entities, map_handles};
+use crate::document::walk::renumber;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
@@ -103,10 +103,14 @@ pub(crate) struct Link {
     pub(crate) row: u32,
 }
 
-/// The values of one type of component: a typed column and the object of each row.
+/// The values of one type of component: a typed column, the object of each row, and whether
+/// a value of its type can hold a reference to an object, read from the freeze of the types
+/// when the column is born (`FrozenTypes::may_hold_references`): a fact of its own type only,
+/// which the column never has to read again while it lives.
 pub(crate) struct Column {
     pub(crate) values: Box<dyn DetachedColumn>,
     pub(crate) owners: Vec<u32>,
+    pub(crate) holds_references: bool,
 }
 
 /// What few objects have.
@@ -192,19 +196,14 @@ pub(crate) struct Work {
     pub(crate) taken: Vec<bool>,
     /// One value of each type, copied out of its column then into it again.
     pub(crate) columns: Vec<Option<Box<dyn DetachedColumn>>>,
-    /// Per type: whether its values hold references (`UNKNOWN`, `YES`, `NO`).
-    pub(crate) holds: Vec<u8>,
     /// Per type: whether its values copy (`UNKNOWN`, `YES`, `NO`).
     pub(crate) copies: Vec<u8>,
-    /// The walk of the types that hold references.
-    pub(crate) seen: Vec<&'static TypeDesc>,
     /// The keys and tables of an object, copied out of the document then into it again.
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
     pub(crate) siblings: Vec<u32>,
-    /// The path of a field, its depths, and a subject, for the walks of the references.
+    /// The path of a field and a subject, for the walks of the references.
     pub(crate) walk_path: String,
-    pub(crate) walk_depths: Vec<usize>,
     pub(crate) walk_subject: String,
     /// The values that name an object being removed: their object and their type.
     pub(crate) referring: Vec<(u32, ComponentKey)>,
@@ -227,27 +226,6 @@ pub(crate) struct Work {
     pub(crate) spare_comments: Vec<CommentEntry>,
     pub(crate) spare_syntax: SourceTree,
     pub(crate) spare_references: References,
-}
-
-impl Work {
-    /// Whether the values of the type numbered `index`, of descriptor `desc`, can hold a
-    /// reference to an object: found once per type, then kept.
-    pub(crate) fn holds_entities(&mut self, index: usize, desc: &'static TypeDesc) -> bool {
-        if self.holds.len() <= index {
-            self.holds.resize(index + 1, UNKNOWN);
-        }
-        match self.holds.get(index).copied() {
-            Some(YES) => true,
-            Some(NO) => false,
-            _ => {
-                let found = holds_entities(desc, &mut self.seen);
-                if let Some(mark) = self.holds.get_mut(index) {
-                    *mark = if found { YES } else { NO };
-                }
-                found
-            }
-        }
-    }
 }
 
 /// Fixed (structure): not yet known, for a mark per type, the first of its three states.
@@ -313,16 +291,13 @@ impl References {
     }
 
     /// Gives each reference `value` holds the number `to` has for the identity it names here;
-    /// a reference this table does not know stays as it is.
-    pub(crate) fn renumber(
-        &self,
-        value: &mut dyn Reflect,
-        to: &mut References,
-    ) -> Result<(), ReflectError> {
-        map_handles(value, &mut |handle| {
+    /// a reference this table does not know stays as it is. `holds`: whether a value of its
+    /// type can hold one (the fact its column keeps); when it cannot, nothing is walked.
+    pub(crate) fn renumber(&self, value: &mut dyn Reflect, holds: bool, to: &mut References) {
+        renumber(value, holds, &mut |handle| {
             self.id_of_handle(handle)
                 .map_or(handle, |id| to.handle_of_id(id))
-        })
+        });
     }
 }
 
@@ -432,7 +407,6 @@ impl Document {
         self.first_root = NONE;
         self.links.clear();
         self.columns.clear();
-        self.work.holds.clear();
         self.work.copies.clear();
         self.work.columns.clear();
         self.aux.clear();
@@ -716,7 +690,8 @@ impl Document {
             .and_then(Option::as_ref)
     }
 
-    /// The column of `key`, made at its first value.
+    /// The column of `key`, made at its first value: the one place a column is born, where it
+    /// reads from the freeze whether a value of its type can hold a reference.
     pub(crate) fn column_mut(
         &mut self,
         types: &FrozenTypes,
@@ -731,6 +706,7 @@ impl Document {
             *slot = Some(Column {
                 values: types.decl(key)?.detached(),
                 owners: Vec::new(),
+                holds_references: types.may_hold_references(key),
             });
         }
         slot.as_mut().ok_or(EcsError::UnknownType)
