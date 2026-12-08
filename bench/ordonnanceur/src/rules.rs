@@ -10,12 +10,11 @@
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::{
-    self, Build, Control, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, TickRule, Words, blocked_on,
+    Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, TickRule, Words, blocked_on,
 };
 use bench_runner::{Gap, noise_gap, noise_threshold};
 use serde_json::{Value, json};
 
-use crate::copies::FRAME;
 use crate::parts::Part;
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
@@ -57,21 +56,17 @@ pub fn scheduler_configs(launches: &[Launch]) -> Value {
     })
 }
 
-/// The reading of one path over every launch: a lot's value is one reading divided by its units
-/// N, so its step is the resolution of the path divided by N.
-pub fn read_path(launches: &[Launch], path: &str) -> Value {
-    pair::read_path(launches, path, TickRule::DividedByUnits)
-}
+/// How the step of a path is read: a lot's value is one reading divided by its units N, so its
+/// step is the resolution of the path divided by N.
+pub const RULE: TickRule = TickRule::DividedByUnits;
 
-/// The rule of point 30 (e) over the paths read and the launches (`bench_runner::pair::decide`),
-/// said in the words of the part `part`, which the decision names.
-pub fn decide(part: Part, paths: &[Value], launches: &[Launch], control: &Control) -> Value {
-    let words = Words {
-        loss: &|slower| loss_words(part, slower),
-        not_slower: &|faster| not_slower_words(part, faster),
+/// The words of the issues of the part `part`, which the decision names (point 30 (e)).
+pub fn words(part: Part) -> Words {
+    Words {
+        loss: Box::new(move |slower| loss_words(part, slower)),
+        not_slower: Box::new(move |faster| not_slower_words(part, faster)),
         extra: vec![("part", json!(part.name()))],
-    };
-    pair::decide(&FRAME, paths, launches, control, &words)
+    }
 }
 
 /// The words of issue 2 for the part `part`, the head slower on `slower`.
@@ -139,8 +134,8 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
             );
             // A launch not at rest is said once for the pair, with the first path.
             let (one, other) = (
-                blocked_on(launches, first, &[build], true, TickRule::DividedByUnits),
-                blocked_on(launches, second, &[build], false, TickRule::DividedByUnits),
+                blocked_on(launches, first, &[build], true, RULE),
+                blocked_on(launches, second, &[build], false, RULE),
             );
             let ticks = (one.tick(), other.tick());
             let mut blocked = one.blocked;
@@ -199,9 +194,20 @@ pub fn noise_rule() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::copies::FRAME;
     use crate::settings::{CONTROL, HEAD, REFERENCE};
     use bench_runner::hide_personal;
-    use bench_runner::pair::{Measure, UNDECIDED};
+    use bench_runner::pair::{self, Control, Measure, UNDECIDED};
+
+    /// The reading of one path over every launch, by the rule of this bench.
+    fn read_path(launches: &[Launch], path: &str) -> Value {
+        pair::read_path(launches, path, RULE)
+    }
+
+    /// The decision over the paths read and the launches, in the words of `part`.
+    fn decide(part: Part, paths: &[Value], launches: &[Launch], control: &Control) -> Value {
+        pair::decide(&FRAME, paths, launches, control, &words(part))
+    }
 
     /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
     const STEP: f64 = 41.67;

@@ -144,6 +144,13 @@ impl Setup {
         if setup.shapes.is_empty() || setup.bands == 0 || setup.parts == 0 || setup.images == 0 {
             return Err("--params: a shape, a band, a part and an image at least".to_owned());
         }
+        if !setup.bands.is_multiple_of(setup.parts) {
+            return Err(format!(
+                "--params: the parts ({}) must divide the bands ({}): the plan shares equal bands \
+                 in as many blocks as parts only then",
+                setup.parts, setup.bands
+            ));
+        }
         Ok(setup)
     }
 }
@@ -352,8 +359,11 @@ fn band_tape(
 
 impl Stage {
     /// One image: its tapes lent, its cases claimed, its graph run to its end, its tapes taken
-    /// back, its value waited for; then what the wrapped node read of it.
-    fn image(&mut self) -> Result<Reading, String> {
+    /// back, its value waited for; then what the wrapped node read of it. The image did not run
+    /// as asked (the inner error, which refuses its lot) when its cases were refused, when it
+    /// submitted no value of its own, or when its value was not reached; any other failure stops
+    /// the launch (the outer error).
+    fn image(&mut self) -> Result<Result<Reading, String>, String> {
         let mut tapes = self.lists.take().ok_or("the list of the tapes was lost")?;
         match self.shape {
             Shape::Plain => {
@@ -372,9 +382,9 @@ impl Stage {
                 }
             }
         }
-        self.device
-            .claim_image_cases(self.region)
-            .map_err(|e| format!("the cases of the image: {e}"))?;
+        if let Err(e) = self.device.claim_image_cases(self.region) {
+            return Ok(Err(format!("the cases of the image were refused: {e}")));
+        }
         self.region = (self.region + 1) % self.device.upload_ring().regions().max(1);
         self.device
             .lend_image_tapes(tapes)
@@ -398,20 +408,22 @@ impl Stage {
             .find(|entry| entry.role == QueueRole::Main)
             .map_or(0, |entry| entry.submitted);
         if submitted <= self.submitted {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the image submitted no value of its own ({submitted} after {})",
                 self.submitted
-            ));
+            )));
         }
         self.submitted = submitted;
         let point = TimelinePoint {
             role: QueueRole::Main,
             value: submitted,
         };
-        self.device
-            .wait_until(point, self.wait_limit)
-            .map_err(|e| format!("the value {submitted} of the image: {e}"))?;
-        Ok(self.clocks.take())
+        if let Err(e) = self.device.wait_until(point, self.wait_limit) {
+            return Ok(Err(format!(
+                "the value {submitted} of the image was not reached: {e}"
+            )));
+        }
+        Ok(Ok(self.clocks.take()))
     }
 }
 
@@ -488,6 +500,27 @@ fn options_for(parts: u32) -> Result<DeviceOptions, String> {
     Ok(options)
 }
 
+/// Refuses more bands than an image holds (`gpu.tape.tapes_per_image`), and, for the shape
+/// `kept`, than the kept table has parts (`gpu.kept.max_tapes`): past it, a band is kept without
+/// a part, and its reads of line 8 are not those the bench measures.
+fn room_for_the_bands(shape: Shape, bands: u32, options: &DeviceOptions) -> Result<(), String> {
+    let tapes = &options.tapes;
+    if bands > tapes.tape.tapes_per_image {
+        return Err(format!(
+            "{} bands, past the {} tapes of an image (gpu.tape.tapes_per_image)",
+            bands, tapes.tape.tapes_per_image
+        ));
+    }
+    if shape == Shape::Kept && bands > tapes.kept.max_tapes {
+        return Err(format!(
+            "{} bands kept, past the {} parts of the kept table (gpu.kept.max_tapes): a band \
+             without its part reads no form",
+            bands, tapes.kept.max_tapes
+        ));
+    }
+    Ok(())
+}
+
 /// Plays `shape` with `setup` on `topology`.
 fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, String> {
     let units = u64::from(topology.permitted_units().len());
@@ -508,6 +541,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
         .map_err(|e| format!("the reference backend: {e}"))?;
     let options = options_for(setup.parts)?;
+    room_for_the_bands(shape, setup.bands, &options)?;
     let device = Arc::new(
         system
             .open(ADAPTER, &options)
@@ -602,15 +636,28 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
 /// 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let expected = u64::from(setup.parts.min(setup.bands));
+    let expected = u64::from(setup.parts);
     let all = setup.warmup_lots.saturating_add(setup.lots);
     // The first image of a device plans for the parts the one before wanted: none; its cases
     // are taken for one part, and the next image for all. Played before the first lot.
-    stage.image()?;
+    if let Err(why) = stage.image()? {
+        out.refused = Some(Refused {
+            lot: 0,
+            image: 0,
+            why: format!("the first image of the device: {why}"),
+        });
+        return Ok(out);
+    }
     for lot in 0..all {
         let (mut plan_ns, mut parts_ns, mut calls) = (0_u64, 0_u64, 0_u64);
         for image in 0..setup.images {
-            let reading = stage.image()?;
+            let reading = match stage.image()? {
+                Ok(reading) => reading,
+                Err(why) => {
+                    out.refused = Some(Refused { lot, image, why });
+                    return Ok(out);
+                }
+            };
             if let Some(why) = not_as_asked(&reading, expected) {
                 out.refused = Some(Refused { lot, image, why });
                 return Ok(out);
@@ -698,6 +745,17 @@ mod tests {
     }
 
     #[test]
+    fn the_bands_fit_the_image_and_the_kept_table() {
+        let mut options = DeviceOptions::default();
+        options.tapes.tape.tapes_per_image = 64;
+        options.tapes.kept.max_tapes = 32;
+        assert!(room_for_the_bands(Shape::Plain, 64, &options).is_ok());
+        assert!(room_for_the_bands(Shape::Plain, 65, &options).is_err());
+        assert!(room_for_the_bands(Shape::Kept, 32, &options).is_ok());
+        assert!(room_for_the_bands(Shape::Kept, 33, &options).is_err());
+    }
+
+    #[test]
     fn the_shapes_are_read_by_their_names() {
         for shape in Shape::ALL {
             assert_eq!(Shape::named(shape.name()), Some(shape));
@@ -717,6 +775,9 @@ mod tests {
         let mut none = params.clone();
         none["parts"] = json!(0);
         assert!(Setup::read(&ParamsReader(&none)).is_err());
+        let mut uneven = params.clone();
+        uneven["parts"] = json!(7);
+        assert!(Setup::read(&ParamsReader(&uneven)).is_err());
         let mut unknown = params;
         unknown["shapes"] = json!(["tir"]);
         assert!(Setup::read(&ParamsReader(&unknown)).is_err());

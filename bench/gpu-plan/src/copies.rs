@@ -34,7 +34,8 @@ pub static FRAME: Frame = Frame {
     lots: LOTS,
     executions: EXECUTIONS,
     cite: "",
-    raise: "more images in a lot",
+    raise: "more bands in an image (a plan read over more work)",
+    steady: "more images in a lot",
 };
 
 #[cfg(test)]

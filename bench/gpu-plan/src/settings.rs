@@ -20,7 +20,8 @@ pub const MAINLINE: &str = "T3DD_GPU_PLAN_MAINLINE";
 /// The folder of the copies and their builds (bench.gpu_plan.work).
 pub const WORK: &str = "T3DD_GPU_PLAN_WORK";
 /// The result file of the control « A against A » of the session (bench.gpu_plan.control): no
-/// default; read by a measure whose two builds hold different crates (`rules::Control`).
+/// default; read by a measure whose two builds hold different crates
+/// (`bench_runner::pair::Control`).
 pub const CONTROL: &str = "T3DD_GPU_PLAN_CONTROL";
 /// The shapes of an image played (bench.gpu_plan.shapes).
 const SHAPES: &str = "T3DD_GPU_PLAN_SHAPES";
@@ -125,14 +126,33 @@ pub fn paths_of(shapes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The settings that change the figures and differ from their defaults, as the name of a result
-/// writes them.
-fn differing(values: &[(&str, u64, u64)]) -> Vec<String> {
-    values
-        .iter()
-        .filter(|(_, value, default)| value != default)
-        .map(|(name, value, _)| format!("{name}{value}"))
-        .collect()
+/// Refuses parts that do not divide the bands, or more busy threads — the parts and the thread
+/// of the measured program — than the units the system lets this process run on, `units`: the
+/// plan shares equal bands in as many blocks as parts only when they divide them, and a thread
+/// that waits for a core measures the system (DEC-148: the units read, never assumed). The
+/// measured program checks the units again on the topology it reads at each launch.
+fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
+    if !bands.is_multiple_of(parts) {
+        return Err(Stop::Usage(format!(
+            "{PARTS} ({parts}) must divide {BANDS} ({bands}): the plan shares equal bands in as \
+             many blocks as parts only then, which each image of the bench checks"
+        )));
+    }
+    let busy = parts.saturating_add(1);
+    if busy > units {
+        return Err(Stop::Usage(format!(
+            "{PARTS} ({parts}): {busy} busy threads (the parts and the thread of the measured \
+             program) on a machine that lets this process run on {units} units; lower it"
+        )));
+    }
+    Ok(())
+}
+
+/// The units the system lets this process run on.
+fn units() -> Result<u64, Stop> {
+    std::thread::available_parallelism()
+        .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
+        .map_err(|e| Stop::Failed(format!("the units of the machine: {e}")))
 }
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
@@ -151,6 +171,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .collect();
     let bands = whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
+    parts_fit(bands, parts, units()?)?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
     // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
     let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
@@ -165,10 +186,13 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let variant = pair::variant_parts(
         shapes.len() == SHAPE_NAMES.len(),
         &shapes,
-        &differing(&[
+        &pair::differing(&[
             ("bands", bands, DEFAULT_BANDS),
             ("parts", parts, DEFAULT_PARTS),
             ("images", images, DEFAULT_IMAGES),
+            ("lots", lots, DEFAULT_LOTS),
+            ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
+            ("executions", executions, DEFAULT_EXECUTIONS),
         ]),
         same_crate,
     );
@@ -283,13 +307,13 @@ mod tests {
         assert!(matches!(enough_for_a_tail(0, 1, true), Err(Stop::Usage(_))));
     }
 
-    /// The settings that differ from their defaults name a variant, by name and value.
+    /// Parts that do not divide the bands, or more busy threads than units, are refused.
     #[test]
-    fn a_setting_off_its_default_names_the_variant() {
-        assert_eq!(
-            differing(&[("parts", 4, DEFAULT_PARTS), ("bands", 64, DEFAULT_BANDS)]),
-            vec!["parts4".to_owned()]
-        );
+    fn parts_that_do_not_fit_are_refused() {
+        assert!(parts_fit(64, 8, 12).is_ok());
+        assert!(matches!(parts_fit(64, 7, 12), Err(Stop::Usage(_))));
+        assert!(matches!(parts_fit(64, 8, 8), Err(Stop::Usage(_))));
+        assert!(parts_fit(64, 8, 9).is_ok());
     }
 
     /// Each shape gives a path per stage, in the order of the measured program.

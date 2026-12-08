@@ -214,7 +214,7 @@ Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite (l
 
 | Issue | Quand | Ce qui suit |
 |-------|-------|-------------|
-| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, sa résolution non écrite ; puis la même crate des deux côtés (le contrôle « A contre A », qui ne compare rien) ; puis une mesure sans contrôle passé ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue (R relevé si c'est l'horloge) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au conducteur, puis au mainteneur |
+| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, sa résolution non écrite ; puis la même crate des deux côtés (le contrôle « A contre A », qui ne compare rien) ; puis une mesure sans contrôle passé ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue ; si c'est l'horloge, B relevé : une valeur ne se lit pas plus finement qu'un pas par lecture, quel que soit R, et seule une lecture qui couvre plus de travail (un plan de plus de bandes) rend l'écart plus grand que le pas ; si c'est le contrôle, R relevé (plus d'images par lot resserre les valeurs) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au conducteur, puis au mainteneur |
 | **2 — plus lent au-delà du bruit** | sur un chemin au moins, au p50 ou au p99, la tête plus lente que la référence au-delà du bruit | une perte (DEC-080) : le code des lignes n'est pas gardé tel quel ; l'auteur le relit, et le banc se rejoue ; une perte qui reste va au conducteur |
 | **1 — pas plus lent** | aucun chemin plus lent au-delà du bruit, ni au p50 ni au p99 | le code reste ; `decision.head_faster_on` nomme les chemins plus rapides au-delà du bruit (le gain mesuré) ; vide, « aucun gain mesuré sur cette machine » |
 
@@ -255,8 +255,8 @@ sont la crate de `develop`, et ses médianes et ses p99 par chemin (`paths[].hea
 
 **La mesure ne tranche qu'avec un contrôle passé.** Le fichier du contrôle est lu au départ d'une
 mesure dont les deux bâtis ont des crates différentes. Il sert la mesure seulement si **toutes
-les conditions** de `bench/ordonnanceur` (« La mesure ne tranche qu'avec un contrôle passé »,
-conditions 1 à 13) tiennent, ici avec les variables de ce banc : un fichier nommé par
+les conditions** d'un contrôle, écrites une fois dans `bench/shared/README.md` (« Les treize
+conditions d'un contrôle »), tiennent, ici avec les variables de ce banc : un fichier nommé par
 `T3DD_GPU_PLAN_CONTROL`, lu depuis le dossier courant ; un résultat de ce banc (`bench` vaut
 `gpu-plan`) ; au même commit du banc ; qui dit « contrôle passé » ; que `bench/shared` n'a pas
 rangé en échec (`integrity_problems` vide) ; au repos (`machine_at_rest`) ; qui écrit ses
@@ -285,8 +285,8 @@ lancement, refusant plus de fils occupés (P workers et le fil du programme) qu'
 | `T3DD_GPU_PLAN_WORK` | le dossier temporaire du système | hors du dépôt | où se font les copies et leurs builds |
 | `T3DD_GPU_PLAN_CONTROL` | aucun | un résultat de contrôle | le contrôle de la séance, lu par une mesure |
 | `T3DD_GPU_PLAN_SHAPES` | `plain,kept` | parmi `plain`, `kept` | les formes jouées |
-| `T3DD_GPU_PLAN_BANDS` | 64 | 1 au moins | B, les bandes d'une image |
-| `T3DD_GPU_PLAN_PARTS` | 8 | 1 au moins ; au plus les unités de la machine moins une, lu à chaque lancement | P, les parts (workers de frame) |
+| `T3DD_GPU_PLAN_BANDS` | 64 | 1 au moins ; au plus `gpu.tape.tapes_per_image`, et pour la forme `kept` au plus `gpu.kept.max_tapes` (une bande sans sa part de la table gardée ne lit aucune forme), vérifié à chaque lancement | B, les bandes d'une image |
+| `T3DD_GPU_PLAN_PARTS` | 8 | 1 au moins ; divise B (le plan ne partage des bandes égales en autant de blocs que de parts qu'alors) ; au plus les unités que le système donne au processus moins une, vérifié au départ (`available_parallelism`), puis à chaque lancement sur la topologie lue | P, les parts (workers de frame) |
 | `T3DD_GPU_PLAN_IMAGES` | 16 | 1 au moins | R, les images d'un lot |
 | `T3DD_GPU_PLAN_LOTS` | 500 | 100 au moins en mesure, 1 en essai | les lots gardés par forme et par lancement |
 | `T3DD_GPU_PLAN_WARMUP_LOTS` | 50 | 1 au moins en mesure, 0 en essai | les lots d'échauffement |
@@ -295,9 +295,12 @@ lancement, refusant plus de fils occupés (P workers et le fil du programme) qu'
 
 Les réglages de la partie « machine » sont ceux de `bench/shared` (`T3DD_BENCH_*`).
 
-**Une variante** (une forme seule, ou B, P ou R hors de leur défaut) prend un autre nom que le
-résultat publié : `gpu-plan-<formes>-bands<B>-parts<P>-images<R>.json` pour ce qui change, puis
-`-control` pour un contrôle.
+**Une variante** (une forme seule, ou B, P, R, les lots, les lots d'échauffement ou les
+lancements hors de leur défaut) prend un autre nom que le résultat publié :
+`gpu-plan-<formes>-bands<B>-parts<P>-images<R>-lots<n>-warmup<n>-executions<n>.json` pour ce qui
+change, puis `-control` pour un contrôle. Les nombres de lots et de lancements ne changent que la
+précision des chiffres, pas ce qu'ils mesurent ; une mesure à d'autres nombres ne prend pas pour
+autant le nom publié.
 
 **Les réglages du moteur que le banc change** (tous les autres aux défauts déclarés de la crate
 bâtie, écrits par chemin dans `table`) :

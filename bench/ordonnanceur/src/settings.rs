@@ -181,7 +181,13 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     }
 
     let same_crate = head.tree == reference.tree;
-    let variant = pair::variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
+    let mut differing = part.differing.clone();
+    differing.extend(pair::differing(&[
+        ("lots", lots, DEFAULT_LOTS),
+        ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
+        ("executions", executions, DEFAULT_EXECUTIONS),
+    ]));
+    let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
     params["part"] = json!(part.part.name());
     params["lots"] = json!(lots);

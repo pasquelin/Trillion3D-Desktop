@@ -18,12 +18,15 @@ pub const SLOWER: u64 = 2;
 /// Fixed (format): the issue where the bench does not decide.
 pub const UNDECIDED: u64 = 3;
 
+/// The words of an issue, said of the paths given.
+pub type Said = Box<dyn Fn(&[String]) -> String>;
+
 /// What a bench says of its own in a decision.
-pub struct Words<'a> {
+pub struct Words {
     /// The words of issue 2, the head slower on the paths given.
-    pub loss: &'a dyn Fn(&[String]) -> String,
+    pub loss: Said,
     /// The words of issue 1, the head faster on the paths given (none: in the noise).
-    pub not_slower: &'a dyn Fn(&[String]) -> String,
+    pub not_slower: Said,
     /// What the decision writes besides, between its control and the paths where the head is
     /// faster.
     pub extra: Vec<(&'static str, Value)>,
@@ -107,7 +110,7 @@ pub fn decide(
                 "the control fails on {}: the rule does not hold on this machine today; the \
                  measure is not played (machine at rest again, or {})",
                 failed.join(", "),
-                frame.raise
+                frame.steady
             )
         };
         (
@@ -195,8 +198,8 @@ mod tests {
     fn issue(launches: &[Launch], control: &Control) -> Value {
         let paths = [read_path(launches, "p", TickRule::DividedByUnits)];
         let words = Words {
-            loss: &|_| "loss".to_owned(),
-            not_slower: &|_| "kept".to_owned(),
+            loss: Box::new(|_| "loss".to_owned()),
+            not_slower: Box::new(|_| "kept".to_owned()),
             extra: vec![("part", json!("x"))],
         };
         decide(&FRAME, &paths, launches, control, &words)

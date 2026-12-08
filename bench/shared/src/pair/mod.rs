@@ -29,11 +29,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use settings::still_the_bench_commit;
+
 pub use control::{Control, Measure};
-pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
+pub use decide::{NOT_SLOWER, SLOWER, Said, UNDECIDED, Words, decide};
 pub use reading::{Launch, Reading, SUMMARY, Side, Summary, TickRule, blocked_on, read_path};
 pub use settings::{
-    Revision, bench_commit, enough_for_a_tail, revisions, still_the_bench_commit, variant_parts,
+    Revision, bench_commit, differing, enough_for_a_tail, revisions, variant_parts,
 };
 
 /// The build folder, at the root of a copy.
@@ -85,13 +87,16 @@ pub struct Frame {
     /// What the words of a decision cite after them (the point of the design that writes the
     /// rule, ` (point 30 (e))`), or nothing.
     pub cite: &'static str,
-    /// What a decision below the clock asks to raise (« N raised »).
+    /// What makes a value read finer when a decision is below the clock (« N raised »): what
+    /// lowers the step of a value against the gap it reads.
     pub raise: &'static str,
+    /// What narrows the spread of the values when a control fails (« N raised »).
+    pub steady: &'static str,
 }
 
 impl Frame {
     /// The name of the crate measured (`t3dd_tasks`), the last part of its folder.
-    pub fn crate_name(&self) -> &'static str {
+    pub(crate) fn crate_name(&self) -> &'static str {
         self.crate_dir.rsplit('/').next().unwrap_or(self.crate_dir)
     }
 
@@ -102,7 +107,7 @@ impl Frame {
 
     /// The arguments of the build at the level of `cpu`, run in the measured program's folder of
     /// a copy: its profile, pinned, with the lock, into the build folder of the copy.
-    pub fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
+    pub(crate) fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
         let mut args = vec![
             "build".to_owned(),
             "--profile".to_owned(),
@@ -132,7 +137,7 @@ impl Frame {
     }
 
     /// The build folder of a copy, relative to the measured program's folder.
-    pub fn target_dir(&self) -> String {
+    pub(crate) fn target_dir(&self) -> String {
         crate::back_to_root(self.timed, BUILD_FOLDER)
     }
 }
@@ -449,7 +454,7 @@ impl Pair {
     /// Writes into `result`, in this order, what a result says of the copies and the builds:
     /// `copies`, `toolchain`, `cpu_level`, `build` (the line that builds again), `profile`,
     /// `compiled`, `launch_order`.
-    pub fn write(&mut self, result: &mut Map<String, Value>) -> Result<(), Stop> {
+    fn write(&self, result: &mut Map<String, Value>) -> Result<(), Stop> {
         let frame = self.frame;
         let cpu = self
             .cpu
@@ -463,28 +468,117 @@ impl Pair {
                         "git archive of the bench's commit, then {} put back from the commit of each build",
                         frame.crate_dir
                     ),
-                    "removed_left_runs": std::mem::take(&mut self.removed_left_runs),
+                    "removed_left_runs": self.removed_left_runs,
                 }),
             ),
-            ("toolchain", self.toolchain.take()),
+            ("toolchain", self.toolchain.clone()),
             ("cpu_level", cpu.written(CPU_READ_IN)),
             ("build", json!(frame.replay_build(cpu))),
             ("profile", json!(frame.profile)),
-            (
-                "compiled",
-                Value::Object(std::mem::take(&mut self.compiled)),
-            ),
+            ("compiled", Value::Object(self.compiled.clone())),
             ("launch_order", json!(LAUNCH_ORDER)),
         ];
-        for (key, value) in fields {
-            result.insert(key.to_owned(), value);
-        }
+        insert(result, fields);
         Ok(())
+    }
+
+    /// The measure of a run: `run.executions` launches of each build in turn
+    /// ([`Pair::launches`]), given `run.params` and the changes of the clock the machine side
+    /// reads; each path of `run.paths` read by `run.rule`; the decision of the frame said in
+    /// `run.words`; and the result, its fields in this order: `decision`, the bench's
+    /// `after_decision`, `paths`, its `after_paths`, `noise_rule`, `clock_step_ns`,
+    /// `bench_commit`, the fields of the copies and the builds ([`Pair::write`]), its
+    /// `after_builds`, `launches` (each launch's `run.launch_fields`), its `last`. What the bench
+    /// adds, `own` gives it from the launches and the CPU level of the machine.
+    pub fn run(
+        &self,
+        context: &Context,
+        run: &Run,
+        own: &dyn Fn(&[Launch], &CpuLevel) -> Fields,
+    ) -> Result<Value, Stop> {
+        let mut params = run.params.clone();
+        params["clock_step_changes"] = json!(context.settings.clock_step_changes());
+        let launches = self.launches(context, run.executions, &params)?;
+        let read: Vec<Value> = run
+            .paths
+            .iter()
+            .map(|path| reading::read_path(&launches, path, run.rule))
+            .collect();
+        let decision = decide::decide(self.frame, &read, &launches, run.control, run.words);
+        let fields = own(&launches, self.cpu()?);
+        let written: Vec<Value> = launches
+            .iter()
+            .map(|l| l.written(run.paths, run.launch_fields))
+            .collect();
+        let mut result = Map::new();
+        insert(&mut result, [("decision", decision)]);
+        insert(&mut result, fields.after_decision);
+        insert(&mut result, [("paths", json!(read))]);
+        insert(&mut result, fields.after_paths);
+        insert(
+            &mut result,
+            [
+                ("noise_rule", json!(run.noise_rule)),
+                ("clock_step_ns", json!(largest_step(&launches))),
+                ("bench_commit", json!(run.bench_commit)),
+            ],
+        );
+        self.write(&mut result)?;
+        insert(&mut result, fields.after_builds);
+        insert(&mut result, [("launches", json!(written))]);
+        insert(&mut result, fields.last);
+        Ok(Value::Object(result))
+    }
+}
+
+/// What a run of a pair is given ([`Pair::run`]).
+pub struct Run<'a> {
+    /// The launches of each build.
+    pub executions: u64,
+    /// What each launch of the measured program is given (`--params`), but the changes of the
+    /// clock, which the machine side reads.
+    pub params: &'a Value,
+    /// The paths read, in the order the result writes them.
+    pub paths: &'a [String],
+    /// How the step of a path is read.
+    pub rule: TickRule,
+    /// The control of the session.
+    pub control: &'a Control,
+    /// The words of the bench's issues.
+    pub words: &'a Words,
+    /// What each launch writes of each path ([`Launch::written`]).
+    pub launch_fields: &'a [&'a str],
+    /// The bench's commit.
+    pub bench_commit: &'a str,
+    /// The noise rule as the result writes it.
+    pub noise_rule: String,
+}
+
+/// What a bench adds to the result of a run, at the places [`Pair::run`] names.
+#[derive(Default)]
+pub struct Fields {
+    /// After `decision`.
+    pub after_decision: Vec<(&'static str, Value)>,
+    /// After `paths`.
+    pub after_paths: Vec<(&'static str, Value)>,
+    /// After the fields of the copies and the builds.
+    pub after_builds: Vec<(&'static str, Value)>,
+    /// Last.
+    pub last: Vec<(&'static str, Value)>,
+}
+
+/// Inserts `fields` into `result`, in their order.
+fn insert(
+    result: &mut Map<String, Value>,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) {
+    for (key, value) in fields {
+        result.insert(key.to_owned(), value);
     }
 }
 
 /// The largest step of the clock the launches wrote (`result.clock_step_ns`).
-pub fn largest_step(launches: &[Launch]) -> Option<f64> {
+fn largest_step(launches: &[Launch]) -> Option<f64> {
     launches
         .iter()
         .filter_map(|l| l.output["result"]["clock_step_ns"].as_f64())
@@ -515,6 +609,7 @@ pub(crate) mod tests {
         executions: "T3DD_TEST_EXECUTIONS",
         cite: "",
         raise: "N raised",
+        steady: "N raised",
     };
 
     #[test]

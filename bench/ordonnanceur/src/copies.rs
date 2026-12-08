@@ -48,12 +48,38 @@ pub static FRAME: Frame = Frame {
     executions: EXECUTIONS,
     cite: " (point 30 (e))",
     raise: "N raised",
+    steady: "N raised",
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support;
+    use bench_runner::test_support::{self, cpu_level};
+    use serde_json::json;
+
+    /// The frame builds `game-release`, which unwinds, and refuses a build that aborts.
+    #[test]
+    fn the_frame_builds_a_profile_that_unwinds() {
+        assert_eq!(FRAME.panic, Some("unwind"));
+        let m2 = cpu_level(
+            "aarch64-apple-darwin",
+            "apple-m2",
+            "aarch64",
+            &["bf16", "i8mm", "neon"],
+        );
+        assert!(
+            FRAME
+                .replay_build(&m2)
+                .starts_with("(cd bench/ordonnanceur/timed && cargo build --profile game-release")
+        );
+        let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
+        let mut described =
+            test_support::described("aarch64", &names, &["neon", "bf16", "i8mm"], false);
+        described["panic"] = json!("unwind");
+        assert!(FRAME.built_as_asked(&described, &m2).is_ok());
+        described["panic"] = json!("abort");
+        assert!(FRAME.built_as_asked(&described, &m2).is_err());
+    }
 
     /// The pinned profile is the effective `game-release` of the manifest: its own lines over
     /// those of `release`, which it inherits.

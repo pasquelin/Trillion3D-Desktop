@@ -1,9 +1,8 @@
 //! The control « A against A » of a session: a run whose two builds hold the same crate, read by
 //! the same rule, which must read no gap beyond the noise on any path; and the conditions under
-//! which its result serves a measure (`bench/ordonnanceur/README.md`, « La mesure ne tranche
-//! qu'avec un contrôle passé », conditions 1 to 13; docs/design/ordonnanceur.md, amendment 34,
-//! point 36). Each condition only refuses more: at worst a session played again, never a wrong
-//! verdict.
+//! which its result serves a measure (`bench/shared/README.md`, « Les treize conditions d'un
+//! contrôle »; docs/design/ordonnanceur.md, amendment 34, point 36). Each condition only
+//! refuses more: at worst a session played again, never a wrong verdict.
 
 use serde_json::{Value, json};
 use std::path::Path;

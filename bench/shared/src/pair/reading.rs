@@ -255,6 +255,7 @@ pub fn blocked_on(
     let mut resolution_missing = false;
     let mut readings: Option<u64> = None;
     let mut readings_missing = false;
+    let mut readings_zero = false;
     let mut kept = Vec::new();
     for launch in launches.iter().filter(|l| builds.contains(&l.build)) {
         let (rank, build) = (launch.rank, launch.build.name());
@@ -283,7 +284,8 @@ pub fn blocked_on(
                     None => resolution_missing = true,
                 }
                 if rule == TickRule::TimesReadings {
-                    match one["readings_per_unit"].as_u64().filter(|n| *n > 0) {
+                    match one["readings_per_unit"].as_u64() {
+                        Some(0) => readings_zero = true,
                         Some(n) => readings = Some(readings.map_or(n, |was| was.max(n))),
                         None => readings_missing = true,
                     }
@@ -323,11 +325,18 @@ pub fn blocked_on(
             "the readings of the clock a value of {path} sums were not written"
         ));
     }
+    // A launch that wrote none: its values sum no reading of the clock, so none was read.
+    if readings_zero {
+        blocked.push(format!(
+            "a launch wrote that a value of {path} sums no reading of the clock: none of its \
+             values was read"
+        ));
+    }
     Reading {
         blocked,
         units: n,
         resolution,
-        readings: readings.filter(|_| !readings_missing),
+        readings: readings.filter(|_| !readings_missing && !readings_zero),
         rule,
     }
 }
@@ -439,6 +448,19 @@ mod tests {
         assert!(read["not_read_because"].is_array(), "{read}");
         let read = read_path(&launches, "p", TickRule::DividedByUnits);
         assert!(read["not_read_because"].is_null(), "{read}");
+    }
+
+    /// Readings written as zero block the path with their own reason, not « not written ».
+    #[test]
+    fn zero_readings_say_so() {
+        let launches = [
+            launch(0, Build::Reference, path(&[1.0], json!(0))),
+            launch(1, Build::Head, path(&[1.0], json!(8))),
+        ];
+        let read = blocked_on(&launches, "p", Build::BOTH, false, TickRule::TimesReadings);
+        assert_eq!(read.tick(), None);
+        assert_eq!(read.blocked.len(), 1, "{:?}", read.blocked);
+        assert!(read.blocked[0].contains("no reading"), "{:?}", read.blocked);
     }
 
     /// A launch's path writes the fields asked, the summary where it is named.

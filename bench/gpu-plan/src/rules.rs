@@ -9,10 +9,7 @@
 
 use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::reading::SUMMARY;
-use bench_runner::pair::{self, Control, Launch, NOT_SLOWER, SLOWER, TickRule, Words};
-use serde_json::Value;
-
-use crate::copies::FRAME;
+use bench_runner::pair::{NOT_SLOWER, SLOWER, TickRule, Words};
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
@@ -27,11 +24,9 @@ pub const LAUNCH_FIELDS: &[&str] = &[
     "scheduler_config",
 ];
 
-/// The reading of one path over every launch: a value sums `readings_per_unit` readings of the
-/// clock, so its step is the resolution of the path times them.
-pub fn read_path(launches: &[Launch], path: &str) -> Value {
-    pair::read_path(launches, path, TickRule::TimesReadings)
-}
+/// How the step of a path is read: a value sums `readings_per_unit` readings of the clock, so
+/// its step is the resolution of the path times them.
+pub const RULE: TickRule = TickRule::TimesReadings;
 
 /// The words of issue 2, the head slower on `slower`.
 fn loss_words(slower: &[String]) -> String {
@@ -58,15 +53,13 @@ fn not_slower_words(faster: &[String]) -> String {
     }
 }
 
-/// The rule over the paths read and the launches (`bench_runner::pair::decide`), said in this
-/// bench's words.
-pub fn decide(paths: &[Value], launches: &[Launch], control: &Control) -> Value {
-    let words = Words {
-        loss: &loss_words,
-        not_slower: &not_slower_words,
+/// The words of this bench's issues.
+pub fn words() -> Words {
+    Words {
+        loss: Box::new(loss_words),
+        not_slower: Box::new(not_slower_words),
         extra: Vec::new(),
-    };
-    pair::decide(&FRAME, paths, launches, control, &words)
+    }
 }
 
 /// The rule as the result writes it: the common text, then what is this bench's own.
@@ -86,9 +79,20 @@ pub fn noise_rule() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::copies::FRAME;
     use crate::settings::{HEAD, REFERENCE};
-    use bench_runner::pair::{Build, Measure, UNDECIDED};
-    use serde_json::json;
+    use bench_runner::pair::{self, Build, Control, Launch, Measure, UNDECIDED};
+    use serde_json::{Value, json};
+
+    /// The reading of one path over every launch, by the rule of this bench.
+    fn read_path(launches: &[Launch], path: &str) -> Value {
+        pair::read_path(launches, path, RULE)
+    }
+
+    /// The decision over the paths read and the launches, in this bench's words.
+    fn decide(paths: &[Value], launches: &[Launch], control: &Control) -> Value {
+        pair::decide(&FRAME, paths, launches, control, &words())
+    }
 
     /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
     const STEP: f64 = 41.67;

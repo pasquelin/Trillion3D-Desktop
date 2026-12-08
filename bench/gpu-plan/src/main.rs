@@ -25,7 +25,7 @@ mod copies;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{self, Commits, Pair};
+use bench_runner::pair::{Commits, Fields, Pair, Run};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
 use serde_json::{Map, Value, json};
@@ -137,42 +137,26 @@ impl Bench for GpuPlan {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = bench_runner::read_before(&self.settings)?;
-        let mut params = s.params.clone();
-        params["clock_step_changes"] = json!(context.settings.clock_step_changes());
-        let paths = &s.paths;
-        let launches = self.pair.launches(context, s.executions, &params)?;
-        let read: Vec<Value> = paths
-            .iter()
-            .map(|path| rules::read_path(&launches, path))
-            .collect();
-        let decision = rules::decide(&read, &launches, &s.control);
-        let written: Vec<Value> = launches
-            .iter()
-            .map(|l| l.written(paths, rules::LAUNCH_FIELDS))
-            .collect();
-        let mut result = Map::new();
-        for (key, value) in [
-            ("decision", decision),
-            ("paths", json!(read)),
-            ("noise_rule", json!(rules::noise_rule())),
-            ("clock_step_ns", json!(pair::largest_step(&launches))),
-            ("bench_commit", json!(s.bench_commit)),
-        ] {
-            result.insert(key.to_owned(), value);
-        }
-        // `copies`, `toolchain`, `cpu_level`, `build`, `profile`, `compiled`, `launch_order`.
-        self.pair.write(&mut result)?;
-        for (key, value) in [
-            ("pinned_profile", json!(bench_runner::PINNED_RELEASE)),
-            ("launches", json!(written)),
-            (
+        let words = rules::words();
+        let run = Run {
+            executions: s.executions,
+            params: &s.params,
+            paths: &s.paths,
+            rule: rules::RULE,
+            control: &s.control,
+            words: &words,
+            launch_fields: rules::LAUNCH_FIELDS,
+            bench_commit: &s.bench_commit,
+            noise_rule: rules::noise_rule(),
+        };
+        self.pair.run(context, &run, &|_, _| Fields {
+            after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_RELEASE))],
+            last: vec![(
                 "designed_not_measured_here",
                 json!(designed_not_measured_here()),
-            ),
-        ] {
-            result.insert(key.to_owned(), value);
-        }
-        Ok(Value::Object(result))
+            )],
+            ..Fields::default()
+        })
     }
 }
 

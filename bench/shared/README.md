@@ -132,8 +132,59 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   contrôle « A contre A » et ses treize conditions ; `decide.rs` donne les issues 1 à 3, les mots
   des issues 1 et 2 restant ceux du banc (`Words`) ; `settings.rs` lit la tête, la référence (la
   base commune par défaut), le commit du banc, et refuse trop peu de lots ou de lancements pour
-  un p99, et nomme le résultat d'une variante (`variant_parts`). Servent : `ordonnanceur` et
+  un p99, et nomme le résultat d'une variante (`variant_parts`, `differing` : les réglages hors
+  de leur défaut, les nombres de lots et de lancements compris). Servent : `ordonnanceur` et
   `gpu-plan`.
+
+  **Les treize conditions d'un contrôle** (`src/pair/control.rs`). Une mesure dont les deux bâtis
+  ont des crates différentes ne tranche qu'avec le contrôle « A contre A » de sa séance, lu au
+  départ ; il ne la sert que si les treize conditions tiennent ; sinon la mesure s'écrit issue 3,
+  le banc le dit dès son départ, et le résultat donne toutes les raisons, pas la première
+  seulement. Chacune ne fait que refuser plus : au pire une séance rejouée, jamais un faux
+  verdict.
+
+  1. **Un fichier est nommé** par la variable du contrôle du banc (`T3DD_<BANC>_CONTROL`).
+  2. **Il se lit** : il existe et c'est du JSON ; son chemin se lit depuis le dossier courant,
+     comme `--output`.
+  3. **C'est un résultat de ce banc** (`bench` vaut le nom du banc).
+  4. **Il a tourné au même commit du banc que la mesure** (son `commit`) ; la mesure relit le sien
+     sous le verrou de la machine, et s'arrête s'il a changé depuis ses réglages.
+  5. **Il dit « contrôle passé »** : `result.decision.control.passed` vaut exactement vrai.
+  6. **`bench/shared` ne l'a pas rangé en échec** : `integrity_problems` est une liste vide (une
+     liste non vide dit que le commit ou l'arbre a changé, ou qu'un autre banc ou un programme
+     mesuré tournait, pendant son lancement : `failed.json`) ; une enveloppe sans ce champ est
+     refusée aussi.
+  7. **Son lancement était au repos** selon `bench/shared` (`machine_at_rest` vrai) : ce verdict
+     s'écrit après la décision du banc, si bien qu'un contrôle peut dire « passé » sans avoir été
+     au repos ; un essai (`--trial`) ne sert donc jamais de contrôle.
+  8. **Il écrit ses réglages par variable** (`bench_settings.settings_by_variable` est un objet) ;
+     sans eux, une seule raison est donnée, pas une par réglage.
+  9. **Sa référence est sa tête** : la variable de la référence y est écrite et vaut celle de la
+     tête, deux commits résolus. C'est plus strict que « la même crate des deux
+     côtés », qui fait d'un lancement un contrôle : un lancement dont la référence est un autre
+     commit à la même crate se joue comme un contrôle, mais ne sert pas à une mesure.
+  10. **Tous ses autres réglages par variable valent ceux de la mesure**, sauf la référence et le
+      fichier du contrôle : la tête (donc « une autre tête »), et chaque réglage du banc, que sa
+      fiche nomme ; chacun tel qu'en vigueur (un défaut écrit comme sa valeur ; la tête et
+      la référence en commits, la branche de base sous son nom) ; un réglage absent d'un côté s'y
+      lit nul.
+  11. **Les réglages de la partie « machine » valent ceux de la mesure** (`settings` de
+      l'enveloppe, contre ceux en vigueur au départ de la mesure : le facteur du bruit, la limite
+      de charge et les niveaux de cœurs, l'attente, la limite thermique, les compilateurs admis).
+  12. **Il est du jour de la mesure, en UTC** : le jour de son `date_utc` est le jour UTC du départ
+      de la mesure (la fiche de chaque banc dit comment jouer la séance).
+  13. **Il a tourné sur la même machine que la mesure** : le champ `machine` de son enveloppe,
+      entier (le modèle, la puce, les cœurs de performance et d'efficacité, la mémoire, le
+      système, sa version et sa construction), vaut ce que `bench/shared` lit de cette machine au
+      départ de la mesure, par la même fonction que celle qui écrit l'enveloppe
+      (`bench_runner::machine_facts`). Une mise à jour du système entre le contrôle et la mesure
+      suffit donc à refuser le contrôle.
+
+  Ce que la mesure lit en clair (ses réglages par variable, ceux de la partie « machine », sa
+  machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hide_personal` : le
+  dossier personnel, le nom d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
+  ou une valeur relevée qui les contient ferait refuser toute mesure.
+
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `noise_iqrs()` (2 par défaut : le réglage
   `dev.bench.noise_iqr_permille`, en millièmes, lu une fois par processus) fois le plus grand des deux

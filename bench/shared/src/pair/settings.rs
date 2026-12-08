@@ -112,6 +112,19 @@ pub fn variant_parts(
     out
 }
 
+/// The settings of a run that differ from their defaults, each `(name, value, default)`, as the
+/// name of a result writes them (`lots100`): those that change what the figures measure, and the
+/// counts of a run (the lots kept in a launch, the lots of warm-up, the launches of each build),
+/// which change their precision only, but a measure at other counts never takes the published name
+/// all the same.
+pub fn differing(settings: &[(&str, u64, u64)]) -> Vec<String> {
+    settings
+        .iter()
+        .filter(|(_, value, default)| value != default)
+        .map(|(name, value, _)| format!("{name}{value}"))
+        .collect()
+}
+
 /// The commit of the repository at `root` now: the bench's commit.
 pub fn bench_commit(root: &Path) -> Result<String, Stop> {
     git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
@@ -121,7 +134,7 @@ pub fn bench_commit(root: &Path) -> Result<String, Stop> {
 /// Stops the bench when its commit read again after the machine's lock, `now`, is not the one
 /// read with the settings, `at_start`: the copies are made of `at_start`, the result's envelope
 /// writes the commit of the lock, and a control is judged on it; the two must be one.
-pub fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
+pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
     if at_start == now {
         return Ok(());
     }
@@ -171,6 +184,14 @@ pub fn enough_for_a_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_off_its_default_names_the_variant() {
+        assert_eq!(
+            differing(&[("parts", 4, 8), ("lots", 500, 500)]),
+            vec!["parts4".to_owned()]
+        );
+    }
 
     #[test]
     fn a_variant_never_takes_the_published_name() {

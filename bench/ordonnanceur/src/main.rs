@@ -28,7 +28,7 @@ mod parts;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{self, Commits, Pair};
+use bench_runner::pair::{Commits, Fields, Pair, Run};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
 use parts::Part;
@@ -163,47 +163,29 @@ impl Bench for Ordonnanceur {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = bench_runner::read_before(&self.settings)?;
-        let mut params = s.params.clone();
-        params["clock_step_changes"] = json!(context.settings.clock_step_changes());
-        let paths = &s.paths;
-        let launches = self.pair.launches(context, s.executions, &params)?;
-        let step = pair::largest_step(&launches);
-        let read: Vec<Value> = paths
-            .iter()
-            .map(|path| rules::read_path(&launches, path))
-            .collect();
-        let decision = rules::decide(s.part, &read, &launches, &s.control);
-        let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches);
-        let arch = self.pair.cpu()?.arch.clone();
-        let written: Vec<Value> = launches
-            .iter()
-            .map(|l| l.written(paths, rules::LAUNCH_FIELDS))
-            .collect();
-        let mut result = Map::new();
-        for (key, value) in [
-            ("decision", decision),
-            ("part", json!(s.part.name())),
-            ("paths", json!(read)),
-            ("contrasts", json!(contrasts)),
-            ("noise_rule", json!(rules::noise_rule())),
-            ("clock_step_ns", json!(step)),
-            ("bench_commit", json!(s.bench_commit)),
-        ] {
-            result.insert(key.to_owned(), value);
-        }
-        // `copies`, `toolchain`, `cpu_level`, `build`, `profile`, `compiled`, `launch_order`.
-        self.pair.write(&mut result)?;
-        for (key, value) in [
-            ("scheduler_config", rules::scheduler_configs(&launches)),
-            ("launches", json!(written)),
-            (
+        let words = rules::words(s.part);
+        let run = Run {
+            executions: s.executions,
+            params: &s.params,
+            paths: &s.paths,
+            rule: rules::RULE,
+            control: &s.control,
+            words: &words,
+            launch_fields: rules::LAUNCH_FIELDS,
+            bench_commit: &s.bench_commit,
+            noise_rule: rules::noise_rule(),
+        };
+        let part = s.part;
+        let pairs = part.contrasts(&s.paths);
+        self.pair.run(context, &run, &|launches, cpu| Fields {
+            after_decision: vec![("part", json!(part.name()))],
+            after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
+            after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],
+            last: vec![(
                 "designed_not_measured_here",
-                json!(designed_not_measured_here(&arch, s.part)),
-            ),
-        ] {
-            result.insert(key.to_owned(), value);
-        }
-        Ok(Value::Object(result))
+                json!(designed_not_measured_here(&cpu.arch, part)),
+            )],
+        })
     }
 }
 
