@@ -1106,7 +1106,7 @@ tool fails when a folder of it is none of the sixteen, or when a folder of `benc
 sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
 preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
 reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
-never more than the files; set it to `1` while a bench holds the machine, or give the argument
+never more than the cores nor than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
 
 - in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.

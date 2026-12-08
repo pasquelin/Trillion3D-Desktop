@@ -59,6 +59,9 @@ const INCLUDE_MACROS: &[&[&str]] = &[&["include"], &["std", "include"], &["core"
 /// Fixed (format): what opens an outer attribute, before its name.
 const ATTRIBUTE_OPENING: &str = "#[";
 
+/// Fixed (format): what opens a raw name, `r#path`.
+const RAW_NAME_OPENING: &str = "r#";
+
 /// Fixed (format): the call of the macro that compiles a file in place, as its text starts.
 const INCLUDE_CALL: &str = "include!";
 
@@ -162,10 +165,11 @@ pub fn readers(
 /// of a member (its folders `src`, `tests`, `benches` and `examples`, and its `build.rs`; a member
 /// inside another read as itself) whose code names one by a `#[path]` on a module, written
 /// plainly or under `cfg_attr`, or by an `include!` of a literal path. The files are read on
-/// `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`). Only a file whose text holds such an attribute or such a call is parsed; one
-/// that is not UTF-8 or not Rust compiles nothing and is passed over, as the files of a corpus of
-/// tests are. An `include!` of anything but a literal path is refused, its file named: the
-/// check could not say what it compiles.
+/// `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`). Only a file
+/// whose text holds such an attribute or such a call is parsed; one that is not UTF-8 or not Rust
+/// compiles nothing and is passed over, as the files of a corpus of tests are. An `include!` of
+/// anything but a literal path is refused, its file named: the check could not say what it
+/// compiles.
 pub fn borrowed_files(
     root: &Path,
     members: &[Package],
@@ -256,12 +260,13 @@ fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-/// Whether `text` may name a file of code: an attribute in it opens on `path` or `cfg_attr`, or
-/// it calls `include!`. Cheap, so that only such a file is parsed.
+/// Whether `text` may name a file of code: an attribute in it opens on `path` or `cfg_attr`,
+/// written raw (`r#…`) or not, or it calls `include!`. Cheap, so that only such a file is parsed.
 fn may_name_a_file(text: &str) -> bool {
     text.contains(INCLUDE_CALL)
         || text.match_indices(ATTRIBUTE_OPENING).any(|(at, opening)| {
             let rest = text[at + opening.len()..].trim_start();
+            let rest = rest.strip_prefix(RAW_NAME_OPENING).unwrap_or(rest);
             rest.starts_with(PATH_ATTRIBUTE) || rest.starts_with(CONDITIONAL_ATTRIBUTE)
         })
 }
@@ -297,13 +302,15 @@ impl<'ast> Visit<'ast> for NamedFiles<'_> {
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        let segments: Vec<String> = called
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.unraw().to_string())
-            .collect();
-        if INCLUDE_MACROS.iter().any(|named| *named == segments) {
+        let segments = &called.path.segments;
+        let is_include = INCLUDE_MACROS.iter().any(|named| {
+            named.len() == segments.len()
+                && named
+                    .iter()
+                    .zip(segments)
+                    .all(|(name, segment)| segment.ident.unraw() == name)
+        });
+        if is_include {
             // A literal path, and the comma the macro admits after it.
             let literal = |input: syn::parse::ParseStream<'_>| {
                 let path: syn::LitStr = input.parse()?;
@@ -723,6 +730,27 @@ mod tests {
         );
         assert!(borrowed_files(root, &members, &[], 0)?.is_empty());
         Ok(())
+    }
+
+    /// The filter of the text lets through every file that may name another, its attribute
+    /// written raw or not, and only those.
+    #[test]
+    fn the_filter_of_the_text_sees_raw_attributes() {
+        for named in [
+            "#[path = \"a.rs\"] mod a;",
+            "#[ r#path = \"a.rs\"] mod a;",
+            "#[r#cfg_attr(unix, path = \"a.rs\")] mod a;",
+            "include!(\"a.rs\");",
+        ] {
+            assert!(may_name_a_file(named), "{named}");
+        }
+        for plain in [
+            "#[derive(Debug)] struct A;",
+            "let path = 1;",
+            "include_str!(\"a\");",
+        ] {
+            assert!(!may_name_a_file(plain), "{plain}");
+        }
     }
 
     /// The files are read on the threads asked (`dev.hardcoded.threads`): one, a few, more than

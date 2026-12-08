@@ -473,10 +473,11 @@ pub(crate) fn joined(path: &Path) -> String {
 type WorkerOutcome<U> = std::result::Result<Vec<(usize, U)>, (usize, Error)>;
 
 /// How many threads read `files` files when the setting asks `threads` on a machine of `cores`
-/// cores: one per core when 0, never more than the files.
+/// cores: one per core when 0, never more than the cores nor than the files (a number set
+/// beyond reason would ask the system for more threads than it gives).
 fn worker_count(threads: usize, cores: usize, files: usize) -> usize {
     let asked = if threads == 0 { cores } else { threads };
-    asked.min(files)
+    asked.min(cores).min(files)
 }
 
 /// Reads every file of `files` against `allowed`, in parallel on `threads` threads, one per core
@@ -493,9 +494,9 @@ fn read_all(
 }
 
 /// `read` of each of `items`, in their order, on `threads` threads, one per core of the machine
-/// when 0, never more than the items. An item that does not read stops the reading, and fails
-/// it with the first such item in the order of `items`: the items are handed out in that order,
-/// so each item before it was read.
+/// when 0, never more than the cores read nor than the items ([`worker_count`]). An item that
+/// does not read stops the reading, and fails it with the first such item in the order of
+/// `items`: the items are handed out in that order, so each item before it was read.
 pub(crate) fn in_parallel<T: Sync, U: Send>(
     items: &[T],
     threads: usize,
@@ -559,11 +560,6 @@ pub(crate) fn in_parallel<T: Sync, U: Send>(
     }
     if let Some((_, error)) = first_error {
         return Err(error);
-    }
-    if placed.len() != items.len() {
-        return Err(Error::Failed {
-            message: "an item of the check was not read: a defect of the tool".to_owned(),
-        });
     }
     placed.sort_unstable_by_key(|(at, _)| *at);
     Ok(placed.into_iter().map(|(_, one)| one).collect())

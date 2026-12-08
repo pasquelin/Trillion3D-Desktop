@@ -121,7 +121,7 @@ pub struct HardcodedSettings {
     pub excluded_paths: SettingList<String>,
 
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than files.
+    /// holds the machine. Never more threads than the cores read, nor than files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/design/workspace.md, amendment 19, point 1)",
