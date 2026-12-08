@@ -17,8 +17,19 @@
 //!   deadline of the settings service, `next_due`, and of the due of service of the modules,
 //!   `MainServiceLoad::modules_due`). S1, S2 and the
 //!   hook are in the graph of the main track only: only its lot carries the service. The nodes
-//!   of the modules and of the scene (S3, S4) belong to their lots. S5 trims the world of the
-//!   track (`World::trim`) when the demand of the lot carries the trim, and only then.
+//!   of the modules and of the scene (S3, S4) belong to their lots. A graph compiled for the
+//!   world of its track (`ServiceTemplate::for_world`) holds, before S5, one parallel node per
+//!   store (`trim_nodes`), under a flag of presence the conductor sets, with the request of the
+//!   world, only for a lot that trims: in any other lot the scheduler ends them on the spot,
+//!   without a plan nor a task. S5 trims the world of the track (`World::trim`) and gives back
+//!   the room of the lanes of the free slots the conductor lent the lot above their need
+//!   (`frame.pipeline.trim_keep_permille`), when the demand of the lot carries the trim, and
+//!   only then; it leaves the request of the world raised: the conductor lets it down, with the
+//!   flag of the nodes of the stores, when the lot comes back or the scheduler refuses it
+//!   (`TrackEntry::end_trim`).
+//! - **Bound to the world.** A graph of service binds to the world of its track on a binding of
+//!   its storage (node S6, or S2 for a track being born): the nodes of the stores take a share of
+//!   upkeep, which leaves the mode of authority of the world free to change.
 //! - **Lent without a lock.** The settings service, the state of S2 and the source of the
 //!   saves travel in the lot of the main track (`MainServiceLoad`), given once by
 //!   `FrameConductor::set_settings_service`: each node reaches them through the owned input,
@@ -59,6 +70,11 @@ pub struct ServiceGraph {
     pub graph: t3dd_tasks::BoundGraph,
     /// Whether it holds the nodes of the main track (S1, S2, the hook).
     pub main: bool,
+    /// The flag of presence of its nodes of the trim of the stores of its world
+    /// (`ServiceTemplate::for_world`): the conductor sets it present for a lot of service that
+    /// trims, and absent when it comes back. None: a graph compiled for no world, or for a world
+    /// without a store of columns.
+    pub trim: Option<t3dd_tasks::ModulePresence>,
 }
 
 use t3dd_base::{TickIndex, TrackId};

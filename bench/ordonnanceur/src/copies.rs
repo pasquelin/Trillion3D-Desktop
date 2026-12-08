@@ -22,7 +22,7 @@ pub const TIMED_PROGRAM: &str = "ordonnanceur-timed";
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
     bench: "ordonnanceur",
-    crate_dir: TASKS_CRATE,
+    crates: &[TASKS_CRATE],
     timed: TIMED,
     program: TIMED_PROGRAM,
     profile: PROFILE,

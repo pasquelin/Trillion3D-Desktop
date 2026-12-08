@@ -22,8 +22,8 @@ use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing}
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId,
-    WaitMethod, WaitPrecision,
+    ConductorStatus, FrameConductor, ImageReason, LatenessReader, LotKind, MainServiceLoad,
+    OutputId, WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -477,11 +477,19 @@ pub struct OutputRecord {
     pub gpu_ns: Option<u64>,
     /// The time from the start of its image before the last to the start of its last one.
     pub period_ns: u64,
+    /// How it draws (`frame.output.redraw`), by the rank of its rule (`OutputRedraw::rank`).
+    pub redraw: u64,
+    /// Why its last image left (`ImageReason`, by its rank), if one did.
+    pub reason: Option<u64>,
+    /// When its last image left, on the clock of the engine.
+    pub last_image_ns: Option<u64>,
+    /// Since when it rests, if it does, on the clock of the engine.
+    pub rested_at_ns: Option<u64>,
 }
 
 impl FixedRecord for OutputRecord {
     /// Fixed (format): the words of the record of an output stage, one per field.
-    const WORDS: usize = 8;
+    const WORDS: usize = 12;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -495,6 +503,10 @@ impl FixedRecord for OutputRecord {
         out.put(self.cpu_ns);
         out.put(opt(self.gpu_ns));
         out.put(self.period_ns);
+        out.put(self.redraw);
+        out.put(opt(self.reason));
+        out.put(opt(self.last_image_ns));
+        out.put(opt(self.rested_at_ns));
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -508,6 +520,10 @@ impl FixedRecord for OutputRecord {
             cpu_ns: words.take(),
             gpu_ns: read_opt(words.take()),
             period_ns: words.take(),
+            redraw: words.take(),
+            reason: read_opt(words.take()),
+            last_image_ns: read_opt(words.take()),
+            rested_at_ns: read_opt(words.take()),
         }
     }
 }
@@ -1188,6 +1204,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let output = OutputId(raw);
     let load = conductor.frame_load(output)?;
     let (images, images_refused) = conductor.output_images(output)?;
+    let drawing = conductor.output_drawing(output)?;
     Some(OutputRecord {
         output: raw,
         master: conductor
@@ -1199,6 +1216,10 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
         cpu_ns: load.cpu_ns,
         gpu_ns: load.gpu_ns,
         period_ns: load.period_ns,
+        redraw: drawing.redraw.rank(),
+        reason: drawing.reason.map(ImageReason::rank),
+        last_image_ns: drawing.last_image.map(|at| at.0),
+        rested_at_ns: drawing.rested_at.map(|at| at.0),
     })
 }
 

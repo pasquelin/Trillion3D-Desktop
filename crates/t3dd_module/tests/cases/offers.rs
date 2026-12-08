@@ -244,6 +244,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
@@ -278,6 +279,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     switch_and_serve(&mut host, &mut ctx, "back_window", false)?;
@@ -317,6 +319,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = "thread_window";
     assert!(serve_until_with(
@@ -364,6 +367,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -426,6 +430,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     switch_and_serve(&mut host, &mut ctx, "panic_ring", true)?;
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
@@ -468,6 +473,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
@@ -589,6 +595,7 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "stuck_window", true, 7)?;
     assert!(until(|| {
@@ -649,6 +656,7 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = "outside_window";
     assert!(serve_until_with(
@@ -717,6 +725,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = "past_window";
     assert!(serve_until_with(
@@ -827,6 +836,7 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     for (present, name, answers, expected) in [
         (
@@ -910,6 +920,7 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut host = prepared_host(&[&P_SILENT], false, &scheduler, &commands)?;
     switch_and_serve(&mut host, &mut ctx, "silent_ring", true)?;

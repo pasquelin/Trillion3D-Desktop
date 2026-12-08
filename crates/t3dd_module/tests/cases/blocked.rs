@@ -159,6 +159,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let blocked = Some(ModuleState::Blocked { capability: CARD });
@@ -204,6 +205,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
@@ -249,6 +251,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "saying_watch", true, 3)?;
     assert!(serve_until(
@@ -345,6 +348,7 @@ fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let blocked = ModuleState::Blocked { capability: CARD };
     for (invocation, on, state) in [

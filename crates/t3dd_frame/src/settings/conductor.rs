@@ -162,6 +162,16 @@ pub struct FramePipelineSettings {
               scope = track, sources = "project", writer = author,
               takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_pending_ticks: Option<u32>,
+
+    /// What a trim keeps of the room of each lane of a free slot of the track, in thousandths of
+    /// what the lane held at its last lot, its need: the rest goes back to the system, on a
+    /// worker, at the lot of service that trims.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: a trim gives back what passes the need of the last lot of each free slot, so that a lot of the same size allocates nothing after; a project that wants everything back for a track set aside lowers it",
+              scope = track, sources = "project, user", writer = author,
+              takes_effect = next_boundary)]
+    pub trim_keep_permille: u32,
 }
 
 /// The settings `frame.sim.*` that bound catching up and dropping time.
@@ -335,6 +345,25 @@ pub struct FrameOutputSettings {
     pub phase_master: NameKey,
 }
 
+/// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
+/// activity, read when a stage is added.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.output_board_settings", version = 1, default)]
+#[settings(domain = "frame.output", group = none)]
+pub struct OutputBoardSettings {
+    /// The places of activity of an output stage: the modules that hold the image of the stage
+    /// moving (a camera, the effects, the interface, the accumulation of the render) each take
+    /// one, given back when their key drops at the end of their module. Reserved when the stage
+    /// is added: no allocation when a place is taken. Past them, a module is refused
+    /// (`frame.activity_holders_full`) and draws by its requests.
+    #[reflect(range(1..=1024), unit = "count(holders)")]
+    #[setting(default = 32, machine = none,
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
+    pub activity_holders_max: u32,
+}
+
 /// The settings `frame.pacing.*` that the conductor reads.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.pacing_settings", version = 1, default)]
@@ -461,10 +490,10 @@ mod tests {
         "frame.wait.helper_slice_ms",
     ];
 
-    /// The eleven settings of the clock of a track and the three of the wait, and when each
-    /// takes effect (§9): seven at the next boundary, five with the ring of the track, two with a
-    /// new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 14] = [
+    /// The eleven settings of the clock of a track, the three of the wait and the one of the trim
+    /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
+    /// ring of the track, two with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
         ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
@@ -493,6 +522,8 @@ mod tests {
             "frame.pipeline.max_pending_ticks",
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
+        // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
+        ("frame.pipeline.trim_keep_permille", TakesEffectAt::Boundary),
         (
             "frame.lockstep.substeps",
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -508,7 +539,8 @@ mod tests {
 
     /// The ten settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track take effect as the §9 says, by the resources the loop reloads.
+    /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
+    /// share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -547,8 +579,8 @@ mod tests {
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 14,
-            "the settings of the clock of a track and of the wait"
+            of_the_clock, 15,
+            "the settings of the clock of a track, of the wait and of the trim of the ring"
         );
     }
 }

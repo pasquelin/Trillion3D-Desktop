@@ -1,20 +1,25 @@
 //! The template of the graph of service (`docs/design/frame.md` §3.8): its nodes in their
-//! order, each after the one before, compiled off the frame and bound without a share of the
-//! storage (none of its nodes takes one).
+//! order, each after the one before, compiled off the frame and bound to the world of its track
+//! (node S6, or S2 for a track being born). Compiled for that world (`for_world`), it holds the
+//! parallel nodes of the trim of its stores (`trim_nodes`), which take a share of upkeep of the
+//! storage: bound, they leave the mode of authority of the world free to change. They carry a
+//! flag of presence the conductor sets only for a lot that trims: in any other lot the
+//! scheduler ends each on the spot, without a plan nor a task.
 
 use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, ModuleName, MonotonicClock};
 use t3dd_command::Registry;
+use t3dd_ecs::{World, trim_nodes};
 use t3dd_tasks::{
-    CompiledGraph, ExclusiveTask, GraphCompiler, GraphSpec, NodeKind, NodeOrigin, NodeSpec,
-    Scheduler,
+    CompiledGraph, ExclusiveTask, GraphCompiler, GraphSpec, ModulePresence, NodeKind, NodeOrigin,
+    NodeSpec, Scheduler,
 };
 
 use super::ServiceGraph;
 use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
 use super::swap::ServiceHookNode;
-use crate::step::{FRAME_MODULE, errors};
+use crate::step::{FRAME_MODULE, StepTarget, errors};
 use crate::track::FrameError;
 
 /// Fixed (format): the name of the graph of service, as `task.graph.list` shows it.
@@ -63,6 +68,11 @@ struct AddedNode {
 pub struct ServiceTemplate {
     main: Option<MainService>,
     added: Vec<AddedNode>,
+    /// The parallel nodes of the trim of the stores of the world the graph is compiled for, one
+    /// per store (`for_world`); none: the stores are trimmed by node S5 alone.
+    stores: Vec<NodeSpec>,
+    /// Their flag of presence, absent until the conductor launches a lot that trims.
+    trim: Option<ModulePresence>,
 }
 
 impl ServiceTemplate {
@@ -71,6 +81,8 @@ impl ServiceTemplate {
         Self {
             main: None,
             added: Vec::new(),
+            stores: Vec::new(),
+            trim: None,
         }
     }
 
@@ -83,12 +95,36 @@ impl ServiceTemplate {
         Self {
             main: Some(MainService { commands, clock }),
             added: Vec::new(),
+            stores: Vec::new(),
+            trim: None,
         }
     }
 
     /// Whether it is the template of the graph of service of the main track.
     pub fn is_main(&self) -> bool {
         self.main.is_some()
+    }
+
+    /// The same template, compiled for the world of `target`: before node S5, one parallel node
+    /// per store of columns, which gives back its emptied chunks by its share of upkeep of the
+    /// storage (`trim_nodes`). They share a flag of presence (`ServiceGraph::trim`), absent but
+    /// in a lot that trims: in any other lot the scheduler ends each on the spot, without a plan
+    /// nor a task, and none walks an archetype. The graph is then bound to that world only, on
+    /// its types (`ecs.types_changed` for others). A world without a store of columns adds
+    /// nothing.
+    #[must_use]
+    pub fn for_world(mut self, target: &StepTarget<'_>) -> Self {
+        let mut stores = trim_nodes(target.world, target.types).take_nodes();
+        if stores.is_empty() {
+            return self;
+        }
+        let trim = ModulePresence::new_absent();
+        for node in &mut stores {
+            node.presence = Some(trim.clone());
+        }
+        self.stores = stores;
+        self.trim = Some(trim);
+        self
     }
 
     /// The same template, with the exclusive node `task`, named `name`, of `owner`, at `place`:
@@ -114,8 +150,13 @@ impl ServiceTemplate {
 
     /// The nodes of the graph, in their order.
     pub fn assemble(self) -> GraphSpec {
+        let Self {
+            main,
+            mut added,
+            stores,
+            trim: _,
+        } = self;
         let mut spec = GraphSpec::new(SERVICE_GRAPH_NAME, Vec::new());
-        let mut added = self.added;
         // A stable sort: at an equal rank, the order of the calls.
         added.sort_by_key(|node| match node.place {
             ServicePlace::BeforeTrim(rank) => (0, rank),
@@ -126,7 +167,7 @@ impl ServiceTemplate {
             .position(|node| node.place == ServicePlace::AfterTrim)
             .unwrap_or(added.len());
         let after = added.split_off(after_trim);
-        if let Some(main) = self.main {
+        if let Some(main) = main {
             push_after(
                 &mut spec,
                 INTAKE_NODE,
@@ -152,6 +193,10 @@ impl ServiceTemplate {
         for node in added {
             push_node(&mut spec, node.name, node.owner, node.task);
         }
+        // In parallel between the last node before them and node S5; the request of the world
+        // stays raised past S5, until the conductor lets it down (`TrackEntry::end_trim`), when
+        // the lot comes back or the scheduler refuses it.
+        spec.nodes.extend(stores);
         push_after(&mut spec, TRIM_NODE, Box::new(ServiceTrim));
         for node in after {
             push_node(&mut spec, node.name, node.owner, node.task);
@@ -175,30 +220,38 @@ impl ServiceTemplate {
     /// # Errors
     ///
     /// The scheduler refused the graph.
-    pub fn compile_with(self, compiler: &GraphCompiler) -> Result<CompiledService, FrameError> {
+    pub fn compile_with(mut self, compiler: &GraphCompiler) -> Result<CompiledService, FrameError> {
         let main = self.main.is_some();
+        let trim = self.trim.take();
         let graph = compiler
             .compile_graph(self.assemble())
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
-        Ok(CompiledService { graph, main })
+        Ok(CompiledService { graph, main, trim })
     }
 
-    /// The graph compiled and bound, off the frame: what a host gives a track it adds.
+    /// The graph compiled and bound to `world`, off the frame: what a host gives a track it
+    /// adds, with that world.
     ///
     /// # Errors
     ///
-    /// The scheduler refused the graph, or a node its binding.
-    pub fn bound(self, scheduler: &Scheduler) -> Result<ServiceGraph, FrameError> {
+    /// The scheduler refused the graph, or the world or a node its binding.
+    pub fn bound(
+        self,
+        scheduler: &Scheduler,
+        world: &mut World,
+    ) -> Result<ServiceGraph, FrameError> {
         self.compile(scheduler)?
-            .bind()
+            .bind(world)
             .map_err(|refused| refused.error)
     }
 }
 
-/// A graph of service compiled and not bound yet, and whether it is the main one.
+/// A graph of service compiled and not bound yet, whether it is the main one, and the flag of
+/// its nodes of the trim of the stores.
 pub struct CompiledService {
     graph: CompiledGraph,
     main: bool,
+    trim: Option<ModulePresence>,
 }
 
 /// A binding of a graph of service refused: why, and the compiled graph, to try again at the
@@ -211,21 +264,34 @@ pub struct ServiceBindRefused {
 }
 
 impl CompiledService {
-    /// Binds the graph: none of its nodes takes a share of the storage, so it binds without the
-    /// world. Out of a step.
+    /// Binds the graph to `world`, on a binding of its storage (`World::storage_binding`), given
+    /// back once bound: the nodes of the trim of the stores take their share of upkeep from it,
+    /// which leaves the mode of authority of the world free; the other nodes take nothing. Out of
+    /// a step.
     ///
     /// # Errors
     ///
-    /// A node refused its binding: the graph comes back with the error.
-    pub fn bind(self) -> Result<ServiceGraph, Box<ServiceBindRefused>> {
-        let main = self.main;
-        match self.graph.bind(&mut ()) {
-            Ok(graph) => Ok(ServiceGraph { graph, main }),
+    /// The world refused the binding (inside a step), or a node refused its binding (another
+    /// world, other types): the graph comes back with the error.
+    pub fn bind(self, world: &mut World) -> Result<ServiceGraph, Box<ServiceBindRefused>> {
+        let Self { graph, main, trim } = self;
+        let mut binding = match world.storage_binding() {
+            Ok(binding) => binding,
+            Err(error) => {
+                return Err(Box::new(ServiceBindRefused {
+                    error: errors::of_code(error.code(), "the world"),
+                    service: Self { graph, main, trim },
+                }));
+            }
+        };
+        match graph.bind(&mut binding) {
+            Ok(graph) => Ok(ServiceGraph { graph, main, trim }),
             Err(refused) => Err(Box::new(ServiceBindRefused {
                 error: errors::of_code(refused.error.code, refused.node),
                 service: Self {
                     graph: refused.graph,
                     main,
+                    trim,
                 },
             })),
         }

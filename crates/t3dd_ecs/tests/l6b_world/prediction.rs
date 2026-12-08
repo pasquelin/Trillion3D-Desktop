@@ -184,13 +184,13 @@ fn gauged_moved(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
 
 #[test]
 fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome {
-    // On a client: the eight stores of the author and the switch of the engine are walked. The
-    // marks made with the entities, at the boundary the first run compares with, are no change:
-    // nothing moves.
+    // On a client: the eight stores of the author and the switch of the engine are walked. A
+    // first run sees every row (docs/design/ecs.md §3.7): the bodies predicted here move once,
+    // the others never.
     let mut remote = gauged()?;
     remote.set_authority_check(AuthorityCheck::Remote)?;
     remote.run(&GAUGE)?;
-    assert_eq!(gauged_moved(&mut remote)?, 0);
+    assert_eq!(gauged_moved(&mut remote)?, 2);
     let moved = |world: &mut t3dd_ecs::World| -> Result<Vec<f32>, EcsError> {
         Ok(values::<Body>(world)?
             .iter()
@@ -202,14 +202,14 @@ fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome
     // and the bodies predicted here move, the others never.
     remote.run(&MARK)?;
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
+    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
     // Nothing changed since: nothing moves.
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
+    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
     // Changed again: once more.
     remote.run(&MARK)?;
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
+    assert_eq!(moved(&mut remote)?, [3.0, 3.0]);
     // In the resimulation of a track in the scope `marked`, played by the graph of the step: the
     // same.
     let mut runner = Runner::start(0)?;

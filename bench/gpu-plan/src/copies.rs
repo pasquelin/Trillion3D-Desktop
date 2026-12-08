@@ -10,19 +10,19 @@ use bench_runner::pair::Frame;
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
 
 /// The crate measured, relative to the root of the repository.
-pub const GPU_CRATE: &str = "crates/t3dd_gpu";
+const GPU_CRATE: &str = "crates/t3dd_gpu";
 /// The measured program, relative to the root.
-pub const TIMED: &str = "bench/gpu-plan/timed";
+const TIMED: &str = "bench/gpu-plan/timed";
 /// The profile the measured program is built with: that of a shipped game, which unwinds
 /// (DEC-204): the code of the plan and of the parts a game ships, its cleanup pads included.
-pub const PROFILE: &str = "game-release";
+const PROFILE: &str = "game-release";
 /// The measured program, as `ps` names it.
 pub const TIMED_PROGRAM: &str = "gpu-plan-timed";
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
     bench: "gpu-plan",
-    crate_dir: GPU_CRATE,
+    crates: &[GPU_CRATE],
     timed: TIMED,
     program: TIMED_PROGRAM,
     profile: PROFILE,

@@ -865,6 +865,9 @@ pub(crate) struct StartParts {
     /// The writing end of the board of the conductor, whose reading end is published: a host
     /// with a conductor only.
     pub(crate) status_board: Option<Box<StatusBoard>>,
+    /// The queue of the main thread, when a loop of the system takes it and the conductor runs on
+    /// a thread of its own (amendment 46): its door is published.
+    pub(crate) main_thread: Option<crate::run::MainThreadWait>,
 }
 
 /// The start common to every host, in the order said at the head of this module, up to the
@@ -1012,13 +1015,21 @@ pub(crate) fn start_parts(
         published.push(Box::new(place));
     }
     // The reading ends a host with a conductor publishes: the board of its loop, the board of
-    // its modules, its build mark.
+    // its modules, its build mark; and the door of the main thread, when a loop of the system
+    // takes it (amendment 46).
+    let mut main_thread = None;
     let status_board = match (&modules, conductor) {
         (Some(host), Some(conductor)) => {
             let (board, reader) = StatusBoard::new();
             published.push(Box::new(reader));
             published.push(Box::new(host.board()));
             published.push(Box::new(conductor.mark));
+            if let Some((door, wait)) =
+                crate::run::takes_the_main_thread(launch.profile, host, &registry)
+            {
+                published.push(Box::new(door));
+                main_thread = Some(wait);
+            }
             Some(Box::new(board))
         }
         _ => None,
@@ -1111,6 +1122,7 @@ pub(crate) fn start_parts(
         journal_wake,
         modules,
         status_board,
+        main_thread,
     })
 }
 
@@ -1144,6 +1156,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         journal_wake,
         modules: _,
         status_board: _,
+        main_thread: _,
     } = parts;
     // The main track, without a world.
     let main = commands

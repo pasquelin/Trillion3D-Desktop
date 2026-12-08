@@ -36,6 +36,17 @@
 //! queues once no batch may name one of them: its device open, at the service point that sees the
 //! epoch of the end reached; its device destroyed once the GPU reached every value, at once;
 //! destroyed while the GPU worked, never (kept and counted).
+//!
+//! **The images of the path `compose`** (`docs/design/gpu.md` amendment 16 line 16 (b)): a batch
+//! writes the texture of the image itself, through its slot in the table of the device. The
+//! surface keeps as many places of inscription as the layer had images at its making; at each
+//! acquisition, the texture of the image is looked for among them by its address, and Core
+//! Animation giving its textures again from one image to the next, a primed chain inscribes
+//! nothing more. A texture not found is inscribed on a free place, else on the place acquired
+//! least recently that no image acquired or held holds, whose inscription is retired. The surface
+//! holds the table weakly: the table goes with the device. The inscriptions are retired by
+//! `recreate`, by a change of the format or of the path, and by the end of the surface; the
+//! service point gives each back once no batch nor the GPU can still name it.
 
 use core::cell::RefCell;
 use core::ffi::c_void;
@@ -74,10 +85,13 @@ pub use objc2::MainThreadMarker;
 
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
-use crate::memory::TextureFormat;
+use crate::memory::{
+    MemoryKind, NativeObject, SharedTexture, TextureFormat, TextureObject, TextureUsage,
+};
 use crate::pool::{PresentReserves, ReserveLease};
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
+use crate::table::{NativeSlot, NativeTable};
 use crate::times::{PresentedTime, PresentedTimesMode, TimeKeeper};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
@@ -144,9 +158,10 @@ pub fn main_thread() -> Result<MainThreadMarker, BridgeError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinalCopy {
     /// A render pass whose target is the layer's image: the layer stays a render target only
-    /// (`framebufferOnly`, its fastest setting). Its pass needs a shader, which comes with
-    /// writing of pipelines: [`crate::NativeBatch::present`] refuses it until then
-    /// (`gpu.path_blocked`).
+    /// (`framebufferOnly`, its fastest setting). The texture of each image is inscribed in the
+    /// table of the boundary at its acquisition ([`SurfaceImage::slot`]), and
+    /// [`crate::NativeBatch::present`] presents the image as the commands of its batch wrote it,
+    /// nothing copied.
     Compose,
     /// A copy of the output image into the layer's image: the layer is set with `framebufferOnly`
     /// false, as the copy requires (P84).
@@ -289,6 +304,11 @@ pub struct SurfaceCounters {
     /// them kept than the layer has images, or more of them done between two readings than the
     /// way back holds.
     pub without_time: u64,
+    /// Textures of the layer inscribed anew in the table of the boundary, on the path `compose`
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): at most as many per chain as the layer
+    /// has images while Core Animation gives its textures again from one image to the next; one
+    /// per acquisition if it does not. Zero on the path `copy`.
+    pub fresh_images: u64,
 }
 
 /// The metadata of extended range given to a layer (F21 `set_hdr_metadata`, P112; the
@@ -433,6 +453,12 @@ pub(crate) struct SurfaceShared {
     /// What found the way back full, counted (`Release`, after its entry is spilled): the reading
     /// takes the spilled entries only when it moved.
     lost_returns: AtomicU64,
+    /// Per place of inscription, on the path `compose`: the mark of the image that holds it,
+    /// acquired or held, or 0 for none (`docs/design/gpu.md` amendment 16 line 16 (b)). Written by
+    /// the surface when it gives the image, and given back to 0 by the image once presented or let
+    /// go (a compare-and-swap on its own mark, so that an image of a chain passed never frees the
+    /// place of a newer one). As many places as the layer had images at the making of the surface.
+    held_places: Box<[AtomicU64]>,
 }
 
 impl SurfaceShared {
@@ -449,7 +475,193 @@ impl SurfaceShared {
             returned: ArrayQueue::new(returns.max(1)),
             spilled: ArrayQueue::new(returns.max(1)),
             lost_returns: AtomicU64::new(0),
+            held_places: (0..returns).map(|_| AtomicU64::new(0)).collect(),
         }
+    }
+
+    /// The place `inscribed` holds is no longer held by its image: presented, or let go. One
+    /// compare-and-swap on the path `compose`, nothing on the path `copy`.
+    fn free_place(&self, inscribed: Inscribed) {
+        if let Inscribed::At { place, mark, .. } = inscribed {
+            self.free_mark(place, mark);
+        }
+    }
+
+    /// The place `place` is freed if `mark` holds it still. One compare-and-swap.
+    fn free_mark(&self, place: u32, mark: u64) {
+        if let Some(held) = self.held_places.get(place as usize) {
+            // `Release`: what the image did with its texture happens before the next inscription
+            // on its place, which reads the mark `Acquire`. A mark moved on is a newer image's.
+            let _ = held.compare_exchange(mark, 0, Ordering::Release, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Where the texture of an image of a surface stands in the table of the boundary (F21;
+/// `docs/design/gpu.md` amendment 16 line 16 (b)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inscribed {
+    /// On the path `copy`: nothing inscribed.
+    Nowhere,
+    /// Inscribed: the place of the surface, its slot, whether the inscription was made for this
+    /// acquisition, and the mark the image holds on the place.
+    At {
+        place: u32,
+        slot: NativeSlot,
+        fresh: bool,
+        mark: u64,
+    },
+    /// The inscription refused: nothing inscribed, nothing retired.
+    Refused(BridgeError),
+}
+
+/// A place of inscription of a surface on the path `compose`: a texture of its layer inscribed in
+/// the table of the boundary.
+#[derive(Debug)]
+struct Inscription {
+    /// The texture, held by the place so that its address names it alone while the place keeps
+    /// it: an acquisition compares addresses, without a message.
+    texture: SharedTexture,
+    /// Its slot in the table.
+    slot: NativeSlot,
+    /// The mark of the acquisition that took it last: the least recent is replaced first.
+    acquired: u64,
+}
+
+/// The place a new inscription takes among `places` (each: the mark of the acquisition that took
+/// its texture last, `None` for a free place; and whether an image acquired or held holds it): a
+/// free one first, else the one acquired least recently among those no image holds
+/// (`docs/design/gpu.md` amendment 16 line 15 (a)); `None` when every place is held, which the
+/// count of the images makes impossible (a fault).
+fn place_for_inscription(places: impl Iterator<Item = (Option<u64>, bool)>) -> Option<usize> {
+    let mut oldest: Option<(usize, u64)> = None;
+    for (place, (acquired, held)) in places.enumerate() {
+        match acquired {
+            None => return Some(place),
+            Some(acquired) if !held && oldest.is_none_or(|(_, mark)| acquired < mark) => {
+                oldest = Some((place, acquired));
+            }
+            Some(_) => {}
+        }
+    }
+    oldest.map(|(place, _)| place)
+}
+
+/// The object of the table that inscribes `texture`, a texture of a layer of `format`: a render
+/// target only, never destroyed by the boundary. Its size read on the texture (two messages): an
+/// image given before `recreate` may already have the size `resize_layer` set.
+pub(crate) fn layer_texture_object(
+    texture: &Retained<ProtocolObject<dyn MTLTexture>>,
+    format: TextureFormat,
+) -> NativeObject {
+    NativeObject::LayerTexture(TextureObject {
+        native: SharedTexture(Retained::clone(texture)),
+        width: u32::try_from(texture.width()).unwrap_or(u32::MAX),
+        height: u32::try_from(texture.height()).unwrap_or(u32::MAX),
+        format,
+        kind: MemoryKind::Device,
+        usage: TextureUsage::RENDER_TARGET,
+        placed: false,
+    })
+}
+
+/// A texture of a layer no view shows, inscribed in the table of `device` as a surface on the
+/// path `compose` inscribes the texture of an image: for the tests of the table and of the
+/// device, which need no window. The layer is given with it, held by the test.
+#[cfg(test)]
+pub(crate) fn layer_texture_for_tests(
+    device: &BridgeDevice,
+) -> (Retained<CAMetalLayer>, NativeSlot) {
+    use crate::test_support::Must;
+    crate::autorelease::per_call(|| {
+        let layer = CAMetalLayer::new();
+        // As a surface sets its layer: in a transaction closed before the next message.
+        in_transaction(|| {
+            layer.setDevice(Some(device.native()));
+            layer.setDrawableSize(NSSize::new(4.0, 4.0));
+        });
+        let texture = layer.nextDrawable().must().texture();
+        let reservation = device.table().reserve(None).must();
+        let object = layer_texture_object(&texture, TextureFormat::Bgra8Unorm);
+        (layer, reservation.publish_owned(Arc::new(object)))
+    })
+}
+
+/// A number of images lowered on the path `compose`, armed while more places are inscribed than
+/// the new number: at the end of each whole turn, the places no acquisition took again during it
+/// and no image holds are retired (`docs/design/gpu.md` amendment 46 line 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Trim {
+    /// The new number of images: the textures Core Animation gives in a whole turn.
+    images: u64,
+    /// The mark of the last acquisition before the turn: a place last acquired at it or before
+    /// was not taken again during the turn.
+    since: u64,
+    /// The textures Core Animation gave since the turn began (`nextDrawable` or the link): an
+    /// image held coming back by the way of the held images is not one.
+    drawn: u64,
+}
+
+impl Trim {
+    /// The turn of `images` textures given by Core Animation that follows the mark `since`.
+    fn after(since: u64, images: u64) -> Self {
+        Self {
+            images,
+            since,
+            drawn: 0,
+        }
+    }
+
+    /// One acquisition, `drawn` if its texture was given by Core Animation; whether the turn is
+    /// whole. One addition and one comparison.
+    fn acquired(&mut self, drawn: bool) -> bool {
+        self.drawn += u64::from(drawn);
+        self.drawn >= self.images
+    }
+}
+
+/// Fixed (structure): the places a whole turn judges, one bit each of the word it gives: past
+/// them, a place is never retired by the turn (a layer has at most three images, A7).
+const TURN_PLACES: usize = u64::BITS as usize;
+
+/// The end of a whole turn of a number of images lowered (`trim`): among `places` (each: the mark
+/// of the acquisition that took its texture last, `None` for a free place; and whether an image
+/// acquired or held holds it), those inscribed, last acquired at the mark of the start of the turn
+/// or before, and held by no image, are to retire: one bit each of the word given. And the turn
+/// that follows, from `mark`, while the places left inscribed are more than the new number, else
+/// `None`: a place Core Animation gave again during a turn, then no more, is retired a turn later;
+/// a place still held waits for the turn after its image.
+fn end_of_turn(
+    trim: Trim,
+    places: impl Iterator<Item = (Option<u64>, bool)>,
+    mark: u64,
+) -> (u64, Option<Trim>) {
+    let mut retired = 0_u64;
+    let mut left = 0_u64;
+    for (place, (acquired, held)) in places.enumerate() {
+        let Some(acquired) = acquired else {
+            continue;
+        };
+        if acquired <= trim.since && !held && place < TURN_PLACES {
+            retired |= 1 << place;
+        } else {
+            left += 1;
+        }
+    }
+    (
+        retired,
+        (left > trim.images).then(|| Trim::after(mark, trim.images)),
+    )
+}
+
+/// Retires the inscription of `slot`, a texture of a layer, and sends it to the service point of
+/// its device, which gives it back once the epoch of its retirement is reached: no batch opened
+/// after the retirement names it, and those opened before are done then. Only its surface retires
+/// it ([`BridgeDevice::retire`] refuses it): the retirement fails only for a slot its caller gave
+/// back already, which is then not sent.
+fn retire_inscription(table: &NativeTable<NativeObject>, core: &ServiceHome, slot: NativeSlot) {
+    if table.retire_owned(slot).is_ok() {
+        core.retire_inscription(slot);
     }
 }
 
@@ -1001,6 +1213,19 @@ pub struct BridgeSurface {
     /// Its reserves of presentation, held for its life and never read: its end (the `Drop` of the
     /// lease) leaves them to withdraw at the next service point.
     _reserves: ReserveLease,
+    /// The table of the device, held weakly, where the textures of its layer are inscribed on the
+    /// path `compose` (`docs/design/gpu.md` amendment 16 line 16 (b)): it goes with the device
+    /// (P194).
+    table: std::sync::Weak<NativeTable<NativeObject>>,
+    /// Its places of inscription, as many as the layer had images at its making, reserved then:
+    /// each holds a texture of its layer inscribed in the table, on the path `compose`.
+    inscriptions: Box<[Option<Inscription>]>,
+    /// The mark of the last image given on the path `compose`: one more per acquisition.
+    marks: u64,
+    /// A number of images lowered, waiting for its turn before its places in excess are retired.
+    trim: Option<Trim>,
+    /// The inscriptions made anew (`SurfaceCounters::fresh_images`).
+    fresh_images: u64,
 }
 
 /// An image held by its surface: acquired, not presented.
@@ -1011,6 +1236,8 @@ pub(crate) struct HeldImage {
     drawable_id: usize,
     generation: u64,
     expected: Option<f64>,
+    /// Where its texture was inscribed, and the mark it holds on its place.
+    inscribed: Inscribed,
 }
 
 /// The next identity of a surface, unique in the process: one atomic, `Relaxed`.
@@ -1118,6 +1345,11 @@ pub fn create_surface(
             lost_seen: 0,
             turn: TurnReads::default(),
             _reserves: reserves,
+            table: device.weak_table(),
+            inscriptions: (0..images).map(|_| None).collect(),
+            marks: 0,
+            trim: None,
+            fresh_images: 0,
         })
     })
 }
@@ -1362,6 +1594,7 @@ impl BridgeSurface {
             skipped: times.skipped,
             times_lost: times.lost,
             without_time: times.without_time + self.shared.lost_returns.load(Ordering::Relaxed),
+            fresh_images: self.fresh_images,
         }
     }
 
@@ -1424,12 +1657,12 @@ impl BridgeSurface {
         image.estimate = Some((drawable_id, seconds));
     }
 
-    /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
-    /// the surface: its format, its path, its range, its color space, its opacity and its
-    /// synchronisation with the display, and its number of images. A number up to the number of
-    /// the making ([`LayerDesc::images`]) is set on the layer (`setMaximumDrawableCount`, only when
-    /// it is not the number in service), without a new chain: an image taken before stays valid
-    /// and comes back to its place; a larger one is refused, nothing changed
+    /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds the
+    /// surface: its format, its path, its range, its color space, its opacity and its
+    /// synchronisation with the display, and its number of images. A number up to the number of the
+    /// making ([`LayerDesc::images`]) is set on the layer (`setMaximumDrawableCount`, only when it
+    /// is not the number in service), without a new chain: an image taken before stays valid and
+    /// comes back to its place; a larger one is refused, nothing changed
     /// (`gpu.invalid_description`; the surface is made again to pass it); `None` keeps the number
     /// in service. The ways back keep the size of the making; the images kept until their time are
     /// bounded by the number in service, the oldest past it let go without a time, `Estimated` and
@@ -1437,14 +1670,21 @@ impl BridgeSurface {
     /// image taken before stays of the chain, and one whose size, format or path is no longer the
     /// layer's is let go: refused at its presentation (`gpu.surface.image_stale`), or passed by
     /// `acquire` when it comes back held. A change of the format or of the path lets go the images
-    /// waiting (held, of the newest update, in the sink), of the layer as it was; any other change
-    /// keeps them. A change of the color space or of the range takes off the metadata of extended
-    /// range set before (P112): none stays on a space it does not describe. A color space
-    /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
-    /// the metadata taken off go in one transaction of Core Animation, closed before the return:
-    /// the compositor receives the new space and the absence of metadata together, from whatever
-    /// thread holds the surface (§3.20). Off the image: the color space is made here, in a pool of
-    /// its own (P181).
+    /// waiting (held, of the newest update, in the sink), of the layer as it was, and retires the
+    /// inscriptions of the textures of the layer (on the path `compose`: their textures are of the
+    /// layer as it was); any other change keeps them. On the path `compose`, a number of images
+    /// lowered retires none at once (an image taken before stays valid and comes back to its
+    /// place); at the end of each whole turn of the new number, counted in the textures Core
+    /// Animation gives (an acquisition whose inscription is refused among them, an image coming
+    /// back held not), it retires the inscriptions no acquisition took during the turn and no image
+    /// holds, and arms the next turn while more places are inscribed than the number; a number
+    /// raised retires none and ends the turns (`docs/design/gpu.md` amendment 46 line 5). A change
+    /// of the color space or of the range takes off the metadata of extended range set before
+    /// (P112): none stays on a space it does not describe. A color space the system does not make
+    /// is refused, nothing changed (`gpu.path_blocked`). The settings and the metadata taken off go
+    /// in one transaction of Core Animation, closed before the return: the compositor receives the
+    /// new space and the absence of metadata together, from whatever thread holds the surface
+    /// (§3.20). Off the image: the color space is made here, in a pool of its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
         if desc
@@ -1497,16 +1737,27 @@ impl BridgeSurface {
         };
         if let Some(images) = images {
             self.times.bound_kept(images, media_time);
+            // A number lowered may leave places Core Animation no longer gives a texture to:
+            // those no acquisition takes again during a whole turn of the new number are retired
+            // then, turn after turn while more places are inscribed than the number; an image
+            // taken before keeps its place (`docs/design/gpu.md` amendment 17 line 1, amendment 46
+            // line 5). A number raised retires nothing.
+            self.trim = (images < in_service)
+                .then(|| Trim::after(self.marks, u64::try_from(images).unwrap_or(u64::MAX)));
         }
         if remade {
             self.let_go_waiting();
+            self.retire_inscriptions();
         }
         Ok(())
     }
 
     /// Takes the size the layer has now, after `resize_layer` on the main thread (F21
     /// `recreate`; P89): the generation moves on, the images held of the chain before are let go,
-    /// and those still out are refused at their presentation. The number of images in service is
+    /// and those still out are refused at their presentation. On the path `compose`, the
+    /// inscriptions of the textures of the chain before leave the table
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): retired now, given back by the service
+    /// point once no batch nor the GPU can still name them. The number of images in service is
     /// kept: the layer's own is not touched. Never waits; the link, posed on the layer, is not
     /// touched.
     pub fn recreate(&mut self) {
@@ -1517,6 +1768,188 @@ impl BridgeSurface {
         };
         self.generation += 1;
         self.let_go_waiting();
+        self.retire_inscriptions();
+    }
+
+    /// Retires every inscription of a texture of its layer (on the path `compose`), and frees
+    /// every place: the images still out are of a layer as it was. The device gone, the table
+    /// went with it: nothing is left to retire. Off the steady state: a push of each inscription
+    /// retired on the way to the service point, which may allocate.
+    fn retire_inscriptions(&mut self) {
+        self.trim = None;
+        if self.inscriptions.iter().all(Option::is_none) {
+            return;
+        }
+        let table = self.table.upgrade();
+        for place in &mut self.inscriptions {
+            if let (Some(kept), Some(table)) = (place.take(), table.as_deref()) {
+                retire_inscription(table, &self.core, kept.slot);
+            }
+        }
+        for held in &self.shared.held_places {
+            held.store(0, Ordering::Release);
+        }
+    }
+
+    /// After a number of images lowered (`Trim`), counts the acquisition of mark `mark`, `drawn`
+    /// if its texture was given by Core Animation; at the end of each whole turn, retires the
+    /// inscriptions no acquisition took during the turn and no image acquired or held holds
+    /// ([`end_of_turn`]), and arms the next turn while more places are inscribed than the new
+    /// number. Off the steady state: armed only after a lowering; a push of each inscription
+    /// retired, which may allocate.
+    fn trim_after_lowering(&mut self, mark: u64, drawn: bool) {
+        let Some(trim) = self.trim.as_mut() else {
+            return;
+        };
+        if !trim.acquired(drawn) {
+            return;
+        }
+        let trim = *trim;
+        let held = &self.shared.held_places;
+        let (retired, next) = end_of_turn(
+            trim,
+            self.inscriptions
+                .iter()
+                .zip(held.iter())
+                .map(|(place, held)| {
+                    (
+                        place.as_ref().map(|kept| kept.acquired),
+                        // `Acquire`: pairs with the `Release` of the image that freed the place.
+                        held.load(Ordering::Acquire) != 0,
+                    )
+                }),
+            mark,
+        );
+        self.trim = next;
+        if retired == 0 {
+            return;
+        }
+        let table = self.table.upgrade();
+        for (index, place) in self.inscriptions.iter_mut().enumerate().take(TURN_PLACES) {
+            if retired & (1 << index) == 0 {
+                continue;
+            }
+            if let (Some(kept), Some(table)) = (place.take(), table.as_deref()) {
+                retire_inscription(table, &self.core, kept.slot);
+            }
+        }
+    }
+
+    /// Whether `image`, on the path `compose`, is inscribed in a place that still holds its
+    /// slot: the condition of its presentation. Its inscription refused, its place retired since
+    /// (a `configure` of the path or of the format), or its place inscribed anew since, it is
+    /// not: no batch wrote its texture through a slot alive now. One comparison.
+    pub(crate) fn keeps_inscription_of(&self, image: &SurfaceImage) -> bool {
+        match image.inscribed {
+            Inscribed::At { place, slot, .. } => self
+                .inscriptions
+                .get(place as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|kept| kept.slot == slot),
+            Inscribed::Nowhere | Inscribed::Refused(_) => false,
+        }
+    }
+
+    /// The inscription of the texture of the image being given, on the path `compose`
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): its texture is looked for among the places
+    /// by its address, compared without a message; found, its place and its slot are taken again;
+    /// unknown, it is inscribed ([`Self::inscribe`]). The image takes a new mark on its place,
+    /// which it holds until it is presented or let go.
+    ///
+    /// Cost on the steady state: one comparison of addresses per place, at most as many as the
+    /// layer has images, and one atomic store. No allocation, no lock.
+    fn inscribed(
+        &mut self,
+        texture: &Retained<ProtocolObject<dyn MTLTexture>>,
+        drawn: bool,
+    ) -> Inscribed {
+        self.marks += 1;
+        let mark = self.marks;
+        let found = self
+            .inscriptions
+            .iter_mut()
+            .enumerate()
+            .find_map(|(place, kept)| {
+                kept.as_mut()
+                    .filter(|kept| core::ptr::eq(&*kept.texture.0, &**texture))
+                    .map(|kept| (place, kept))
+            });
+        let (place, slot, fresh) = match found {
+            Some((place, kept)) => {
+                kept.acquired = mark;
+                (place, kept.slot, false)
+            }
+            None => match self.inscribe(texture, mark) {
+                Ok((place, slot)) => (place, slot, true),
+                Err(refused) => {
+                    // Refused, the texture was still given by Core Animation: it counts in the
+                    // turn.
+                    self.trim_after_lowering(mark, drawn);
+                    return Inscribed::Refused(refused);
+                }
+            },
+        };
+        if let Some(held) = self.shared.held_places.get(place) {
+            held.store(mark, Ordering::Relaxed);
+        }
+        self.trim_after_lowering(mark, drawn);
+        Inscribed::At {
+            place: u32::try_from(place).unwrap_or(u32::MAX),
+            slot,
+            fresh,
+            mark,
+        }
+    }
+
+    /// Inscribes `texture` in the table, as a texture of its layer the boundary never destroys
+    /// (one `Arc`), on a free place, else on the place acquired least recently among those no
+    /// image acquired or held holds, whose inscription is retired after the last batch that may
+    /// name it; gives the place. Refused, nothing inscribed and nothing retired: a texture whose
+    /// format is no longer the layer's (`gpu.surface.image_stale`; one message, read here only,
+    /// never on the steady state); every place held (`gpu.out_of_bounds`, a fault the count of
+    /// the images makes impossible); the device gone or being destroyed (`gpu.use_after_destroy`:
+    /// its table gone, or its service point closed, which would never give the inscription
+    /// back); the table full (`gpu.table_full`). Gives the place and the slot; the place takes the
+    /// mark of the acquisition, `mark`. Off the steady state: at most as many times per chain as
+    /// the layer has images while Core Animation gives its textures again; it allocates.
+    fn inscribe(
+        &mut self,
+        texture: &Retained<ProtocolObject<dyn MTLTexture>>,
+        mark: u64,
+    ) -> Result<(usize, NativeSlot), BridgeError> {
+        if texture.pixelFormat() != self.desc.format.native() {
+            return Err(BridgeError::SurfaceImageStale);
+        }
+        let held = &self.shared.held_places;
+        let place = place_for_inscription(self.inscriptions.iter().zip(held.iter()).map(
+            |(place, held)| {
+                (
+                    place.as_ref().map(|kept| kept.acquired),
+                    // `Acquire`: pairs with the `Release` of the image that freed the place.
+                    held.load(Ordering::Acquire) != 0,
+                )
+            },
+        ))
+        .ok_or(BridgeError::OutOfBounds)?;
+        let table = self.table.upgrade().ok_or(BridgeError::NotLive)?;
+        if !self.core.is_open() {
+            return Err(BridgeError::NotLive);
+        }
+        let reservation = table.reserve(None)?;
+        if let Some(kept) = self.inscriptions.get_mut(place).and_then(Option::take) {
+            retire_inscription(&table, &self.core, kept.slot);
+        }
+        let object = layer_texture_object(texture, self.desc.format);
+        let slot = reservation.publish_owned(Arc::new(object));
+        if let Some(free) = self.inscriptions.get_mut(place) {
+            *free = Some(Inscription {
+                texture: SharedTexture(Retained::clone(texture)),
+                slot,
+                acquired: mark,
+            });
+        }
+        self.fresh_images += 1;
+        Ok((place, slot))
     }
 
     /// Lets go the images held alone (acquired, not presented: P150), and gives how many, for the
@@ -1527,7 +1960,8 @@ impl BridgeSurface {
     /// Cost: one receive per image held, and one more. No allocation.
     pub fn let_go_held(&mut self) -> u32 {
         let mut let_go = 0;
-        while self.held.try_recv().is_ok() {
+        while let Ok(held) = self.held.try_recv() {
+            self.shared.free_place(held.inscribed);
             let_go += 1;
         }
         let_go
@@ -1694,12 +2128,19 @@ impl BridgeSurface {
     /// wait is measured by two reads of the clock of Core Animation, and an image not given in the
     /// bound is counted (`acquire_expired`). `None` is counted. In a pool of its own. Without a
     /// `link_update` since the last `acquire`, it begins a turn and reads the images presented
-    /// first; after one, it reads nothing more.
+    /// first; after one, it reads nothing more. On the path `compose`, the texture of the image
+    /// given is inscribed in the table ([`SurfaceImage::slot`]; `docs/design/gpu.md` amendment 16
+    /// line 16 (b)): found among the places of the surface by its address, or inscribed anew,
+    /// counted (`fresh_images`).
     ///
     /// Cost: the reading of the images presented (`read_presented`) when it begins the turn, else
     /// one test of a flag; one receive on the channel of the held images, and for an image held,
     /// one message for its texture and up to four for its fitness; under the link, one more
-    /// receive at most; without, one message and two reads of the clock. No allocation.
+    /// receive at most; without, one message and two reads of the clock. On the path `compose`,
+    /// one message for the texture of an image not held, one comparison of addresses per place,
+    /// at most as many as the layer has images, and one atomic store; an inscription anew, at
+    /// most as many times per chain as the layer has images, one `Arc` and two messages, and the
+    /// retirement of the inscription it replaces. No allocation on the steady state.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
             // Before `nextDrawable`: the images that have their time are let go first (P149), read
@@ -1710,9 +2151,17 @@ impl BridgeSurface {
             // An image held of a chain passed, or no longer fit for the layer (made before a
             // `configure`, let go after it), is let go.
             while let Ok(held) = self.held.try_recv() {
-                if held.generation == self.generation && self.fits(&held.image.0.texture()) {
-                    return Some(self.image(held.image, held.drawable_id, held.expected));
+                let texture = held.image.0.texture();
+                if held.generation == self.generation && self.fits(&texture) {
+                    let inscribed = self.inscribed_if_composed(|| texture, false);
+                    return Some(self.image(
+                        held.image,
+                        held.drawable_id,
+                        held.expected,
+                        inscribed,
+                    ));
                 }
+                self.shared.free_place(held.inscribed);
             }
             let taken = match &self.sink {
                 Some(sink) => self
@@ -1732,7 +2181,8 @@ impl BridgeSurface {
                     // The identity of the drawable, read once per image, here (one message): its
                     // presentation and its time read it from the image.
                     let drawable_id = image.0.drawableID();
-                    Some(self.image(image, drawable_id, expected))
+                    let inscribed = self.inscribed_if_composed(|| image.0.texture(), true);
+                    Some(self.image(image, drawable_id, expected, inscribed))
                 }
                 None => {
                     self.missed += 1;
@@ -1789,7 +2239,27 @@ impl BridgeSurface {
         })
     }
 
-    fn image(&self, image: LayerImage, drawable_id: usize, expected: Option<f64>) -> SurfaceImage {
+    /// The inscription of the texture of an image on the path `compose` ([`Self::inscribed`]),
+    /// the texture given by `texture`; nothing on the path `copy`, where `texture` is not called
+    /// (no message).
+    fn inscribed_if_composed(
+        &mut self,
+        texture: impl FnOnce() -> Retained<ProtocolObject<dyn MTLTexture>>,
+        drawn: bool,
+    ) -> Inscribed {
+        if self.desc.final_copy != FinalCopy::Compose {
+            return Inscribed::Nowhere;
+        }
+        self.inscribed(&texture(), drawn)
+    }
+
+    fn image(
+        &self,
+        image: LayerImage,
+        drawable_id: usize,
+        expected: Option<f64>,
+        inscribed: Inscribed,
+    ) -> SurfaceImage {
         SurfaceImage {
             surface: self.id,
             generation: self.generation,
@@ -1801,6 +2271,7 @@ impl BridgeSurface {
             timed: false,
             past_time: false,
             estimate: None,
+            inscribed,
         }
     }
 
@@ -1845,6 +2316,8 @@ impl BridgeSurface {
     fn end(&mut self) {
         // `Release`: what the surface did happens before what the delegate and the sweep do next.
         self.shared.finished.store(true, Ordering::Release);
+        // The textures of its layer leave the table once no batch nor the GPU can name them.
+        self.retire_inscriptions();
         if !self.queues.is_empty() {
             // Out of the queues once no batch may name an image of the layer (P180, P194): one
             // retain of the layer, and the queues moved, no allocation but the push of the end.
@@ -1901,9 +2374,41 @@ pub struct SurfaceImage {
     /// The identity of its drawable and the time estimated of its presentation, under
     /// [`PresentedTimesMode::Estimate`]: sent back to its surface at its submission (P149).
     estimate: Option<(usize, f64)>,
+    /// Where its texture is inscribed, on the path `compose`.
+    inscribed: Inscribed,
 }
 
 impl SurfaceImage {
+    /// Where the texture of the image is inscribed in the table of the boundary
+    /// (`docs/design/gpu.md` amendment 16 line 16 (b)): on the path `compose`, its place among
+    /// the places of inscription of its surface, its slot (a render target of the size and the
+    /// format of the image, which a batch names to write it before it presents it) and whether
+    /// the inscription was made for this acquisition (`true`) or taken again from an acquisition
+    /// before (`false`); on the path `copy`, `None`. The inscription refused at the acquisition,
+    /// its refusal: a texture whose format is no longer the layer's (`gpu.surface.image_stale`),
+    /// every place held (`gpu.out_of_bounds`, a fault), the device gone or being destroyed
+    /// (`gpu.use_after_destroy`), the table full (`gpu.table_full`); the image is still the
+    /// caller's, held again if let go. Read without a message.
+    ///
+    /// **The contract of the caller** (`docs/design/gpu.md` amendment 46 line 3): the commands
+    /// that write the slot are encoded in the batch that presents this image
+    /// ([`crate::NativeBatch::present`]), before it, and never after its presentation nor in
+    /// another batch. The boundary does not check it, so as to pay nothing more on the path of an
+    /// image: the slot stays live while its place keeps the texture, so a write encoded after the
+    /// presentation, or in a batch submitted before the one that presents (under Metal 4, before
+    /// the queue waited for the drawable), may write an image the screen holds; a fault of the
+    /// caller that gives a wrong image, never a fault of memory (the texture lives while its slot
+    /// does).
+    pub fn slot(&self) -> Result<Option<(u32, NativeSlot, bool)>, BridgeError> {
+        match self.inscribed {
+            Inscribed::Nowhere => Ok(None),
+            Inscribed::At {
+                place, slot, fresh, ..
+            } => Ok(Some((place, slot, fresh))),
+            Inscribed::Refused(refused) => Err(refused),
+        }
+    }
+
     /// The identity of its drawable in its layer (`drawableID`, read at its acquisition: no
     /// message), while it is not presented.
     pub fn drawable_id(&self) -> Option<usize> {
@@ -1952,6 +2457,7 @@ impl SurfaceImage {
     /// matches (P84).
     pub(crate) fn retire(mut self) {
         drop(self.image.take());
+        self.shared.free_place(self.inscribed);
     }
 
     /// Takes the drawable out for its presentation, at its submission, aimed at `aimed` if at a
@@ -1961,6 +2467,9 @@ impl SurfaceImage {
     /// addition (P158). One count of what its surface shares.
     pub(crate) fn take_presented(&mut self, aimed: Option<f64>) -> Option<PresentedImage> {
         let image = self.image.take()?;
+        // Presented: no longer acquired nor held; its inscription stays until its place is taken
+        // again, retired then after the last batch that may name it.
+        self.shared.free_place(self.inscribed);
         if self.past_time {
             self.shared.past_times.fetch_add(1, Ordering::Relaxed);
         }
@@ -1987,12 +2496,16 @@ impl Drop for SurfaceImage {
         }
         if let Some(image) = self.image.take() {
             // The surface gone, or its held images at their count: the image is let go.
-            let _ = self.home.try_send(HeldImage {
+            let sent = self.home.try_send(HeldImage {
                 image,
                 drawable_id: self.drawable_id,
                 generation: self.generation,
                 expected: self.expected,
+                inscribed: self.inscribed,
             });
+            if sent.is_err() {
+                self.shared.free_place(self.inscribed);
+            }
         }
     }
 }
@@ -2206,5 +2719,91 @@ mod tests {
         assert_eq!((counts.expired, counts.last_wait_ns), (2, 0));
         counts.note(true, -1.0);
         assert_eq!((counts.expired, counts.last_wait_ns), (2, 0));
+    }
+
+    /// `a_new_inscription_takes_a_free_place_else_the_oldest_unheld` (`docs/design/gpu.md`
+    /// amendment 16 line 15 (a)): a free place first, whatever the marks of the others; every
+    /// place taken, the least recently acquired of those no image holds; every place held, none
+    /// (`gpu.out_of_bounds` at the inscription). Fault seen failing: the oldest place taken even
+    /// when held, the second case gives the held place 0.
+    #[test]
+    fn a_new_inscription_takes_a_free_place_else_the_oldest_unheld() {
+        let free = [(Some(1), false), (None, false), (Some(2), false)];
+        assert_eq!(place_for_inscription(free.into_iter()), Some(1));
+        let taken = [(Some(1), true), (Some(5), false), (Some(3), false)];
+        assert_eq!(place_for_inscription(taken.into_iter()), Some(2));
+        let held = [(Some(1), true), (Some(2), true), (Some(3), true)];
+        assert_eq!(place_for_inscription(held.into_iter()), None);
+    }
+
+    /// `an_image_frees_its_place_only_with_its_own_mark` (`docs/design/gpu.md` amendment 16 line
+    /// 16 (b)): an image presented or let go frees the place it holds; one whose mark moved on (a
+    /// newer image took the place since, or the chain was recreated) frees nothing; a place past
+    /// the places frees nothing, and an image on the path `copy` or refused holds no place. Fault
+    /// seen failing: the place freed by a plain store, the first case frees the newer image's
+    /// place.
+    #[test]
+    fn an_image_frees_its_place_only_with_its_own_mark() {
+        let shared = SurfaceShared::new(2, true);
+        shared.held_places[1].store(7, Ordering::Relaxed);
+        shared.free_mark(1, 6);
+        assert_eq!(shared.held_places[1].load(Ordering::Relaxed), 7);
+        shared.free_mark(1, 7);
+        assert_eq!(shared.held_places[1].load(Ordering::Relaxed), 0);
+        shared.held_places[0].store(3, Ordering::Relaxed);
+        shared.free_mark(2, 3);
+        shared.free_place(Inscribed::Nowhere);
+        shared.free_place(Inscribed::Refused(BridgeError::TableFull));
+        assert_eq!(shared.held_places[0].load(Ordering::Relaxed), 3);
+    }
+
+    /// `a_held_return_does_not_close_a_turn` (`docs/design/gpu.md` amendment 46 line 5): after a
+    /// number lowered to two, the images coming back by the way of the held images do not count
+    /// in the turn; the turn is whole at the second texture Core Animation gives. Fault seen
+    /// failing: every acquisition counted, the turn closed by two returns.
+    #[test]
+    fn a_held_return_does_not_close_a_turn() {
+        let mut trim = Trim::after(10, 2);
+        assert!(!trim.acquired(false));
+        assert!(!trim.acquired(false));
+        assert!(!trim.acquired(true));
+        assert!(!trim.acquired(false));
+        assert!(trim.acquired(true));
+    }
+
+    /// `a_place_given_again_in_the_first_turn_is_retired_later` (`docs/design/gpu.md` amendment 46
+    /// line 5): three places inscribed, the number lowered to two at the mark 10. Core Animation
+    /// gives the three textures again during the first turn (one of them by a place an image
+    /// came back to): nothing is retired, and since three places stay inscribed, the next turn is
+    /// armed from the end of the first; in that turn it gives only two of them, and the third is
+    /// retired, the turns then disarmed. Fault seen failing: one turn only, the third place is
+    /// kept for ever.
+    #[test]
+    fn a_place_given_again_in_the_first_turn_is_retired_later() {
+        let first = [(Some(11), false), (Some(12), false), (Some(13), false)];
+        let (retired, next) = end_of_turn(Trim::after(10, 2), first.into_iter(), 13);
+        assert_eq!(retired, 0);
+        assert_eq!(next, Some(Trim::after(13, 2)));
+        let second = [(Some(14), false), (Some(15), false), (Some(13), false)];
+        let (retired, next) = end_of_turn(Trim::after(13, 2), second.into_iter(), 15);
+        assert_eq!(retired, 0b100);
+        assert_eq!(next, None);
+    }
+
+    /// `a_held_place_waits_for_the_turn_after_its_image` (`docs/design/gpu.md` amendment 46 line
+    /// 5): a place not taken again during the turn but held by an image is not retired, and the
+    /// next turn is armed for it; free places are passed. Fault seen failing: the hold not read,
+    /// the held place retired.
+    #[test]
+    fn a_held_place_waits_for_the_turn_after_its_image() {
+        let places = [
+            (Some(5), true),
+            (None, false),
+            (Some(11), false),
+            (Some(12), false),
+        ];
+        let (retired, next) = end_of_turn(Trim::after(10, 2), places.into_iter(), 12);
+        assert_eq!(retired, 0);
+        assert_eq!(next, Some(Trim::after(12, 2)));
     }
 }

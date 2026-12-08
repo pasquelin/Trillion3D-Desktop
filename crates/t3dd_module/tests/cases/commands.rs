@@ -163,6 +163,7 @@ fn module_status_reads_the_host() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     host.graphs_in_force(1);
@@ -349,6 +350,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     let refused = gate.answer(
@@ -450,6 +452,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let cause = |commands| -> Outcome<String> {
         let described: ModuleDescription =

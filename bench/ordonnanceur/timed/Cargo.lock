@@ -393,10 +393,10 @@ version = "0.0.0"
 dependencies = [
  "bench-runner",
  "serde_json",
- "t3dd_alloc",
  "t3dd_base",
  "t3dd_tasks",
  "t3dd_topology",
+ "timed-tasks",
 ]
 
 [[package]]
@@ -805,6 +805,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "timed-tasks"
+version = "0.0.0"
+dependencies = [
+ "t3dd_alloc",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
