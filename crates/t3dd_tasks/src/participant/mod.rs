@@ -173,26 +173,27 @@ impl Occupant {
     }
 }
 
-/// Why no waited worker runs (amendment 42 point 5 (f)), as `task.worker.list` says it.
+/// Why no waited worker runs (amendment 42 point 5 (f)), as `task.worker.list` says it; stored
+/// by its place in `WaitedAbsence::ALL`, the order of the declaration.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub(crate) enum WaitedAbsence {
     /// At least one runs, or is being made.
-    None = 0,
+    None,
     /// `task.service_workers = 0`: no family of service.
-    NoServiceWorker = 1,
+    NoServiceWorker,
     /// `task.waited_workers = 0`.
-    NoneAsked = 2,
+    NoneAsked,
     /// The class of the workers of service is not under `task.waited_class`: a thread more
     /// would gain nothing.
-    ServiceNotBelow = 3,
+    ServiceNotBelow,
     /// The provider gave no thread, or every place of participant is taken.
-    NoThread = 4,
+    NoThread,
     /// The class read back of the waited worker is not above that of the workers of service.
-    ClassRefused = 5,
+    ClassRefused,
     /// The growth came from a thread under `task.waited_class`: the thread waits for an
     /// application from a thread high enough.
-    WaitingForAHigherCreator = 6,
+    WaitingForAHigherCreator,
 }
 
 impl WaitedAbsence {
@@ -1090,6 +1091,16 @@ mod class_tests {
     use t3dd_topology::ClassMechanism;
 
     use super::*;
+
+    /// Every reason of the absence of a waited worker comes back from its stored value, and
+    /// only `None` has no name.
+    #[test]
+    fn every_waited_absence_comes_back_from_its_value() {
+        for absence in WaitedAbsence::ALL {
+            assert_eq!(WaitedAbsence::of(absence as u8), absence);
+            assert_eq!(absence.name().is_empty(), absence == WaitedAbsence::None);
+        }
+    }
 
     #[test]
     fn a_class_taken_lower_is_a_refusal_said() {
