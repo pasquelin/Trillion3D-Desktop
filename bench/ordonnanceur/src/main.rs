@@ -1,6 +1,9 @@
-//! The command of the bench `ordonnanceur`: the fire of a timer of the scheduler, measured on the
-//! crate `t3dd_tasks` of a head against that of its reference, and the rule that decides on the
-//! figures (README.md of the bench; docs/design/ordonnanceur.md, amendment 34, point 30).
+//! The command of the bench `ordonnanceur`: a part of the scheduler — the fire of a timer, the wait
+//! of the conductor on its inbox, a batch of a node of fine grain, a burst taken from a global
+//! shelf, a task posted then taken back (`parts.rs`) — measured on the crate `t3dd_tasks` of a head
+//! against that of its reference, and the rule that decides on the figures (README.md of the
+//! bench; docs/design/ordonnanceur.md, amendment 34, point 30; amendment 40 points 5 and 6;
+//! amendment 43 point 3).
 //!
 //! From the root of the repository, the head named:
 //!
@@ -20,6 +23,7 @@
 //! the rule reads.
 
 mod copies;
+mod parts;
 mod rules;
 mod settings;
 
@@ -27,6 +31,7 @@ use bench_runner::{
     Bench, Context, CpuLevel, RunFolder, Stop, VariantOutput, machine_cpu, output_of, text_in,
 };
 use copies::{Build, TIMED_PROGRAM, WorkCopy};
+use parts::Part;
 use rules::Launch;
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -46,10 +51,27 @@ const RUN_PREFIX: &str = "run-";
 /// The file that marks a run folder of this bench: only such a folder is removed as left over.
 const RUN_MARKER: &str = ".ordonnanceur-run";
 
-/// The result file: `bench/resultats/P1/ordonnanceur-tir.json` with the defaults; otherwise
-/// named after the paths played and the settings that change the figures
-/// (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/ordonnanceur-tir.json");
+/// The result file of each part, in the order of `Part::ALL`: its published file with the
+/// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for `fire`); otherwise named after the
+/// paths played and the settings that change the figures (`settings::variant_parts`).
+static OUTPUTS: [VariantOutput; Part::ALL.len()] = [
+    VariantOutput::new(Part::Fire.published()),
+    VariantOutput::new(Part::Bound.published()),
+    VariantOutput::new(Part::Grain.published()),
+    VariantOutput::new(Part::Steal.published()),
+    VariantOutput::new(Part::Retake.published()),
+];
+
+/// The result file of the part `part`.
+fn result_file_of(part: Part) -> &'static VariantOutput {
+    match part {
+        Part::Fire => &OUTPUTS[0],
+        Part::Bound => &OUTPUTS[1],
+        Part::Grain => &OUTPUTS[2],
+        Part::Steal => &OUTPUTS[3],
+        Part::Retake => &OUTPUTS[4],
+    }
+}
 
 #[derive(Default)]
 struct Ordonnanceur {
@@ -79,7 +101,7 @@ fn changes_the_build(name: &str) -> bool {
 /// The machines the design names that this run does not measure (DEC-142, DEC-148), each said
 /// blocked here and why. `arch` is that of the machine read, so that the same bench run on one
 /// of them leaves it out.
-fn designed_not_measured_here(arch: &str) -> Vec<Value> {
+fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
         blocked.push(json!({
@@ -87,6 +109,13 @@ fn designed_not_measured_here(arch: &str) -> Vec<Value> {
             "status": "blocked here",
             "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
+        }));
+    }
+    if let Some(why) = part.not_measured() {
+        blocked.push(json!({
+            "case": part.name(),
+            "status": "not measured",
+            "why": why,
         }));
     }
     blocked
@@ -135,7 +164,8 @@ impl Bench for Ordonnanceur {
     }
 
     fn default_output(&self) -> &'static str {
-        OUTPUT.get()
+        let part = self.settings.as_ref().map_or(Part::DEFAULT, |s| s.part);
+        result_file_of(part).get()
     }
 
     fn launch(&self) -> &'static str {
@@ -157,7 +187,7 @@ impl Bench for Ordonnanceur {
             bench_runner::situates_a_build,
             "the build behind the bench's level and profile",
         )?;
-        OUTPUT.name(&s.variant);
+        result_file_of(s.part).name(&s.variant);
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
         self.settings = Some(s);
@@ -233,7 +263,7 @@ impl Bench for Ordonnanceur {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = self.read_settings()?;
-        let mut params = s.fire.clone();
+        let mut params = s.params.clone();
         params["clock_step_changes"] = json!(context.settings.clock_step_changes());
         let paths = &s.paths;
         let mut launches = Vec::new();
@@ -264,9 +294,10 @@ impl Bench for Ordonnanceur {
             .reduce(f64::max);
         let read: Vec<Value> = paths
             .iter()
-            .map(|path| rules::read_path(&launches, path, step))
+            .map(|path| rules::read_path(&launches, path))
             .collect();
-        let decision = rules::decide(&read, &launches, &s.control);
+        let decision = rules::decide(s.part, &read, &launches, &s.control);
+        let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches);
         let cpu = self
             .cpu
             .as_ref()
@@ -274,7 +305,9 @@ impl Bench for Ordonnanceur {
         let written: Vec<Value> = launches.iter().map(|l| l.written(paths)).collect();
         Ok(json!({
             "decision": decision,
+            "part": s.part.name(),
             "paths": read,
+            "contrasts": contrasts,
             "noise_rule": rules::noise_rule(),
             "clock_step_ns": step,
             "bench_commit": s.bench_commit,
@@ -290,7 +323,7 @@ impl Bench for Ordonnanceur {
             "launch_order": "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next",
             "scheduler_config": rules::scheduler_configs(&launches),
             "launches": written,
-            "designed_not_measured_here": designed_not_measured_here(&cpu.arch),
+            "designed_not_measured_here": designed_not_measured_here(&cpu.arch, s.part),
         }))
     }
 }
@@ -310,9 +343,19 @@ mod tests {
         assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
     }
 
+    /// Each part has its result file, the published one of the part with the defaults.
+    #[test]
+    fn each_part_has_its_result_file() {
+        for part in Part::ALL {
+            assert_eq!(result_file_of(part).get(), part.published());
+        }
+    }
+
     #[test]
     fn only_another_architecture_is_said_blocked() {
-        assert_eq!(designed_not_measured_here("aarch64").len(), 1);
-        assert!(designed_not_measured_here("x86_64").is_empty());
+        assert_eq!(designed_not_measured_here("aarch64", Part::Fire).len(), 1);
+        assert!(designed_not_measured_here("x86_64", Part::Fire).is_empty());
+        // The rule of the last batches on is said not measured for grain.
+        assert_eq!(designed_not_measured_here("x86_64", Part::Grain).len(), 1);
     }
 }

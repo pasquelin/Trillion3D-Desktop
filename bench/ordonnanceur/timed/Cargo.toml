@@ -1,6 +1,7 @@
-# The measured program of the bench `ordonnanceur` (README.md of the bench): the round of the
-# table of the timers of `t3dd_tasks`, played by `pump` on an attached thread that keeps the
-# time of a scheduler without workers. Built twice by the bench's command (`bench/ordonnanceur/`),
+# The measured program of the bench `ordonnanceur` (README.md of the bench): the part a run
+# names of the scheduler of `t3dd_tasks` — the round of the table of the timers, the wait of the
+# conductor on its inbox, a batch of a node of fine grain, a burst taken from a global shelf, a
+# task posted then taken back — each in a file of src/. Built twice by the bench's command (`bench/ordonnanceur/`),
 # once against the crate `t3dd_tasks` of the head and once against the crate of the reference,
 # each in a temporary copy of the repository where only `crates/t3dd_tasks` differs; launched
 # alone, it is not a measure. Its usage is at the head of src/main.rs.
