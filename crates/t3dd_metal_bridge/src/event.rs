@@ -121,9 +121,10 @@ struct NotifyBlock(RcBlock<NotifyFn>);
 
 // SAFETY: P176 — `block2` cannot yet say a block is safe between threads ("thread-safe blocks are
 // not yet representable", docs.rs, read), and `RcBlock` is neither `Send` nor `Sync`. The block
-// moves twice, each time by ownership: from the opening to the watch thread, with the watcher;
-// then, if the watcher dies with a notification in flight, from the watch thread to the thread
-// that destroys the device, through the way back of the watcher (`WakeShared::returned`). While
+// moves with the watcher, each time by ownership: from the opening to the thread that waits, the
+// watch thread or a second thread, served one after the other by the queue of one place that
+// holds the watcher; then, if the watcher dies with a notification in flight, to the thread that
+// destroys the device, through the way back of the watcher (`WakeShared::returned`). While
 // the watcher holds it, Metal calls it by its own reference, on the listener's dispatch queue:
 // its closure, built below, holds only an `Arc` of atomics and an index, and is
 // `Send + Sync + 'static`. Nothing of ours shares it by reference, so `Sync` is not asked.

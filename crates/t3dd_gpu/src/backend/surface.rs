@@ -435,8 +435,8 @@ pub struct SurfaceCounters {
     pub replaced_images: u64,
     /// Times replaced in the full history.
     pub overwritten_times: u64,
-    /// Times lost before the realization took them: zero where the realization reads them all
-    /// itself.
+    /// Times lost before the realization took them, a newer one coming while the times not taken
+    /// yet were full.
     pub lost_times: u64,
     /// Times said estimated.
     pub estimated_times: u64,

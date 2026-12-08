@@ -2696,8 +2696,8 @@ fn own_allocation_ready_is_noted_by_its_service_point() {
 /// `the_native_table_follows_the_epochs` (`docs/design/gpu.md` amendment 34 line 9 (d)), on the
 /// card: the reading of the table of the native objects (`native_table` of `gpu.status`) says the
 /// capacity of the table of the boundary, its slots spent and the epoch it reached; that epoch
-/// rises as service points run, and a reading says the epoch the boundary reached then. Fault
-/// posed: the realization that says `Some(0)`, seen failing.
+/// rises after a retirement and service points, and a reading says the epoch the boundary reached
+/// then. Fault posed: the realization that says `Some(0)`, seen failing.
 #[test]
 fn the_native_table_follows_the_epochs() {
     let Some(device) = open(&DeviceOptions::default()) else {
@@ -2711,15 +2711,18 @@ fn the_native_table_follows_the_epochs() {
     let Some(epoch) = before.reached_epoch else {
         panic!("Metal keeps epochs");
     };
+    let buffer = device
+        .create_buffer(
+            &buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     let mut reached = None;
-    serve_until(
-        &device,
-        "the epoch reached rises with service points",
-        || {
-            reached = device.native_table().reached_epoch;
-            reached.is_some_and(|reached| reached > epoch)
-        },
-    );
+    serve_until(&device, "the epoch reached rises past a retirement", || {
+        reached = device.native_table().reached_epoch;
+        reached.is_some_and(|reached| reached > epoch)
+    });
     // No service point since that reading: the boundary is still at its epoch.
     assert_eq!(
         reached,

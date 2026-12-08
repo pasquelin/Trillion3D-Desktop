@@ -163,6 +163,13 @@ impl ReferenceChain {
         self.states.get(widen(case))
     }
 
+    /// Writes `time` for the surface to read: the queue full, it is lost, counted.
+    fn write_time(&self, time: PresentedTime) {
+        if self.times.push(time).is_err() {
+            self.times_lost.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Gives every image `bytes` zeroed bytes: a size or a format changed, off the image.
     fn resize_images(&self, bytes: usize) {
         for image in &self.images {
@@ -224,14 +231,11 @@ impl CasePresent {
                 }
             }
         }
-        let time = PresentedTime {
+        chain.write_time(PresentedTime {
             frame: self.frame,
             at: chain.clock.now(),
             kind: PresentedKind::Estimated,
-        };
-        if chain.times.push(time).is_err() {
-            chain.times_lost.fetch_add(1, Ordering::Relaxed);
-        }
+        });
         if let Some(state) = chain.state(self.image.case) {
             state.store(FREE, Ordering::SeqCst);
         }
@@ -695,5 +699,38 @@ mod tests {
         assert!(backend.submit(main, &mut list, &[]).is_ok());
         let bytes = usize::try_from(SIDE * SIDE * 4).unwrap_or(0);
         assert_eq!(surface.chain.image_bytes(image.case), vec![9; bytes]);
+    }
+
+    /// `times_lost_before_the_reading_are_counted_apart` (`docs/design/gpu.md` amendment 34
+    /// line 2, amendment 44): more times written than the queue of the chain holds, none read
+    /// between: those the full queue lost go to `lost_times`, and a history that holds the others
+    /// replaces none, `overwritten_times` at 0. Fault posed: the lost times counted in
+    /// `overwritten_times` (the line before amendment 34), seen failing.
+    #[test]
+    fn times_lost_before_the_reading_are_counted_apart() {
+        /// Fixed (test): the times written past the queue.
+        const PAST: u64 = 2;
+        let device = device(&DeviceOptions::default());
+        let cases = checked(&desc()).unwrap_or_else(|error| panic!("a description: {error}"));
+        let making = SurfaceMaking {
+            history_images: NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN),
+            clock: device.clock,
+            presented: crate::settings::metal::PresentedTimes::Keep,
+            present_reserves: NonZeroU32::MIN,
+        };
+        let mut surface = reference(&device)
+            .make_surface(&SurfaceTarget::Offscreen, &desc(), FinalPath::Copy, making)
+            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        for frame in 0..u64::from(cases) + PAST {
+            surface.chain.write_time(PresentedTime {
+                frame: FrameIndex(frame),
+                at: device.clock.now(),
+                kind: PresentedKind::Estimated,
+            });
+        }
+        surface.read_times();
+        assert_eq!(surface.counters.lost_times, PAST);
+        assert_eq!(surface.counters.overwritten_times, 0);
+        assert_eq!(surface.counters.estimated_times, u64::from(cases));
     }
 }
