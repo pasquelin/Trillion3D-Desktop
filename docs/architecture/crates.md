@@ -47,6 +47,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_base` | P1 | `core.md` | Foundation types: handles, ids, time, errors, module names and hosts. |
 | `t3dd_math` | P1 | `core.md` | Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences. |
 | `t3dd_alloc` | P1 | `core.md` | Global allocator, per-task arenas, typed pools, allocation-counting test allocator. |
+| `t3dd_apple_pressure_signal` | P1 | `core.md` | Boundary crate to the memory pressure signal of the Apple systems: the level the system posts, held in an atomic, without polling. |
 | `t3dd_collections` | P1 | `core.md` | Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, and the stable order of a graph of indices. |
 | `t3dd_journal` | P1 | `core.md` | Engine log, written without allocation or contention. |
 | `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
@@ -144,12 +145,12 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-71 crates.
+72 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P0 | `t3dd_profiling` |
-| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project` |
+| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project` |
 | P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
 | P3b | `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |

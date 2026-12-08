@@ -60,9 +60,10 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 - Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
-- Jamais plus de huit sous-agents en même temps (DEC-238, qui remplace les cinq de DEC-106) :
-  tu comptes ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà de huit, le
-  suivant attend. Une neuvième place existe pour les seuls specs et designs de P2 pendant
+- Jamais plus de dix sous-agents en même temps dans cette session (DEC-310, qui remplace les
+  huit de DEC-238) : tu comptes ceux qui tournent avant d'en lancer ou d'en réveiller un ;
+  au-delà de dix, le suivant attend. Une autre session ne compte pas : chacune mène sa
+  mission, et les messages entre sessions servent seulement à informer. Une neuvième place existe pour les seuls specs et designs de P2 pendant
   la fin de P1 (DEC-240) : un agent à la fois, qui ne compile rien, jamais pour P1. Deux
   places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
   un auteur, ou une relecture ; jamais pour P1.
