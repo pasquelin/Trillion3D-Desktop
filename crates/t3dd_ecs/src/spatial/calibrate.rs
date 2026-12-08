@@ -61,7 +61,7 @@ pub(crate) struct Calibration {
 }
 
 /// The costs of one node by each form of the propagation on this machine, timed on a world of
-/// the types `types` made with `rules` (they must hold the module `spatial`), its tree shaped
+/// the types `types` made with `rules`, its tree shaped
 /// by `spatial` (`ecs.spatial.calibration_*`), with the frame workers `workers` and the cost of
 /// a wake `wake_ns` the scheduler gives. Out of a frame: it makes a world of its own, then
 /// drops it.
@@ -112,6 +112,8 @@ pub(crate) fn calibrate(
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
     let (workers, wake_ns) = scheduler;
+    // Every registry holds the module `spatial` (docs/design/ecs.md amendment 27 point 6): the
+    // keys are always there; `UnknownType` only says a registry made some other way.
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;

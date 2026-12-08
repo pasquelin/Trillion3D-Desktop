@@ -272,8 +272,8 @@ pub(crate) struct TableProbes {
     pub(crate) slots_removed_read: u64,
 }
 
-/// The table of the hierarchy of a world: a resource of the module `spatial`, placed by
-/// `World::keep_hierarchy` with the observer that keeps it.
+/// The table of the hierarchy of a world: a resource of the module `spatial`, placed with the
+/// observer that keeps it by the creation of every world.
 #[derive(Debug)]
 pub struct HierarchyTable {
     /// Every page made: those of the order and those of the reserve.
