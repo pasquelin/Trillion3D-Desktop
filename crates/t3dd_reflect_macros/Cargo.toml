@@ -16,7 +16,8 @@ chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
 
-# The analysis of the syntax, and of the engine only `t3dd_base`, for the one reading of the
+# The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
+# docs/design/workspace.md amendment 33), and of the engine only `t3dd_base`, for the one reading of the
 # build setting of the patterns (`build_setting!`, docs/design/reglages.md §3.13): the
 # derivation reads it, with the form of the tables of a pattern, in the file it shares with
 # `t3dd_reflect`. The expansion names `t3dd_reflect`, which re-exports the derivation
@@ -27,6 +28,7 @@ design = "docs/design/ecs.md"
 syn = { workspace = true }
 quote = { workspace = true }
 proc-macro2 = { workspace = true }
+t3dd_macro_support = { path = "../t3dd_macro_support" }
 t3dd_base = { path = "../t3dd_base" }
 
 [lints]

@@ -211,6 +211,61 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
     Ok(())
 }
 
+/// A key without value written with one is refused by its name, in the words every macro of
+/// the engine gives that fault (docs/design/workspace.md amendment 33, point 4), rather than
+/// in the words of the parser.
+#[test]
+fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
+    let cases: [(DeriveInput, &str); 4] = [
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache", relation = true)]
+                struct Cache {
+                    hits: u32,
+                }
+            },
+            "relation",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache", default("yes"))]
+                struct Cache {
+                    hits: u32,
+                }
+            },
+            "default",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache")]
+                struct Cache {
+                    #[reflect(skip = true)]
+                    hits: u32,
+                }
+            },
+            "skip",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache")]
+                struct Cache {
+                    #[reflect(read_only = 1, unit = "m")]
+                    hits: u32,
+                }
+            },
+            "read_only",
+        ),
+    ];
+    for (input, key) in &cases {
+        let expected = format!("`{key}` takes no value: write `{key}` alone");
+        let refusal = refused(input)?;
+        if refusal != expected {
+            return Err(format!("expected `{expected}`, got `{refusal}`"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
     // docs/design/ecs.md, amendment 18, point 6: a crate that re-exports the reflection

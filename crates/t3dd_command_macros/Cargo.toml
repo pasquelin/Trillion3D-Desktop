@@ -16,8 +16,9 @@ chantier = "P1"
 couche = 1
 design = "docs/design/commandes.md"
 
-# The analysis of the syntax, and nothing of the engine (docs/design/commandes.md §10, §14 lot
-# L2): the expansion names `t3dd_command` alone, which re-exports these macros. No dependency
+# The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
+# docs/design/workspace.md amendment 33), and nothing of the engine (docs/design/commandes.md
+# §10, §14 lot L2): the expansion names `t3dd_command` alone, which re-exports these macros. No dependency
 # for the tests either: `t3dd_command` depends on this crate, and the graph of the workspace
 # refuses any cycle, development edges included; the tests that compile the expansion live in
 # `t3dd_command` (amendment 20 of the design).
@@ -25,6 +26,7 @@ design = "docs/design/commandes.md"
 syn = { workspace = true }
 quote = { workspace = true }
 proc-macro2 = { workspace = true }
+t3dd_macro_support = { path = "../t3dd_macro_support" }
 
 [lints]
 workspace = true

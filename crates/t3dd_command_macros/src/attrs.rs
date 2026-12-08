@@ -3,13 +3,13 @@
 //! read twice, a key out of its place and a value of the wrong form are refused here, at the
 //! attribute.
 
-use proc_macro2::{Span, TokenTree};
+use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Ident, Lit, LitInt, LitStr, Path, Token, token};
+use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
 
-/// A word of an attribute, and the value it names.
-pub(crate) type Words<T> = &'static [(&'static str, T)];
+pub(crate) use t3dd_macro_support::{Words, word_named};
+use t3dd_macro_support::{doc_line, flag_at, pass_over, set_once};
 
 /// The class of effect of a command (`docs/design/commandes.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,31 +198,6 @@ pub(crate) fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'stati
         .iter()
         .find(|(_, known)| *known == value)
         .map_or("", |(word, _)| word)
-}
-
-/// The value the word `text` names among `words`.
-pub(crate) fn word_named<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
-    words
-        .iter()
-        .find(|(word, _)| *word == text)
-        .map(|(_, value)| *value)
-}
-
-/// Sets `slot` once; a second time is refused.
-fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-/// Sets a flag once, where it is written; a second time is refused.
-fn set_flag(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if !meta.input.is_empty() && !meta.input.peek(Token![,]) {
-        return Err(meta.error("this key is a flag: written alone, without a value"));
-    }
-    set_once(slot, meta.path.span(), meta)
 }
 
 /// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
@@ -462,13 +437,13 @@ impl CommandAttrs {
             let rule = word_value(meta, ModuleOffWord::WORDS, "`refuse` or `allow`")?;
             set_once(&mut self.when_module_off, rule.value, meta)
         } else if path.is_ident("admin") {
-            set_flag(&mut self.admin, meta)
+            flag_at(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
-            set_flag(&mut self.destructive, meta)
+            flag_at(&mut self.destructive, meta)
         } else if path.is_ident("idempotent") {
-            set_flag(&mut self.idempotent, meta)
+            flag_at(&mut self.idempotent, meta)
         } else if path.is_ident("alloc_free") {
-            set_flag(&mut self.alloc_free, meta)
+            flag_at(&mut self.alloc_free, meta)
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
         } else if path.is_ident("priority") {
@@ -591,23 +566,6 @@ impl Description {
     }
 }
 
-/// The text of a `#[doc = "…"]` attribute.
-fn doc_line(attr: &Attribute) -> Option<String> {
-    if !attr.path().is_ident("doc") {
-        return None;
-    }
-    match &attr.meta {
-        syn::Meta::NameValue(pair) => match &pair.value {
-            Expr::Lit(syn::ExprLit {
-                lit: Lit::Str(text),
-                ..
-            }) => Some(text.value()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Fixed (format): the keys of the reflection that say how far a text is to be trusted: a
 /// result's, never an argument's.
 const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
@@ -628,14 +586,4 @@ pub(crate) fn trust_keys(attrs: &[Attribute]) -> syn::Result<Vec<(String, Span)>
         })?;
     }
     Ok(found)
-}
-
-/// Passes over the value of a key of the reflection: `= expression`, or `(…)`.
-fn pass_over(meta: &ParseNestedMeta) -> syn::Result<()> {
-    if meta.input.peek(Token![=]) {
-        meta.value()?.parse::<Expr>()?;
-    } else if meta.input.peek(token::Paren) {
-        meta.input.parse::<TokenTree>()?;
-    }
-    Ok(())
 }

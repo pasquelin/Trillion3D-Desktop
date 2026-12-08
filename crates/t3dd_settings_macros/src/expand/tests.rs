@@ -1005,6 +1005,15 @@ fn attribute_forms_refused() -> Result<(), String> {
             quote::quote!(writer = player, writer = author),
             "this key is given twice",
         ),
+        (
+            quote::quote!(admin = true),
+            "`admin` takes no value: write `admin` alone",
+        ),
+        (
+            quote::quote!(simulation("yes")),
+            "`simulation` takes no value: write `simulation` alone",
+        ),
+        (quote::quote!(admin, admin), "this key is given twice"),
         (quote::quote!(colour = 3), "a setting takes `default`"),
         (
             quote::quote!(default = by_host(development = 1)),

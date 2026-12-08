@@ -6,7 +6,8 @@ use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
+use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
+use t3dd_macro_support::{GIVEN_TWICE, doc_of, flag, set_once};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -178,48 +179,6 @@ pub(crate) struct VariantAttrs {
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
-}
-
-/// Sets `slot` once; a second time is refused.
-fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-/// Sets a flag once; a second time is refused.
-fn set_flag(flag: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if *flag {
-        return Err(meta.error("this key is given twice"));
-    }
-    *flag = true;
-    Ok(())
-}
-
-/// The documentation of an item: its `///` lines, each without the one space that follows
-/// the slashes, joined by line feeds.
-fn doc_of(attrs: &[Attribute]) -> String {
-    let mut lines = Vec::new();
-    for attr in attrs {
-        if !attr.path().is_ident("doc") {
-            continue;
-        }
-        if let syn::Meta::NameValue(pair) = &attr.meta
-            && let Expr::Lit(syn::ExprLit {
-                lit: Lit::Str(text),
-                ..
-            }) = &pair.value
-        {
-            let line = text.value();
-            lines.push(match line.strip_prefix(' ') {
-                Some(rest) => rest.to_owned(),
-                None => line,
-            });
-        }
-    }
-    lines.join("\n")
 }
 
 /// Calls `read` on each key of each `#[reflect(…)]` of `attrs`.
@@ -460,9 +419,9 @@ impl TypeAttrs {
                 read.aliases.extend(names_list(&meta)?);
                 Ok(())
             } else if meta.path.is_ident("relation") {
-                set_flag(&mut read.relation, &meta)
+                flag(&mut read.relation, &meta)
             } else if meta.path.is_ident("default") {
-                set_flag(&mut read.default, &meta)
+                flag(&mut read.default, &meta)
             } else if meta.path.is_ident("crate") {
                 set_once(&mut read.crate_path, crate_path_value(&meta)?, &meta)
             } else if meta.path.is_ident("editor") {
@@ -509,7 +468,7 @@ impl FieldAttrs {
             self.aliases.extend(names_list(meta)?);
             Ok(())
         } else if path.is_ident("skip") {
-            set_flag(&mut self.skip, meta)
+            flag(&mut self.skip, meta)
         } else if path.is_ident("default") {
             let default = if meta.input.peek(Token![=]) {
                 FieldDefault::Expr(Box::new(meta.value()?.parse()?))
@@ -532,11 +491,11 @@ impl FieldAttrs {
         } else if path.is_ident("saved") {
             set_once(&mut self.saved, bool_value(meta)?, meta)
         } else if path.is_ident("read_only") {
-            set_flag(&mut self.read_only, meta)
+            flag(&mut self.read_only, meta)
         } else if path.is_ident("quantize") {
             set_once(&mut self.quantize, text_value(meta)?, meta)
         } else if path.is_ident("text_key") {
-            set_flag(&mut self.text_key, meta)
+            flag(&mut self.text_key, meta)
         } else if path.is_ident("timecode") {
             set_once(&mut self.timecode, timecode_value(meta)?, meta)
         } else if path.is_ident("untrusted") {
@@ -544,7 +503,7 @@ impl FieldAttrs {
         } else if path.is_ident("trusted") {
             self.set_trust(Trust::Trusted, meta)
         } else if path.is_ident("path") {
-            set_flag(&mut self.path, meta)
+            flag(&mut self.path, meta)
         } else if path.is_ident("editor") {
             editor_value(meta, &mut self.editor, EditorPlace::Field)
         } else {
@@ -564,7 +523,7 @@ impl FieldAttrs {
                 self.trust = Some(trust);
                 Ok(())
             }
-            Some(given) if given == trust => Err(meta.error("this key is given twice")),
+            Some(given) if given == trust => Err(meta.error(GIVEN_TWICE)),
             Some(_) => Err(meta.error(
                 "a text comes from a document, a client or a player (`untrusted`), or from the \
                  engine itself (`trusted`), not both: keep `untrusted` when any part of it can \
