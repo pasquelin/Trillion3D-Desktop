@@ -771,23 +771,16 @@ mod tests {
     /// The module `stocked` present, declaring `module`.
     const fn stocked(module: &'static Stocked) -> t3dd_module::PresentModule {
         t3dd_module::PresentModule {
-            name: t3dd_base::ModuleName("stocked"),
-            extra_domains: &[],
-            requires: &[],
-            hosts: t3dd_base::HostSet::of(&[HostKind::Game]),
-            switch_needs_admin: false,
-            needs: &[],
             initial_state: t3dd_module::InitialState {
                 development: false,
                 shipped: false,
             },
-            module,
-            reloadable: false,
-            fingerprint: t3dd_module::LoadFingerprint {
-                toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-                build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-                api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            },
+            ..t3dd_module::test_support::present_module(
+                "stocked",
+                &[],
+                t3dd_base::HostSet::of(&[HostKind::Game]),
+                module,
+            )
         }
     }
 

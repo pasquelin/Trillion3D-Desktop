@@ -2158,6 +2158,18 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
 }
 
+/// Several checks, each `Some(held)` when measured, `None` when not: false as soon as one measured
+/// does not hold, otherwise unknown as soon as one is missing, otherwise true.
+pub fn all_of(checks: &[Option<bool>]) -> Option<bool> {
+    if checks.contains(&Some(false)) {
+        Some(false)
+    } else if checks.contains(&None) {
+        None
+    } else {
+        Some(true)
+    }
+}
+
 /// `values` written in turn, `separator` between two: a list of numbers as one argument of a
 /// measured program, a part of the name of a result, a text.
 pub fn joined(values: &[u64], separator: &str) -> String {

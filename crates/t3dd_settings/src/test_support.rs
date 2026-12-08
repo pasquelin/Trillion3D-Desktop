@@ -78,6 +78,17 @@ pub fn registry_of_sets(
     builder.freeze().map(|(registry, _)| registry)
 }
 
+/// Each of `decls` is declared, and marked `admin`; the failure names it.
+pub fn all_marked_admin(decls: &[Option<&crate::SettingDecl>]) {
+    for &decl in decls {
+        assert!(
+            decl.is_some_and(|decl| decl.admin),
+            "{:?} is marked admin",
+            decl.map(|decl| decl.name)
+        );
+    }
+}
+
 /// The effective common value of `name` in `registry`; `None` when no setting has that name
 /// or it has no value.
 pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {

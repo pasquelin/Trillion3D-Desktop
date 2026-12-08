@@ -3077,17 +3077,6 @@ const Q_A3_BIS_AT_MS: u64 = 1500;
 // ...« reusable » is checked as Q-A4 (`reusable_row`, its own thresholds); and, for the delay
 // at zero, A3 and A4 are not slower beyond the noise than at the default delay.
 
-/// One `Option<bool>` of several: false if one is false, unknown if one is unknown, true else.
-fn all_of(conditions: &[Option<bool>]) -> Option<bool> {
-    if conditions.contains(&Some(false)) {
-        Some(false)
-    } else if conditions.contains(&None) {
-        None
-    } else {
-        Some(true)
-    }
-}
-
 /// The cases of A3 and A4 the cost of the delay at zero is read on, by part, target and thread
 /// count: each target of the settings (`a3_targets`, and `a3_alternate` when given), named as
 /// `Target::name` of `kernels/src/part_a.rs` names it (a test reads that file), at each thread
@@ -3214,7 +3203,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         } else {
             (Value::Null, Some(true))
         };
-        let suits = all_of(&[gives_back, reusable_ok, cost_ok]);
+        let suits = bench_runner::all_of(&[gives_back, reusable_ok, cost_ok]);
         ways.push(json!({
             "way": way,
             "returned_share_footprint_median": returned,

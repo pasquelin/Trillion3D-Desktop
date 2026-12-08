@@ -471,13 +471,7 @@ fn p50_p99(series: &[Value], id: &str) -> Option<(f64, f64)> {
 /// soon as one measured does not hold, otherwise `not measured` as soon as one is missing,
 /// otherwise true.
 fn verdict(checks: &[Option<bool>]) -> Value {
-    if checks.contains(&Some(false)) {
-        json!(false)
-    } else if checks.contains(&None) {
-        json!("not measured")
-    } else {
-        json!(true)
-    }
+    bench_runner::all_of(checks).map_or_else(|| json!("not measured"), |held| json!(held))
 }
 
 /// What reads a series: a verdict, or nobody (published beside, without a verdict).

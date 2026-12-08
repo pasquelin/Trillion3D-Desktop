@@ -805,12 +805,7 @@ mod tests {
 
     /// Whether `setting` is marked admin; the failure names it.
     fn marked(setting: t3dd_settings::SettingRef) {
-        let decl = setting.decl();
-        assert!(
-            decl.is_some_and(|decl| decl.admin),
-            "{:?} is marked admin",
-            decl.map(|decl| decl.name)
-        );
+        t3dd_settings::test_support::all_marked_admin(&[setting.decl()]);
     }
 
     /// The folders whose files the engine reads back and believes (the copies `backup.restore`
