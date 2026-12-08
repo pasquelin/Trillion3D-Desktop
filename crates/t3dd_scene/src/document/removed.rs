@@ -658,36 +658,52 @@ impl Document {
         }
     }
 
-    /// Adds `entry` to the kept blocks of the record `at`.
-    pub(crate) fn append_kept(&mut self, at: u32, entry: KeptEntry) {
-        let Some(range) = self.aux_mut(at).map(|aux| aux.kept) else {
+    /// Adds `entry` to a list of the record `at`: the list and its waste `lists` gives, its
+    /// range in the record `range` gives.
+    fn append_entry<T: Copy>(
+        &mut self,
+        at: u32,
+        entry: T,
+        lists: impl FnOnce(&mut Self) -> (&mut Vec<T>, &mut usize),
+        range: fn(&mut ObjectAux) -> &mut (u32, u32),
+    ) {
+        let Some(held) = self.aux_mut(at).map(|aux| *range(aux)) else {
             return;
         };
-        let range = append(&mut self.kept, range, entry, &mut self.waste.kept);
+        let (list, waste) = lists(self);
+        let grown = append(list, held, entry, waste);
         if let Some(aux) = self.aux_mut(at) {
-            aux.kept = range;
+            *range(aux) = grown;
         }
+    }
+
+    /// Adds `entry` to the kept blocks of the record `at`.
+    pub(crate) fn append_kept(&mut self, at: u32, entry: KeptEntry) {
+        self.append_entry(
+            at,
+            entry,
+            |doc| (&mut doc.kept, &mut doc.waste.kept),
+            |aux| &mut aux.kept,
+        );
     }
 
     /// Adds `entry` to the unknown fields of the record `at`.
     fn append_unknown(&mut self, at: u32, entry: UnknownEntry) {
-        let Some(range) = self.aux_mut(at).map(|aux| aux.unknown) else {
-            return;
-        };
-        let range = append(&mut self.unknown, range, entry, &mut self.waste.unknown);
-        if let Some(aux) = self.aux_mut(at) {
-            aux.unknown = range;
-        }
+        self.append_entry(
+            at,
+            entry,
+            |doc| (&mut doc.unknown, &mut doc.waste.unknown),
+            |aux| &mut aux.unknown,
+        );
     }
 
     /// Adds `entry` to the comments of the record `at`.
     pub(crate) fn append_comment(&mut self, at: u32, entry: CommentEntry) {
-        let Some(range) = self.aux_mut(at).map(|aux| aux.comments) else {
-            return;
-        };
-        let range = append(&mut self.comments, range, entry, &mut self.waste.comments);
-        if let Some(aux) = self.aux_mut(at) {
-            aux.comments = range;
-        }
+        self.append_entry(
+            at,
+            entry,
+            |doc| (&mut doc.comments, &mut doc.waste.comments),
+            |aux| &mut aux.comments,
+        );
     }
 }
