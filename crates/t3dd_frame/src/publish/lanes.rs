@@ -20,6 +20,7 @@ use core::ops::Range;
 use t3dd_alloc::FrameBuffer;
 
 use super::channel::SlotChannels;
+use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
 use crate::clock::{RealAnchor, SimClock};
@@ -140,6 +141,13 @@ pub struct SlotPublication {
     sheared: u64,
     /// Whether the step under way is a complete publication.
     complete: bool,
+    /// The oldest cursor its steps that published published after (« never » for a complete
+    /// publication), and the version its last step that published published at: written by
+    /// the closing node of a step that publishes only (`frame.md` amendment 21 point 4 (b),
+    /// amendment 38 point 3). Each round goes on from the one before or from further back, so
+    /// the slot holds every change after `after` up to `through`.
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
@@ -250,6 +258,8 @@ impl SlotPublication {
             sets: Lanes::default(),
             sheared: 0,
             complete: false,
+            after: None,
+            through: None,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
@@ -293,6 +303,29 @@ impl SlotPublication {
     #[inline]
     pub(crate) fn mark_complete(&mut self) {
         self.complete = true;
+    }
+
+    /// Notes a step that publishes, after `after`, the cursor of its round, up to `through`: by
+    /// the closing node of a step, once its records are in the lanes. The slot keeps the oldest
+    /// `after` (`PublishCursor::merge`) and the last `through`.
+    #[inline]
+    pub(crate) fn note_published(&mut self, after: PublishCursor, through: PublishCursor) {
+        self.after = Some(PublishCursor::merge(self.after, after));
+        self.through = Some(through);
+    }
+
+    /// The oldest cursor the steps of the slot that published published after: the slot holds
+    /// every change after it; none when none published.
+    #[inline]
+    pub(crate) fn after(&self) -> Option<PublishCursor> {
+        self.after
+    }
+
+    /// The version the last step of the slot that published published at; none when none
+    /// published.
+    #[inline]
+    pub(crate) fn through(&self) -> Option<PublishCursor> {
+        self.through
     }
 
     /// The real anchor of the lot under way, when the conductor gave it at its launch: each
@@ -359,6 +392,8 @@ impl SlotPublication {
         self.sets.restart();
         self.sheared = 0;
         self.complete = false;
+        self.after = None;
+        self.through = None;
         self.real = None;
         self.channels.restart();
         if !keep_settings {

@@ -130,18 +130,25 @@ impl PublishCursor {
     }
 
     /// The older of `a` and `b`: « never » when either is, the older version otherwise.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "merged by the repair of a broken run of publications in the conductor, written apart; its rule is proved here"
-        )
-    )]
     pub(crate) fn older(a: Self, b: Self) -> Self {
         match (a.since(), b.since()) {
             (Some(a), Some(b)) => Self::at(a.min(b)),
             _ => Self::NEVER,
         }
+    }
+
+    /// Whether a run published after `self` starts no later than one published after `other`:
+    /// « never » starts before every version, and is no later than itself.
+    #[inline]
+    pub(crate) fn no_later_than(self, other: Self) -> bool {
+        Self::older(self, other) == self
+    }
+
+    /// `cursor` merged into `held`, a resume that may wait already: the older of both, by
+    /// `older`, or `cursor` alone.
+    #[inline]
+    pub(crate) fn merge(held: Option<Self>, cursor: Self) -> Self {
+        held.map_or(cursor, |held| Self::older(held, cursor))
     }
 }
 
@@ -203,6 +210,12 @@ pub(crate) struct PublishFeed {
     /// The cursor (`PublishCursor`): the version of the last publication handed over, what the
     /// next walk keeps the rows changed after.
     published: AtomicU64,
+    /// Whether the feed has taken no resume yet: the first it takes is its cursor. A feed is
+    /// born « never » with its graph; the graph of steps that takes the place of another for the
+    /// same world goes on with the run of the one before, from the resume the conductor gives
+    /// it (`frame.md` amendment 21 point 4 (c), amendment 38 point 1). Every later resume is
+    /// merged by `PublishCursor::older`.
+    fresh: AtomicBool,
     /// The account the room of the cases is counted under, given back when the feed falls.
     account: MemoryAccount,
 }
@@ -237,6 +250,7 @@ impl PublishFeed {
             round: AtomicU32::new(0),
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
+            fresh: AtomicBool::new(true),
             account,
         }
     }
@@ -251,6 +265,23 @@ impl PublishFeed {
     #[inline]
     fn move_cursor(&self, cursor: PublishCursor) {
         self.published.store(cursor.raw(), Ordering::Relaxed);
+    }
+
+    /// Node 1, at the first step of a lot that carries a resume (`TrackLot::resume`): a run of
+    /// publications broken, which the conductor repairs (`frame.md` amendment 21 point 4). The
+    /// next walk keeps the rows changed after `resume`, or every placed row for « never ».
+    /// Merged with the cursor by `PublishCursor::older`, so that a complete publication waiting
+    /// is never lost; taken as it is by a feed that took none yet, whose « never » is that of
+    /// its birth. Never on a lot without a resume.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn resume(&self, resume: PublishCursor) {
+        let cursor = if self.fresh.swap(false, Ordering::Relaxed) {
+            resume
+        } else {
+            PublishCursor::older(self.cursor(), resume)
+        };
+        self.move_cursor(cursor);
     }
 
     /// Opens a round of `parts` parts, one case at least: a plan that has work without a part
@@ -372,10 +403,15 @@ impl PublishFeed {
         }
         // The round is over: the next step that plans nothing hands over nothing.
         self.output.begin(0)?;
+        let publication = slot.publication_mut();
         if round & ROUND_COMPLETE != 0 {
-            slot.publication_mut().mark_complete();
+            publication.mark_complete();
         }
-        self.move_cursor(PublishCursor::at(planned));
+        // The slot holds every change after the oldest cursor of its rounds, up to this one:
+        // what a stage that may skip reads to know whether it goes on from where it was.
+        let through = PublishCursor::at(planned);
+        publication.note_published(self.cursor(), through);
+        self.move_cursor(through);
         Ok(sheared)
     }
 

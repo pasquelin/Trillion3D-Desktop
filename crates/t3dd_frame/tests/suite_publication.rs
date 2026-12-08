@@ -1,0 +1,542 @@
+//! The run of publications a view holds, repaired by the conductor when it breaks
+//! (`docs/design/frame.md` §3.9, amendment 21 points 1, 4 and 15, amendment 38): a stage added
+//! late receives what never moved, a stage that skips slots and a stage whose slot is taken back
+//! receive again what those slots published, a graph of steps installed for the same world goes
+//! on without a complete publication, an asleep track wakes for a stage added, a resume lost to
+//! a fault is sent again, and an ordinary lot carries no resume. Each view keeps the state its
+//! publications gave it, as a consumer does, and is compared with the world.
+
+/// The host and the commands of the tests of the graph of a step, which its tracks use.
+#[expect(
+    dead_code,
+    reason = "the host and the commands of the tests of the graph of a step, shared whole: this program adds tracks only"
+)]
+#[path = "l3_cases/commands.rs"]
+mod commands;
+#[expect(
+    dead_code,
+    reason = "the helpers of the conductor's tests, shared whole: this program uses their scheduler, their conductor, their stages and their registry of settings only"
+)]
+mod l2_common;
+/// The worlds, systems and tracks of the tests of the graph of a step, shared whole.
+#[expect(
+    dead_code,
+    reason = "the worlds, systems and tracks of the tests of the graph of a step, shared whole: this program adds its own tracks through them"
+)]
+#[path = "l3_cases/trial.rs"]
+mod trial;
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
+use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::{
+    Component, ComponentSet, EcsError, Query, ReflectedValues, ResourceRead, TypeRegistry, World,
+    component_set, system,
+};
+use t3dd_frame::clock::{SimClock, StepMode};
+use t3dd_frame::conductor::{FrameSettings, OutputId, TrackGraphs};
+use t3dd_frame::publish::DISPLAY_SET_TYPES;
+use t3dd_frame::settings::PUBLISH_SETS;
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
+use t3dd_frame::track::TrackState;
+use t3dd_math::WorldPosition;
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingSetDecl;
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome};
+
+use l2_common::settings::{TrialSettings, key};
+use l2_common::{Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use trial::{add_track_in, core, idle};
+
+/// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "suite_test.hop")]
+struct Hop {
+    at: u64,
+}
+
+/// The types of the jumps.
+static HOP_TYPES: ComponentSet = component_set!(suite_test: Hop);
+
+/// How far an entity jumps, at its one step.
+const HOP_METRES: f64 = 1_000.0;
+
+/// Moves each entity whose step has come by `HOP_METRES`, once: it changes nothing at any
+/// other step. Declared to run at each step: it keeps its track awake.
+#[system(module = "suite_test", always)]
+fn hop(
+    clock: ResourceRead<'_, SimClock>,
+    mut rows: Query<'_, (&Hop, &mut Placement)>,
+) -> Result<(), EcsError> {
+    let tick = clock.tick.0;
+    rows.for_each_chunk(|view| {
+        let (hops, mut placements) = view.split();
+        placements.write_tracked_with(hops, |placement, hop| {
+            if hop.at != tick {
+                return *placement;
+            }
+            let [x, y, z] = placement.position.to_array();
+            Placement {
+                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
+/// The steps of the first jump: the steps before it publish the scene still.
+const FIRST_HOP: u64 = 6;
+
+/// The entities that never move, beside those that jump.
+const STILL: u32 = 64;
+
+/// What a view holds of the track: the first coordinate of each entity, by its index, as its
+/// publications gave it, how many complete publications it applied, and its images.
+#[derive(Default)]
+struct ViewState {
+    rows: BTreeMap<u32, f64>,
+    completes: u32,
+    images: u32,
+}
+
+/// A view: the stage that draws it, the flag that stalls it, and its state.
+struct View {
+    output: OutputId,
+    stalled: Arc<AtomicBool>,
+    state: Arc<Mutex<ViewState>>,
+}
+
+impl View {
+    /// What it holds.
+    fn rows(&self) -> BTreeMap<u32, f64> {
+        locked(&self.state).rows.clone()
+    }
+
+    /// The complete publications it applied.
+    fn completes(&self) -> u32 {
+        locked(&self.state).completes
+    }
+
+    /// The images it drew.
+    fn images(&self) -> u32 {
+        locked(&self.state).images
+    }
+}
+
+/// Adds a view `name` at `hz` images a second, that shows every step or may skip, from `start`:
+/// each image applies the steps of its slots in order, as a consumer does, a complete step
+/// replacing the whole state first.
+fn add_view(rig: &mut Rig, name: &str, hz: u32, every_step: bool, start: Nanos) -> View {
+    let state = Arc::new(Mutex::new(ViewState::default()));
+    let held = Arc::clone(&state);
+    let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
+        let image = l2_common::image(input);
+        image.apply_settings();
+        let mut state = locked(&held);
+        state.images += 1;
+        for slot in &image.taken {
+            for step in slot.steps() {
+                if step.complete {
+                    state.rows.clear();
+                    state.completes += 1;
+                }
+                for record in step.transforms.iter().flat_map(|lane| lane.iter()) {
+                    let [x, _, _] = record.position().to_array();
+                    state.rows.insert(record.instance, x);
+                }
+            }
+        }
+        Ok(ExclusiveOutcome::Finish)
+    });
+    let slot = rig.install(graph);
+    let mut stage = TestStage::new(slot, hz, start);
+    stage.every_step = every_step;
+    let stalled = Arc::clone(&stage.stalled);
+    let output = rig.add_stage(key(name), stage);
+    View {
+        output,
+        stalled,
+        state,
+    }
+}
+
+/// A world that publishes: `STILL` entities that never move, then `hops` entities that jump
+/// once each, one per step from `FIRST_HOP`. Each entity starts at its rank on the first axis.
+/// Gives the world and what it holds once every jump is played: the first coordinate of each
+/// entity, by its index.
+fn scene(hops: u32) -> (World, BTreeMap<u32, f64>) {
+    let mut types = TypeRegistry::new();
+    types.declare(&SPATIAL_TYPES);
+    types.declare_resources(&SPATIAL_RESOURCES);
+    types.declare(&DISPLAY_SET_TYPES);
+    types.declare(&HOP_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
+    assert!(world.keep_hierarchy().is_ok());
+    // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
+    // sets of the publication gives it.
+    let sets: Vec<(&'static str, &'static SettingSetDecl)> =
+        PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
+    let copies = TrialSettings::of(&sets).track_born(TrackId::from_raw(0), "suite_world");
+    assert!(world.install_settings(copies).is_ok());
+    let mut truth = BTreeMap::new();
+    for rank in 0..STILL + hops {
+        let x = f64::from(rank);
+        let placed = Placement {
+            position: WorldPosition::from_array([x, 0.0, 0.0]),
+            ..Placement::default()
+        };
+        let global = GlobalPlacement::default();
+        let made = if rank < STILL {
+            world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &global),
+            ]))
+        } else {
+            let hop = Hop {
+                at: FIRST_HOP + u64::from(rank - STILL),
+            };
+            world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &global),
+                (Hop::DECL, &hop),
+            ]))
+        };
+        let Ok(entity) = made else {
+            panic!("an entity of the scene");
+        };
+        let moved = if rank < STILL { x } else { x + HOP_METRES };
+        truth.insert(entity.raw().index(), moved);
+    }
+    (world, truth)
+}
+
+/// The systems of the scene.
+fn systems() -> [StepSystem; 1] {
+    [core(&HOP)]
+}
+
+/// A rig of `settings` whose one track plays `world`, its steps those of the ordinary template
+/// with `systems`: the rig, the track, and the instant the play starts at.
+fn rig_of(settings: &FrameSettings, world: World, systems: &[StepSystem]) -> (Rig, TrackId, Nanos) {
+    let mut rig = Rig::new(2, settings);
+    let service = idle(&rig);
+    let (track, _) = add_track_in(
+        &mut rig,
+        "suite.track",
+        StepTemplate::ordinary(),
+        systems,
+        false,
+        service,
+        world,
+    );
+    let start = rig.conductor.time();
+    (rig, track, start)
+}
+
+/// Plays the steps `from..to` of the rig, each at its instant from `start`.
+fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
+    for step in from..to {
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+    }
+}
+
+#[test]
+fn a_stage_added_late_receives_the_still_rows() {
+    within(|| {
+        let (world, truth) = scene(0);
+        let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let first = add_view(&mut rig, "suite_first", 120, true, start);
+        play(&mut rig, start, 0, 30);
+        assert_eq!(first.rows(), truth, "the first view holds the scene");
+        // Nothing moves any more: a stage added now would receive nothing of the scene without
+        // a complete publication.
+        let late = add_view(&mut rig, "suite_late", 120, true, start);
+        play(&mut rig, start, 30, 60);
+        assert_eq!(late.rows(), truth, "the late view holds every still row");
+        assert_eq!(
+            late.completes(),
+            1,
+            "its run opened by one complete publication"
+        );
+        assert_eq!(first.rows(), truth, "the first view keeps the scene");
+    });
+}
+
+#[test]
+fn a_skipping_stage_gets_what_it_skipped() {
+    within(|| {
+        let hops = 48;
+        let (world, truth) = scene(hops);
+        // Room for every slot an image of the stage that skips leaves waiting: its older ones
+        // are skipped by its images, never taken back by a lot.
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let skipping = add_view(&mut rig, "suite_skipping", 15, false, start);
+        let end = FIRST_HOP + u64::from(hops) + 60;
+        play(&mut rig, start, 0, end);
+        let skipped = rig.conductor.steps_skipped(skipping.output).unwrap_or(0);
+        assert!(skipped > 0, "the stage skipped steps");
+        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert_eq!(master.rows(), truth, "the master saw every step");
+        assert_eq!(
+            skipping.rows(),
+            truth,
+            "the stage that skipped holds every jump"
+        );
+        assert_eq!(skipping.completes(), 1);
+    });
+}
+
+#[test]
+fn a_taken_back_slot_is_published_again() {
+    within(|| {
+        let hops = 24;
+        let (world, truth) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
+        // The stage that may skip draws the first steps, then nothing while every jump is
+        // played: its slots wait, and the lots take them back.
+        play(&mut rig, start, 0, FIRST_HOP);
+        wall.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops) + 4;
+        play(&mut rig, start, FIRST_HOP, end);
+        let taken_back = rig.conductor.steps_skipped(wall.output).unwrap_or(0);
+        assert!(taken_back > 0, "slots of the wall were taken back");
+        // It draws again, nothing moving any more.
+        wall.stalled.store(false, Ordering::Release);
+        let images = wall.images();
+        play(&mut rig, start, end, end + 1);
+        assert_eq!(wall.images(), images + 1, "one image of the wall");
+        assert_eq!(master.rows(), truth);
+        // Its first image already holds them: the lots that took its slots back published
+        // them again.
+        assert_eq!(
+            wall.rows(),
+            truth,
+            "the wall holds what its slots taken back held"
+        );
+        assert_eq!(wall.completes(), 1);
+    });
+}
+
+#[test]
+fn a_new_step_graph_publishes_no_complete_state() {
+    within(|| {
+        let hops = 40;
+        let (world, truth) = scene(hops);
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let view = add_view(&mut rig, "suite_view", 120, true, start);
+        let swap_at = FIRST_HOP + u64::from(hops) / 2;
+        play(&mut rig, start, 0, swap_at);
+        // A graph of steps of the same world, bound and brought by a lot of service, as node S6
+        // does for a module turned on: installed between two lots.
+        let graph = step_graph_of(&mut rig, track, &systems());
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track at home");
+        };
+        lot.service.next_step_graph = Some(graph);
+        rig.ask_service(track);
+        play(&mut rig, start, swap_at, FIRST_HOP + u64::from(hops) + 30);
+        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(
+            view.rows(),
+            truth,
+            "the view holds every jump, before and after"
+        );
+        assert_eq!(
+            view.completes(),
+            1,
+            "only the first step of the track publishes complete"
+        );
+    });
+}
+
+/// The graph of steps of the world of `track`, at home, from the ordinary template with
+/// `systems`: compiled and bound to it.
+fn step_graph_of(rig: &mut Rig, track: TrackId, systems: &[StepSystem]) -> BoundGraph {
+    let Some(lot) = rig.conductor.track_lot(track) else {
+        panic!("the track at home");
+    };
+    let graph = match StepTemplate::ordinary().assemble(&StepTarget::of(&lot.world), systems) {
+        Ok(graph) => graph,
+        Err(error) => panic!("the step is assembled: {error}"),
+    };
+    let compiled = match graph.compile(&rig.scheduler, None) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("the step compiles: {error}"),
+    };
+    match compiled.bind(&mut lot.world) {
+        Ok(bound) => bound,
+        Err(refused) => panic!("the step is bound: {}", refused.error),
+    }
+}
+
+/// While set, `suite_test.breaker` fails its next step, once.
+static BREAK: AtomicBool = AtomicBool::new(false);
+
+/// Fails the step it runs in once `BREAK` is set.
+#[system(module = "suite_test", exclusive)]
+fn breaker(_world: &mut World) -> Result<(), EcsError> {
+    if BREAK.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_resume_lost_to_a_fault_is_sent_again() {
+    within(|| {
+        let (world, truth) = scene(0);
+        let systems = [core(&HOP), core(&BREAKER)];
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems);
+        let _first = add_view(&mut rig, "suite_first", 120, true, start);
+        play(&mut rig, start, 0, 10);
+        // A stage added, then the lot that carries its resume fails after node 1 gave it to the
+        // publication: the track pauses on the fault.
+        let late = add_view(&mut rig, "suite_late", 120, true, start);
+        BREAK.store(true, Ordering::Release);
+        play(&mut rig, start, 10, 12);
+        let paused = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }))
+        };
+        assert!(paused(&rig), "the track paused on its fault");
+        assert!(late.rows().is_empty());
+        // A graph of steps installed before the next step: its publication, born « never »,
+        // takes the resume sent again, never the last version published.
+        let graph = step_graph_of(&mut rig, track, &systems);
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track at home");
+        };
+        lot.service.next_step_graph = Some(graph);
+        rig.ask_service(track);
+        play(&mut rig, start, 12, 14);
+        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        let now = start.saturating_add(NanoDuration(14 * STEP_120));
+        rig.sim_mut(track).resume(now);
+        play(&mut rig, start, 14, 40);
+        assert_eq!(late.rows(), truth, "the late view holds every still row");
+    });
+}
+
+#[test]
+fn an_asleep_track_wakes_for_a_new_stage() {
+    within(|| {
+        let (world, truth) = scene(0);
+        // No system: the scene never changes, the track falls asleep.
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &[]);
+        let first = add_view(&mut rig, "suite_first", 120, true, start);
+        play(&mut rig, start, 0, 30);
+        assert_eq!(first.rows(), truth);
+        let asleep = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+        };
+        assert!(asleep(&rig), "the still track sleeps");
+        let late = add_view(&mut rig, "suite_late", 120, true, start);
+        play(&mut rig, start, 30, 60);
+        assert_eq!(late.rows(), truth, "the late view holds every still row");
+        assert_eq!(late.completes(), 1);
+        assert!(asleep(&rig), "the track sleeps again once published");
+    });
+}
+
+/// What the lots of the probe track carried.
+#[derive(Default)]
+struct ResumeSeen {
+    lots: AtomicU64,
+    resumes: AtomicU64,
+}
+
+/// A graph of steps that plays each step of its lot, closing it in its slot, and counts the
+/// lots of steps, and those that carried a resume, at their first step.
+fn resume_probe(rig: &Rig, seen: &Arc<ResumeSeen>) -> BoundGraph {
+    let seen = Arc::clone(seen);
+    graph_of(&rig.scheduler, "suite.probe", move |_, input| {
+        let lot = l2_common::lot(input);
+        let (first, ticks) = (lot.plan.first.0, lot.plan.ticks);
+        if ticks == 0 {
+            return Ok(ExclusiveOutcome::EndRun);
+        }
+        let carries = lot.carries_resume();
+        let Some(slot) = lot.slot.as_mut() else {
+            panic!("a lot of steps carries a slot");
+        };
+        let done = slot.end().0.saturating_sub(first);
+        if done == 0 {
+            seen.lots.fetch_add(1, Ordering::AcqRel);
+            if carries {
+                seen.resumes.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if slot.close_tick(SimClock::default()).is_err() {
+            panic!("a slot holds every step of its lot");
+        }
+        if done + 1 < u64::from(ticks) {
+            return Ok(ExclusiveOutcome::RepeatStep);
+        }
+        Ok(ExclusiveOutcome::Finish)
+    })
+}
+
+#[test]
+fn an_ordinary_lot_carries_no_resume() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        // A stage before the track: no run to repair.
+        let _first = add_view(&mut rig, "suite_first", 120, true, start);
+        let seen = Arc::new(ResumeSeen::default());
+        let graphs = TrackGraphs {
+            step: resume_probe(&rig, &seen),
+            service: l2_common::main_graph(idle_service(&rig.scheduler)),
+            more: Vec::new(),
+        };
+        let spec = l2_common::spec("suite.probe", Rate::whole(120), StepMode::Fixed, false);
+        if let Err(error) =
+            rig.conductor
+                .add_track(&rig.scheduler, spec, l2_common::world(), graphs)
+        {
+            panic!("the track was not added: {error}");
+        }
+        play(&mut rig, start, 0, 10);
+        let lots = seen.lots.load(Ordering::Acquire);
+        assert!(lots > 0);
+        // Ordinary lots: none carries a resume, and none allocates on the conductor.
+        let allocations = allocation_counter::measure(|| play(&mut rig, start, 10, 400));
+        assert_eq!(
+            allocations.count_total, 0,
+            "an ordinary lot allocates nothing"
+        );
+        assert!(seen.lots.load(Ordering::Acquire) > lots + 100);
+        assert_eq!(
+            seen.resumes.load(Ordering::Acquire),
+            0,
+            "no ordinary lot carried a resume"
+        );
+        // The probe sees a resume: a stage added makes the next lot carry one.
+        let _second = add_view(&mut rig, "suite_second", 120, true, start);
+        play(&mut rig, start, 400, 402);
+        assert!(
+            seen.resumes.load(Ordering::Acquire) > 0,
+            "a lot carried the resume"
+        );
+    });
+}

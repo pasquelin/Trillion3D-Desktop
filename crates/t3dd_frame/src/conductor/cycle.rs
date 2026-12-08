@@ -39,6 +39,7 @@ use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSour
 use crate::commands::{StatusBoard, TouchedMarks};
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
+use crate::publish::PublishCursor;
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::OutputBoardSettings;
@@ -173,6 +174,26 @@ struct TrackEntry {
     /// Whether an image that came back read a slot of its ring: its slots of nothing held
     /// behind are let pass once, after the image's slots.
     read_back: bool,
+    /// The resume of its run of publications broken, waiting for its next lot of steps, which
+    /// carries it (`frame.md` amendment 21 point 4 (c)): « never » for a stage added, the last
+    /// `through` for a graph of steps installed. Every merge by `PublishCursor::older`.
+    resume: Option<PublishCursor>,
+    /// The resume the lot of steps out carries, sent again when it fails.
+    resume_sent: Option<PublishCursor>,
+    /// The oldest cursor after which a stage that may skip lost what slots published, skipped
+    /// or taken back (amendment 38 point 2): every lot of steps carries it until an image of
+    /// such a stage takes a slot that publishes it again, of a lot launched since the last loss.
+    owed: Option<PublishCursor>,
+    /// The first step of the first lot of steps that carried `owed` since its last loss: a slot
+    /// that holds a step from it on publishes it again.
+    owed_from: Option<TickIndex>,
+    /// By stage, for a stage that may skip: the version through which its run of publications
+    /// holds, the `through` of the last slot it took that went on from it; none before its
+    /// first. One place per stage, made when the stage or the track is added.
+    read: Vec<Option<PublishCursor>>,
+    /// The version the last slot back from a lot of steps published through: where the graph of
+    /// steps installed next goes on publishing from.
+    through: Option<PublishCursor>,
 }
 
 impl TrackEntry {
@@ -1604,6 +1625,12 @@ impl FrameConductor {
             wake_seen: None,
             changed_until: None,
             read_back: false,
+            resume: None,
+            resume_sent: None,
+            owed: None,
+            owed_from: None,
+            through: None,
+            read: vec![None; self.stages.len()],
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1848,7 +1875,28 @@ impl FrameConductor {
         self.reserve_owners();
         self.retarget(scheduler);
         self.follow_master_in_lockstep()?;
+        self.open_runs_for_a_stage();
         Ok(output)
+    }
+
+    /// A stage added has received nothing of any track: each track's next lot of steps opens a
+    /// run of publications with a complete one (a resume « never »), and an asleep track is
+    /// woken for it, its game time unchanged (`frame.md` amendment 21 point 4 (c) and (e)). A
+    /// paused track keeps its resume until its next step. Each track makes the place of the
+    /// stage's run (`TrackEntry::read`). Off the steady state.
+    fn open_runs_for_a_stage(&mut self) {
+        let (now, stages) = (self.last_now, self.stages.len());
+        for (id, track) in self.tracks.iter_mut() {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            entry.read.resize(stages, None);
+            entry.resume = Some(PublishCursor::NEVER);
+            if matches!(track.state, TrackState::Asleep { .. }) {
+                self.rest.wake(track, now);
+                self.touched.track(id);
+            }
+        }
     }
 
     /// In lockstep, the steps per image of each track follow the phase master when a stage is
@@ -2821,6 +2869,10 @@ impl FrameConductor {
         }
         core::mem::swap(&mut sim.queue, &mut lot.queue);
         if let Some(slot) = lot.slot.take() {
+            // Where a graph of steps installed next goes on publishing from: one word.
+            if let Some(through) = slot.publication().through() {
+                entry.through = Some(through);
+            }
             // Two flags and a comparison per slot: the end of its last step that changed
             // something, which a stage that draws on demand draws until.
             if let Some(step) = slot.last_change() {
@@ -2863,6 +2915,15 @@ impl FrameConductor {
                     until: Some(until),
                 };
             }
+        }
+        // A resume the lot carried is sent again after a fault: node 1 may have given it to a
+        // publication that never handed its round over, which a graph installed before the next
+        // step would lose (amendment 38 point 7).
+        if entry.resume_sent.is_some()
+            && let Some(sent) = entry.resume_sent.take()
+            && failed
+        {
+            entry.resume = Some(PublishCursor::merge(entry.resume, sent));
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
@@ -2958,8 +3019,15 @@ impl FrameConductor {
             );
             match refused {
                 // Carried by this lot, or kept for a mode of authority and installed again: the
-                // facade learns the graph in force either way.
-                None => services.step_graph_installed(track),
+                // facade learns the graph in force either way. Its publication, born « never »,
+                // goes on from the last version published, without a complete publication,
+                // unless a resume already waits (`frame.md` amendment 21 point 4 (c)).
+                None => {
+                    if entry.resume.is_none() && lot.resume.is_none() {
+                        entry.resume = entry.through;
+                    }
+                    services.step_graph_installed(track);
+                }
                 Some(refused) => {
                     if let Some(bundle) = bundle.as_mut() {
                         bundle.step_graph_refused = Some(refused);
@@ -4330,6 +4398,14 @@ impl FrameConductor {
                             in_ring,
                             u64::from(skipped),
                         );
+                        // What it published is lost to the stage it waited for and those after
+                        // it: from where that stage's run holds, this lot publishes it again.
+                        let stage = self.ring_stages.get(usize::from(in_ring));
+                        let held = stage
+                            .and_then(|&stage| entry.read.get(usize::from(stage)))
+                            .copied()
+                            .flatten();
+                        owe(entry, held);
                         slot
                     }),
             };
@@ -4376,6 +4452,16 @@ impl FrameConductor {
         lot.prepare(LotKind::Step, notify);
         lot.plan = plan;
         lot.slot = slot;
+        // A run of publications broken: the lot carries its resume, which node 1 gives the
+        // publication; an ordinary lot reads one empty field.
+        if let Some(resume) = entry.resume.take() {
+            lot.resume = Some(PublishCursor::merge(lot.resume, resume));
+            entry.resume_sent = Some(resume);
+        }
+        if let Some(owed) = entry.owed {
+            lot.resume = Some(PublishCursor::merge(lot.resume, owed));
+            entry.owed_from.get_or_insert(plan.first);
+        }
         core::mem::swap(&mut lot.queue, &mut sim.queue);
         let over_half = lot.returns.over_half();
         match self.attached.run_graph_owned(
@@ -4649,6 +4735,7 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let in_ring = self.ring_rank(output);
+        let skips = self.ring_order.skips(in_ring);
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
         let period = self.target_period;
@@ -4669,17 +4756,18 @@ impl FrameConductor {
             over_half = input.returns.over_half();
             input.image = FrameIndex(stage.next_image);
             input.request = request;
-            let mut take = |slot| {
-                if input.taken.len() < input.taken.capacity() {
-                    input.taken.push(slot);
-                    Ok(())
-                } else {
-                    Err(slot)
-                }
-            };
             for (id, track) in self.tracks.iter() {
                 let Some(entry) = entry_in(&mut self.entries, id) else {
                     continue;
+                };
+                let before = input.taken.len();
+                let mut take = |slot| {
+                    if input.taken.len() < input.taken.capacity() {
+                        input.taken.push(slot);
+                        Ok(())
+                    } else {
+                        Err(slot)
+                    }
                 };
                 // A track in lockstep waits for the image: the master leaves it nothing.
                 let older = if track.clock.mode() == ClockMode::Lockstep {
@@ -4688,6 +4776,13 @@ impl FrameConductor {
                 } else {
                     entry.ring.take_for_image(in_ring, &mut take)
                 };
+                // A stage that may skip takes its newest slot alone: whether it goes on from where
+                // its run holds, what the track owes is paid by it, and what it skipped is owed.
+                if skips
+                    && let Some(newest) = input.taken.get(before..).and_then(|taken| taken.last())
+                {
+                    follow_run(entry, usize::from(output.0), newest, older);
+                }
                 skipped = skipped.saturating_add(u64::from(older));
             }
         }
@@ -4914,6 +5009,58 @@ fn serves(request: &ImageRequest, rate: Option<Rate>, dated: Nanos) -> bool {
         .unwrap_or(request.at)
         .saturating_add(NanoDuration(half))
         >= dated
+}
+
+/// A stage that may skip lost what its track published after `held`, where its run holds, or
+/// everything when its run never opened (`held` none): what `entry` owes takes it, and only a
+/// lot launched from now on publishes it again. Nothing for a track that never published.
+#[cold]
+#[inline(never)]
+fn owe(entry: &mut TrackEntry, held: Option<PublishCursor>) {
+    if entry.through.is_none() {
+        return;
+    }
+    let lost = held.unwrap_or(PublishCursor::NEVER);
+    entry.owed = Some(PublishCursor::merge(entry.owed, lost));
+    entry.owed_from = None;
+}
+
+/// `newest`, the slot of its track the image of `stage`, a stage that may skip, took, after
+/// freeing `older` steps (`frame.md` amendment 21 point 4, amendment 38 point 2). It goes on from
+/// where the run of the stage holds when it published after a cursor no later than that, or
+/// published nothing and nothing was skipped: the run then holds through it. Otherwise the stage
+/// lost what was published since its run holds, owed. A slot that holds a step of a lot launched
+/// since the last loss, published after a cursor no later than the one owed, pays what is owed:
+/// every stage that still misses it finds its run broken at its next slot, and owes it again.
+/// Nothing for a track that never published; a few comparisons when nothing is owed.
+#[inline]
+fn follow_run(entry: &mut TrackEntry, stage: usize, newest: &FrameSlot, older: u32) {
+    if entry.through.is_none() {
+        return;
+    }
+    let Some(&held) = entry.read.get(stage) else {
+        return;
+    };
+    let publication = newest.publication();
+    let goes_on = match publication.after() {
+        Some(after) => after.no_later_than(held.unwrap_or(PublishCursor::NEVER)),
+        None => older == 0 && held.is_some(),
+    };
+    if goes_on {
+        if let (Some(through), Some(place)) = (publication.through(), entry.read.get_mut(stage)) {
+            *place = Some(through);
+        }
+    } else {
+        owe(entry, held);
+    }
+    if let (Some(owed), Some(from), Some(after)) =
+        (entry.owed, entry.owed_from, publication.after())
+        && newest.end() > from
+        && after.no_later_than(owed)
+    {
+        entry.owed = None;
+        entry.owed_from = None;
+    }
 }
 
 /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage

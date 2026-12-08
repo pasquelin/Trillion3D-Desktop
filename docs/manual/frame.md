@@ -192,6 +192,28 @@ even when nothing changes: the choice for a bench, or for effects of output a pr
 declare. Until the presentation gives each window its setting, a stage draws by a rule of
 transition, `while_awake`: an image whenever a track is awake or a step waits for it.
 
+## What each display holds
+
+A display never reads the world: it holds what the steps published for it. The first step of a
+track publishes the whole scene, entities that will never move included; each step after it
+publishes only what changed. The engine keeps every display whole whatever happens between
+them:
+
+- **A display added while the game runs** receives the whole scene at the next step of each
+  track. A track asleep because nothing moved wakes for that one step, its game time unchanged,
+  and falls asleep again; a paused track sends it at its next step.
+- **A display that may skip steps** (one slower than the simulation, which shows only its newest
+  steps) receives again, one image later, what the steps it skipped changed. Until then, every
+  step publishes what changed since the last step that display holds: the cost is the entities
+  that changed in that window, each once, never the whole scene.
+- **The same goes for a display whose waiting steps were taken back** because the simulation
+  needed their room: the steps that take them back publish their changes again.
+- **A change of the systems of a track** (a module turned on or off, a system added, a change
+  of the mode of authority) goes on from the last step published: no display receives the whole
+  scene again.
+
+Nothing of this costs anything to a step where no display was added, skipped or taken back.
+
 ## Giving memory back
 
 A track gives memory back only at a lot of service whose demand carries a trim. Today one
