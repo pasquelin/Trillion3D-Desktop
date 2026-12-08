@@ -1613,7 +1613,7 @@ mod tests {
 
     /// An engine without a module started on a folder of its own, its main track never at rest;
     /// the folder, to remove at the end. Taken with the lock of the tests.
-    fn engine_alone(name: &str) -> (super::super::Engine, std::path::PathBuf) {
+    fn engine_alone(name: &str) -> (super::super::LocalEngine, std::path::PathBuf) {
         let folder =
             std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
         let mut launch = launch_in(&folder, None);
@@ -1651,7 +1651,7 @@ mod tests {
 
     /// Runs `engine` by short runs until a page of `command.list` holds `LIST_LIMIT` commands:
     /// whether it came within `SETTING_BOUND`.
-    fn runs_until_the_limit(engine: &mut super::super::Engine) -> bool {
+    fn runs_until_the_limit(engine: &mut super::super::LocalEngine) -> bool {
         let commands = commands_of(engine);
         let began = Instant::now();
         while page_length(&commands) != Some(LIST_LIMIT) {

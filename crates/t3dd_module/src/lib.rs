@@ -14,6 +14,7 @@
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
 //! - [`facts`]: the facts it gives, published through its outbox.
 //! - [`TopicEmitter`]: what emits its own topics, for one life of it.
+//! - [`main_thread`]: the door through which a module gives the main thread its loop.
 //! - [`offer`]: a value passed from a module required to the module that requires it.
 //! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.
@@ -35,6 +36,7 @@ mod emitter;
 pub mod facts;
 pub mod fingerprint;
 pub mod host;
+pub mod main_thread;
 pub mod offer;
 pub mod opener;
 mod order;
@@ -62,6 +64,9 @@ pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
     ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecordedState, ServeLent,
     ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
+};
+pub use main_thread::{
+    EngineEnd, LeaveAsker, LoopLeave, MainThreadDoor, MainThreadLoop, MainThreadPost,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
