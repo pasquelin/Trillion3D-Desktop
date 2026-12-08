@@ -1235,39 +1235,36 @@ impl Endpoint {
         self.draining.len()
     }
 
+    /// The largest of `of` over the open connections, none open giving 0: what the tests that
+    /// look at the memory and the calls of a connection read.
+    #[cfg(all(test, unix))]
+    fn most_over_connections(&self, of: impl Fn(&Connection) -> usize) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(of)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The most calls waiting for their envelope on one connection, for the tests that look at
     /// what a client that calls again makes the endpoint hold.
     #[cfg(all(test, unix))]
     pub(crate) fn most_calls_waiting(&self) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.pending.len())
-            .max()
-            .unwrap_or(0)
+        self.most_over_connections(|connection| connection.pending.len())
     }
 
     /// The largest room held to write to a connection, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_outbox(&self) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.outbox.capacity())
-            .max()
-            .unwrap_or(0)
+        self.most_over_connections(|connection| connection.outbox.capacity())
     }
 
     /// The most bytes waiting to be written to one connection, for the tests that look at what
     /// a client that reads nothing makes the endpoint hold.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_unsent(&self) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.outbox.len() - connection.sent)
-            .max()
-            .unwrap_or(0)
+        self.most_over_connections(|connection| connection.outbox.len() - connection.sent)
     }
 
     /// The connections of the loopback of TCP that send at once, for the tests that read it.
@@ -1286,23 +1283,13 @@ impl Endpoint {
     /// The largest room a connection keeps once empty, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_room(&self) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.room)
-            .max()
-            .unwrap_or(0)
+        self.most_over_connections(|connection| connection.room)
     }
 
     /// The largest room held to read from a connection, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_inbox(&self) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.inbox.capacity())
-            .max()
-            .unwrap_or(0)
+        self.most_over_connections(|connection| connection.inbox.capacity())
     }
 
     /// The address the loopback of TCP listens on, for the tests that read it.

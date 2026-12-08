@@ -643,14 +643,19 @@ pub mod preview {
         })
     }
 
-    /// Stop the world: what moves stays where it is.
-    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
-    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    /// The world paused when `paused`, moving again otherwise; nothing changes when it is so.
+    fn paused_at(ctx: &mut ControlCtx<'_>, paused: bool) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        if !session.swarm.paused() {
+        if session.swarm.paused() != paused {
             session.swarm.toggle_pause();
         }
         Ok(NoResult::default())
+    }
+
+    /// Stop the world: what moves stays where it is.
+    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
+    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        paused_at(ctx, true)
     }
     #[plan]
     fn pause_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -711,11 +716,7 @@ pub mod preview {
     /// Start the world again.
     #[command(name = "preview.world.resume", effect = control, example(args = "{}"))]
     fn resume(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        if session.swarm.paused() {
-            session.swarm.toggle_pause();
-        }
-        Ok(NoResult::default())
+        paused_at(ctx, false)
     }
     #[plan]
     fn resume_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {

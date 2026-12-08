@@ -686,15 +686,21 @@ impl<'a> StorageCalls<'a> {
 
     /// The names of the files of a folder; empty when it does not exist.
     pub fn list(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
-        match self.run(StorageOp::List(folder))? {
-            StorageAnswer::Names(names) => Ok(names),
-            other => Err(unexpected(folder, &other)),
-        }
+        self.names(folder, StorageOp::List(folder))
     }
 
     /// The names of the folders a folder holds.
     pub fn list_folders(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
-        match self.run(StorageOp::ListFolders(folder))? {
+        self.names(folder, StorageOp::ListFolders(folder))
+    }
+
+    /// The names `op`, a listing of `folder`, answers.
+    fn names(
+        &mut self,
+        folder: &StoragePath,
+        op: StorageOp<'_>,
+    ) -> Result<Vec<String>, StorageError> {
+        match self.run(op)? {
             StorageAnswer::Names(names) => Ok(names),
             other => Err(unexpected(folder, &other)),
         }
@@ -2630,6 +2636,31 @@ mod native {
     }
 
     impl NativeFiles {
+        /// The names of the entries of `folder` whose kind `keep` holds; none when the folder is
+        /// absent.
+        fn names_in(
+            &self,
+            folder: &StoragePath,
+            keep: fn(&fs::FileType) -> bool,
+        ) -> Result<Vec<String>, StorageError> {
+            let real = self.path(folder)?;
+            let entries = match fs::read_dir(&real) {
+                Ok(entries) => entries,
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                Err(failure) => return Err(error(&real, &failure)),
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|failure| error(&real, &failure))?;
+                if entry.file_type().is_ok_and(|kind| keep(&kind)) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok(names)
+        }
+
         /// Runs `op` in the calling task: the registry calls a backend from the tasks of
         /// jobs only, on the scheduler's bands, never on a thread of a frame.
         fn run(&self, op: StorageOp<'_>) -> StorageResult {
@@ -2746,41 +2777,11 @@ mod native {
         }
 
         fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
-            let real = self.path(folder)?;
-            let entries = match fs::read_dir(&real) {
-                Ok(entries) => entries,
-                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Vec::new());
-                }
-                Err(failure) => return Err(error(&real, &failure)),
-            };
-            let mut names = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(|failure| error(&real, &failure))?;
-                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    names.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            Ok(names)
+            self.names_in(folder, fs::FileType::is_file)
         }
 
         fn list_folders(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
-            let real = self.path(folder)?;
-            let entries = match fs::read_dir(&real) {
-                Ok(entries) => entries,
-                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Vec::new());
-                }
-                Err(failure) => return Err(error(&real, &failure)),
-            };
-            let mut names = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(|failure| error(&real, &failure))?;
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    names.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            Ok(names)
+            self.names_in(folder, fs::FileType::is_dir)
         }
 
         fn link_or_copy(
