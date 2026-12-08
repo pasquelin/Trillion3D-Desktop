@@ -693,18 +693,10 @@ impl ArchetypeLayout {
     /// The bytes of the lists of the layout: the entities of the rows and the lists kept for
     /// the groups that emptied.
     pub(super) fn bytes(&self) -> u64 {
-        let entities: usize = self
-            .entities
+        self.entities
             .iter()
-            .map(|entities| {
-                entities
-                    .capacity()
-                    .saturating_mul(size_of::<EntityHandle>())
-            })
-            .sum();
-        u64::try_from(entities)
-            .unwrap_or(u64::MAX)
-            .saturating_add(spare_lists_bytes(&self.spare_lists))
+            .map(crate::held::held_by)
+            .fold(spare_lists_bytes(&self.spare_lists), u64::saturating_add)
     }
 }
 

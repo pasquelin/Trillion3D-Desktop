@@ -177,19 +177,12 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     fn trim(&mut self) -> u64 {
         let spare = self.dense.capacity() - self.dense.len();
         self.dense.shrink_to_fit();
-        let spare_bytes = spare.saturating_mul(size_of::<(EntityHandle, T)>());
         self.index
             .trim()
-            .saturating_add(u64::try_from(spare_bytes).unwrap_or(u64::MAX))
+            .saturating_add(crate::held::bytes_of(spare, size_of::<(EntityHandle, T)>()))
     }
 
     fn bytes(&self) -> u64 {
-        let dense = self
-            .dense
-            .capacity()
-            .saturating_mul(size_of::<(EntityHandle, T)>());
-        u64::try_from(dense)
-            .unwrap_or(u64::MAX)
-            .saturating_add(self.index.bytes())
+        crate::held::held_by(&self.dense).saturating_add(self.index.bytes())
     }
 }
