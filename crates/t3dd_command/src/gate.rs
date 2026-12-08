@@ -784,19 +784,15 @@ impl Registry {
         effect: crate::decl::Effect,
         grants: Grants,
     ) -> Result<bool, CommandError> {
-        if grants.grants(effect) {
-            return Ok(false);
-        }
-        if grants.confirms(effect) {
-            return Ok(true);
-        }
-        Err(CommandError::new(
-            codes::PERMISSION_DENIED,
-            t3dd_base::ErrorMessage::Encoded {
-                template: &NOT_GRANTED,
-                args: t3dd_base::MessageArgs::EMPTY,
-            },
-        ))
+        grants.admits(effect).ok_or_else(|| {
+            CommandError::new(
+                codes::PERMISSION_DENIED,
+                t3dd_base::ErrorMessage::Encoded {
+                    template: &NOT_GRANTED,
+                    args: t3dd_base::MessageArgs::EMPTY,
+                },
+            )
+        })
     }
 
     /// The scopes alone of `decl` for `grants` (its class, `admin`): whether it waits for a

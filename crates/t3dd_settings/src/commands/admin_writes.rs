@@ -317,21 +317,18 @@ pub(crate) fn values_admitted_in_a_profile(
 }
 
 /// Whether `grants` hold the class `effect`: `Ok(false)` granted, `Ok(true)` under
-/// confirmation, refused otherwise, as the gate answers a command whose class it checks.
-fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
-    if grants.grants(effect) {
-        return Ok(false);
-    }
-    if grants.confirms(effect) {
-        return Ok(true);
-    }
-    Err(failure(
-        t3dd_command::codes::PERMISSION_DENIED,
-        format!(
-            "this session is not granted the class {} this call needs",
-            effect.as_str()
-        ),
-    ))
+/// confirmation, refused otherwise, as the gate answers a command whose class it checks; the
+/// refusal names the class.
+pub(crate) fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
+    grants.admits(effect).ok_or_else(|| {
+        failure(
+            t3dd_command::codes::PERMISSION_DENIED,
+            format!(
+                "this session is not granted the class {} this call needs",
+                effect.as_str()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]
