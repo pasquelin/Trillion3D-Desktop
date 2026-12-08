@@ -56,7 +56,7 @@ fn reader() -> CallSource {
 /// back over; gives it back with the turns of jobs taken.
 pub(super) fn run_until_answered(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     track: &mut Track,
     invocation: InvocationId,
     rounds: usize,
@@ -1628,7 +1628,7 @@ fn calls_waiting_says_a_track_has_calls() -> Outcome {
 /// A registry, its runner of jobs, its main track, and the count of the wakes of its service.
 type GlobalMarked = (
     Registry,
-    Arc<RecordingRunner>,
+    Arc<HeldJobs>,
     Track,
     Arc<core::sync::atomic::AtomicUsize>,
 );
@@ -1646,7 +1646,7 @@ fn global_marked() -> Result<GlobalMarked, Box<dyn std::error::Error>> {
 }
 
 /// Starts the global job `gi.export` and runs it to its end, deposited for node S2.
-fn end_a_global_job(registry: &Registry, runner: &RecordingRunner) -> Outcome {
+fn end_a_global_job(registry: &Registry, runner: &HeldJobs) -> Outcome {
     let mut source = interface();
     registry
         .call(&mut source, CallRequest::json("gi.export", "{}"))

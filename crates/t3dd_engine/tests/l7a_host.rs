@@ -1047,7 +1047,6 @@ fn registry_ends_on_facade_thread() {
     );
 }
 
-
 /// The stop of the host stops its scheduler from its own thread while another handle of it
 /// lives — held by a task of service under way, as a command of `task.*` holds it while it
 /// runs —: the task lets the handle go once it reads the stop written (a post refused by

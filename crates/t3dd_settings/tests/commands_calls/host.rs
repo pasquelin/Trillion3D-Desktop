@@ -4,19 +4,18 @@
 //! by hand. What the frame and the facade do, and nothing more.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
-use t3dd_command::test_support::{OneResource, ResourceList, test_command_settings};
+use t3dd_command::test_support::{HeldJobs, OneResource, ResourceList, test_command_settings};
 use t3dd_command::{
-    BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
-    CallSource, CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
-    HistoryBounds, HistoryStore, InvocationId, JobPoll, JobTask, MAIN_TRACK, MemoryStorage,
-    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SpawnRefused, StoragePath,
-    StorageRoot, TrackCommands,
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest, CallSource,
+    CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
+    HistoryBounds, HistoryStore, InvocationId, MAIN_TRACK, MemoryStorage, OpenDocuments,
+    PlayLimits, PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -401,32 +400,6 @@ pub fn project_path(relative: &str) -> StoragePath {
     }
 }
 
-/// A runner of jobs that keeps them for the test to step.
-#[derive(Default)]
-pub struct Jobs {
-    pub waiting: Mutex<VecDeque<JobTask>>,
-    pub spawned: Mutex<Vec<&'static str>>,
-}
-
-/// The runner, shared between the registry and the test.
-pub struct SharedJobs(pub Arc<Jobs>);
-
-impl BackgroundRunner for SharedJobs {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        locked(&self.0.spawned).push(job.command());
-        locked(&self.0.waiting).push_back(job);
-        Ok(())
-    }
-}
-
-/// What `mutex` holds; a lock poisoned fails the test, never loses a job.
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(_) => panic!("a lock of the jobs of the test is poisoned"),
-    }
-}
-
 /// A world of the main track: what its boundary reads.
 pub type MainWorld = ResourceList;
 
@@ -445,7 +418,7 @@ const SETTLE_ROUNDS: usize = 64;
 pub struct Host {
     pub commands: Registry,
     pub storage: Arc<MemoryStorage>,
-    pub jobs: Arc<Jobs>,
+    pub jobs: Arc<HeldJobs>,
     pub lent: Lent,
     /// The local source the facade keeps for the writes of the player's files.
     saves: CallSource,
@@ -589,8 +562,8 @@ impl Host {
             commands.publish(Box::new(UserFilePlace::at(file)))?;
         }
         let commands = commands.freeze()?;
-        let jobs = Arc::new(Jobs::default());
-        commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
+        let jobs = Arc::new(HeldJobs::default());
+        commands.set_runner(Box::new(Arc::clone(&jobs)));
         let limits = PlayLimits::with_rules(
             core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second)
                 .ok_or("a rate of steps")?,
@@ -728,14 +701,7 @@ impl Host {
 
     /// Steps every job that waits, once each; how many ran.
     pub fn run_jobs(&mut self) -> usize {
-        let taken: Vec<JobTask> = locked(&self.jobs.waiting).drain(..).collect();
-        let ran = taken.len();
-        for task in taken {
-            if let JobPoll::Continue(task) = self.commands.step_job(task) {
-                locked(&self.jobs.waiting).push_back(task);
-            }
-        }
-        ran
+        self.jobs.run_once(&self.commands)
     }
 
     /// Service batches, the operations of storage answered later and the jobs, until nothing
@@ -762,7 +728,7 @@ impl Host {
 
     /// The jobs that wait for a step.
     fn jobs_waiting(&self) -> usize {
-        locked(&self.jobs.waiting).len()
+        self.jobs.held()
     }
 
     /// Calls `name` while every operation of storage answers later (a job runs each step
@@ -849,10 +815,7 @@ impl Host {
 
     /// The jobs spawned of `name`.
     pub fn spawned(&self, name: &str) -> usize {
-        locked(&self.jobs.spawned)
-            .iter()
-            .filter(|held| **held == name)
-            .count()
+        self.jobs.given_of(name)
     }
 
     /// A source made from a script replayed: what replays a recorded call.

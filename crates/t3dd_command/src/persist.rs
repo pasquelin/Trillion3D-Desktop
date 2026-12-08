@@ -1881,7 +1881,10 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 /// Files in memory, with a point of failure for the tests: the promise of `persist` proved
 /// without a disk. Answers at once by default; `answer_later` makes every operation give a
 /// ticket that ends only at `release`, as a slow disk or the web would. For the tests and the
-/// test host.
+/// test host. Its levers of the tests (what makes an operation fail, answer later, or counts
+/// them) are aids of tests, under the two barriers of the option `test-support`
+/// (docs/design/commandes.md amendment 50 point 4): the type and its operations ship, the levers
+/// never.
 #[derive(Default)]
 pub struct MemoryStorage {
     files: Mutex<BTreeMap<StoragePath, Vec<u8>>>,
@@ -1922,6 +1925,7 @@ impl MemoryStorage {
     }
 
     /// Makes every write after the `count`-th fail (0: never).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_writes_after(&self, count: u64) {
         self.fail_writes_after.store(count, Ordering::Relaxed);
         self.writes.store(0, Ordering::Relaxed);
@@ -1929,32 +1933,38 @@ impl MemoryStorage {
 
     /// Makes the locks exclusive, as some systems take them: a lock is held until dropped,
     /// and a file locked refuses another lock and any reading.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn exclusive_locks(&self, exclusive: bool) {
         self.exclusive.store(exclusive, Ordering::Relaxed);
     }
 
     /// Applies an operation that answers later when its answer is released (`true`), or
     /// when it is begun (`false`, the default).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn apply_at_release(&self, at_release: bool) {
         self.at_release.store(at_release, Ordering::Relaxed);
     }
 
     /// The operations begun so far.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn begun(&self) -> u64 {
         self.begun.load(Ordering::Relaxed)
     }
 
     /// The lists of the folder of the resume records (`pending/`) so far.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn listed(&self) -> u64 {
         self.pending_lists.load(Ordering::Relaxed)
     }
 
     /// The locks tried alone so far (`try_lock`), taken or not.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn locks_tried(&self) -> u64 {
         self.locks_tried.load(Ordering::Relaxed)
     }
 
     /// The answers not yet taken: held, or released and never taken.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn unanswered(&self) -> usize {
         self.held()
             + self
@@ -1965,11 +1975,13 @@ impl MemoryStorage {
     }
 
     /// Makes every operation answer later (`true`) or at once (`false`).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn answer_later(&self, later: bool) {
         self.later.store(later, Ordering::Relaxed);
     }
 
     /// Ends every operation begun later: their wakes are announced. The number ended.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn release(&self) -> usize {
         let held = self
             .held
@@ -1998,11 +2010,13 @@ impl MemoryStorage {
     }
 
     /// The operations begun later and not yet released.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn held(&self) -> usize {
         self.held.lock().map(|held| held.len()).unwrap_or_default()
     }
 
     /// Every file and its bytes.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn snapshot(&self) -> BTreeMap<StoragePath, Vec<u8>> {
         self.files
             .lock()
@@ -2095,11 +2109,13 @@ impl MemoryStorage {
     }
 
     /// Makes every removal fail (`true`), for the tests of a point that cannot be erased.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_removes(&self, fail: bool) {
         self.fail_removes_ending(fail.then_some(""));
     }
 
     /// Makes the removals of the files whose names end with `ending` fail (`None`: none).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_removes_ending(&self, ending: Option<&str>) {
         if let Ok(mut failing) = self.fail_removes.lock() {
             *failing = ending.map(str::to_owned);
@@ -2107,6 +2123,7 @@ impl MemoryStorage {
     }
 
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn hold_lock(&self, path: &StoragePath) {
         if let Ok(mut locked) = self.locked.lock() {
             locked.push(path.clone());

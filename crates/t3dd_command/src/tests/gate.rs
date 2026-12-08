@@ -748,8 +748,8 @@ fn agent_under_confirmation() -> CallSource {
 }
 
 /// The jobs `runner` was given.
-fn jobs_started(runner: &RecordingRunner) -> usize {
-    runner.bands.lock().map_or(0, |bands| bands.len())
+fn jobs_started(runner: &HeldJobs) -> usize {
+    runner.given()
 }
 
 #[test]

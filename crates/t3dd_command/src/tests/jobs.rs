@@ -24,11 +24,7 @@ fn background_job_never_takes_frame_time() -> Outcome {
     let _job = start(&registry)?;
     let report = track.step(&registry);
     assert_eq!(report.applied, 0, "a job is never applied by a boundary");
-    let bands = runner
-        .bands
-        .lock()
-        .map(|bands| bands.clone())
-        .unwrap_or_default();
+    let bands = runner.bands();
     assert_eq!(bands, [JobPriority::Background]);
     while runner.run_once(&registry) > 0 {}
     assert_eq!(drain(&registry).len(), 1);
@@ -200,10 +196,10 @@ fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
     Ok(())
 }
 
-/// A runner of the tests that keeps its jobs as `SharedRunner` does, and notes each job it is
+/// A runner of the tests that keeps its jobs as `HeldJobs` does, and notes each job it is
 /// told was cancelled.
 struct TellingRunner {
-    jobs: SharedRunner,
+    jobs: std::sync::Arc<HeldJobs>,
     cancelled: std::sync::Arc<std::sync::Mutex<Vec<crate::ids::JobId>>>,
 }
 
@@ -222,10 +218,10 @@ impl BackgroundRunner for TellingRunner {
 #[test]
 fn cancelled_job_tells_its_runner() -> Outcome {
     let registry = registry()?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
+    let runner = std::sync::Arc::new(HeldJobs::default());
     let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     registry.set_runner(Box::new(TellingRunner {
-        jobs: SharedRunner(std::sync::Arc::clone(&runner)),
+        jobs: std::sync::Arc::clone(&runner),
         cancelled: std::sync::Arc::clone(&told),
     }));
     let told_of = || told.lock().map(|told| told.clone()).unwrap_or_default();
@@ -467,11 +463,7 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
         builder.add_set(&FAULTY_SET)
     })?;
     let runner = recording_runner(&registry);
-    let told = || {
-        runner
-            .panics_told
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let told = || runner.panics();
     let mut source = interface();
     let pending = registry
         .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
@@ -497,10 +489,10 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
     Ok(())
 }
 
-/// A runner of the tests that keeps its jobs as `SharedRunner` does, and counts each method the
+/// A runner of the tests that keeps its jobs as `HeldJobs` does, and counts each method the
 /// registry calls.
 struct EveryMethodCounted {
-    jobs: SharedRunner,
+    jobs: std::sync::Arc<HeldJobs>,
     spawned: std::sync::atomic::AtomicUsize,
     cancelled: std::sync::atomic::AtomicUsize,
     panicked: std::sync::atomic::AtomicUsize,
@@ -529,9 +521,9 @@ fn an_arc_relays_every_method_of_its_runner() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&FAULTY_SET)
     })?;
-    let jobs = std::sync::Arc::new(RecordingRunner::default());
+    let jobs = std::sync::Arc::new(HeldJobs::default());
     let counted = std::sync::Arc::new(EveryMethodCounted {
-        jobs: SharedRunner(std::sync::Arc::clone(&jobs)),
+        jobs: std::sync::Arc::clone(&jobs),
         spawned: std::sync::atomic::AtomicUsize::new(0),
         cancelled: std::sync::atomic::AtomicUsize::new(0),
         panicked: std::sync::atomic::AtomicUsize::new(0),
@@ -885,7 +877,7 @@ fn registry_in_memory(
 type Life = (
     std::sync::Arc<crate::persist::MemoryStorage>,
     Registry,
-    std::sync::Arc<RecordingRunner>,
+    std::sync::Arc<HeldJobs>,
 );
 
 /// A storage answering as `answers`, its locks exclusive, a registry over it and its
@@ -919,7 +911,7 @@ fn checkpoint_files(storage: &crate::persist::MemoryStorage) -> Vec<crate::persi
 )]
 fn round(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
 ) -> bool {
@@ -938,7 +930,7 @@ fn round(
 )]
 fn settle_checking(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     at_end: impl Fn(&crate::envelope::Envelope),
 ) -> Vec<Box<crate::envelope::Envelope>> {
@@ -964,7 +956,7 @@ fn settle_checking(
 )]
 fn settle(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
 ) -> Vec<Box<crate::envelope::Envelope>> {
     settle_checking(registry, runner, storage, |_| {})
@@ -973,7 +965,7 @@ fn settle(
 /// Rounds until a checkpoint is on the storage.
 fn until_written(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
 ) -> Outcome {
     let mut answers = Vec::new();
@@ -1005,7 +997,7 @@ fn renders(registry: &Registry) -> usize {
 /// A job of `demo.run` cancelled once its first checkpoint is written: its checkpoint.
 fn left_checkpoint(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
 ) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
     let job = start(registry)?;
@@ -1143,7 +1135,7 @@ fn life_resume_cancelled_before_the_start_leaves_the_point() -> Outcome {
 
 /// A runner that refuses the jobs of `demo.run` while `refuse` is set, and runs the rest.
 struct RefusingRenders {
-    inner: std::sync::Arc<RecordingRunner>,
+    inner: std::sync::Arc<HeldJobs>,
     refuse: std::sync::atomic::AtomicBool,
 }
 
@@ -1158,7 +1150,7 @@ impl BackgroundRunner for RefusingRenders {
                 ),
             }));
         }
-        SharedRunner(std::sync::Arc::clone(&self.inner)).spawn(job)
+        self.inner.spawn(job)
     }
 }
 
@@ -1167,7 +1159,7 @@ fn life_resume_refused_by_the_runner_leaves_the_point() -> Outcome {
     for answers in BOTH {
         let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
         let registry = registry_in_memory(&storage, &settings())?;
-        let inner = std::sync::Arc::new(RecordingRunner::default());
+        let inner = std::sync::Arc::new(HeldJobs::default());
         let runner = std::sync::Arc::new(RefusingRenders {
             inner: std::sync::Arc::clone(&inner),
             refuse: std::sync::atomic::AtomicBool::new(false),
@@ -1518,7 +1510,7 @@ fn root_files(
 /// its checkpoint left, by its path.
 fn left_on_disk(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     command: &str,
 ) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
     let job = registry
@@ -1547,11 +1539,7 @@ fn disk_two_first_checkpoints_in_one_command_folder_at_once_never_fail() -> Outc
         let registry = on_disk(&roots, &[&DEMO_SET_OF])?;
         let runner = recording_runner(&registry);
         let jobs = [start(&registry)?, start(&registry)?];
-        let tasks: Vec<JobTask> = runner
-            .jobs
-            .lock()
-            .map(|mut queued| queued.drain(..).collect())
-            .unwrap_or_default();
+        let tasks = runner.take_all();
         assert_eq!(tasks.len(), 2);
         // Their first steps at once, each writing the first checkpoint of the registry.
         std::thread::scope(|scope| {
@@ -1700,13 +1688,7 @@ fn a_panicking_resume_gives_its_point_its_place_and_its_folder_back() -> Outcome
             [(Status::Failed, Some(crate::codes::INTERNAL))],
             "{at:?}: {answers:?}"
         );
-        assert_eq!(
-            runner
-                .panics_told
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "{at:?}"
-        );
+        assert_eq!(runner.panics(), 1, "{at:?}");
         // The end of the failed job gave the folder adopted back, in memory: its lock is free,
         // its files stay, the point with them, to resume.
         let lock =
@@ -1916,15 +1898,6 @@ fn free_now(storage: &crate::persist::MemoryStorage, path: &crate::persist::Stor
     storage.try_lock(path).is_ok_and(|lock| lock.is_some())
 }
 
-/// The jobs the runner holds, taken out.
-fn take_tasks(runner: &RecordingRunner) -> Vec<JobTask> {
-    runner
-        .jobs
-        .lock()
-        .map(|mut queued| queued.drain(..).collect())
-        .unwrap_or_default()
-}
-
 /// How long the side that gives a folder back is waited for while a claim stands between
 /// the adoption and the mark. With the claim in one hold of the table, that side waits on
 /// the table and never ends meanwhile: this wait always runs to its end. Split in two
@@ -1955,7 +1928,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
         let _ = at_done.lock().map(|done| done.recv());
     }));
     let _ = ask_resume(&heir, &mut interface(), &paths[0])?;
-    let tasks = take_tasks(&runner);
+    let tasks = runner.take_all();
     let freed = std::thread::scope(|scope| -> Result<bool, Box<dyn std::error::Error>> {
         let claim = scope.spawn(|| {
             for task in tasks {
@@ -2217,7 +2190,7 @@ fn housekeeping_never_erases_a_point_a_resume_holds() -> Outcome {
 fn a_job_refused_after_a_wake_ends_through_its_last_step() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     let registry = registry_in_memory(&storage, &settings())?;
-    let inner = std::sync::Arc::new(RecordingRunner::default());
+    let inner = std::sync::Arc::new(HeldJobs::default());
     let runner = std::sync::Arc::new(RefusingRenders {
         inner: std::sync::Arc::clone(&inner),
         refuse: std::sync::atomic::AtomicBool::new(false),
@@ -2349,7 +2322,7 @@ fn a_housekeeping_run_again_reads_again_and_a_dead_point_stays() -> Outcome {
 /// `points` points, one step each, the storage answering at once.
 fn point_costs(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     points: u32,
 ) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
@@ -2647,11 +2620,7 @@ fn a_dead_folder_kept_for_another_file_is_tried_once() -> Outcome {
 
 /// A job of `ck.points.generate` of three points: its first step run with `first` set,
 /// the others after `first` cleared.
-fn three_points_after(
-    registry: &Registry,
-    runner: &RecordingRunner,
-    set: &dyn Fn(bool),
-) -> Outcome {
+fn three_points_after(registry: &Registry, runner: &HeldJobs, set: &dyn Fn(bool)) -> Outcome {
     let job = ask_job(registry, "ck.points.generate", "{\"value\":3}")?;
     set(true);
     runner.run_once(registry);
@@ -2746,7 +2715,7 @@ fn a_checkpoint_keeps_no_copy() -> Outcome {
 )]
 fn round_with_last(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     last: crate::ids::JobId,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
@@ -2762,13 +2731,13 @@ fn round_with_last(
 )]
 fn round_probing(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     last: crate::ids::JobId,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
     probe: &mut dyn FnMut(),
 ) -> bool {
-    let mut taken = take_tasks(runner);
+    let mut taken = runner.take_all();
     taken.sort_by_key(|task| task.id() == last);
     let ran = taken.len();
     let mut probed = false;
@@ -2777,10 +2746,8 @@ fn round_probing(
             probe();
             probed = true;
         }
-        if let JobPoll::Continue(task) = registry.step_job(task)
-            && let Ok(mut queued) = runner.jobs.lock()
-        {
-            queued.push_back(task);
+        if let JobPoll::Continue(task) = registry.step_job(task) {
+            runner.hold(task);
         }
     }
     if !probed {
@@ -2900,7 +2867,7 @@ fn disk_a_harvest_erases_a_cut_write_and_keeps_a_folder_with_another_file() -> O
 )]
 fn until_giving_back(
     heir: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     path: &crate::persist::StoragePath,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,

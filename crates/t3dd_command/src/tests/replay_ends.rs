@@ -66,7 +66,7 @@ fn cancel(registry: &Registry, pending: &Envelope) -> Outcome {
 }
 
 /// Turns of jobs and steps, with what comes out read, `turns` times.
-fn settle(registry: &Registry, runner: &RecordingRunner, track: &mut Track, turns: usize) {
+fn settle(registry: &Registry, runner: &HeldJobs, track: &mut Track, turns: usize) {
     for _ in 0..turns {
         runner.run_once(registry);
         track.step(registry);
@@ -77,7 +77,7 @@ fn settle(registry: &Registry, runner: &RecordingRunner, track: &mut Track, turn
 /// Replays `script` with `script.run`, as soon as possible, until its report comes back.
 fn replay(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     track: &mut Track,
     script: &str,
 ) -> Result<ScriptReport, Box<dyn std::error::Error>> {
@@ -88,7 +88,7 @@ fn replay(
 /// Replays `script` with `script.run` and `args` besides, until its report comes back.
 fn replay_with(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     track: &mut Track,
     script: &str,
     args: serde_json::Value,

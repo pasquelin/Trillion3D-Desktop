@@ -52,7 +52,7 @@ use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
 use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
-use crate::test_support::ResourceList;
+use crate::test_support::{HeldJobs, ResourceList};
 
 pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -798,66 +798,11 @@ pub(crate) fn call_on_track(
     }
 }
 
-/// A runner of jobs that records the band of each job and keeps them for the test to run.
-#[derive(Default)]
-pub(crate) struct RecordingRunner {
-    pub(crate) jobs: Mutex<VecDeque<JobTask>>,
-    pub(crate) bands: Mutex<Vec<JobPriority>>,
-    /// How many times the registry told it that the handler of a job panicked.
-    pub(crate) panics_told: std::sync::atomic::AtomicUsize,
-}
-
-/// The runner, shared between the registry and the test.
-pub(crate) struct SharedRunner(pub(crate) std::sync::Arc<RecordingRunner>);
-
-impl BackgroundRunner for SharedRunner {
-    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
-        if let Ok(mut bands) = self.0.bands.lock() {
-            bands.push(job.priority());
-        }
-        if let Ok(mut jobs) = self.0.jobs.lock() {
-            jobs.push_back(job);
-        }
-        Ok(())
-    }
-
-    fn handler_panicked(&self) {
-        self.0
-            .panics_told
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-impl RecordingRunner {
-    /// Runs one step of every job waiting; gives back how many it ran.
-    pub(crate) fn run_once(&self, registry: &Registry) -> usize {
-        let taken: Vec<JobTask> = self
-            .jobs
-            .lock()
-            .map(|mut jobs| jobs.drain(..).collect())
-            .unwrap_or_default();
-        let ran = taken.len();
-        for task in taken {
-            if let JobPoll::Continue(task) = registry.step_job(task)
-                && let Ok(mut jobs) = self.jobs.lock()
-            {
-                jobs.push_back(task);
-            }
-        }
-        ran
-    }
-}
-
 /// A runner that keeps the jobs of `registry` for the test to run.
-pub(crate) fn recording_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+pub(crate) fn recording_runner(registry: &Registry) -> std::sync::Arc<HeldJobs> {
+    let runner = std::sync::Arc::new(HeldJobs::default());
+    registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
     runner
-}
-
-/// The jobs `runner` holds.
-pub(crate) fn held(runner: &RecordingRunner) -> usize {
-    runner.jobs.lock().map_or(0, |jobs| jobs.len())
 }
 
 /// A clock of audio of test, `48000/1`, against steps of `30000/1001`.

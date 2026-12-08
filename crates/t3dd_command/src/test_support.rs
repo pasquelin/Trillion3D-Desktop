@@ -8,8 +8,10 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TickIndex};
@@ -18,10 +20,11 @@ use t3dd_reflect::Reflect;
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter, GlobalCommands, Grants,
-    HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, PlayerTable, Registry,
-    RegistryBuilder, ShippedOutput, SourceId, Status, TopicId, TrackCommands, apply_global_writes,
+    BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
+    CallTicket, Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter,
+    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
+    JobTask, MAIN_TRACK, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
+    SourceId, SpawnRefused, Status, TopicId, TrackCommands, apply_global_writes,
     apply_surface_writes,
 };
 
@@ -437,6 +440,137 @@ pub fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<
         .result_as::<T>()
         .cloned()
         .ok_or_else(|| format!("{name} answers its result"))
+}
+
+/// What the runner of the tests keeps under its lock.
+#[derive(Default)]
+struct HeldQueue {
+    /// The jobs given and not yet stepped to their end, oldest first.
+    waiting: VecDeque<JobTask>,
+    /// The command and the band of each job given, in the order given.
+    given: Vec<(&'static str, JobPriority)>,
+}
+
+/// The runner of the background jobs of the tests (docs/design/commandes.md amendment 50 point
+/// 2 (c)): it keeps each job given for the test to step, notes its command and its band, and
+/// counts the panics of handlers it is told. The registry holds it behind an `Arc` the test
+/// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`).
+#[derive(Default)]
+pub struct HeldJobs {
+    held: Mutex<HeldQueue>,
+    /// The jobs given, published after the job is held: a test that reads it on another thread
+    /// finds the job to step.
+    given: AtomicUsize,
+    /// The panics of handlers the registry told.
+    panics: AtomicUsize,
+}
+
+impl HeldJobs {
+    /// What the runner keeps; a lock a panic of another test poisoned is taken all the same.
+    fn locked(&self) -> MutexGuard<'_, HeldQueue> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Steps each job waiting once, a job that goes on held again: how many were stepped.
+    pub fn run_once(&self, registry: &Registry) -> usize {
+        let taken = self.take_all();
+        let ran = taken.len();
+        for task in taken {
+            if let JobPoll::Continue(task) = registry.step_job(task) {
+                self.hold(task);
+            }
+        }
+        ran
+    }
+
+    /// Steps every job waiting to its end, in turn, a job that goes on stepped again after the
+    /// others; the jobs given meanwhile wait for the next call.
+    pub fn finish(&self, registry: &Registry) {
+        let mut turn = VecDeque::from(self.take_all());
+        while let Some(task) = turn.pop_front() {
+            if let JobPoll::Continue(task) = registry.step_job(task) {
+                turn.push_back(task);
+            }
+        }
+    }
+
+    /// Every job waiting, taken out of the runner, oldest first.
+    pub fn take_all(&self) -> Vec<JobTask> {
+        self.locked().waiting.drain(..).collect()
+    }
+
+    /// The job waiting first, taken out of the runner, when one is.
+    pub fn take_first(&self) -> Option<JobTask> {
+        self.locked().waiting.pop_front()
+    }
+
+    /// Holds `task` again, last, as a step that goes on does.
+    pub fn hold(&self, task: JobTask) {
+        self.locked().waiting.push_back(task);
+    }
+
+    /// Room for `more` jobs given without growing: a test that counts the allocations of the
+    /// jobs its boundaries wake makes it first.
+    pub fn reserve(&self, more: usize) {
+        let mut held = self.locked();
+        held.waiting.reserve(more);
+        held.given.reserve(more);
+    }
+
+    /// The jobs given so far.
+    pub fn given(&self) -> usize {
+        self.given.load(Ordering::Acquire)
+    }
+
+    /// The jobs of the command `name` given so far.
+    pub fn given_of(&self, name: &str) -> usize {
+        self.locked()
+            .given
+            .iter()
+            .filter(|(command, _)| *command == name)
+            .count()
+    }
+
+    /// The band of each job given, in the order given.
+    pub fn bands(&self) -> Vec<JobPriority> {
+        self.locked().given.iter().map(|&(_, band)| band).collect()
+    }
+
+    /// The jobs waiting for a step.
+    pub fn held(&self) -> usize {
+        self.locked().waiting.len()
+    }
+
+    /// The job waiting first, when one is.
+    pub fn first(&self) -> Option<JobId> {
+        self.locked().waiting.front().map(JobTask::id)
+    }
+
+    /// The panics of handlers the registry told so far.
+    pub fn panics(&self) -> usize {
+        self.panics.load(Ordering::Acquire)
+    }
+}
+
+impl BackgroundRunner for HeldJobs {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        {
+            let mut held = self.locked();
+            held.given.push((job.command(), job.priority()));
+            held.waiting.push_back(job);
+        }
+        self.given.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    fn cancelled(&self, _job: JobId) {
+        // A job held here is stepped by the test, whose next step reads the cancel and ends
+        // it: nothing to wake.
+    }
+
+    fn handler_panicked(&self) {
+        self.panics.fetch_add(1, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
