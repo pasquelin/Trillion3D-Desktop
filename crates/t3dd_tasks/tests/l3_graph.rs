@@ -22,8 +22,9 @@ use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
-    Back, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
-    drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
+    Back, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, Versions, back_track, config,
+    counter_at, drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track,
+    within,
 };
 use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
@@ -41,34 +42,6 @@ fn steps(until: u64) -> Box<Track> {
         until,
         ..Track::default()
     })
-}
-
-/// The version of the last exclusive node of a test (`NONE` before the first), and whether
-/// every one was above it.
-struct Versions {
-    last: AtomicU64,
-    fell: AtomicBool,
-}
-
-/// No version seen yet.
-const NONE: u64 = u64::MAX;
-
-impl Default for Versions {
-    fn default() -> Self {
-        Self {
-            last: AtomicU64::new(NONE),
-            fell: AtomicBool::new(false),
-        }
-    }
-}
-
-impl Versions {
-    fn see(&self, version: u64) {
-        let before = self.last.swap(version, Ordering::AcqRel);
-        if before != NONE && before >= version {
-            self.fell.store(true, Ordering::Release);
-        }
-    }
 }
 
 /// The nodes ran, by kind of test.
@@ -322,7 +295,7 @@ fn steps_rearm_at(workers: u32) {
         };
         const BLOCKS: u32 = 16;
         let hits: Arc<Vec<AtomicU64>> = Arc::new((0..BLOCKS).map(|_| AtomicU64::new(0)).collect());
-        let versions = Arc::new(Versions::default());
+        let versions = Arc::new(Versions::new());
         let seen = Arc::clone(&versions);
         let counted = Arc::clone(&hits);
         let seen_end = Arc::clone(&versions);
@@ -362,10 +335,7 @@ fn steps_rearm_at(workers: u32) {
                 assert_eq!(hit.load(Ordering::Acquire), 10 * lot);
             }
         }
-        assert!(
-            !versions.fell.load(Ordering::Acquire),
-            "a version went down"
-        );
+        assert!(!versions.fell(), "a version went down");
     });
 }
 
