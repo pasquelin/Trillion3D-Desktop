@@ -947,6 +947,27 @@ pub mod preview {
         Ok(true)
     }
 
+    /// The last edit of the document in front undone (`back`) or redone; refused when the
+    /// history has none to replay that way.
+    fn replayed(ctx: &mut ControlCtx<'_>, back: bool) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        if !replay(session, back)? {
+            return Err(if back {
+                refuse(
+                    &codes::NOTHING_TO_UNDO,
+                    t3dd_base::message!("nothing to undo"),
+                )
+            } else {
+                refuse(
+                    &codes::NOTHING_TO_REDO,
+                    t3dd_base::message!("nothing to redo"),
+                )
+            });
+        }
+        Ok(NoResult::default())
+    }
+
     /// Undo the last edit of the document in front.
     ///
     /// The scene is the one document that keeps a history: refused while another is in front.
@@ -954,15 +975,7 @@ pub mod preview {
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        history_ready(&session.editor)?;
-        if !replay(session, true)? {
-            return Err(refuse(
-                &codes::NOTHING_TO_UNDO,
-                t3dd_base::message!("nothing to undo"),
-            ));
-        }
-        Ok(NoResult::default())
+        replayed(ctx, true)
     }
     #[plan]
     fn edit_undo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -976,15 +989,7 @@ pub mod preview {
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        history_ready(&session.editor)?;
-        if !replay(session, false)? {
-            return Err(refuse(
-                &codes::NOTHING_TO_REDO,
-                t3dd_base::message!("nothing to redo"),
-            ));
-        }
-        Ok(NoResult::default())
+        replayed(ctx, false)
     }
     #[plan]
     fn edit_redo_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {

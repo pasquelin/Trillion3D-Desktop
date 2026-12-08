@@ -1239,12 +1239,7 @@ impl Endpoint {
     /// look at the memory and the calls of a connection read.
     #[cfg(all(test, unix))]
     fn most_over_connections(&self, of: impl Fn(&Connection) -> usize) -> usize {
-        self.connections
-            .iter()
-            .flatten()
-            .map(of)
-            .max()
-            .unwrap_or(0)
+        self.connections.iter().flatten().map(of).max().unwrap_or(0)
     }
 
     /// The most calls waiting for their envelope on one connection, for the tests that look at

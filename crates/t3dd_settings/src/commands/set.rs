@@ -594,15 +594,40 @@ pub mod commands {
         })
     }
 
+    /// The plan of a write of `args` by `source`, whose values live in `place`.
+    fn write_plan_in(
+        args: &SetArgs,
+        ctx: &ObserveCtx<'_>,
+        source: Source,
+        place: &str,
+    ) -> Result<Plan, CommandError> {
+        session::plan_of_write(
+            ctx,
+            one_write(&args.name, &args.value, source),
+            |service| session::write_plan(service.registry(), args, source),
+            || format!("{}: to {} in {place}", args.name, args.value),
+        )
+    }
+
+    /// The plan of a clear of `args` by `source`, whose values live in `place`.
+    fn clear_plan_in(
+        args: &NamesArgs,
+        ctx: &ObserveCtx<'_>,
+        source: Source,
+        place: &str,
+    ) -> Result<Plan, CommandError> {
+        session::plan_of_write(
+            ctx,
+            (names(args), MarkedChange::Clear(source)),
+            |service| session::clear_plan(service.registry(), args, source),
+            || format!("{} removed from {place}", names_text(args)),
+        )
+    }
+
     /// The value before and after, the consumers told, what they redo, the reload awaited.
     #[plan]
     fn set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            one_write(&args.name, &args.value, Source::Session),
-            |service| session::write_plan(service.registry(), args, Source::Session),
-            || format!("{}: to {} in the session", args.name, args.value),
-        )
+        write_plan_in(args, ctx, Source::Session, "the session")
     }
 
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
@@ -627,12 +652,7 @@ pub mod commands {
     /// The entries each clear would remove.
     #[plan]
     fn clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (names(args), MarkedChange::Clear(Source::Session)),
-            |service| session::clear_plan(service.registry(), args, Source::Session),
-            || format!("{} removed from the session", names_text(args)),
-        )
+        clear_plan_in(args, ctx, Source::Session, "the session")
     }
 
     /// Replace facts of the machine for the session, to try another machine (development).
@@ -726,12 +746,7 @@ pub mod commands {
     /// The value before and after in the player's file.
     #[plan]
     fn user_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            one_write(&args.name, &args.value, Source::User),
-            |service| session::write_plan(service.registry(), args, Source::User),
-            || format!("{}: to {} in the player's file", args.name, args.value),
-        )
+        write_plan_in(args, ctx, Source::User, "the player's file")
     }
 
     fn user_set_prepare(
@@ -754,12 +769,7 @@ pub mod commands {
     /// The entries each clear would remove from the player's file.
     #[plan]
     fn user_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        session::plan_of_write(
-            ctx,
-            (names(args), MarkedChange::Clear(Source::User)),
-            |service| session::clear_plan(service.registry(), args, Source::User),
-            || format!("{} removed from the player's file", names_text(args)),
-        )
+        clear_plan_in(args, ctx, Source::User, "the player's file")
     }
 
     fn user_clear_prepare(

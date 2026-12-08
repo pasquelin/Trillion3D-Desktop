@@ -124,8 +124,9 @@ pub(crate) struct TaskPool {
     free_boxed: BoundedQueue<u32>,
 }
 
-/// A list of the free slots of `range`, all in it.
-fn free_list(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
+/// A list of the free places of `range`, all in it: the free slots of the pool, and the free
+/// places of the jobs (`job.rs`).
+pub(crate) fn free_list(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
     let count = usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(1);
     let free = BoundedQueue::new(NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN));
     for slot in range {
