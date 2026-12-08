@@ -1549,11 +1549,16 @@ const ENABLE_WITH_GRAPHS_WAITS_MOST: u64 = 8;
 const REST_WAITS_MOST: u64 = 2;
 
 /// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed, and each
+/// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
 /// channel the host, the conductor, the scheduler, the host of the modules and the settings
-/// write, named, at the level `warning`, so that no record written at rest wakes the loop.
-const QUIET: [&str; 8] = [
+/// write, named, at the level `warning`, so that no record written at rest wakes the loop; and
+/// the speed probe off, with it the measure of the ratio of the levels: their facts
+/// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
+/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
+/// of a call —, and wake the conductor for a lot of facts the call never asked.
+const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
+    "--set=task.throttle.probe=off",
     "--set=journal.level.engine=warning",
     "--set=journal.level.frame=warning",
     "--set=journal.level.module=warning",
