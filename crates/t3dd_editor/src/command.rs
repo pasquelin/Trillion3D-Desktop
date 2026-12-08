@@ -1609,6 +1609,21 @@ pub mod preview {
         nothing(args)
     }
 
+    /// The switch numbered `number` of `switches` put `on`; `refused` when none has that number.
+    fn switched_at(
+        switches: &mut [bool],
+        number: u64,
+        on: bool,
+        refused: impl FnOnce() -> CommandError,
+    ) -> Result<NoResult, CommandError> {
+        let switch = usize::try_from(number)
+            .ok()
+            .and_then(|place| switches.get_mut(place))
+            .ok_or_else(refused)?;
+        *switch = on;
+        Ok(NoResult::default())
+    }
+
     /// Open a branch of the folders of the file browser (on), or fold it.
     ///
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
@@ -1619,15 +1634,9 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        let place = usize::try_from(args.branch).unwrap_or(usize::MAX);
-        let open = editor.folders_open.get_mut(place).ok_or_else(|| {
-            refuse(
-                &codes::UNKNOWN,
-                t3dd_base::message!("no branch of this number"),
-            )
-        })?;
-        *open = args.on;
-        Ok(NoResult::default())
+        switched_at(&mut editor.folders_open, args.branch.into(), args.on, || {
+            refuse(&codes::UNKNOWN, t3dd_base::message!("no branch of this number"))
+        })
     }
     #[plan]
     fn folder_branch_set_plan(
@@ -1730,15 +1739,9 @@ pub mod preview {
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        let place = usize::try_from(args.module).unwrap_or(usize::MAX);
-        let module = editor.modules.get_mut(place).ok_or_else(|| {
-            refuse(
-                &codes::UNKNOWN,
-                t3dd_base::message!("no module of this number"),
-            )
-        })?;
-        *module = args.on;
-        Ok(NoResult::default())
+        switched_at(&mut editor.modules, args.module.into(), args.on, || {
+            refuse(&codes::UNKNOWN, t3dd_base::message!("no module of this number"))
+        })
     }
     #[plan]
     fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
