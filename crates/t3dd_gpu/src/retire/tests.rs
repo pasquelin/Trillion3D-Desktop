@@ -699,36 +699,37 @@ impl SurfaceBackend for CountedSurface {
     }
 }
 
+/// A device of the reference backend opened with `options` on the probe `probe` makes around a
+/// counter, and that counter.
+fn device_counting(
+    options: &DeviceOptions,
+    probe: impl FnOnce(Arc<AtomicU32>) -> Probe,
+) -> (GpuDevice, Arc<AtomicU32>) {
+    let counter = Arc::new(AtomicU32::new(0));
+    let device = device_on(Box::new(probe(Arc::clone(&counter))), options);
+    (device, counter)
+}
+
 /// A device of the reference backend opened with `options` whose surfaces are changed as
 /// `surfaces` says, and the count of the calls its surfaces receive.
 pub(crate) fn device_probing_surfaces(
     surfaces: SurfaceProbe,
     options: &DeviceOptions,
 ) -> (GpuDevice, Arc<AtomicU32>) {
-    let calls = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            surfaces,
-            surface_calls: Arc::clone(&calls),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, calls)
+    device_counting(options, |counter| Probe {
+        surfaces,
+        surface_calls: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend opened with `options`, and the count of the calls of
 /// `completed` it receives.
 pub(crate) fn device_counting_completed(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let calls = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            completed_calls: Arc::clone(&calls),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, calls)
+    device_counting(options, |counter| Probe {
+        completed_calls: counter,
+        ..Probe::forwarding()
+    })
 }
 
 impl ProbeDevice {
@@ -1113,15 +1114,10 @@ pub(crate) fn device_with_budget_in_pages(budget: &'static AtomicU64, page: u64)
 /// A device of the reference backend opened with `options`, and the count of the calls of
 /// `encode` it receives.
 pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let encodes = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            encodes: Arc::clone(&encodes),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, encodes)
+    device_counting(options, |counter| Probe {
+        encodes: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend opened with `options`, and the passes of the tapes its
@@ -1141,15 +1137,10 @@ pub(crate) fn device_noting_cuts(options: &DeviceOptions) -> (GpuDevice, Arc<Mut
 /// A device of the reference backend whose `ring_ready` says `false` the next times its count
 /// says, as a realization that makes a ring resident at a service point; the count.
 pub(crate) fn device_with_rings_unready(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let unready = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            rings_unready: Arc::clone(&unready),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, unready)
+    device_counting(options, |counter| Probe {
+        rings_unready: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
