@@ -146,6 +146,25 @@ fn a_first_pass_sees_rows_born_at_version_zero() -> Outcome {
     let mut rows = 0_usize;
     world.query(&mut any, NEVER_READ)?.for_each(|_| rows += 1)?;
     assert_eq!(rows, all);
+    // An archetype without any of the types of one mark of several keeps no row, at a first
+    // pass too: the entities without a lamp nor a flag are not seen.
+    let mut either = QueryState::<&Seed, AnyRowsChanged<(Lamp, Flag)>>::new(world.types())?;
+    let mut rows = 0_usize;
+    world
+        .query(&mut either, NEVER_READ)?
+        .for_each(|_| rows += 1)?;
+    let lit_or_flagged = (0..ENTITIES)
+        .filter(|&rank| has_lamp(rank) || rank.is_multiple_of(WITH_FLAG))
+        .count();
+    assert_eq!(rows, lit_or_flagged);
+    // A type tested and not read, whose store the filter borrows for itself: every row that
+    // holds it.
+    let mut lamped = QueryState::<&Seed, RowsChanged<Lamp>>::new(world.types())?;
+    let mut rows = 0_usize;
+    world
+        .query(&mut lamped, NEVER_READ)?
+        .for_each(|_| rows += 1)?;
+    assert_eq!(rows, lamps());
     // A walk of changes from 0 too.
     let mut read = QueryState::<&Seed>::new(world.types())?;
     let mut rows = 0_usize;

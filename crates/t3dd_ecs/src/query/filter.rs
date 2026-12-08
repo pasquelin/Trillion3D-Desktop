@@ -94,7 +94,8 @@ impl<T: Component> RowFilter for Without<T> {
 /// Keeps the rows whose `T` changed since the last run of the query: the types, columns and
 /// chunks that did not change are skipped without reading their rows; a type marked by chunk
 /// keeps every row of a chunk that changed. A row created, or given `T`, counts as changed at
-/// the version it was made; a row moved by a change of structure keeps its mark.
+/// the version it was made; a row moved by a change of structure keeps its mark. A first run,
+/// whose last version is 0, keeps every row.
 pub struct RowsChanged<T>(PhantomData<fn() -> T>);
 
 impl<T: Component> RowFilter for RowsChanged<T> {
@@ -137,7 +138,8 @@ impl<T: Component> RowFilter for Enabled<T> {
 
 /// Keeps the rows where one of the types of the tuple changed since the last run (one mark
 /// of several suffices): `AnyRowsChanged<(GlobalPlacement, LatePresented)>`. A type an
-/// archetype lacks counts for nothing; an archetype without any of them keeps no row.
+/// archetype lacks counts for nothing; an archetype without any of them keeps no row. A first
+/// run, whose last version is 0, keeps every row of the others.
 pub struct AnyRowsChanged<Types>(PhantomData<fn() -> Types>);
 
 /// The types of an `AnyRowsChanged`: a tuple of components, up to eight.
