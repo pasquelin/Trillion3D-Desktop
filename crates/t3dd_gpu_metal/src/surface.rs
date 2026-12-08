@@ -91,10 +91,6 @@ const LAYER_WINDOW: WindowKind = WindowKind::AppKit;
 #[cfg(not(target_os = "macos"))]
 const LAYER_WINDOW: WindowKind = WindowKind::UiKit;
 
-/// Fixed (format): the nanoseconds of a second, between the clock of Core Animation, in seconds,
-/// and the clock of the engine.
-const NANOS_PER_SECOND: f64 = 1e9;
-
 /// Fixed (structure): the presentations waiting for their time, per image of the layer: those kept
 /// by the boundary until their time, those on their way back, and those spilled when the way back
 /// was full, each bounded by the images of the layer (P149).
@@ -120,14 +116,7 @@ impl ClockGap {
 
     /// An instant of Core Animation on the clock of the engine; none before its origin.
     fn engine(self, seconds: f64) -> Nanos {
-        let counted = ((seconds - self.origin) * NANOS_PER_SECOND).round();
-        if counted.is_nan() || counted <= 0.0 {
-            Nanos(0)
-        } else if counted >= u64::MAX as f64 {
-            Nanos(u64::MAX)
-        } else {
-            Nanos(counted as u64)
-        }
+        Nanos(bridge::nanoseconds(seconds - self.origin))
     }
 
     /// An instant of the engine on the clock of Core Animation.
@@ -138,7 +127,7 @@ impl ClockGap {
 
 /// An instant of the engine, in seconds.
 fn seconds_of(at: Nanos) -> f64 {
-    at.0 as f64 / NANOS_PER_SECOND
+    at.0 as f64 / bridge::NANOSECONDS_PER_SECOND
 }
 
 /// The cut a presentation on `copy` puts before its copy (`docs/design/gpu.md` amendment 17 line

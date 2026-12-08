@@ -107,8 +107,8 @@ pub use residency::{ServiceError, ServicePoint};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
-    MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
-    media_time,
+    MainThreadMarker, NANOSECONDS_PER_SECOND, SurfaceCounters, SurfaceImage, SurfaceTimes,
+    create_surface, main_thread, media_time, nanoseconds,
 };
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;

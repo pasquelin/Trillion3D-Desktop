@@ -1153,13 +1153,13 @@ impl TurnReads {
     }
 }
 
-/// Fixed (format): the nanoseconds of a second, to give a wait of the clock of Core Animation, in
-/// seconds, as a count.
-const NANOSECONDS_PER_SECOND: f64 = 1e9;
+/// Fixed (format): the nanoseconds of a second, between the clock of Core Animation, in seconds,
+/// and a count of nanoseconds.
+pub const NANOSECONDS_PER_SECOND: f64 = 1e9;
 
-/// A wait of the clock of Core Animation, in seconds, as whole nanoseconds: none if negative or not
+/// A time of the clock of Core Animation, in seconds, as whole nanoseconds: none if negative or not
 /// a number, the largest count past it (a conversion that saturates, named).
-fn nanoseconds(seconds: f64) -> u64 {
+pub fn nanoseconds(seconds: f64) -> u64 {
     let counted = (seconds * NANOSECONDS_PER_SECOND).round();
     if counted.is_nan() || counted <= 0.0 {
         0
