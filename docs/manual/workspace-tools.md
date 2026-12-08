@@ -801,6 +801,7 @@ list for the engine and for this check.
 | `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game | remove it from the game, or mark it for development |
 | `module-not-on-server` | a module whose `hosts` do not name `server` is in a program built for the server: a program whose graph holds the module `server` | remove it from that program |
 | `effects-on-server` | a crate of the visual effects is in a program built for the server | remove it from that program |
+| `macro-support-in-game` | a game reaches `t3dd_macro_support`, the helpers of the crates of procedural macros, by a path that goes through no such crate; the message names the path | take the helpers only from a crate of procedural macros: built for the machine that compiles, they never enter the program |
 | `only-in-widens` | a game keeps a module in more outputs than a module it requires: `all` requiring `test` or `development`, `test` requiring `development` | give both modules the same mark, or widen the one required |
 | `default-only-in-invalid` | `default-only-in` is not `all`, `test` or `development` | write one of the three |
 | `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: at least two segments joined by `.`, a domain then a name, of lowercase letters, digits and `_`, 64 characters at most | correct the name |

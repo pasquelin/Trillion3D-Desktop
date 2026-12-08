@@ -13,8 +13,12 @@
 //! A program is built for the server host when its graph holds the module of the
 //! dedicated server, the only module that composition takes besides the ones that name
 //! the server (`core.md` §3.12).
+//!
+//! The helpers of the crates of macros (`t3dd_macro_support`) reach a game only through a
+//! crate of procedural macros, built for the machine that compiles and never linked into
+//! the program; any other path to them is refused (`workspace.md` amendment 33, point 2).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -22,7 +26,7 @@ use std::thread;
 use crate::document::Shape;
 use crate::error::Result;
 use crate::process;
-use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION};
+use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION, PROC_MACRO_KIND};
 use serde_json::Value;
 
 use super::maintainer_rules::EFFECT_CRATES;
@@ -47,11 +51,24 @@ const DEVELOPMENT_FEATURE: &str = "t3dd-development";
 /// The feature of a game that the output for test turns on alone (`core.md` §3.2).
 const TEST_FEATURE: &str = "t3dd-test";
 
+/// The helpers the crates of procedural macros share: only those crates take it
+/// (`workspace.md` amendment 33, point 2).
+pub const MACRO_SUPPORT_CRATE: &str = "t3dd_macro_support";
+
 /// Where the description comes from, for error messages.
 const ORIGIN: &str = "the resolved graph printed by `cargo metadata`";
 
 /// Reads the resolved description Cargo prints.
 const RESOLVED: Shape<'static> = Shape::of(ORIGIN);
+
+/// What a build of a game, on one system, takes from the resolved graph.
+struct GameGraph {
+    /// The packages the build links, the game left out, in the order of their names.
+    linked: Vec<Package>,
+    /// The crates from the game to [`MACRO_SUPPORT_CRATE`], both included, when a path that
+    /// goes through no crate of procedural macros reaches it.
+    macro_support_path: Option<Vec<String>>,
+}
 
 /// What the check of the games found besides the violations.
 pub struct GameCounts {
@@ -88,7 +105,7 @@ pub fn check(
     // One resolution per game and per system, for the target that stands for the system: a
     // dependency declared for one system only is in the graph of that system only. Each is
     // a process of its own: they run side by side, and their results are read in order.
-    let resolved: Vec<Result<Vec<Package>>> = thread::scope(|scope| {
+    let resolved: Vec<Result<GameGraph>> = thread::scope(|scope| {
         let handles: Vec<_> = present
             .iter()
             .flat_map(|(_, manifest)| {
@@ -111,7 +128,14 @@ pub fn check(
     for (label, manifest) in &present {
         let mut found = Vec::new();
         for graph in resolved.by_ref().take(PLATFORM_TARGETS.len()) {
-            check_graph(label, &graph?, &mut found);
+            let graph = graph?;
+            check_graph(label, &graph.linked, &mut found);
+            if let Some(path) = graph.macro_support_path {
+                found.push(Violation::MacroSupportInGame {
+                    game: label.clone(),
+                    path,
+                });
+            }
         }
         check_marks(label, manifest, members, &mut found);
         // The same fault seen on several systems is reported once. Each violation names
@@ -126,8 +150,8 @@ pub fn check(
     Ok(counts)
 }
 
-/// The packages a build of the game at `manifest` links for `target`, the game left out.
-fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<Vec<Package>> {
+/// What a build of the game at `manifest` for `target` takes.
+fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<GameGraph> {
     let text = process::capture(
         process::cargo()
             .args(["metadata", "--locked", "--format-version"])
@@ -140,9 +164,10 @@ fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<Vec<Package>
     linked_packages(&text, manifest)
 }
 
-/// Reads, from the resolved description `text`, the packages a build of the game whose
-/// manifest is `manifest` links, the game left out.
-fn linked_packages(text: &str, manifest: &Path) -> Result<Vec<Package>> {
+/// Reads, from the resolved description `text`, what a build of the game whose manifest is
+/// `manifest` takes: the packages it links, the game left out, and the path to
+/// [`MACRO_SUPPORT_CRATE`] that goes through no crate of procedural macros, if any.
+fn linked_packages(text: &str, manifest: &Path) -> Result<GameGraph> {
     let document = RESOLVED.parse(text)?;
     let packages = RESOLVED.array(&document, "packages")?;
     let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
@@ -189,7 +214,71 @@ fn linked_packages(text: &str, manifest: &Path) -> Result<Vec<Package>> {
         .collect::<Result<Vec<Package>>>()?;
     // In the order of their names, whatever the order Cargo lists them in.
     linked.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-    Ok(linked)
+    Ok(GameGraph {
+        macro_support_path: macro_support_path(game, &by_id, &links)?,
+        linked,
+    })
+}
+
+/// The shortest path, by the name of each crate, from `game` to [`MACRO_SUPPORT_CRATE`] that
+/// goes through no crate of procedural macros: their dependencies are built for the machine
+/// that compiles, and never linked into the program.
+fn macro_support_path(
+    game: &str,
+    by_id: &BTreeMap<&str, &Value>,
+    links: &BTreeMap<&str, Vec<&str>>,
+) -> Result<Option<Vec<String>>> {
+    let name_of = |id: &str| match by_id.get(id) {
+        Some(package) => RESOLVED.string(package, "name"),
+        None => Err(RESOLVED.error("package of a dependency")),
+    };
+    let mut came_from: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut pending = VecDeque::from([game]);
+    while let Some(id) = pending.pop_front() {
+        if name_of(id)? == MACRO_SUPPORT_CRATE {
+            let mut path = vec![id];
+            let mut at = id;
+            while let Some(&before) = came_from.get(at) {
+                path.push(before);
+                at = before;
+            }
+            return path
+                .into_iter()
+                .rev()
+                .map(|id| name_of(id).map(str::to_owned))
+                .collect::<Result<Vec<String>>>()
+                .map(Some);
+        }
+        if id != game && is_proc_macro(by_id.get(id).copied()) {
+            continue;
+        }
+        for &next in links.get(id).into_iter().flatten() {
+            if next != game && !came_from.contains_key(next) {
+                came_from.insert(next, id);
+                pending.push_back(next);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the package of the resolved description is a crate of procedural macros.
+fn is_proc_macro(package: Option<&Value>) -> bool {
+    package
+        .and_then(|package| package.get("targets"))
+        .and_then(Value::as_array)
+        .is_some_and(|targets| {
+            targets.iter().any(|target| {
+                target
+                    .get("kind")
+                    .and_then(Value::as_array)
+                    .is_some_and(|kinds| {
+                        kinds
+                            .iter()
+                            .any(|kind| kind.as_str() == Some(PROC_MACRO_KIND))
+                    })
+            })
+        })
 }
 
 /// Adds what the linked packages of one game, on one system, break to `found`.
@@ -489,6 +578,91 @@ mod tests {
             }),
             "{violations:?}"
         );
+        Ok(())
+    }
+
+    /// A workspace where the helpers of the crates of macros are taken by `t3dd_derive`, a
+    /// crate of procedural macros the scene takes, and by `t3dd_helpers`, an ordinary
+    /// library; the game `client` takes the scene, the game `leaky` the library.
+    fn write_macro_workspace(directory: &TemporaryDirectory) -> Result<()> {
+        directory.write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
+        )?;
+        let support =
+            format!("{MACRO_SUPPORT_CRATE} = {{ path = \"../{MACRO_SUPPORT_CRATE}\" }}\n");
+        let crates = [
+            (MACRO_SUPPORT_CRATE, String::new()),
+            (
+                "t3dd_derive",
+                format!("[lib]\nproc-macro = true\n[dependencies]\n{support}"),
+            ),
+            (
+                "t3dd_scene",
+                "[dependencies]\nt3dd_derive = { path = \"../t3dd_derive\" }\n".to_owned(),
+            ),
+            ("t3dd_helpers", format!("[dependencies]\n{support}")),
+        ];
+        for (name, tables) in &crates {
+            directory.write(
+                &format!("crates/{name}/Cargo.toml"),
+                &package_manifest(name, tables),
+            )?;
+            directory.write(&format!("crates/{name}/src/lib.rs"), "")?;
+        }
+        for (game, taken) in [("client", "t3dd_scene"), ("leaky", "t3dd_helpers")] {
+            directory.write(
+                &format!("games/{game}/Cargo.toml"),
+                &package_manifest(
+                    game,
+                    &format!("[dependencies]\n{taken} = {{ path = \"../../crates/{taken}\" }}\n"),
+                ),
+            )?;
+            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
+        }
+        directory.generate_lock_file()
+    }
+
+    #[test]
+    fn macro_support_reached_by_a_game_is_refused() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-macro-support-refused")?;
+        write_macro_workspace(&directory)?;
+        let (root, members) = members_of(&directory)?;
+        let mut violations = Vec::new();
+        check(
+            &root,
+            &[PathBuf::from("games/leaky")],
+            &members,
+            &mut violations,
+        )?;
+        // Once, though every system sees it.
+        assert_eq!(
+            violations,
+            [Violation::MacroSupportInGame {
+                game: "games/leaky".to_owned(),
+                path: vec![
+                    "leaky".to_owned(),
+                    "t3dd_helpers".to_owned(),
+                    MACRO_SUPPORT_CRATE.to_owned(),
+                ],
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn macro_support_behind_a_macro_crate_is_accepted() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-macro-support-accepted")?;
+        write_macro_workspace(&directory)?;
+        let (root, members) = members_of(&directory)?;
+        let mut violations = Vec::new();
+        check(
+            &root,
+            &[PathBuf::from("games/client")],
+            &members,
+            &mut violations,
+        )?;
+        assert_eq!(violations, []);
         Ok(())
     }
 
