@@ -1153,11 +1153,11 @@ mod tests {
     use crate::entity::observer::{AppliedFrom, StructureObserver, StructureRecord};
     use crate::entity::world::destroy_counts;
     use crate::registry::error::BorrowNow;
-    use crate::registry::rules::test_facts;
+
     use crate::test_support::types_of;
     use crate::{
-        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsRules, EntityHandle,
-        ExtractMode, ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
+        Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
+        ExtractReport, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
         ReflectedValues, RelationDecl, RelationTargets, Storage, World,
     };
 
@@ -1315,8 +1315,7 @@ mod tests {
 
     /// A world of the types of `sets`, on a machine of a cache of 128 KiB.
     fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
-        let facts = test_facts();
-        World::new(&types_of(sets)?, &EcsRules::with_rules(facts))
+        crate::test_support::world_of_sets(sets)
     }
 
     /// An entity of the types whose bits `shape` sets, in the order spot, weight, size, speed,

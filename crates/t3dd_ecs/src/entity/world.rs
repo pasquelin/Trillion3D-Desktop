@@ -3905,9 +3905,9 @@ mod tests {
     use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
-    use crate::registry::rules::test_facts;
+
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, EntityHandle, GroupKey,
+        Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, GroupKey,
         OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,
         World,
     };
@@ -3958,12 +3958,7 @@ mod tests {
 
     /// A world of the modules `sets`, on a machine of a cache of 128 KiB.
     fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
-        let mut registry = TypeRegistry::new();
-        for &set in sets {
-            registry.declare(set);
-        }
-        let facts = test_facts();
-        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+        crate::test_support::world_of_sets(sets)
     }
 
     /// The times the columns of the stores were taken, by any change: the one counter both

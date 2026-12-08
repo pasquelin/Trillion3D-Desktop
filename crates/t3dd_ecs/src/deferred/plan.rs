@@ -3131,10 +3131,10 @@ mod store_walk_tests {
     use crate::deferred::{DeferredWriter, SystemId};
     use crate::entity::EntityHandle;
     use crate::registry::ComponentKey;
-    use crate::registry::rules::test_facts;
+
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, OnTargetDestroyed,
-        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, ReflectedValues,
+        RelationDecl, RelationTargets, Storage, World,
     };
 
     /// A place: what every entity of the tests holds.
@@ -3210,10 +3210,7 @@ mod store_walk_tests {
     /// A world of the types of `set`, on a machine of a cache of 128 KiB, with the key of
     /// `Ties`.
     fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(set);
-        let facts = test_facts();
-        let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let world = crate::test_support::world_of_sets(&[set])?;
         let ties = world
             .types()
             .key_of_decl(Ties::DECL)
@@ -3334,7 +3331,7 @@ mod tests {
 
     use super::*;
     use crate::deferred::lanes::WriterId;
-    use crate::registry::rules::test_facts;
+
     use crate::{Component, ComponentSet, ReflectedValues, TypeRegistry};
 
     /// A position, which brings its companion `Mark`.
@@ -3364,10 +3361,7 @@ mod tests {
     /// A world of the module `plan`, one lane, and `writers` writers in the order of their
     /// systems.
     fn plan_world(writers: u32) -> Result<(World, Vec<WriterId>), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&PLAN_TYPES);
-        let facts = test_facts();
-        let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let mut world = crate::test_support::world_of_sets(&[&PLAN_TYPES])?;
         world.set_lanes(1)?;
         let writers = (1..=writers)
             .map(|rank| world.add_writer(SystemId(t3dd_tasks::NodeRank(rank))))

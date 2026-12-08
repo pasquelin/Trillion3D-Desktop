@@ -163,7 +163,7 @@ fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&ORBIT_TYPES);
     let types = registry.freeze()?;
-    let rules = EcsRules::with_rules(t3dd_ecs::test_support::test_facts());
+    let rules = t3dd_ecs::test_support::test_rules();
     let mut world = World::new(&types, &rules)?;
     let census = Census::default();
     world.add_structure_observer(Box::new(census.clone()));
