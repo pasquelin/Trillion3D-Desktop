@@ -2105,6 +2105,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // The wake asked for the global work is spent, before any of its sources is read; then room
     // made for what waited for it is taken: this pass serves it.
     registry.global_pass_begins();
+    // The waits of an end gone without the registry at hand: their modules told first.
+    registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;

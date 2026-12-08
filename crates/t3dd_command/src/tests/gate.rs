@@ -1528,6 +1528,11 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
         registry.call(&mut source, CallRequest::json("demo.export", "{}")),
         CallTicket::Queued(_)
     ));
+    // A registry made again keeps the set in force: the modules installed did not change.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&registry);
+    assert_eq!(builder.freeze()?.capabilities(), Capabilities::WINDOW);
     // Stopped, or the capability withheld: refused again.
     registry.set_capabilities(Capabilities::NONE);
     let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;

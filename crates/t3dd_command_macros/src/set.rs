@@ -1539,9 +1539,11 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             ..
         } = ending;
         let failed = optional(failed.as_ref().map(|failed| quote!(#failed)));
-        fields.extend(quote!(ending: ::core::option::Option::Some(&ENDING),));
+        // Named out of the way of the module's names, as all the expansion adds: an answer the
+        // module calls `ENDING` is never shadowed by it.
+        fields.extend(quote!(ending: ::core::option::Option::Some(&__T3DD_ENDING),));
         quote! {
-            static ENDING: #c::EndingDecl = #c::EndingDecl {
+            static __T3DD_ENDING: #c::EndingDecl = #c::EndingDecl {
                 done: #done,
                 failed: #failed,
                 answer: &#answer,

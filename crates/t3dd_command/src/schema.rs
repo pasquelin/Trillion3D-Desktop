@@ -591,7 +591,13 @@ pub fn envelope_schema(result: Value) -> Value {
             "warnings": {"type": "array", "items": {"type": "string"}},
             "warnings_dropped": {"type": "integer"},
             "events_after": {"type": "integer"},
-            "answer_follows": {"type": "boolean"}
+            "answer_follows": {"type": "boolean"},
+            // The help of a `pending` whose end is an event (amendment 44 point 3): the command
+            // that reads the outcome again, and its arguments. The text cites the name of a
+            // command and a number only, but is said by the module: never trusted.
+            "hint": {"type": "string", UNTRUSTED_MARK: true},
+            "hint_command": {"type": "string"},
+            "hint_args": {"type": "object"}
         },
         "required": ["format", "status", "result", "error", "invocation"]
     })

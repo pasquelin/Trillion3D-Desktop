@@ -31,6 +31,8 @@ const NOT_WRITTEN: u64 = 0;
 const DONE: u64 = 1;
 const FAILED: u64 = 2;
 const UNCHANGED: u64 = 3;
+/// An outcome the module of test answers `pending` again, which no final answer may be.
+const PENDING_AGAIN: u64 = 4;
 
 /// One place of the ring of outcomes.
 #[derive(Default)]
@@ -135,6 +137,7 @@ impl EndingAnswer for RingAnswer {
         match outcome {
             DONE => Ok(Applied::Done),
             UNCHANGED => Ok(Applied::Unchanged),
+            PENDING_AGAIN => Ok(Applied::Pending),
             _ => Err(CommandError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the request of test failed"),
@@ -188,6 +191,7 @@ static ENDER_START: CommandDecl = CommandDecl::new(
     Entry::Control(ender_start),
 )
 .phase(Phase::Immediate)
+.global()
 .examples(&[Example {
     args: "{\"place\":0,\"subject\":1}",
     result: None,
@@ -204,6 +208,7 @@ static ENDER_UNDECLARED: CommandDecl = CommandDecl::new(
     Entry::Control(ender_start),
 )
 .phase(Phase::Immediate)
+.global()
 .examples(&[Example {
     args: "{\"place\":0,\"subject\":1}",
     result: None,
@@ -271,8 +276,21 @@ fn start(
     (place, subject): (u64, u64),
     wait_ms: u32,
 ) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    start_on(registry, source, (place, subject), (MAIN, wait_ms))
+}
+
+/// The same, called on `track`.
+fn start_on(
+    registry: &Registry,
+    source: &mut CallSource,
+    (place, subject): (u64, u64),
+    (track, wait_ms): (TrackId, u32),
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
     let args = format!("{{\"place\":{place},\"subject\":{subject}}}");
-    match registry.call(source, CallRequest::json("ender.run", &args).wait(wait_ms)) {
+    let request = CallRequest::json("ender.run", &args)
+        .on(track)
+        .wait(wait_ms);
+    match registry.call(source, request) {
         CallTicket::Ready(envelope) => Ok(envelope),
         CallTicket::Queued(_) => Err("a request of test answers at once".into()),
     }
@@ -348,7 +366,9 @@ fn an_ending_wait_answers_on_its_event() -> Outcome {
     let registry = ender_registry()?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut source = linked_agent(2);
-    let waiting = start(&registry, &mut source, (1, 3), LONG_WAIT_MS)?;
+    // Called on a track of its own: its answer of end is of that track.
+    let track = TrackId::from_raw(3);
+    let waiting = start_on(&registry, &mut source, (1, 3), (track, LONG_WAIT_MS))?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(waiting.answer_follows && source.answers_later(waiting.invocation));
     // Nothing yet: the wait sleeps.
@@ -365,6 +385,7 @@ fn an_ending_wait_answers_on_its_event() -> Outcome {
     assert_eq!(answered.len(), 1);
     assert_eq!(answered[0].invocation, waiting.invocation);
     assert_eq!(answered[0].status, Status::Done, "{:?}", answered[0]);
+    assert_eq!(answered[0].track, track);
     assert_eq!(ended(&registry, 1)?, 1);
     // The readers it counted are given back: nobody reads the topic any more.
     let done = registry.topic("ender.done").ok_or("the topic")?;
@@ -498,6 +519,14 @@ fn an_ending_pending_names_its_reader() -> Outcome {
             .is_some_and(|hint| hint.contains("ender.get_outcome") && hint.contains(&number)),
         "{json}"
     );
+    // The envelope keeps to its schema, which declares the help, its text never trusted.
+    let schema = crate::schema::envelope_schema(serde_json::json!({"type": "object"}));
+    assert_eq!(
+        schema["properties"]["hint"][crate::schema::UNTRUSTED_MARK],
+        true
+    );
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    assert!(validator.is_valid(&json), "{json}");
     assert_eq!(ended(&registry, 7)?, 1);
     // An answer of any other command says nothing of it.
     let other = registry
@@ -594,6 +623,7 @@ static ENDER_UNREAD_START: CommandDecl = CommandDecl::new(
     Entry::Control(ender_start),
 )
 .phase(Phase::Immediate)
+.global()
 .examples(&[Example {
     args: "{\"place\":0,\"subject\":1}",
     result: None,
@@ -614,6 +644,58 @@ static ENDER_NO_TOPIC_SET: CommandSet = CommandSet {
     topics: &[&ENDER_DONE],
 };
 
+/// The arguments of a command that would read an outcome again by a text.
+#[crate::command_args]
+#[reflect(name = "ender.outcome_by_text_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutcomeByTextArgs {
+    /// The invocation, as a text.
+    pub invocation: String,
+}
+
+/// It reads the outcome again by a text, not the number of the call.
+static ENDER_GET_OUTCOME_BY_TEXT: CommandDecl = CommandDecl::new(
+    "ender.get_outcome",
+    "Read the outcome of a request again, by a text.",
+    desc!(OutcomeByTextArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(ender_get_outcome),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"invocation\":\"1\"}",
+    result: None,
+}]);
+
+static ENDER_READ_BY_TEXT_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("ender")),
+    commands: &[&ENDER_START, &ENDER_GET_OUTCOME_BY_TEXT],
+    topics: &[&ENDER_DONE, &ENDER_FAILED],
+};
+
+/// A command whose end is an event, of the scope of a track: a request its module applies
+/// later is the host's, of no track.
+static ENDER_ON_A_TRACK: CommandDecl = CommandDecl::new(
+    "ender.run",
+    "Deposit, for a track, a request whose end is an event.",
+    desc!(StartArgs),
+    desc!(Started),
+    Entry::Control(ender_start),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"place\":0,\"subject\":1}",
+    result: None,
+}])
+.plan(plan)
+.ending(&ENDER_ENDING);
+
+static ENDER_ON_A_TRACK_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("ender")),
+    commands: &[&ENDER_ON_A_TRACK, &ENDER_GET_OUTCOME],
+    topics: &[&ENDER_DONE, &ENDER_FAILED],
+};
+
 #[test]
 fn an_ending_declared_out_of_its_rules_is_refused_at_the_registration() -> Outcome {
     let refused = |set: &'static CommandSet| {
@@ -624,9 +706,12 @@ fn an_ending_declared_out_of_its_rules_is_refused_at_the_registration() -> Outco
             .err()
             .map(|error| (error.code(), error.to_string()))
     };
-    // Played at a boundary; read again by no command; on a topic nobody declares.
+    // Played at a boundary; of the scope of a track; read again by no command; on a topic
+    // nobody declares.
     for (set, why) in [
         (&ENDER_LATE_SET, "played at once"),
+        (&ENDER_ON_A_TRACK_SET, "scope = global"),
+        (&ENDER_READ_BY_TEXT_SET, "a number of 64 bits"),
         (&ENDER_UNREAD_SET, "ender.read_nowhere"),
         (&ENDER_NO_TOPIC_SET, "ender.failed"),
     ] {
@@ -793,4 +878,91 @@ fn ending_wait_never_loses_an_answer() {
         let found = std::panic::catch_unwind(|| loom::model(faulty));
         assert!(found.is_err(), "the model finds the answer lost");
     }
+}
+
+/// A waker of the service that counts its wakes.
+struct CountingWaker(std::sync::Arc<AtomicU32>);
+
+impl crate::registry::ServiceWaker for CountingWaker {
+    fn wake(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[test]
+fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome {
+    let registry = ender_registry()?;
+    let woken = std::sync::Arc::new(AtomicU32::new(0));
+    assert!(registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&woken)))));
+    let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
+    let mut lent = crate::test_support::ResourceList::default();
+    let mut source = linked_agent(2);
+    let waiting = start(&registry, &mut source, (3, 0), LONG_WAIT_MS)?;
+    assert!(waiting.answer_follows);
+    // The call cancelled as the gate of MCP does: the wait leaves its source, the registry not
+    // at hand. The service is woken for it, as for any work of node S2.
+    let before = woken.load(Ordering::Acquire);
+    source.drop_wait(waiting.invocation);
+    assert_eq!(woken.load(Ordering::Acquire), before + 1);
+    assert!(registry.global_wake_taken());
+    assert_eq!(ended(&registry, 3)?, 0);
+    // The pass the wake brings tells the module, with no other call nor service of the waits.
+    lot.run(&registry, &mut lent);
+    assert_eq!(ended(&registry, 3)?, 1);
+    assert!(!registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
+    // Rings and queues of one page of reading: a loss on the topic of failure puts a mark in a
+    // full page.
+    let mut values = settings();
+    values.event_ring_capacity = u32::try_from(crate::jobs::ENDING_READ_PAGE)?;
+    let registry = ender_registry_of(&values, true)?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = linked_agent(2);
+    let waiting = start(&registry, &mut source, (2, 6), LONG_WAIT_MS)?;
+    // The outcome is not readable: only the event of its end answers the wait.
+    Outcomes::of(&registry)?
+        .place(2)
+        .ok_or("a place")?
+        .overwritten
+        .store(true, Ordering::Release);
+    let failed = registry.topic("ender.failed").ok_or("the topic")?;
+    // One more than a queue holds: one is lost, and its mark ends the page.
+    for _ in 0..=crate::jobs::ENDING_READ_PAGE {
+        registry.emit(failed, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    }
+    registry.sort_events(&mut sorter);
+    let done = registry.topic("ender.done").ok_or("the topic")?;
+    registry.emit_after_outcome(
+        done,
+        MAIN,
+        TickIndex(0),
+        waiting.invocation,
+        [6, 0, 0, 0, 0, 0],
+    );
+    registry.sort_events(&mut sorter);
+    let answered = registry.service_waits(&mut source);
+    let envelope = answered.first().ok_or("the wait read past the full page")?;
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    assert!(
+        envelope
+            .result_as::<Started>()
+            .is_some_and(|started| started.from_event)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_final_answer_pending_again_is_a_fault_of_the_engine() -> Outcome {
+    let registry = ender_registry()?;
+    let mut source = linked_agent(2);
+    write(&registry, 5, PENDING_AGAIN)?;
+    let answer = start(&registry, &mut source, (5, 0), LONG_WAIT_MS)?;
+    assert_eq!(answer.error_code(), Some(codes::INTERNAL), "{answer:?}");
+    assert!(!answer.answer_follows);
+    assert_eq!(ended(&registry, 5)?, 1);
+    Ok(())
 }

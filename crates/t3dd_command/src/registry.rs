@@ -289,7 +289,8 @@ pub struct Registry {
     /// by the conductor when it finds it raised without work (`global_wake_taken`). Its own
     /// mark, never the one of the main track: the service lot of the main track serves that
     /// work, never the simulation of that track. One wake at most between two lowerings.
-    pub(crate) global_wake_asked: AtomicBool,
+    /// Shared with the waits of an end, whose module told late is work of node S2.
+    pub(crate) global_wake_asked: std::sync::Arc<AtomicBool>,
     /// The boundary or node 2 of a track ended with answers waiting for room in the outbound
     /// queue: raised by them, lowered by the one take of an envelope that wakes the service
     /// for them (`outbound_room_made`). One wake per take at most, never a lot for nothing.
@@ -314,8 +315,9 @@ pub struct Registry {
     /// elements carry the mark `Envelope::counted`. Read and written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the service when work comes for it, a call deposited included
-    /// (`set_service_waker`): none by default.
-    pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
+    /// (`set_service_waker`): none by default. Shared with the waits of an end, which wake it
+    /// when they go without the registry at hand.
+    pub(crate) service_waker: std::sync::Arc<OnceLock<Box<dyn ServiceWaker>>>,
     /// The reader of the record of the global commands, set when its ring is opened
     /// (`open_global_record`); read by the commands of the session, never by a frame.
     pub(crate) global_record:
@@ -451,6 +453,9 @@ pub struct RegistryBuilder {
     previous: Option<(u64, Vec<(&'static str, u64)>)>,
     /// The states published, one per type.
     published: Vec<Box<dyn Any + Send + Sync>>,
+    /// The capabilities in force of the registry this one replaces (`after`); those of the
+    /// host otherwise.
+    capabilities: Option<Capabilities>,
 }
 
 impl RegistryBuilder {
@@ -475,6 +480,7 @@ impl RegistryBuilder {
             clock: None,
             previous: None,
             published: Vec::new(),
+            capabilities: None,
         }
     }
 
@@ -536,6 +542,8 @@ impl RegistryBuilder {
     /// The registry this one replaces (a reload): the commands new since it are of a new
     /// generation, and a connection that saw the old one asks a person before calling them.
     pub fn after(&mut self, previous: &Registry) -> &mut Self {
+        // The capabilities in force carry over: the modules installed did not change.
+        self.capabilities = Some(previous.capabilities());
         self.previous = Some((
             previous.generation,
             previous
@@ -812,14 +820,22 @@ impl RegistryBuilder {
             &checkpoint_token,
             self.settings.persist_lock_attempts,
         ));
+        // The wake of the service and its mark, shared with the waits of an end.
+        let service_waker = std::sync::Arc::new(OnceLock::new());
+        let global_wake_asked = std::sync::Arc::new(AtomicBool::new(false));
         let registry = Registry {
             commands,
             by_name,
             modules: modules.into_boxed_slice(),
             directory: self.directory,
             admin_switched: self.admin_switched,
-            capabilities: AtomicU16::new(self.host.capabilities.bits()),
-            endings_owed: std::sync::Arc::default(),
+            capabilities: AtomicU16::new(
+                self.capabilities.unwrap_or(self.host.capabilities).bits(),
+            ),
+            endings_owed: std::sync::Arc::new(crate::jobs::EndingsOwed::new(
+                std::sync::Arc::clone(&service_waker),
+                std::sync::Arc::clone(&global_wake_asked),
+            )),
             catalog,
             search,
             live: LiveSettings::new(&self.settings),
@@ -833,14 +849,14 @@ impl RegistryBuilder {
             held_starts: BoundedQueue::new(slot_places),
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
-            global_wake_asked: AtomicBool::new(false),
+            global_wake_asked,
             tracks_want_room: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
-            service_waker: OnceLock::new(),
+            service_waker,
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
@@ -897,6 +913,21 @@ impl Drop for Registry {
     }
 }
 
+/// Wakes the service by `waker` through `mark`, when the host set a waker: a barrier, then one
+/// read of the mark when a wake is asked already; otherwise one exchange that raises it, and the
+/// one that raised it calls the waker. Whether it woke. The work is in its list before.
+pub(crate) fn wake_by_mark(waker: &OnceLock<Box<dyn ServiceWaker>>, mark: &AtomicBool) -> bool {
+    let Some(waker) = waker.get() else {
+        return false;
+    };
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    waker.wake();
+    true
+}
+
 /// The topics of the end of `decl`, found among `topics` by their names: `None` for a command
 /// whose end is no event; refused for a topic no set declares.
 fn ending_topics(
@@ -944,7 +975,13 @@ fn check_after_pending(
         .map(|command| command.decl);
     let fits = reader.is_some_and(|reader| {
         reader.effect() == Effect::Observe
-            && crate::grammar::has_field(reader.args, AFTER_PENDING_ARGUMENT)
+            && reader
+                .args
+                .field_rank(AFTER_PENDING_ARGUMENT)
+                .and_then(|rank| reader.args.fields.get(rank))
+                .is_some_and(|field| {
+                    (field.kind)().same_type(<u64 as t3dd_reflect::Reflected>::TYPE_DESC)
+                })
     });
     if fits {
         return Ok(());
@@ -953,7 +990,8 @@ fn check_after_pending(
         codes::DECLARATION_INVALID,
         format!(
             "the command {}: its outcome is read after `pending` by {}, which is not an observe \
-             command of the registry taking an argument `{AFTER_PENDING_ARGUMENT}`",
+             command of the registry taking an argument `{AFTER_PENDING_ARGUMENT}`, a number \
+             of 64 bits",
             decl.name, ending.after_pending
         ),
     ))
@@ -1204,11 +1242,14 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     // A command whose end is an event: the gate sees its handler's answer and waits, so it is
     // played at once, and of class control (it deposits a request, the module applies it).
     if decl.ending.is_some()
-        && (decl.phase != crate::decl::Phase::Immediate || !matches!(decl.entry, Entry::Control(_)))
+        && (decl.phase != crate::decl::Phase::Immediate
+            || decl.scope != Scope::Global
+            || !matches!(decl.entry, Entry::Control(_)))
     {
         return Err(invalid(
-            "a command whose end is an event is a control command played at once \
-             (`phase = immediate`): the gate sees its answer `pending` and waits for its end",
+            "a command whose end is an event is a global control command played at once \
+             (`scope = global`, `phase = immediate`): it deposits a request its module applies \
+             later, and the gate sees its answer `pending` and waits for its end",
         ));
     }
     // The argument that names the module a command switches: a text of its arguments.
@@ -1729,19 +1770,9 @@ impl Registry {
         self.wake_by_mark(&self.global_wake_asked)
     }
 
-    /// Wakes the service through `mark`, when the host set a waker: a barrier, then one read
-    /// of the mark when a wake is asked already; otherwise one exchange that raises it, and
-    /// the one that raised it calls the waker. Whether it woke.
+    /// Wakes the service through `mark` (`wake_by_mark`).
     fn wake_by_mark(&self, mark: &AtomicBool) -> bool {
-        let Some(waker) = self.service_waker.get() else {
-            return false;
-        };
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed) {
-            return false;
-        }
-        waker.wake();
-        true
+        wake_by_mark(&self.service_waker, mark)
     }
 
     /// Whether the work of node S2 asks for the service lot of the main track, for the
@@ -1931,10 +1962,12 @@ impl Registry {
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: commands or ends of jobs in the global queue, ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose
-    /// `pending` now finds room, or room made for what waits for it. A few atomic reads, no
-    /// lock. A command that waits for what a job holds (`Prepared::Later`) is no work.
+    /// `pending` now finds room, room made for what waits for it, or a wait of an end gone whose
+    /// module is still to be told. A few atomic reads, no lock. A command that waits for what a
+    /// job holds (`Prepared::Later`) is no work.
     pub fn global_work(&self) -> bool {
-        !self.global_queue.is_empty()
+        self.endings_owed.owes()
+            || !self.global_queue.is_empty()
             || !self.global_front.is_empty()
             || !self.poses.is_empty()
             || !self.ends_from_workers.is_empty()

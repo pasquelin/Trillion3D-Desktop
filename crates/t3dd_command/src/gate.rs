@@ -674,6 +674,9 @@ static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
 impl Registry {
     /// The one gate. Never panics; always an envelope, now or through the outbound queue.
     pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
+        // The waits of an end gone without the registry at hand: their modules told first; one
+        // atomic read when none is owed.
+        self.end_owed_endings();
         if request.name == crate::batch::CALL_BY_NAME {
             return self.call_by_name(source, &request);
         }
@@ -1584,7 +1587,7 @@ impl Registry {
         let mut answer_follows = false;
         // What the gate does with the end a handler noted.
         let mut ending_start = None;
-        let command = envelope.command;
+        let (command, track) = (envelope.command, envelope.track);
         let outcome = match decl.entry {
             Entry::Observe(handler) => {
                 let mut ctx = ObserveCtx { site, world: None };
@@ -1598,7 +1601,7 @@ impl Registry {
                 answer_follows = follows(&outcome, &ctx.site);
                 if let crate::context::EndingSlot::Noted(ending) = ctx.site.ending {
                     ending_start = self.start_ending(
-                        (command, decl),
+                        (command, decl, track),
                         ending,
                         &outcome,
                         ctx.site.source.as_deref_mut(),
@@ -1650,14 +1653,18 @@ impl Registry {
     /// any other answer, the module told at once that nothing waits (`None`).
     fn start_ending(
         &self,
-        (command, decl): (Option<crate::decl::CommandId>, &'static CommandDecl),
+        (command, decl, track): (
+            Option<crate::decl::CommandId>,
+            &'static CommandDecl,
+            TrackId,
+        ),
         ending: crate::decl::Ending,
         outcome: &Result<Applied, CommandError>,
         source: Option<&mut CallSource>,
         wait_ms: u32,
     ) -> Option<crate::jobs::EndingStart> {
         if let (Ok(Applied::Pending), Some(command)) = (outcome, command) {
-            return Some(self.wait_for_ending((command, decl), ending, source, wait_ms));
+            return Some(self.wait_for_ending((command, decl, track), ending, source, wait_ms));
         }
         if let Some(ending_decl) = decl.ending {
             ending_decl.answer.ended(self, &ending);

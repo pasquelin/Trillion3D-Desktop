@@ -572,6 +572,9 @@ pub struct EventsRead {
     /// The level of the sorter a read after a number went up to (`read_events`): what the
     /// sorter numbers after it is all a later read can find new. 0 for the other reads.
     pub(crate) level: u64,
+    /// Whether a read after a number stopped at its `limit` of records, marks of losses
+    /// included: more records wait past `last`. False for the other reads.
+    pub(crate) more: bool,
 }
 
 impl Registry {
@@ -1114,6 +1117,7 @@ impl Registry {
         }
         found.sort_by_key(|record| record.seq);
         let whole = !left && found.len() <= limit;
+        read.more = !whole;
         found.truncate(limit);
         read.last = found.last().map_or(after, |record| record.seq);
         // The records let go, newest first among the topics: when nothing was left out by

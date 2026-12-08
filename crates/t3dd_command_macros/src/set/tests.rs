@@ -2159,8 +2159,8 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
     )?;
     for part in [
         "switches_module : :: core :: option :: Option :: Some (\"name\")",
-        "ending : :: core :: option :: Option :: Some (& ENDING)",
-        "static ENDING : :: t3dd_command :: EndingDecl = :: t3dd_command :: EndingDecl { done : \"demo.sim.stepped\" , failed : :: core :: option :: Option :: Some (\"demo.sim.stuck\") , answer : & STEP_ANSWER , after_pending : \"demo.sim.get_outcome\" , }",
+        "ending : :: core :: option :: Option :: Some (& __T3DD_ENDING)",
+        "static __T3DD_ENDING : :: t3dd_command :: EndingDecl = :: t3dd_command :: EndingDecl { done : \"demo.sim.stepped\" , failed : :: core :: option :: Option :: Some (\"demo.sim.stuck\") , answer : & STEP_ANSWER , after_pending : \"demo.sim.get_outcome\" , }",
         ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"name\")",
         "the command `demo.sim.step` switches the module its argument `name` names",
     ] {
