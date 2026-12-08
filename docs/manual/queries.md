@@ -209,6 +209,12 @@ holds (a destruction that undoes a great many links) keeps only its newest ones.
 older than what is kept is told the versions it lost: a gap, counted in `world.status` as
 `log_gaps`, never a silence.
 
+A reader that only cares about what left the world — entities destroyed, components removed —
+calls `world.removals_since(since, …)` (or the same call on a storage share): it is given those
+records alone, never the creations, additions or links, with the same gap. When nothing left
+after its version, the call returns at once without touching the log, so a step full of new
+entities costs such a reader nothing.
+
 `world.insert_all_now(entity, values)` gives an entity several components in one move: the
 types it lacks are added (with the companion of each, when neither the entity nor `values` has
 it), those it has are replaced, and a group key given another value changes its group. The
