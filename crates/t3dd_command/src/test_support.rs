@@ -5,8 +5,8 @@
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
 //! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
-//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that holds the background jobs for the
-//! test to step (amendment 50 point 2 (c)), each written once.
+//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
+//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -43,11 +43,13 @@ pub fn local_person(admin: bool) -> CallSource {
     )
 }
 
-/// Fixed (test): the number of the person at the interface whose calls the tests make.
-const INTERFACE_PERSON: u32 = u32::MAX;
+/// Fixed (test): the number of the person at the interface whose calls the tests make: out of the
+/// numbers the registry reserves (`SourceId::SYSTEM`, `SourceId::ENGINE`), and apart from the
+/// listener the tests subscribe (`SourceId::live(1)`, [`Heard::of`]).
+const INTERFACE_PERSON: u32 = 2;
 
-/// The source of the calls of a person at the interface: every class the interface grants.
-/// The one source of the tests that call as a person at the interface.
+/// The source of the calls of a person at the interface, the one source of the tests that call as
+/// such a person: every class the interface grants.
 pub fn interface_person() -> CallSource {
     let mut source = CallSource::interface(INTERFACE_PERSON);
     source.set_grants(Grants::interface().grant_all());
@@ -65,7 +67,7 @@ pub fn answered_now(
     registry
         .call(source, request)
         .ready()
-        .ok_or_else(|| format!("{name} answers at once"))
+        .ok_or_else(|| format!("{name} waits for a boundary: it should answer at once"))
 }
 
 /// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits fails
@@ -721,22 +723,14 @@ impl Heard {
     }
 
     /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
-    /// heard, and its words. More than `most` is refused, never cut in silence.
-    ///
-    /// # Errors
-    ///
-    /// More than `most` events heard.
+    /// heard, and its words. More than `at_most` fails the test, never cut in silence.
     pub fn all(
         &mut self,
         registry: &Registry,
-        most: usize,
-    ) -> Result<Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])>, String> {
-        registry.sort_events(&mut self.sorter);
-        let read = registry.read_events(&self.topics, 0, most.saturating_add(1));
-        if read.events.len() > most {
-            return Err(format!("more than {most} events heard: they would be cut"));
-        }
-        Ok(ranked_events(&self.topics, &read))
+        at_most: usize,
+    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        let read = self.read_from(registry, 0, at_most);
+        ranked_events(&self.topics, &read)
     }
 
     /// The events heard since the last reading, in order: the rank of each one's topic among the
@@ -747,14 +741,20 @@ impl Heard {
         registry: &Registry,
         at_most: usize,
     ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        let read = self.read_from(registry, self.after, at_most);
+        self.after = read.last;
+        ranked_events(&self.topics, &read)
+    }
+
+    /// The events sorted, then those after `after`: more than `at_most` fails the test.
+    fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
         registry.sort_events(&mut self.sorter);
-        let read = registry.read_events(&self.topics, self.after, at_most.saturating_add(1));
+        let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
         assert!(
             read.events.len() <= at_most,
             "a test heard more than {at_most} events: they would be cut"
         );
-        self.after = read.last;
-        ranked_events(&self.topics, &read)
+        read
     }
 }
 

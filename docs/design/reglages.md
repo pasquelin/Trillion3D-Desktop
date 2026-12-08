@@ -3629,7 +3629,6 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 
 **Amendement 37, « Un réglage écrit par son nom en session, une fois pour les essais » (2026-12-08 ; écrit par la session de la chasse aux doublons, branche `lot/doublons-10` ; **brouillon, à valider par le mainteneur** ; amendement de précision, sur le modèle de l'amendement 29 ; aucune promesse retirée, DEC-264 ; rien ne change hors des essais)** : les aides d'essai de la crate (`test_support`, derrière l'option `test-support` et les assertions de débogage) gagnent `write_in_session(service, commands, name, value)` : elle écrit un réglage par son nom dans la portée de la session, exige que l'écriture soit acceptée (`Written(Ok)`) et ferme la passe. Elle remplace les deux écritures de ce geste dans les essais du module GPU (`ServingHost::change`) et dans ceux du module de l'entrée (`change`). Le statut et le bloc « Validation » ne changent pas.
 
-
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

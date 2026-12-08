@@ -923,7 +923,7 @@ pub struct SwitchSaid {
 
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
-    topics: t3dd_command::test_support::Heard,
+    heard: t3dd_command::test_support::Heard,
     /// Whether the topic of each rank says its code in its fourth word, and no cause.
     code_fourth: Vec<bool>,
 }
@@ -931,15 +931,12 @@ pub struct Heard {
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = t3dd_command::test_support::Heard::of(commands, names)?;
+        let heard = t3dd_command::test_support::Heard::of(commands, names)?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))
             .collect();
-        Ok(Self {
-            topics,
-            code_fourth,
-        })
+        Ok(Self { heard, code_fourth })
     }
 
     /// Every event of a switch heard so far, in order, its words named: the topics heard are
@@ -967,9 +964,7 @@ impl Heard {
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
     /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
     pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
-        self.topics
-            .all(commands, EVENTS_READ_AT_MOST)
-            .unwrap_or_else(|said| panic!("a test heard too much: {said}"))
+        self.heard.all(commands, EVENTS_READ_AT_MOST)
     }
 }
 
