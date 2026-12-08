@@ -1673,14 +1673,18 @@ impl BridgeSurface {
     /// waiting (held, of the newest update, in the sink), of the layer as it was, and retires the
     /// inscriptions of the textures of the layer (on the path `compose`: their textures are of the
     /// layer as it was); any other change keeps them. On the path `compose`, a number of images
-    /// lowered retires, after a whole turn of the new number, the inscriptions no acquisition took
-    /// again and no image holds; a number raised retires none. A change of the color space or of
-    /// the range takes off the metadata of extended range set before (P112): none stays on a space
-    /// it does not describe. A color space the system does not make is refused, nothing changed
-    /// (`gpu.path_blocked`). The settings and the metadata taken off go in one transaction of Core
-    /// Animation, closed before the return: the compositor receives the new space and the absence
-    /// of metadata together, from whatever thread holds the surface (§3.20). Off the image: the
-    /// color space is made here, in a pool of its own (P181).
+    /// lowered retires none at once (an image taken before stays valid and comes back to its
+    /// place); at the end of each whole turn of the new number, counted in the textures Core
+    /// Animation gives (an acquisition whose inscription is refused among them, an image coming
+    /// back held not), it retires the inscriptions no acquisition took during the turn and no image
+    /// holds, and arms the next turn while more places are inscribed than the number; a number
+    /// raised retires none and ends the turns (`docs/design/gpu.md` amendment 46 line 5). A change
+    /// of the color space or of the range takes off the metadata of extended range set before
+    /// (P112): none stays on a space it does not describe. A color space the system does not make
+    /// is refused, nothing changed (`gpu.path_blocked`). The settings and the metadata taken off go
+    /// in one transaction of Core Animation, closed before the return: the compositor receives the
+    /// new space and the absence of metadata together, from whatever thread holds the surface
+    /// (§3.20). Off the image: the color space is made here, in a pool of its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
         if desc
@@ -1877,7 +1881,12 @@ impl BridgeSurface {
             }
             None => match self.inscribe(texture, mark) {
                 Ok((place, slot)) => (place, slot, true),
-                Err(refused) => return Inscribed::Refused(refused),
+                Err(refused) => {
+                    // Refused, the texture was still given by Core Animation: it counts in the
+                    // turn.
+                    self.trim_after_lowering(mark, drawn);
+                    return Inscribed::Refused(refused);
+                }
             },
         };
         if let Some(held) = self.shared.held_places.get(place) {

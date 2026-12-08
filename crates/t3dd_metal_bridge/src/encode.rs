@@ -2359,9 +2359,12 @@ impl NativeBatch {
     /// another batch, or after this presentation, is a fault of the caller the boundary does not
     /// check (the contract of [`SurfaceImage::slot`]). Refused: an image of another surface or of a
     /// generation of the chain passed (`gpu.stale_handle`); its texture not of the size, the format
-    /// and the path of the layer (`BridgeSurface::fits`), or, on the path `compose`, not inscribed
-    /// ([`SurfaceImage::slot`]), the image then let go, never held (`gpu.surface.image_stale`: made
-    /// before a change of the layer, delivered after it); an output given on the path `compose` or
+    /// and the path of the layer (`BridgeSurface::fits`), or, on the path `compose`, its place no
+    /// longer holding the slot the image was given at its acquisition
+    /// (`BridgeSurface::keeps_inscription_of`: its inscription refused, its place retired since by
+    /// a `configure` of the path or of the format, or inscribed anew), the image then let go,
+    /// never held (`gpu.surface.image_stale`: made before a change of the layer, delivered after
+    /// it); an output given on the path `compose` or
     /// none on the path `copy` (`gpu.invalid_description`); on the path `copy`, the output not a
     /// live texture of this device with the use of copy source and the format of the layer
     /// (`gpu.usage_mismatch`) or not of the size of the image (`gpu.out_of_bounds`); one image per

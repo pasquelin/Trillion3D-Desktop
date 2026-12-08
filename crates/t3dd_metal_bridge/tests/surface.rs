@@ -2221,12 +2221,12 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`docs/design/gpu.md` amendment 46
-    /// line 5): on the path `compose`, three textures inscribed, an image taken and kept, the
-    /// number lowered to two; a whole turn goes by without taking that image again: its place,
-    /// held, is not retired, and the image is written and presented after the turn. On each path.
-    /// Fault seen failing: the hold not read at the end of the turn, the place retired and the
-    /// write of its slot refused.
+    /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`docs/design/gpu.md` amendment 46 line
+    /// 5): on the path `compose`, three textures inscribed, the number lowered to two, an image
+    /// taken and kept, and the turn armed again after it (raised, then lowered); a whole turn goes
+    /// by without taking that image again: its place, held, is not retired, and the image is
+    /// written and presented after the turn. On each path. Fault seen failing: the hold not read at
+    /// the end of the turn, the place retired and the write of its slot refused.
     fn a_held_image_keeps_its_place_at_the_end_of_a_turn(main: MainThreadMarker) -> Ran {
         each_path(main, held_at_turn_end_on)
     }
@@ -2241,7 +2241,12 @@ mod apple {
         else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
+        // Lowered before the image is kept, so that no acquisition of the turn waits for a
+        // texture of the layer; raised and lowered again once it is kept, so that the turn starts
+        // after its acquisition and judges its place.
+        images_in_service(&mut drawn, TWO_IMAGES)?;
         let kept = some(drawn.acquire(), "an image kept through the turn")?;
+        images_in_service(&mut drawn, THREE_IMAGES)?;
         images_in_service(&mut drawn, TWO_IMAGES)?;
         for _ in 0..TWO_IMAGES {
             compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
