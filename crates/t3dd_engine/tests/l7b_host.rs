@@ -1309,13 +1309,48 @@ fn main_track_asleep(registry: &Registry) -> bool {
 
 /// Calls `name` with `args` on `registry`, its main track asleep first: the call is taken.
 fn call_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
+    asked_asleep(registry, name, args).map(drop)
+}
+
+/// `call_asleep`, the invocation of the call taken given back.
+fn asked_asleep(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<t3dd_command::InvocationId, String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     match registry.call(&mut person(), CallRequest::json(name, args)) {
-        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!(
             "{name} answered at once: {}",
             envelope_json(registry, &envelope)
         )),
+    }
+}
+
+/// `call_asleep`, then its final answer taken from the outbound queue, done, its patience spent
+/// at most (`Patience`): what a driver that writes in a loop calls. The answers it would leave
+/// there fill the queue, then the table of node S2 behind it, which then begins nothing more —
+/// `engine.stop` included — until one is taken. This program has no endpoint to take them: the
+/// envelopes of the calls of other drivers met meanwhile are dropped.
+fn written_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
+    let invocation = asked_asleep(registry, name, args)?;
+    let mut patience = Patience::new();
+    loop {
+        while let Some(envelope) = registry.take_outbound() {
+            if envelope.invocation != invocation || envelope.status == t3dd_command::Status::Pending
+            {
+                continue;
+            }
+            if envelope.status != t3dd_command::Status::Done {
+                return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
+            }
+            return Ok(());
+        }
+        if patience.spent(registry) {
+            return Err(format!("{name}: not answered within {}", patience.said()));
+        }
+        std::thread::sleep(DRIVER_LOOK);
     }
 }
 
@@ -2426,9 +2461,10 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
         let topic = heard[0];
         let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
-        // return posts the pump that tells what the one before changed.
+        // return posts the pump that tells what the one before changed. Its answer is taken:
+        // while the workers of service wait for a core, the writes go on by thousands.
         for workers in ["1", "2"].into_iter().cycle() {
-            call_asleep(
+            written_asleep(
                 lent,
                 "setting.set",
                 &format!(r#"{{"name":"task.service_workers","value":"{workers}"}}"#),
@@ -2451,6 +2487,92 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the writes of a driver in a loop, past twice what the queues of the commands of
+/// `tight_queues` hold together: the outbound queue, and the table where node S2 keeps the answers
+/// waiting for a place in it (as long as the global queue, the queue of a track).
+const WRITES_PAST_THE_QUEUES: u32 = 2
+    * (t3dd_command::settings::bounds::OUTBOUND_CAPACITY_LEAST
+        + t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST);
+
+/// A project whose queues of commands are the smallest their settings allow: a driver that would
+/// leave its answers in the outbound queue fills it after a few writes.
+fn tight_queues() -> Project {
+    Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"command.outbound_capacity\" = {}\n\"command.inbound_capacity\" = {}\n",
+        t3dd_command::settings::bounds::OUTBOUND_CAPACITY_LEAST,
+        t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST,
+    )))
+}
+
+/// Once `driven` says the driver ended, waits for the end of the run (`ended`), its patience
+/// spent at most (`Patience`); spent, the run is held: the outbound queue is emptied and
+/// `engine.stop` asked again until the run ends, so that the test fails rather than hangs.
+/// Whether the run was held.
+fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> bool {
+    while !driven.load(Ordering::Acquire) && !ended.load(Ordering::Acquire) {
+        std::thread::sleep(DRIVER_LOOK);
+    }
+    let mut patience = Patience::new();
+    while !ended.load(Ordering::Acquire) {
+        if patience.spent(registry) {
+            while !ended.load(Ordering::Acquire) {
+                while registry.take_outbound().is_some() {}
+                let _stop = registry.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+                std::thread::sleep(DRIVER_LOOK);
+            }
+            return true;
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+    false
+}
+
+/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
+/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
+/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
+/// more until a place is made (`commandes.md`, the room of the answers), and `engine.stop`, behind
+/// the writes, is never played: what held `the_scheduler_topics_are_served_with_a_conductor` for
+/// good, its writes looping while the workers of service waited for a core.
+#[test]
+fn a_driver_writing_past_the_queues_still_stops_the_run() {
+    let _alone = alone();
+    let project = tight_queues();
+    let (engine, lent, _) = watched(&project, &[]);
+    let registry = Arc::clone(&lent);
+    let driven = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let watch = {
+        let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
+        std::thread::spawn(move || run_held(&registry, &driven, &ended))
+    };
+    let done = Arc::clone(&driven);
+    let (found, run, engine) = run_driven(engine, lent, move |lent| {
+        let wrote = (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
+            written_asleep(
+                lent,
+                "setting.set",
+                &format!(
+                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
+                    2 + write % 2
+                ),
+            )
+        });
+        done.store(true, Ordering::Release);
+        wrote
+    });
+    ended.store(true, Ordering::Release);
+    let held = watch
+        .join()
+        .unwrap_or_else(|_| panic!("the watch of the run ends"));
+    let _report = engine.stop();
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert!(
+        !held,
+        "the run ends on engine.stop, its answers taken by the driver"
+    );
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
 }
 
 /// Fixed (test): the arguments of an engine whose panics of systems stop it, with workers of
