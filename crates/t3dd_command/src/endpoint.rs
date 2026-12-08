@@ -239,6 +239,16 @@ fn key_hash(key: &str) -> u64 {
     t3dd_collections::FastHash::default().hash_one(key)
 }
 
+/// What the table of the keys does with an answer (`CallSource::taking`).
+struct Taking {
+    /// The place of its key.
+    at: usize,
+    /// The bytes of the answer kept it replaces.
+    replaced: u64,
+    /// Nothing ran: the key goes, nothing is kept.
+    nothing_ran: bool,
+}
+
 /// A source of calls and what is its own.
 pub struct CallSource {
     pub(crate) id: SourceId,
@@ -518,26 +528,50 @@ impl CallSource {
     /// the key go, nothing having run; an answer kept `pending` gives way to the end of its
     /// call. Past the places or the bytes of the table, the oldest answers kept go.
     pub fn remember(&mut self, envelope: &Envelope, bytes: u64) {
-        if envelope.invocation.source != self.id {
-            return;
-        }
-        let Some(key) = envelope.request_key.as_deref() else {
+        let Some(taken) = self.taking(envelope) else {
             return;
         };
+        let at = taken.at;
+        if taken.nothing_ran {
+            self.request_keys.remove(at);
+        } else {
+            // One copy of the key, the table's: the answer is kept without it.
+            self.request_keys[at].state = KeyState::Kept {
+                envelope: Box::new(envelope.duplicate_without_key()),
+                bytes,
+            };
+            self.request_keys_held = self.request_keys_held.saturating_add(bytes);
+        }
+        self.request_keys_held = self.request_keys_held.saturating_sub(taken.replaced);
+        self.make_room((!taken.nothing_ran).then_some(at));
+    }
+
+    /// Whether [`CallSource::remember`] keeps `envelope` under its key: what a host reads before
+    /// it measures an answer, so that it never measures one the table would not keep (a kept
+    /// answer given again, a dry run, a refusal of the gate, a refusal worth retrying, a call
+    /// waiting for a person). One hash and one pass over the table, for an answer with a key.
+    pub fn awaits_key(&self, envelope: &Envelope) -> bool {
+        self.taking(envelope)
+            .is_some_and(|taken| !taken.nothing_ran)
+    }
+
+    /// What the table does with `envelope` (`remember`): `None` when it takes nothing of it,
+    /// the rule written once for `remember` and `awaits_key`.
+    fn taking(&self, envelope: &Envelope) -> Option<Taking> {
+        if envelope.invocation.source != self.id {
+            return None;
+        }
+        let key = envelope.request_key.as_deref()?;
         let code = envelope.error_code();
         if envelope.answer_follows || code == Some(codes::NEEDS_CONFIRMATION) {
-            return;
+            return None;
         }
         let hash = key_hash(key);
-        let Some(at) = self
+        let at = self
             .request_keys
             .iter()
-            .position(|entry| entry.hash == hash && *entry.key == *key)
-        else {
-            return;
-        };
-        let entry = &mut self.request_keys[at];
-        let replaced = match &entry.state {
+            .position(|entry| entry.hash == hash && *entry.key == *key)?;
+        let replaced = match &self.request_keys[at].state {
             KeyState::Running(first) if *first == envelope.invocation => 0,
             KeyState::Kept {
                 envelope: kept,
@@ -548,25 +582,18 @@ impl CallSource {
             {
                 *bytes
             }
-            _ => return,
+            _ => return None,
         };
         let nothing_ran = envelope
             .error
             .as_ref()
             .is_some_and(|error| error.0.retryable)
             || code == Some(codes::CONFIRMATION_EXPIRED);
-        if nothing_ran {
-            self.request_keys.remove(at);
-        } else {
-            // One copy of the key, the table's: the answer is kept without it.
-            entry.state = KeyState::Kept {
-                envelope: Box::new(envelope.duplicate_without_key()),
-                bytes,
-            };
-            self.request_keys_held = self.request_keys_held.saturating_add(bytes);
-        }
-        self.request_keys_held = self.request_keys_held.saturating_sub(replaced);
-        self.make_room((!nothing_ran).then_some(at));
+        Some(Taking {
+            at,
+            replaced,
+            nothing_ran,
+        })
     }
 
     /// Lets the oldest answers kept go until the table holds its places and its bytes, the one
@@ -671,6 +698,19 @@ impl CallSource {
     /// The arguments of a call of this source, when still in its journal.
     pub fn arguments(&self, envelope: &Envelope) -> Option<&[u8]> {
         self.args_log.read(envelope.args_ref)
+    }
+}
+
+impl crate::Registry {
+    /// How long a call again joined under its key of request waits for the answer of the first
+    /// call of that key, which no call of its host waits for any more: the `wait_ms` it asked,
+    /// bounded as any wait of a call (`command.job_wait_max_ms`); `None` when it asked none, or
+    /// when the host lets no caller wait. The gate queues such a call on the first call's
+    /// invocation and registers no wait for it: its host bounds it.
+    pub fn joined_wait(&self, wait_ms: u32) -> Option<core::time::Duration> {
+        self.wait_deadline(wait_ms).map(|deadline| {
+            core::time::Duration::from_nanos(deadline.saturating_sub(self.clock().now().0))
+        })
     }
 }
 

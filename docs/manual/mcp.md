@@ -139,8 +139,12 @@ Give a call a key of request (`request_key` in the arguments of `command.call`, 
 knowing whether it ran: a wait that ran out, a client that restarted. The host that serves MCP
 itself keeps the key, so a call again with it never runs the command twice:
 
-- called again while the first call still waits for its answer, it is refused
-  `command.busy`, worth retrying: call again once the first is answered;
+- called again while the first call still waits for its answer, or while that call is being
+  cancelled, it is refused `command.busy`, worth retrying: call again once the first is answered;
+- called again while the first call runs with nobody waiting for it (you cancelled it while its
+  job runs, or it waits for a person to confirm it), it waits for that call's answer as long as
+  its own `wait_ms` allows, then answers `command.timeout`, worth retrying by the same key; it
+  is asked of no person again, and cancelling it cancels nothing else;
 - called again after the answer, it gets that answer again, of the same invocation, whatever its
   arguments; a call that launched a job gets the answer `pending`, then, once the job ended, its
   answer of end;
@@ -151,8 +155,8 @@ itself keeps the key, so a call again with it never runs the command twice:
 The host keeps `mcp.request_keys_kept` keys, the oldest answers forgotten first, never a call
 still in flight. With every place taken by calls in flight, a new key is refused `busy`. The
 answers kept take at most `mcp.request_keys_bytes`; an answer longer than that is kept as the
-refusal `command.limit_exceeded`, which says the call was applied: do not call it again, read its
-result again in smaller parts. An answer that cannot be written is kept as `command.io_failed`,
+refusal `command.answer_too_large`, which says the call was applied: do not call it again, read
+its result again in smaller parts. An answer that cannot be written is kept as `command.io_failed`,
 which says the call ran. At `mcp.request_keys_kept` 0, no key is kept, and a call again runs.
 
 The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys the same

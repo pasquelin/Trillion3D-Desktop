@@ -48,6 +48,10 @@ t3dd_base::error_codes! {
     pub PATH_NOT_TEXT = "command.path_not_text";
     /// No person confirmed the call within `confirmation.ttl_ms`.
     pub CONFIRMATION_EXPIRED = "command.confirmation_expired";
+    /// The call was applied, and its answer is too long to keep under its key of request: a
+    /// call again by that key reads this refusal, never applies again; not worth retrying. Its
+    /// result is read again in smaller parts.
+    pub ANSWER_TOO_LARGE = "command.answer_too_large";
     /// Warning: a resume record cannot be read; its temporaries are kept.
     pub RECORD_UNREADABLE = "persist.record_unreadable";
     /// Internal: a handler stopped on an operation of storage that answers later; its job
