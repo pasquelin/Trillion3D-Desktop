@@ -153,7 +153,7 @@ pub(crate) enum Request {
     RereadDisplays,
     /// Ask a turn of the loop for a window at a time: the request of a test, in place of the hook
     /// of the main thread, which asks it in the module shipped (`fenetre-systeme`).
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     AskTurn {
         /// The window.
         id: WindowId,
@@ -605,10 +605,6 @@ impl WindowClient {
         changes: &[WindowChange],
     ) -> Result<(), WindowError> {
         self.live(id)?;
-        // Nothing to change: the window and the loop checked, nothing posted, the loop not woken.
-        if changes.is_empty() {
-            return self.shared.serving();
-        }
         self.shared.post(Request::Change {
             id,
             changes: changes.into(),
@@ -640,7 +636,7 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.stale_handle`; `window.busy` (`retryable`).
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub fn ask_turn_for_tests(
         &self,
         id: WindowId,

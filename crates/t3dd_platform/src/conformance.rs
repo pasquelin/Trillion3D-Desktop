@@ -213,16 +213,23 @@ impl DisplaySource for ReferenceNatives {
     fn notifies_changes(&self) -> bool {
         false
     }
+
+    fn reads(&self) -> crate::display::DisplayReads {
+        crate::display::DisplayReads::default()
+    }
 }
 
-/// A display of 1920 by 1080 pixels at the origin of the desktop, its key 1: the display of the
+/// Fixed (format): the size of the display of the tests, a common display, in pixels.
+const ONE_DISPLAY_SIZE_PX: [u32; PAIR] = [1920, 1080];
+
+/// A display of `ONE_DISPLAY_SIZE_PX` at the origin of the desktop, its key 1: the display of the
 /// tests.
 pub fn one_display() -> DisplayInfo {
     DisplayInfo {
         key: DisplayKey(1),
         name: None,
         position_px: [0, 0],
-        size_px: [1920, 1080],
+        size_px: ONE_DISPLAY_SIZE_PX,
         scale: 1.0,
         nominal: None,
         variable_range: None,
@@ -1083,24 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_without_a_field_posts_nothing() {
-        let mut driven = Driven::new(1);
-        let id = driven.ids[0];
-        assert!(driven.client.request_changes(id, &[]).is_ok());
-        assert_eq!(driven.client.shared.requests.len(), 0);
-        // A window gone is refused all the same.
-        assert!(driven.client.request_destroy(id).is_ok());
-        driven.turn();
-        assert_eq!(
-            driven
-                .client
-                .request_changes(id, &[])
-                .map_err(|error| error.code()),
-            Err(crate::codes::STALE_HANDLE)
-        );
-    }
-
-    #[test]
     fn a_cursor_the_system_refuses_leaves_the_mode_in_force() {
         let mut driven = Driven::new(1);
         let id = driven.ids[0];
@@ -1476,10 +1465,43 @@ mod tests {
         assert_eq!(passages.load(Ordering::Relaxed), 0);
     }
 
+    /// The main thread of the test of the tasks, once it runs the loop.
+    static LOOP_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+    /// The tasks of the test of the tasks that ran, and those that ran on the thread of the loop.
+    static TASKS_RAN: AtomicU32 = AtomicU32::new(0);
+    static TASKS_ON_LOOP: AtomicU32 = AtomicU32::new(0);
+
+    /// A task of the engine: counts where it ran.
+    fn counted(_ctx: &t3dd_tasks::TaskContext<'_>, _payload: t3dd_tasks::TaskPayload) {
+        if LOOP_THREAD.get() == Some(&std::thread::current().id()) {
+            TASKS_ON_LOOP.fetch_add(1, Ordering::SeqCst);
+        }
+        TASKS_RAN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The class of a read back, when one is read.
+    fn class_of(read: t3dd_topology::ReadBack) -> Option<t3dd_topology::ThreadClass> {
+        match read {
+            t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
+                Some(class)
+            }
+            t3dd_topology::ReadBack::NotReadable => None,
+        }
+    }
+
+    static COUNTED: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+        name: "test.window.counted",
+        run: counted,
+    };
+
+    /// Fixed (structure): the tasks the test of the tasks posts while the loop runs.
+    const POSTED_TASKS: u32 = 64;
+
     #[test]
     fn pump_runs_no_engine_task() -> Result<(), Box<dyn std::error::Error>> {
         // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
-        // gone when it leaves; it never takes a task of the engine.
+        // gone when it leaves; tasks posted while it runs all run, none on its thread.
         let scheduler = t3dd_tasks::test_support::test_scheduler(
             &t3dd_topology::CpuTopology::given_one_level(4)?,
         )?;
@@ -1487,14 +1509,18 @@ mod tests {
         let client = client();
         let loop_client = client.clone();
         let (ready_send, ready) = std::sync::mpsc::channel();
+        let (read_send, read_on_loop) = std::sync::mpsc::channel();
         let main = std::thread::spawn(move || {
+            let _first = LOOP_THREAD.set(std::thread::current().id());
             let attached = opener
                 .attach_main(
-                    t3dd_topology::ThreadClass::Critical,
+                    t3dd_topology::ThreadClass::Prompt,
                     t3dd_tasks::CoreOccupancy::Sleeping,
                 )
                 .ok();
             let attached_now = attached.is_some();
+            // The class read back on the thread itself, as the loop of the module reads it.
+            let _told = read_send.send(class_of(t3dd_topology::current_thread_class()));
             let (backend, _events, _passages) =
                 ReferenceBackend::new(NativeLog::default(), Vec::new());
             let Ok(pump) = WindowPump::new(
@@ -1515,7 +1541,29 @@ mod tests {
         let is_main = |record: &t3dd_tasks::ThreadRecord| {
             record.kind == t3dd_tasks::ThreadKind::Attached(t3dd_tasks::AttachedRole::Main)
         };
-        assert!(scheduler.thread_list().iter().any(is_main));
+        // Listed at the class posed, and the class read back said.
+        let listed = scheduler.thread_list();
+        let Some(record) = listed.iter().find(|record| is_main(record)) else {
+            return Err("the main thread is listed".into());
+        };
+        // A class other than the one the role takes by default: the one posed is the one listed.
+        assert_eq!(record.requested, t3dd_topology::ThreadClass::Prompt);
+        assert_eq!(class_of(record.read_back), read_on_loop.recv()?);
+        for at in 0..u64::from(POSTED_TASKS) {
+            scheduler.spawn_fixed(
+                &COUNTED,
+                t3dd_tasks::TaskPayload([at, 0, 0, 0]),
+                t3dd_tasks::Band::Frame,
+            )?;
+        }
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            TASKS_RAN.load(Ordering::SeqCst) == POSTED_TASKS
+        }));
+        assert_eq!(
+            TASKS_ON_LOOP.load(Ordering::SeqCst),
+            0,
+            "no task on the loop"
+        );
         super::ask_leave(&client);
         assert!(main.join().unwrap_or(false));
         assert!(!scheduler.thread_list().iter().any(is_main));

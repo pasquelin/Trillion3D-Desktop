@@ -505,7 +505,7 @@ struct TableSlot {
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,
     /// Marked due at the passage whose time reached its turn: what the writer of the tests reads.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     due: bool,
 }
 
@@ -688,7 +688,7 @@ impl WindowTable {
     /// Poses or takes off the time of the turn asked for `window` (16.17 (n) (3)): the nearest
     /// computed again. Its only caller in this lot is the writer of the tests; the line of the
     /// hook of the main thread (`fenetre-systeme`) calls it in the module shipped.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) fn ask_turn_at(&mut self, window: WindowId, at: Option<Nanos>) {
         let Some(slot) = self.slots.get_mut(index_of(window)) else {
             return;
@@ -715,7 +715,7 @@ impl WindowTable {
         for slot in &mut self.slots {
             if slot.turn_at.is_some_and(|at| at <= now) {
                 slot.turn_at = None;
-                #[cfg(any(test, feature = "conformance"))]
+                #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
                 {
                     slot.due = true;
                 }
@@ -726,7 +726,7 @@ impl WindowTable {
 
     /// The windows marked due at this passage, their marks taken off: what (b) of the order of a
     /// passage serves.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) fn take_due(&mut self, out: &mut Vec<WindowId>) {
         for slot in &mut self.slots {
             if core::mem::take(&mut slot.due)

@@ -40,7 +40,7 @@ use crate::client::{AttentionKind, WindowChange, WindowMode, WindowSpec};
 use crate::codes;
 use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan};
 use crate::display::{
-    DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable, HdrCaps,
+    DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
 
 /// Fixed (math): the millihertz of a hertz.
@@ -82,7 +82,7 @@ enum ButtonNumbers {
 impl ButtonNumbers {
     /// The numbering of the loop `event_loop`.
     fn of(event_loop: &EventLoop<()>) -> Self {
-        match wayland_session(event_loop) {
+        match system::wayland_session(event_loop) {
             None => Self::Position,
             Some(true) => Self::Evdev,
             Some(false) => Self::X11,
@@ -90,8 +90,11 @@ impl ButtonNumbers {
     }
 }
 
-/// Whether the loop `event_loop` runs on Wayland rather than X11, read once, on the systems that
-/// have both.
+// The code of each system, in a module of its own (`07-conventions-rust.md`): the identity of a
+// display, and the session of X11 or Wayland.
+#[cfg(target_os = "macos")]
+#[path = "winit_backend/macos.rs"]
+mod system;
 #[cfg(all(
     unix,
     not(any(
@@ -101,24 +104,22 @@ impl ButtonNumbers {
         target_os = "redox"
     ))
 ))]
-fn wayland_session(event_loop: &EventLoop<()>) -> Option<bool> {
-    use winit::platform::wayland::EventLoopExtWayland as _;
-    Some(event_loop.is_wayland())
-}
-
-/// None of X11 nor Wayland on the other systems.
-#[cfg(not(all(
-    unix,
-    not(any(
-        target_vendor = "apple",
-        target_os = "android",
-        target_os = "emscripten",
-        target_os = "redox"
-    ))
+#[path = "winit_backend/free_unix.rs"]
+mod system;
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        unix,
+        not(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "redox"
+        ))
+    )
 )))]
-fn wayland_session(_event_loop: &EventLoop<()>) -> Option<bool> {
-    None
-}
+#[path = "winit_backend/elsewhere.rs"]
+mod system;
 
 /// What wakes the loop of winit: its proxy, which posts an event of ours.
 struct ProxyWaker(EventLoopProxy<()>);
@@ -134,7 +135,7 @@ impl LoopWaker for ProxyWaker {
 /// passages winit began because the time of `WaitUntil` was reached, the passages ended, and how
 /// the loop waits after each passage, as `ActiveEventLoop::control_flow` reads it back. Behind the
 /// option of the tests only: the loop shipped counts nothing.
-#[cfg(any(test, feature = "conformance"))]
+#[cfg(any(test, all(feature = "conformance", debug_assertions)))]
 #[derive(Debug, Default)]
 pub struct WaitProbe {
     /// The passages begun with `StartCause::ResumeTimeReached`.
@@ -150,7 +151,7 @@ pub struct WinitBackend {
     event_loop: EventLoop<()>,
     waker: Arc<ProxyWaker>,
     buttons: ButtonNumbers,
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     probe: Arc<WaitProbe>,
 }
 
@@ -182,13 +183,13 @@ impl WinitBackend {
             event_loop,
             waker,
             buttons,
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             probe: Arc::default(),
         })
     }
 
     /// What the tests read of the loop.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub fn probe(&self) -> Arc<WaitProbe> {
         Arc::clone(&self.probe)
     }
@@ -214,7 +215,7 @@ impl WindowBackend for WinitBackend {
             windows: HashMap::new(),
             buttons: self.buttons,
             posed: None,
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             probe: Arc::clone(&self.probe),
         };
         self.event_loop.run_app(&mut app).map_err(|error| {
@@ -264,7 +265,7 @@ struct App<'a> {
     buttons: ButtonNumbers,
     /// The time of the turn last posed as `WaitUntil`; `None` for `Wait`.
     posed: Option<Nanos>,
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     probe: Arc<WaitProbe>,
 }
 
@@ -281,7 +282,7 @@ fn winit_id(id: NativeWindowId) -> winit::window::WindowId {
 impl App<'_> {
     /// Notes a passage for the tests, and how the loop waits after it, read back from winit once
     /// the wait of this passage is written.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     fn note_passage(&self, event_loop: &ActiveEventLoop) {
         use core::sync::atomic::Ordering;
         self.probe.passages.fetch_add(1, Ordering::Relaxed);
@@ -297,7 +298,7 @@ impl App<'_> {
 }
 
 impl ApplicationHandler for App<'_> {
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
             self.probe
@@ -493,7 +494,7 @@ impl ApplicationHandler for App<'_> {
         // (c): the time read again only now, the wait written only when it changed.
         let due = self.host.next_turn_due();
         if due == self.posed {
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             self.note_passage(event_loop);
             return;
         }
@@ -506,7 +507,7 @@ impl ApplicationHandler for App<'_> {
             None => ControlFlow::Wait,
         };
         event_loop.set_control_flow(flow);
-        #[cfg(any(test, feature = "conformance"))]
+        #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         self.note_passage(event_loop);
     }
 
@@ -898,67 +899,39 @@ impl DisplaySource for Natives<'_> {
         // winit 0.30 tells no change of the displays (W5, W6): read again at the events.
         false
     }
+
+    fn reads(&self) -> DisplayReads {
+        // winit reads neither: the boundaries of the systems and the surface read them (§3.8).
+        DisplayReads::default()
+    }
 }
 
 /// The identity of a display: the system's, where winit gives a number (macOS, X11, Wayland),
 /// so that two displays of one model stay two; its name elsewhere, which stays the same when the
 /// display moves on the desktop.
 fn key_of(monitor: &MonitorHandle) -> DisplayKey {
-    key_from(system_identity(monitor), || monitor.name())
+    key_from(system::identity(monitor), || monitor.name())
 }
 
 /// The key of a display of identity `system` given by the system; without one, of its name,
 /// read by `name` only then.
 fn key_from(system: Option<u64>, name: impl FnOnce() -> Option<String>) -> DisplayKey {
-    DisplayKey(system.unwrap_or_else(|| hash_of(&name())))
+    DisplayKey(system.unwrap_or_else(|| stable_hash(name().unwrap_or_default().as_bytes())))
 }
 
-/// A hash of `value`, the same from one run to the next.
-fn hash_of(value: &impl core::hash::Hash) -> u64 {
-    use core::hash::Hasher as _;
-    let mut hasher = std::hash::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
-}
+/// Fixed (format): the offset of the 64-bit hash FNV-1a.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// The identity of `monitor` the system gives (macOS).
-#[cfg(target_os = "macos")]
-fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
-    use winit::platform::macos::MonitorHandleExtMacOS as _;
-    Some(u64::from(monitor.native_id()))
-}
+/// Fixed (format): the prime of the 64-bit hash FNV-1a.
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// The identity of `monitor` the system gives (X11 or Wayland: the same call reads either).
-#[cfg(all(
-    unix,
-    not(any(
-        target_vendor = "apple",
-        target_os = "android",
-        target_os = "emscripten",
-        target_os = "redox"
-    ))
-))]
-fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
-    use winit::platform::x11::MonitorHandleExtX11 as _;
-    Some(u64::from(monitor.native_id()))
-}
-
-/// No identity given by the system as a number (Windows gives the name of the output, which the
-/// name says already): the name says the display.
-#[cfg(not(any(
-    target_os = "macos",
-    all(
-        unix,
-        not(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "emscripten",
-            target_os = "redox"
-        ))
-    )
-)))]
-fn system_identity(_monitor: &MonitorHandle) -> Option<u64> {
-    None
+/// The 64-bit hash FNV-1a of `bytes`: a published algorithm, the same from one version of the
+/// engine and of Rust to the next, so that a key made of a name lasts (a display a setting
+/// names).
+fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(FNV_OFFSET, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
+    })
 }
 
 /// What is read of `monitor` through winit: its cadence from its millihertz, as a fraction;
@@ -1326,7 +1299,7 @@ mod tests {
 
     use super::{
         ButtonNumbers, Held, USAGES, button_of, cursor_steps, held_of, held_target, key_from,
-        left_target, minimized_after_resize, usage_of,
+        left_target, minimized_after_resize, stable_hash, usage_of,
     };
     use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
     use crate::display::DisplayKey;
@@ -1424,6 +1397,13 @@ mod tests {
             Some(PhysicalPosition::new(50, 25))
         );
         assert_eq!(left_target(Held::BySystem, size, last), None);
+    }
+
+    #[test]
+    fn the_hash_of_a_name_is_the_published_one() {
+        // The values the authors of FNV-1a publish for the empty text and for « a ».
+        assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(stable_hash(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub mod backend;
 pub mod button_plan;
 pub mod client;
 pub(crate) mod commands;
-#[cfg(any(test, feature = "conformance"))]
+#[cfg(any(test, all(feature = "conformance", debug_assertions)))]
 pub mod conformance;
 pub mod cursor;
 pub mod display;
@@ -38,8 +38,8 @@ pub(crate) mod window;
 pub mod winit_backend;
 
 pub use backend::{
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, PumpReport,
-    WheelUnit, WindowBackend, WindowError,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
+    WindowBackend, WindowError,
 };
 pub use button_plan::{
     ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
@@ -51,8 +51,8 @@ pub use client::{
 };
 pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
-    DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplaySource, DisplayTable,
-    HdrCaps,
+    DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
+    DisplayTable, HdrCaps,
 };
 pub use full_screen_exit::{
     BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,

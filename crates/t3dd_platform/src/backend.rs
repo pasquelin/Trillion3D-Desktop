@@ -248,15 +248,6 @@ pub trait NativeWindows {
     fn displays(&mut self) -> &mut dyn DisplaySource;
 }
 
-/// What a loop did, given back when it leaves.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct PumpReport {
-    /// The passages of the loop that applied requests.
-    pub request_turns: u64,
-    /// The events of the system received.
-    pub events: u64,
-}
-
 /// A refusal of the window system or of the shared code, with its code.
 #[derive(Clone, PartialEq)]
 pub struct WindowError(pub EngineError);

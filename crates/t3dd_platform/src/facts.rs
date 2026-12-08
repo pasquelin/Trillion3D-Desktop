@@ -10,7 +10,7 @@ use t3dd_settings::fact_names::{
 
 use crate::backend::PAIR;
 use crate::client::WindowId;
-use crate::display::{DisplayInfo, pack};
+use crate::display::{DisplayInfo, DisplayReads, pack};
 
 /// The facts the module `window` gives.
 pub(crate) const FACTS: &[&str] = &[
@@ -20,10 +20,12 @@ pub(crate) const FACTS: &[&str] = &[
     DISPLAY_ANY_VARIABLE_REFRESH,
 ];
 
-/// The facts of `displays`: each with its value, `None` when the displays do not say it (no
-/// cadence read: never assumed).
+/// The facts of `displays`, as `reads` says the source read them: each with its value, `None`
+/// when the displays do not say it (no cadence read, no high range nor variable refresh read:
+/// never assumed).
 pub(crate) fn display_facts(
     displays: &[DisplayInfo],
+    reads: DisplayReads,
 ) -> [(&'static str, Option<FactValue>); FACTS.len()] {
     let count = u64::try_from(displays.len()).unwrap_or(u64::MAX);
     let max_refresh = displays
@@ -35,13 +37,15 @@ pub(crate) fn display_facts(
         (DISPLAY_MAX_REFRESH_HZ, max_refresh.map(FactValue::Float)),
         (
             DISPLAY_ANY_HDR,
-            Some(FactValue::Bool(displays.iter().any(|d| d.hdr.is_hdr()))),
+            reads
+                .hdr
+                .then(|| FactValue::Bool(displays.iter().any(|d| d.hdr.is_hdr()))),
         ),
         (
             DISPLAY_ANY_VARIABLE_REFRESH,
-            Some(FactValue::Bool(
-                displays.iter().any(|d| d.variable_range.is_some()),
-            )),
+            reads
+                .variable_range
+                .then(|| FactValue::Bool(displays.iter().any(|d| d.variable_range.is_some()))),
         ),
     ]
 }
@@ -105,7 +109,7 @@ mod tests {
     use t3dd_settings::FactValue;
 
     use super::display_facts;
-    use crate::display::{DisplayInfo, DisplayKey, HdrCaps};
+    use crate::display::{DisplayInfo, DisplayKey, DisplayReads, HdrCaps};
 
     #[test]
     fn the_facts_say_what_is_read_and_nothing_assumed() {
@@ -119,10 +123,18 @@ mod tests {
             variable_range: None,
             hdr: HdrCaps::default(),
         };
-        let facts = display_facts(&[plain]);
+        let all = DisplayReads {
+            hdr: true,
+            variable_range: true,
+        };
+        let facts = display_facts(&[plain], all);
         assert_eq!(facts[0].1, Some(FactValue::Unsigned(1)));
         assert_eq!(facts[1].1, None);
         assert_eq!(facts[2].1, Some(FactValue::Bool(false)));
+        // A source that reads neither: the two facts absent, never false.
+        let facts = display_facts(&[plain], DisplayReads::default());
+        assert_eq!(facts[2].1, None);
+        assert_eq!(facts[3].1, None);
         let fast = DisplayInfo {
             nominal: Some(Rate::whole(120)),
             variable_range: Some((NanoDuration(8_333_333), NanoDuration(41_666_667))),
@@ -132,7 +144,7 @@ mod tests {
             },
             ..plain
         };
-        let facts = display_facts(&[plain, fast]);
+        let facts = display_facts(&[plain, fast], all);
         assert!(matches!(facts[1].1, Some(FactValue::Float(hz)) if hz > 119.0 && hz < 121.0));
         assert_eq!(facts[2].1, Some(FactValue::Bool(true)));
         assert_eq!(facts[3].1, Some(FactValue::Bool(true)));

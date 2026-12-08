@@ -148,6 +148,19 @@ pub trait DisplaySource {
     /// Whether the system notifies a change of the displays (then they are read again on its
     /// notice; otherwise at the events of a window and at a request).
     fn notifies_changes(&self) -> bool;
+
+    /// What this source reads of a display past its place, size, scale and cadence: the facts
+    /// of what it does not read are absent, never `false`.
+    fn reads(&self) -> DisplayReads;
+}
+
+/// What a source of displays reads of the high range and of the variable refresh.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct DisplayReads {
+    /// It reads the headroom of the high range of each display.
+    pub hdr: bool,
+    /// It reads the range of the variable refresh of each display.
+    pub variable_range: bool,
 }
 
 /// What changed between two reads of the displays.
@@ -447,6 +460,8 @@ impl DisplayListView<'_> {
 pub(crate) struct DisplayKeeper {
     kept: DisplayTable,
     read: DisplayTable,
+    /// What the source read last.
+    reads: DisplayReads,
 }
 
 impl DisplayKeeper {
@@ -455,6 +470,7 @@ impl DisplayKeeper {
         Self {
             kept: DisplayTable::new(capacity),
             read: DisplayTable::new(capacity),
+            reads: DisplayReads::default(),
         }
     }
 
@@ -466,6 +482,7 @@ impl DisplayKeeper {
         board: &DisplayBoard,
     ) -> DisplayChanges {
         board.set_notified(source.notifies_changes());
+        self.reads = source.reads();
         self.read.clear();
         if source.read(&mut self.read) == DisplayReadOutcome::NoDisplay {
             self.read.clear();
@@ -484,6 +501,11 @@ impl DisplayKeeper {
     /// The displays as last read.
     pub(crate) fn kept(&self) -> &[DisplayInfo] {
         self.kept.displays()
+    }
+
+    /// What the source read last.
+    pub(crate) fn reads(&self) -> DisplayReads {
+        self.reads
     }
 }
 
@@ -530,6 +552,10 @@ mod tests {
 
         fn notifies_changes(&self) -> bool {
             false
+        }
+
+        fn reads(&self) -> super::DisplayReads {
+            super::DisplayReads::default()
         }
     }
 

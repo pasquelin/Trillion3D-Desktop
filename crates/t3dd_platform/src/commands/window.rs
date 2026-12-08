@@ -240,8 +240,8 @@ pub(crate) struct WindowStatus {
     pub synthetic_keys: u64,
     /// The batches of requests the loop applied.
     pub request_turns: u64,
-    /// The reads of the displays that gave the previous list.
-    pub display_reads_stale: u64,
+    /// The reads of the displays that gave the previous list (`window.display_read_stale`).
+    pub display_read_stale: u64,
     /// Whether the loop left on a fault: no window is made or changed until the engine starts
     /// again.
     pub loop_failed: bool,
@@ -461,7 +461,7 @@ impl WindowState {
             refused: count(&shared.counts.refused),
             synthetic_keys: count(&shared.counts.synthetic_keys),
             request_turns: count(&shared.counts.request_turns),
-            display_reads_stale: shared.displays.stale_reads(),
+            display_read_stale: shared.displays.stale_reads(),
             loop_failed: shared.link.failed.load(Ordering::Relaxed),
             main_thread_class: shared
                 .link
@@ -691,6 +691,17 @@ mod tests {
             decorations: true,
             holders: 1,
         }
+    }
+
+    #[test]
+    fn a_set_without_a_change_is_refused() {
+        let state = state();
+        assert_eq!(
+            SetAsked::default()
+                .changes(&state)
+                .map_err(|error| error.0.code),
+            Err(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
     }
 
     #[test]

@@ -24,8 +24,8 @@ use t3dd_settings::FactValue;
 use t3dd_tasks::{AttachedThread, DedicatedClass};
 
 use crate::backend::{
-    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, PumpReport, WheelUnit,
-    WindowBackend, WindowError,
+    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
+    WindowError,
 };
 use crate::client::{
     PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec,
@@ -75,7 +75,7 @@ impl WindowSettings {
 /// the life of the loop and given back as it drops, or, in the tests, a ring of their own.
 enum RingHold {
     Lease(OfferLease),
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     Ring(Box<ProducerRing>),
 }
 
@@ -98,7 +98,7 @@ impl PumpProducers {
     }
 
     /// A ring of the tests.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub fn of_ring(ring: ProducerRing) -> Self {
         Self {
             window: Some(RingHold::Ring(Box::new(ring))),
@@ -109,7 +109,7 @@ impl PumpProducers {
     fn ring(&mut self) -> Option<&mut ProducerRing> {
         match self.window.as_mut()? {
             RingHold::Lease(lease) => lease.value_mut().downcast_mut::<ProducerRing>(),
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             RingHold::Ring(ring) => Some(ring),
         }
     }
@@ -153,7 +153,7 @@ impl WindowPump {
     /// # Errors
     ///
     /// None today: a realisation that cannot run refuses in its own constructor.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub fn new(
         attached: Option<AttachedThread>,
         backend: Box<dyn WindowBackend>,
@@ -193,14 +193,14 @@ impl WindowPump {
 
     /// Puts the writer of the tests in place of the line of the hook of the main thread (16.17
     /// (n) (3)): behind the option of the tests only.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub fn write_turns_with(&mut self, writer: crate::conformance::CountingWriter) {
         self.core.turn_writer = Some(Box::new(writer));
     }
 
     /// Runs the loop until the engine asks it to leave, or the system ends it; `end` stops the
     /// engine from the loop (a window closed under `window.close_policy = stop`). Returns when the
-    /// loop leaves, what it did; never on iOS, whose callback of exit closes the windows and waits
+    /// loop leaves; never on iOS, whose callback of exit closes the windows and waits
     /// for the stop of the engine. A request to leave received before the loop starts makes it
     /// leave as it starts (`core.md` amendment 46 point 10 (d)). A loop that leaves on a fault
     /// says so on its link: every client refuses then (`window.loop_failed`).
@@ -208,7 +208,7 @@ impl WindowPump {
     /// # Errors
     ///
     /// What made the loop leave on a fault.
-    pub fn run(self, end: &dyn EngineEnd) -> Result<PumpReport, WindowError> {
+    pub fn run(self, end: &dyn EngineEnd) -> Result<(), WindowError> {
         let Self {
             _attached,
             backend,
@@ -220,7 +220,7 @@ impl WindowPump {
         let _set = link.waker.set(backend.waker());
         core::sync::atomic::fence(Ordering::SeqCst);
         if link.leave.load(Ordering::SeqCst) {
-            return Ok(core.report);
+            return Ok(());
         }
         let mut host = RunningHost {
             core: &mut core,
@@ -232,14 +232,14 @@ impl WindowPump {
         if ran.is_err() {
             link.failed.store(true, Ordering::Release);
         }
-        ran.map(|()| core.report)
+        ran
     }
 }
 
 /// The writer of the tests in place of the line of the hook of the main thread (16.17 (n) (3)):
 /// called at (b) of the order of a passage for each window marked due; it counts those passages
 /// itself, and gives the next time to ask, as a hook would.
-#[cfg(any(test, feature = "conformance"))]
+#[cfg(any(test, all(feature = "conformance", debug_assertions)))]
 pub(crate) trait TurnWriter {
     /// The turn of `window` came at `now`: the next time to ask for it, or none.
     fn served(&mut self, window: WindowId, now: Nanos) -> Option<Nanos>;
@@ -258,10 +258,9 @@ pub(crate) struct PumpCore {
     displays_dirty: bool,
     /// Whether the devices of the window are attached on the ring of this life.
     started: bool,
-    report: PumpReport,
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     due: Vec<WindowId>,
 }
 
@@ -286,10 +285,9 @@ impl PumpCore {
             outlets,
             displays_dirty: true,
             started: false,
-            report: PumpReport::default(),
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             due: Vec::with_capacity(settings.max.get()),
             shared,
         }
@@ -332,13 +330,11 @@ impl PumpCore {
         };
         self.close_all(out);
         self.finish();
-        // The state of a life replaced; that of the loop (its report, its writer of turns) kept.
-        let report = self.report;
-        #[cfg(any(test, feature = "conformance"))]
+        // The state of a life replaced; that of the loop (its writer of turns) kept.
+        #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         let writer = self.turn_writer.take();
         *self = Self::new(*next, self.clock);
-        self.report = report;
-        #[cfg(any(test, feature = "conformance"))]
+        #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         {
             self.turn_writer = writer;
         }
@@ -369,7 +365,6 @@ impl PumpCore {
     /// An event of the system.
     fn event(&mut self, event: &PlatformEvent<'_>, at: Nanos, end: &dyn EngineEnd) {
         self.start();
-        self.report.events += 1;
         match *event {
             PlatformEvent::Key {
                 window,
@@ -584,7 +579,7 @@ impl PumpCore {
                 Request::Change { id, changes } => self.change(id, &changes, out),
                 Request::Destroy { id } => self.close(id, out),
                 Request::RereadDisplays => self.displays_dirty = true,
-                #[cfg(any(test, feature = "conformance"))]
+                #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
                 Request::AskTurn { id, at } => self.table.ask_turn_at(id, Some(at)),
             }
         }
@@ -600,7 +595,6 @@ impl PumpCore {
             self.producers = PumpProducers::none();
         }
         if applied {
-            self.report.request_turns += 1;
             self.shared
                 .counts
                 .request_turns
@@ -614,7 +608,7 @@ impl PumpCore {
             let now = self.clock.now();
             self.table.mark_due(now);
             // (b): the line of the hook — here, the writer of the tests.
-            #[cfg(any(test, feature = "conformance"))]
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             self.serve_due(now);
         }
     }
@@ -671,7 +665,7 @@ impl PumpCore {
     }
 
     /// (b) of the order of a passage, by the writer of the tests.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     fn serve_due(&mut self, now: Nanos) {
         let mut due = core::mem::take(&mut self.due);
         due.clear();
@@ -693,7 +687,7 @@ impl PumpCore {
             .fetch_add(1, Ordering::Relaxed);
         let kept = self.displays.kept();
         if let Some(outbox) = &self.outlets.facts {
-            for (name, value) in facts::display_facts(kept) {
+            for (name, value) in facts::display_facts(kept, self.displays.reads()) {
                 // A refusal of the outbox (the life of the module ended) changes nothing here.
                 let _refused = outbox.publish(name, value.unwrap_or(FactValue::Absent));
             }
