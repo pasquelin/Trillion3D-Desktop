@@ -83,6 +83,8 @@ impl ChannelDecls {
 trait ChannelLane: Any + Send {
     /// The values written.
     fn written(&self) -> usize;
+    /// The values it holds without growing.
+    fn room(&self) -> usize;
     /// Empties it, its capacity kept.
     fn recycle(&mut self);
     /// Gives back its capacity above `keep` values and above the values held; returns the
@@ -93,6 +95,10 @@ trait ChannelLane: Any + Send {
 impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
     fn written(&self) -> usize {
         self.len()
+    }
+
+    fn room(&self) -> usize {
+        self.capacity()
     }
 
     fn recycle(&mut self) {
@@ -229,16 +235,19 @@ impl SlotChannels {
         }
     }
 
-    /// Empties every lane and gives back its capacity above `keep` values; returns the bytes
-    /// given back. Off the frame, on a slot at rest: the lanes stay, with the room of their
-    /// index, for the next lot. The trim (node S5) is to call it; it does not yet.
-    pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
-        self.restart();
-        self.lanes
-            .iter_mut()
-            .flatten()
-            .map(|kept| kept.values.release_capacity(keep))
-            .sum()
+    /// Empties every lane and gives back its capacity above what `share` keeps of it; returns
+    /// the bytes given back. On a free slot, at the trim of the lot of service (node S5): the
+    /// lanes stay, with the room of their index, for the next lot.
+    pub(crate) fn release_capacity_keeping(&mut self, share: super::lanes::TrimShare) -> usize {
+        self.closed = 0;
+        let mut given = 0;
+        for kept in self.lanes.iter_mut().flatten() {
+            let keep = share.kept(kept.values.written(), kept.values.room());
+            kept.values.recycle();
+            kept.ends.clear();
+            given += kept.values.release_capacity(keep);
+        }
+        given
     }
 }
 

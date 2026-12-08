@@ -192,6 +192,31 @@ even when nothing changes: the choice for a bench, or for effects of output a pr
 declare. Until the presentation gives each window its setting, a stage draws by a rule of
 transition, `while_awake`: an image whenever a track is awake or a step waits for it.
 
+## Giving memory back
+
+A track gives memory back only at a lot of service that asks for a trim (the facade asks it
+when the trim is due or memory runs short), never in a step or an image, and never on the
+thread of the loop: everything below runs on a worker.
+
+- **The stores of its world.** A graph of service compiled for the world of the track
+  (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
+  columns, run in parallel, which give back the emptied chunks past the spare ones. Without a
+  trim asked, each reads one flag and walks nothing: a lot of service without a trim allocates
+  nothing and touches no store. The graph of service stays bound to the world without holding
+  it: the mode of authority of the world still changes while it is bound.
+- **The rest of the world** (queues, lists, the log, the resources), by `World::trim`.
+- **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
+  held. A trim gives back what passes the need of the last lot of each free slot, and keeps
+  `frame.pipeline.trim_keep_permille` thousandths of that need (1 000 by default: a lot of the
+  same size allocates nothing after the trim). Lower it to give more back for a track set
+  aside, to 0 to give everything back; it takes effect at the next trim. A second trim before
+  a lot uses the slot again keeps the same need: it gives nothing more at the same share, and
+  down to the lower share when you lowered it. Where memory given
+  back never returns to the system (`memory.returns_to_system` false, the web), the slots keep
+  their room: giving it would return nothing.
+
+The journal says, at each trim, what the stores, the world and the free slots gave back.
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.

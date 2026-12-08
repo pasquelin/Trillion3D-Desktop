@@ -118,10 +118,13 @@ fn compile_with_gives_the_graph_compile_gives() {
         let rig = Rig::new(1, &FrameSettings::default());
         let compiler = rig.scheduler.graph_compiler();
         let service = |template: Result<_, _>| match template {
-            Ok(compiled) => match t3dd_frame::service::CompiledService::bind(compiled) {
-                Ok(graph) => (installed_names(&rig.scheduler, graph.graph), graph.main),
-                Err(refused) => panic!("the graph of service binds: {}", refused.error),
-            },
+            // Compiled for no world: bound to a world of the tests it leaves at once.
+            Ok(compiled) => {
+                match t3dd_frame::service::CompiledService::bind(compiled, &mut tally_world()) {
+                    Ok(graph) => (installed_names(&rig.scheduler, graph.graph), graph.main),
+                    Err(refused) => panic!("the graph of service binds: {}", refused.error),
+                }
+            }
             Err(error) => panic!("the graph of service compiles: {error}"),
         };
         let assembled: Vec<&str> = with_four(ServiceTemplate::track())

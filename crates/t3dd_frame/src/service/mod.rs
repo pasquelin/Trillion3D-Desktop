@@ -17,8 +17,16 @@
 //!   deadline of the settings service, `next_due`, and of the due of service of the modules,
 //!   `MainServiceLoad::modules_due`). S1, S2 and the
 //!   hook are in the graph of the main track only: only its lot carries the service. The nodes
-//!   of the modules and of the scene (S3, S4) belong to their lots. S5 trims the world of the
-//!   track (`World::trim`) when the demand of the lot carries the trim, and only then.
+//!   of the modules and of the scene (S3, S4) belong to their lots. A graph compiled for the
+//!   world of its track (`ServiceTemplate::for_world`) holds, before S5, a node that asks the
+//!   trim of the stores when the demand of the lot carries it, then one parallel node per store
+//!   (`trim_nodes`), which walks nothing without that request. S5 lets the request down, trims
+//!   the world of the track (`World::trim`) and gives back the room of the lanes of the free
+//!   slots the conductor lent the lot above their need (`frame.pipeline.trim_keep_permille`),
+//!   when the demand of the lot carries the trim, and only then.
+//! - **Bound to the world.** A graph of service binds to the world of its track on a binding of
+//!   its storage (node S6, or S2 for a track being born): the nodes of the stores take a share of
+//!   upkeep, which leaves the mode of authority of the world free to change.
 //! - **Lent without a lock.** The settings service, the state of S2 and the source of the
 //!   saves travel in the lot of the main track (`MainServiceLoad`), given once by
 //!   `FrameConductor::set_settings_service`: each node reaches them through the owned input,

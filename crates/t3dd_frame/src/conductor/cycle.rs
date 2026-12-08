@@ -2894,6 +2894,9 @@ impl FrameConductor {
         );
         entry.flight = None;
         self.touched.track(track);
+        // The free slots a lot that trimmed carried are free again, before a reload of the ring
+        // waits for its slots at home.
+        entry.ring.take_back_lent(&mut lot.service.trim_slots);
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
         // A stage added while the lot was out: its steps per image now, as a track at home took
@@ -3976,6 +3979,12 @@ impl FrameConductor {
                 .flatten();
             lot.service.costs_due = costs_due;
             lot.service.clock_reload = entry.clock_reload;
+            // A lot that trims, where memory given back returns to the system, carries the free
+            // slots of the track: node S5 gives back their room on the worker (`frame.md`
+            // amendment 21 point 5). Two exchanges of lists, never a memory given back here.
+            if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
+                entry.ring.lend_free(&mut lot.service.trim_slots);
+            }
             lot.service.bundle = Some(bundle);
             lot.service.main = main;
             if let Some(sim) = self.tracks.get(track) {
@@ -4028,6 +4037,7 @@ impl FrameConductor {
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
+                    entry.ring.take_back_lent(&mut lot.service.trim_slots);
                     if let Some(mut bundle) = lot.service.bundle.take() {
                         // The places reserved for its births are free again.
                         for birth in &mut bundle.births {
