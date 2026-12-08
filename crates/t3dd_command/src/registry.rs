@@ -6,10 +6,14 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{
+    AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::sync::OnceLock;
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
+use t3dd_base::{
+    HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, SessionSeed, TrackId,
+};
 use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing};
 
 use crate::catalog::{self, Catalog, CatalogEntry};
@@ -19,7 +23,7 @@ use crate::decl::{
 };
 use crate::envelope::Envelope;
 use crate::error::{CommandError, RegistrationError, built, refused};
-use crate::events::EventHub;
+use crate::events::{EventHub, TopicId};
 use crate::gate::Confirmations;
 use crate::grammar::{
     self, ceded_owner, check_command_name, check_topic_name, domain_of, is_core_domain,
@@ -48,7 +52,9 @@ pub struct HostFacts {
     pub profile: HostProfile,
     /// The output of its preparation.
     pub output: ShippedOutput,
-    /// What it can do (no window, no GPU in a headless host).
+    /// What it can do (no window, no GPU in a headless host): the set the registry starts
+    /// with, which node S3 then sets again as modules are installed and stopped
+    /// (`Registry::set_capabilities`).
     pub capabilities: Capabilities,
     /// The fact `host.caller_may_wait`: when false, every bounded wait is a null wait.
     pub caller_may_wait: bool,
@@ -82,6 +88,17 @@ pub(crate) struct Command {
     pub(crate) module: Option<u16>,
     /// The generation of the catalogue it appeared in.
     pub(crate) generation: u64,
+    /// For a command whose end is an event: its topics, found at the freeze.
+    pub(crate) ending: Option<EndingTopics>,
+}
+
+/// The topics of the end of a command whose end is an event, found at the freeze.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct EndingTopics {
+    /// The topic that says the request is applied.
+    pub(crate) done: TopicId,
+    /// The topic that says it failed, when it can.
+    pub(crate) failed: Option<TopicId>,
 }
 
 /// The table of the tracks: a lock-free table that only grows, indexed by the number of the
@@ -216,6 +233,17 @@ pub struct Registry {
     pub(crate) by_name: FastMap<&'static str, CommandId>,
     pub(crate) modules: Box<[ModuleState]>,
     pub(crate) directory: &'static [KnownModule],
+    /// The modules whose switch needs the scope `admin` (`RegistryBuilder::admin_switched`):
+    /// read by the gate for a command that switches a module, and for no other.
+    pub(crate) admin_switched: &'static [ModuleName],
+    /// The capabilities in force, as the bits of `Capabilities`: those of the host at the
+    /// freeze, then the set node S3 writes at an install or a stop
+    /// (`Registry::set_capabilities`). Read by the gate for a command that requires one, and
+    /// for no other.
+    capabilities: AtomicU16,
+    /// The waits of an end gone whose module is still to be told (`EndingAnswer::ended`):
+    /// filled by the wait as it goes, however it goes, emptied by the registry off every frame.
+    pub(crate) endings_owed: std::sync::Arc<crate::jobs::EndingsOwed>,
     pub(crate) catalog: Catalog,
     pub(crate) search: SearchIndex,
     pub(crate) live: LiveSettings,
@@ -261,7 +289,8 @@ pub struct Registry {
     /// by the conductor when it finds it raised without work (`global_wake_taken`). Its own
     /// mark, never the one of the main track: the service lot of the main track serves that
     /// work, never the simulation of that track. One wake at most between two lowerings.
-    pub(crate) global_wake_asked: AtomicBool,
+    /// Shared with the waits of an end, whose module told late is work of node S2.
+    pub(crate) global_wake_asked: std::sync::Arc<AtomicBool>,
     /// The boundary or node 2 of a track ended with answers waiting for room in the outbound
     /// queue: raised by them, lowered by the one take of an envelope that wakes the service
     /// for them (`outbound_room_made`). One wake per take at most, never a lot for nothing.
@@ -286,8 +315,9 @@ pub struct Registry {
     /// elements carry the mark `Envelope::counted`. Read and written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the service when work comes for it, a call deposited included
-    /// (`set_service_waker`): none by default.
-    pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
+    /// (`set_service_waker`): none by default. Shared with the waits of an end, which wake it
+    /// when they go without the registry at hand.
+    pub(crate) service_waker: std::sync::Arc<OnceLock<Box<dyn ServiceWaker>>>,
     /// The reader of the record of the global commands, set when its ring is opened
     /// (`open_global_record`); read by the commands of the session, never by a frame.
     pub(crate) global_record:
@@ -404,6 +434,8 @@ pub(crate) struct BoundaryLeft {
 /// facade freezes it before the first frame.
 pub struct RegistryBuilder {
     directory: &'static [KnownModule],
+    /// The modules whose switch needs the scope `admin`; none until given.
+    admin_switched: &'static [ModuleName],
     settings: CommandSettingsValues,
     host: HostFacts,
     /// The name of the project the host runs (`project`); empty until it is given.
@@ -421,6 +453,9 @@ pub struct RegistryBuilder {
     previous: Option<(u64, Vec<(&'static str, u64)>)>,
     /// The states published, one per type.
     published: Vec<Box<dyn Any + Send + Sync>>,
+    /// The capabilities in force of the registry this one replaces (`after`); those of the
+    /// host otherwise.
+    capabilities: Option<Capabilities>,
 }
 
 impl RegistryBuilder {
@@ -433,6 +468,7 @@ impl RegistryBuilder {
     ) -> Self {
         Self {
             directory,
+            admin_switched: &[],
             settings: settings.clone(),
             host,
             project: Box::default(),
@@ -444,6 +480,21 @@ impl RegistryBuilder {
             clock: None,
             previous: None,
             published: Vec::new(),
+            capabilities: None,
+        }
+    }
+
+    /// The modules whose switch needs the scope `admin` (their manifest says
+    /// `switch-scope = "admin"`), which the generated list writes beside the directory
+    /// (`ADMIN_SWITCHED`, with the lot of the facade that gives it here), given by the facade
+    /// before the freeze. The gate refuses a command
+    /// that switches one of them (`CommandDecl::switches_module`) to a caller without the scope
+    /// `admin`; never given, no module needs it.
+    #[must_use]
+    pub fn admin_switched(self, modules: &'static [ModuleName]) -> Self {
+        Self {
+            admin_switched: modules,
+            ..self
         }
     }
 
@@ -492,6 +543,8 @@ impl RegistryBuilder {
     /// The registry this one replaces (a reload): the commands new since it are of a new
     /// generation, and a connection that saw the old one asks a person before calling them.
     pub fn after(&mut self, previous: &Registry) -> &mut Self {
+        // The capabilities in force carry over: the modules installed did not change.
+        self.capabilities = Some(previous.capabilities());
         self.previous = Some((
             previous.generation,
             previous
@@ -644,11 +697,22 @@ impl RegistryBuilder {
             .previous
             .as_ref()
             .map_or(1, |(generation, _)| generation + 1);
+        let topic_names: Vec<&'static str> = self
+            .sets
+            .iter()
+            .flat_map(|set| set.topics.iter().map(|topic| topic.name))
+            .collect();
+        let mut endings = Vec::with_capacity(entries.len());
+        for (decl, _) in &entries {
+            endings.push(ending_topics(decl, &topic_names)?);
+        }
         let commands: Box<[Command]> = entries
             .iter()
-            .map(|(decl, module)| Command {
+            .zip(endings)
+            .map(|((decl, module), ending)| Command {
                 decl,
                 module: *module,
+                ending,
                 // A name already known keeps the generation it had; a new one takes this.
                 generation: self
                     .previous
@@ -671,6 +735,9 @@ impl RegistryBuilder {
                 )
             })?);
             by_name.insert(command.decl.name, id);
+        }
+        for command in &commands {
+            check_after_pending(command.decl, &commands, &by_name)?;
         }
         let module_names: Vec<&str> = modules.iter().map(|module| module.name).collect();
         let catalog_entries: Vec<CatalogEntry<'_>> = commands
@@ -754,11 +821,22 @@ impl RegistryBuilder {
             &checkpoint_token,
             self.settings.persist_lock_attempts,
         ));
+        // The wake of the service and its mark, shared with the waits of an end.
+        let service_waker = std::sync::Arc::new(OnceLock::new());
+        let global_wake_asked = std::sync::Arc::new(AtomicBool::new(false));
         let registry = Registry {
             commands,
             by_name,
             modules: modules.into_boxed_slice(),
             directory: self.directory,
+            admin_switched: self.admin_switched,
+            capabilities: AtomicU16::new(
+                self.capabilities.unwrap_or(self.host.capabilities).bits(),
+            ),
+            endings_owed: std::sync::Arc::new(crate::jobs::EndingsOwed::new(
+                std::sync::Arc::clone(&service_waker),
+                std::sync::Arc::clone(&global_wake_asked),
+            )),
             catalog,
             search,
             live: LiveSettings::new(&self.settings),
@@ -772,14 +850,14 @@ impl RegistryBuilder {
             held_starts: BoundedQueue::new(slot_places),
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
-            global_wake_asked: AtomicBool::new(false),
+            global_wake_asked,
             tracks_want_room: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
-            service_waker: OnceLock::new(),
+            service_waker,
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
@@ -830,11 +908,101 @@ impl RegistryBuilder {
 
 impl Drop for Registry {
     /// Its folder of checkpoints, when it holds none, goes with it: inputs and outputs, at
-    /// once, on the thread that drops it, never the thread of a frame.
+    /// once, on the thread that drops it, never the thread of a frame. The modules owed the end
+    /// of a wait are told first.
     fn drop(&mut self) {
+        self.end_owed_endings();
         self.close_checkpoint_folder();
     }
 }
+
+/// Wakes the service by `waker` through `mark`, when the host set a waker: a barrier, then one
+/// read of the mark when a wake is asked already; otherwise one exchange that raises it, and the
+/// one that raised it calls the waker. Whether it woke. The work is in its list before.
+pub(crate) fn wake_by_mark(waker: &OnceLock<Box<dyn ServiceWaker>>, mark: &AtomicBool) -> bool {
+    let Some(waker) = waker.get() else {
+        return false;
+    };
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    waker.wake();
+    true
+}
+
+/// The topics of the end of `decl`, found among `topics` by their names: `None` for a command
+/// whose end is no event; refused for a topic no set declares.
+fn ending_topics(
+    decl: &'static CommandDecl,
+    topics: &[&'static str],
+) -> Result<Option<EndingTopics>, RegistrationError> {
+    let Some(ending) = decl.ending else {
+        return Ok(None);
+    };
+    let find = |name: &str| {
+        topics
+            .iter()
+            .position(|known| *known == name)
+            .and_then(|rank| u16::try_from(rank).ok())
+            .map(TopicId)
+            .ok_or_else(|| {
+                refused(
+                    codes::DECLARATION_INVALID,
+                    format!(
+                        "the command {}: its end waits on the topic {name}, which no module declares",
+                        decl.name
+                    ),
+                )
+            })
+    };
+    Ok(Some(EndingTopics {
+        done: find(ending.done)?,
+        failed: ending.failed.map(find).transpose()?,
+    }))
+}
+
+/// The command that reads the outcome of `decl` again after `pending`: one of the registry, an
+/// `observe` command that takes an argument `invocation`.
+fn check_after_pending(
+    decl: &'static CommandDecl,
+    commands: &[Command],
+    by_name: &FastMap<&'static str, CommandId>,
+) -> Result<(), RegistrationError> {
+    let Some(ending) = decl.ending else {
+        return Ok(());
+    };
+    let reader = by_name
+        .get(ending.after_pending)
+        .and_then(|id| commands.get(id.index()))
+        .map(|command| command.decl);
+    let fits = reader.is_some_and(|reader| {
+        reader.effect() == Effect::Observe
+            && reader
+                .args
+                .field_rank(AFTER_PENDING_ARGUMENT)
+                .and_then(|rank| reader.args.fields.get(rank))
+                .is_some_and(|field| {
+                    (field.kind)().same_type(<u64 as t3dd_reflect::Reflected>::TYPE_DESC)
+                })
+    });
+    if fits {
+        return Ok(());
+    }
+    Err(refused(
+        codes::DECLARATION_INVALID,
+        format!(
+            "the command {}: its outcome is read after `pending` by {}, which is not an observe \
+             command of the registry taking an argument `{AFTER_PENDING_ARGUMENT}`, a number \
+             of 64 bits",
+            decl.name, ending.after_pending
+        ),
+    ))
+}
+
+/// Fixed (format): the argument of the command that reads the outcome of a command whose end
+/// is an event again after `pending`: the number of its invocation.
+pub(crate) const AFTER_PENDING_ARGUMENT: &str = "invocation";
 
 /// Fixed (structure): the ranks of identities each track takes from the source of the
 /// session at its birth (a track does not create 2⁴⁰ objects).
@@ -1074,6 +1242,34 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             ));
         }
     }
+    // A command whose end is an event: the gate sees its handler's answer and waits, so it is
+    // played at once, and of class control (it deposits a request, the module applies it).
+    if decl.ending.is_some()
+        && (decl.phase != crate::decl::Phase::Immediate
+            || decl.scope != Scope::Global
+            || !matches!(decl.entry, Entry::Control(_)))
+    {
+        return Err(invalid(
+            "a command whose end is an event is a global control command played at once \
+             (`scope = global`, `phase = immediate`): it deposits a request its module applies \
+             later, and the gate sees its answer `pending` and waits for its end",
+        ));
+    }
+    // The argument that names the module a command switches: a text of its arguments.
+    if let Some(field) = decl.switches_module {
+        let text = decl
+            .args
+            .field_rank(field)
+            .and_then(|rank| decl.args.fields.get(rank))
+            .is_some_and(|desc| {
+                (desc.kind)().same_type(<String as t3dd_reflect::Reflected>::TYPE_DESC)
+            });
+        if !text {
+            return Err(invalid(
+                "the argument that names the module it switches is not a text of its arguments",
+            ));
+        }
+    }
     if decl.apply.is_some() {
         match decl.entry {
             Entry::Background {
@@ -1298,6 +1494,21 @@ impl Registry {
     /// The facts of the host.
     pub fn host(&self) -> &HostFacts {
         &self.host
+    }
+
+    /// The capabilities in force: those of the host at the freeze, then the last set node S3
+    /// wrote (`set_capabilities`). One atomic read.
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities::of_bits(self.capabilities.load(Ordering::Acquire))
+    }
+
+    /// Sets the capabilities in force: written by node S3 of the service lot, at an install or
+    /// a stop of a module only, with the set made again (those of the kind of host, plus those
+    /// of the modules installed, less those they withhold). The gate reads them for a command
+    /// that requires one.
+    pub fn set_capabilities(&self, capabilities: Capabilities) {
+        self.capabilities
+            .store(capabilities.bits(), Ordering::Release);
     }
 
     /// The name of the project the host runs (`RegistryBuilder::project`); empty when none was
@@ -1562,19 +1773,9 @@ impl Registry {
         self.wake_by_mark(&self.global_wake_asked)
     }
 
-    /// Wakes the service through `mark`, when the host set a waker: a barrier, then one read
-    /// of the mark when a wake is asked already; otherwise one exchange that raises it, and
-    /// the one that raised it calls the waker. Whether it woke.
+    /// Wakes the service through `mark` (`wake_by_mark`).
     fn wake_by_mark(&self, mark: &AtomicBool) -> bool {
-        let Some(waker) = self.service_waker.get() else {
-            return false;
-        };
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed) {
-            return false;
-        }
-        waker.wake();
-        true
+        wake_by_mark(&self.service_waker, mark)
     }
 
     /// Whether the work of node S2 asks for the service lot of the main track, for the
@@ -1764,10 +1965,12 @@ impl Registry {
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: commands or ends of jobs in the global queue, ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose
-    /// `pending` now finds room, or room made for what waits for it. A few atomic reads, no
-    /// lock. A command that waits for what a job holds (`Prepared::Later`) is no work.
+    /// `pending` now finds room, room made for what waits for it, or a wait of an end gone whose
+    /// module is still to be told. A few atomic reads, no lock. A command that waits for what a
+    /// job holds (`Prepared::Later`) is no work.
     pub fn global_work(&self) -> bool {
-        !self.global_queue.is_empty()
+        self.endings_owed.owes()
+            || !self.global_queue.is_empty()
             || !self.global_front.is_empty()
             || !self.poses.is_empty()
             || !self.ends_from_workers.is_empty()

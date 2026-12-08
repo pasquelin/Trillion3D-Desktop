@@ -109,6 +109,13 @@ impl InvocationId {
         source: SourceId::ENGINE,
         seq: 0,
     };
+
+    /// The call as one number, the number of its source above its rank: what a command that
+    /// reads the outcome of a call again takes (`module.get_switch_outcome`), and what the help
+    /// of its `pending` names.
+    pub const fn number(self) -> u64 {
+        ((self.source.number as u64) << u32::BITS) | self.seq as u64
+    }
 }
 
 impl fmt::Display for InvocationId {

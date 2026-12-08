@@ -63,6 +63,9 @@ t3dd_base::error_codes! {
     /// The preparation of a prepared command answered `pending` alone: a preparation answers
     /// for good (`done`, `unchanged`) or starts a job, never leaves its call without an answer.
     pub PREPARED_ANSWER_INVALID = "command.prepared_answer_invalid";
+    /// Internal: a handler noted that its end is an event (`ControlCtx::end_on_event`) for a
+    /// command that declares no `ending`, or where the gate does not wait for it.
+    pub ENDING_UNDECLARED = "command.ending_undeclared";
     /// A command of global scope sent by a system.
     pub NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
     /// A defect of the engine.
