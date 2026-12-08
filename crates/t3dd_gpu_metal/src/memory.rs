@@ -727,6 +727,7 @@ impl ObjectBackend for MetalDevice {
         // F1: two reads of the boundary, without a message to Metal.
         let (slots, spent_slots) = self.bridge().object_slots();
         NativeTableReading {
+            // A count of places never past `u64`: the conversion saturates, it never fails.
             slots: u64::try_from(slots).unwrap_or(u64::MAX),
             spent_slots,
             reached_epoch: Some(self.bridge().reached_epoch()),

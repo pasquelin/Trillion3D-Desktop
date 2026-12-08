@@ -93,7 +93,9 @@ impl ReferenceLevers {
 
     /// Asks a service point of the device set, from inside this one, and counts it when it found
     /// this one running: everything it says is what a service point says then, the requests
-    /// waiting aside. Nothing when no device is set, or when it is gone.
+    /// waiting aside. Nothing when no device is set, or when it is gone. The count holds because
+    /// this runs inside the service of the realization, which `serve_objects` calls under its
+    /// lock: the nested call can only find that lock taken.
     pub(super) fn serve_inside(&self) {
         let Some(device) = self.serve_inside.get().and_then(Weak::upgrade) else {
             return;

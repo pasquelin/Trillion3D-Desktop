@@ -24,7 +24,7 @@ use t3dd_gpu::{
 };
 
 use t3dd_metal_bridge as bridge;
-use t3dd_tasks::{Choice, SchedulerConfig};
+use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::device::MetalDevice;
@@ -237,10 +237,7 @@ const IMAGE_CORES: u16 = 2;
 /// The graph of the images of `device` on one worker of frame and one of service, which never
 /// helps the frame: its encoding, then its submission.
 pub(crate) fn images(device: &Arc<GpuDevice>) -> TestImages {
-    let config = SchedulerConfig {
-        service_helps_frame: Choice::Off,
-        ..SchedulerConfig::for_tests(1, 1)
-    };
+    let config = SchedulerConfig::for_tests(1, 1);
     TestImages::new(device, &one_level_machine(IMAGE_CORES), &config, true)
 }
 

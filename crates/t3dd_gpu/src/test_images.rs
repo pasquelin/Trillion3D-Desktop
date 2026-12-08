@@ -10,8 +10,8 @@
 //!
 //! It builds neither the machine nor the configuration of its scheduler and keeps no constant of
 //! them (amendment 34 line 4): the caller gives both, built by the aids of `t3dd_topology` and
-//! `t3dd_tasks` (`one_level_machine`, `SchedulerConfig::for_tests`), and sets on the
-//! configuration only what differs: its service never helps the frame.
+//! `t3dd_tasks` (`one_level_machine`, `SchedulerConfig::for_tests`); the graph sets on the
+//! configuration only what it needs: its service never helps the frame.
 
 use std::sync::Arc;
 
@@ -35,20 +35,20 @@ pub struct TestImages {
 
 impl TestImages {
     /// The graph of the images of `device` on a scheduler of `config` on the machine `topology`;
-    /// its node of submission when `submits` (else the test submits). `config` is the caller's;
-    /// the caller sets its service never to help the frame (`service_helps_frame` at
-    /// `Choice::Off`), which a debug assertion checks.
+    /// its node of submission when `submits` (else the test submits). `config` is the caller's
+    /// (`SchedulerConfig::for_tests`), taken with its service set never to help the frame
+    /// (`service_helps_frame` at `Choice::Off`), the one field this graph changes.
     pub fn new(
         device: &Arc<GpuDevice>,
         topology: &CpuTopology,
         config: &SchedulerConfig,
         submits: bool,
     ) -> Self {
-        debug_assert!(
-            matches!(config.service_helps_frame, Choice::Off),
-            "the service of the scheduler of the test images never helps the frame"
-        );
-        let scheduler = Scheduler::start_with(config, topology, Box::new(NativeThreads))
+        let config = SchedulerConfig {
+            service_helps_frame: Choice::Off,
+            ..*config
+        };
+        let scheduler = Scheduler::start_with(&config, topology, Box::new(NativeThreads))
             .unwrap_or_else(|error| panic!("a scheduler: {error}"));
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
