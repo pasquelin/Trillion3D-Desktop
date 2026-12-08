@@ -3464,7 +3464,8 @@ mod waited_tests {
     #[test]
     fn the_waited_shelf_wakes_no_service_worker_while_a_waited_worker_is_free()
     -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(2, |_| {})?;
+        // Two places of the cap: a post while a waited step runs finds one free.
+        let (scheduler, _, _) = waited_scheduler(2, |config| config.max_blocking = Count::Set(2))?;
         assert!(until(
             || service_asleep(&scheduler) && waited_asleep(&scheduler)
         ));
@@ -3477,6 +3478,8 @@ mod waited_tests {
         )?;
         assert!(until(|| ended(&scheduler, job)));
         assert_eq!(roles(&log, "test.waited"), ["waited"; 8]);
+        // A worker of service woken counts its wake before it sleeps again.
+        assert!(until(|| service_asleep(&scheduler)));
         assert_eq!(wakes_of(&scheduler, Occupant::ServiceWorker), before);
         Ok(())
     }
@@ -3610,6 +3613,8 @@ mod waited_tests {
         latch.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, job) && ended(&scheduler, held)));
         assert_eq!(roles(&log, "test.waited"), ["waited"]);
+        // A worker of service woken counts its wake before it sleeps again.
+        assert!(until(|| service_asleep(&scheduler)));
         assert_eq!(wakes_of(&scheduler, Occupant::ServiceWorker), service_wakes);
         Ok(())
     }
