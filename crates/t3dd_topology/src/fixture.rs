@@ -42,15 +42,7 @@ impl Tree {
 
     /// Writes `text` to the file `path`, under the root, with its folders.
     pub(crate) fn write(&self, path: &str, text: &str) {
-        let file = self.root.join(path);
-        if let Some(folder) = file.parent()
-            && let Err(error) = fs::create_dir_all(folder)
-        {
-            panic!("cannot make {}: {error}", folder.display());
-        }
-        if let Err(error) = fs::write(&file, text) {
-            panic!("cannot write {}: {error}", file.display());
-        }
+        t3dd_base::test_support::write_file(&self.root.join(path), text);
     }
 }
 

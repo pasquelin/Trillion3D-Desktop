@@ -3,7 +3,8 @@
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
 //! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
 //! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
-//! walk, the check of a crate's list of error codes, and what a program of the system prints.
+//! walk, the check of a crate's list of error codes, what a program of the system prints, and a
+//! file written with its folders.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -161,4 +162,16 @@ pub fn printed(program: &str, arguments: &[&str]) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Writes `text` at `path`, its folders made; a failure of the test, said, when it cannot.
+pub fn write_file(path: &std::path::Path, text: &str) {
+    if let Some(folder) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(folder)
+    {
+        panic!("the folder of {} is made: {error}", path.display());
+    }
+    if let Err(error) = std::fs::write(path, text) {
+        panic!("{} is written: {error}", path.display());
+    }
 }

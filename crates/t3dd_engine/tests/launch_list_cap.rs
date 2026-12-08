@@ -12,8 +12,6 @@
 )]
 mod common;
 
-use std::path::Path;
-
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
 use t3dd_engine::RunningHost;
 
@@ -45,18 +43,6 @@ static NOTE_SETS: [&SettingSetDecl; 1] = [NoteSettings::DECL];
 /// The items each list holds: more than the cap by default, fewer than the cap the project
 /// gives.
 const NOTES: usize = 1_500;
-
-/// Writes `text` at `path`, its folders made.
-fn put(path: &Path, text: &str) {
-    if let Some(folder) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(folder)
-    {
-        panic!("the folder of {} is made: {error}", path.display());
-    }
-    if let Err(error) = std::fs::write(path, text) {
-        panic!("{} is written: {error}", path.display());
-    }
-}
 
 /// A list of `count` notes, as JSON.
 fn notes(count: usize) -> String {
@@ -105,7 +91,7 @@ fn the_launch_reads_a_long_list_under_a_raised_cap() {
     ));
     // The file of the player, read before the freeze, gives a long list: one file per
     // project, named by its folder, under the folder of the projects of the user.
-    put(
+    t3dd_base::test_support::write_file(
         &project
             .user()
             .join(t3dd_settings::commands::DEV_USER_FOLDER)

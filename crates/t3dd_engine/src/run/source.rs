@@ -1053,8 +1053,7 @@ mod tests {
     use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source,
-        VersionOut,
+        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source, VersionOut,
     };
     use t3dd_tasks::SchedulerConfig;
 
