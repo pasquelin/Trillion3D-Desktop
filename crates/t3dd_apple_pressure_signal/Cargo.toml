@@ -1,0 +1,53 @@
+[package]
+name = "t3dd_apple_pressure_signal"
+description = "Boundary crate to the memory pressure signal of the Apple systems: the level the system posts, held in an atomic, without polling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/design/core.md"
+
+# The memory pressure source of the system's queues, on the Apple systems the readings of
+# the foundation cover (the condition of `sysctl` in `t3dd_alloc`): one call that is not safe
+# Rust, `DispatchSource::new` (docs/design/core.md amendment 47). `alloc` alone, which the
+# library requires to build at all; the source, its handler as a plain function and its
+# activation are under no other feature. Every other system builds an empty crate.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+dispatch2 = { workspace = true, features = ["alloc"] }
+
+[features]
+# For the tests of `t3dd_alloc` only, asked by a dev-dependency: `deliver_for_test`, which
+# posts a level as an event of a single flag does and sets the bit of the tests in the same
+# update, so that the source, active as everywhere, writes nothing from then on; and
+# `Posted::for_test`. What it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build
+# holds it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# The workspace's lints, but `unsafe_code`, which a boundary crate admits
+# (tools/frontieres-autorisees.txt): every `unsafe` block is documented and holds one
+# operation.
+[lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"
