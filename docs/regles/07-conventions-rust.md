@@ -184,7 +184,8 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   du code d'essai. **Exceptions, les seules admises**, chacune nommée avec sa raison dans son
   design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
   `CpuTopology::given_levels`, `CpuTopology::given_one_level` et
-  `t3dd_topology::test_support::one_level_machine` (`ordonnanceur.md` amendement 41, validé), sous
+  `t3dd_topology::test_support::one_level_machine`, avec `t3dd_topology::test_support::levels_machine`
+  qu'elle appelle (`ordonnanceur.md` amendement 41, validé, et amendement 45 point 6), sous
   `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
   appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une

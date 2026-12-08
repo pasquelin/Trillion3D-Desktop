@@ -52,6 +52,9 @@ mod lanes_tests;
 mod nodes;
 pub(crate) mod plan;
 mod reduce;
+pub(crate) mod reference_table;
+#[cfg(test)]
+mod reference_table_tests;
 pub(crate) mod sent;
 pub(crate) mod values;
 mod writer;
