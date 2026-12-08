@@ -4,8 +4,6 @@
 //! waiting: a read that meets a write answers `Busy`, never waits. A page is read in the world
 //! of its step: between two pages, the entities may move.
 
-use core::any::TypeId;
-
 use t3dd_collections::{BitSet, NameId};
 use t3dd_reflect::value_as;
 
@@ -82,7 +80,11 @@ impl WorldCells {
     ) -> Result<u64, EcsError> {
         let archetypes = self.archetypes.shared()?;
         let layouts = self.stores.read_layouts()?;
-        let entities = self.entities()?;
+        // The store of the switch, borrowed once: each chunk then gives its words of switches.
+        let switches = filter
+            .enabled
+            .map(|key| self.stores.borrow_store(key))
+            .transpose()?;
         let per_row = filter.changed.is_some() || filter.enabled.is_some();
         let mut kept = 0_u64;
         for (archetype, described) in archetypes.iter() {
@@ -101,22 +103,29 @@ impl WorldCells {
             }
             let mut failed = None;
             layouts.chunks_from(archetype, 0, &mut |block, _| {
-                let chunk = match layouts.chunk_entities(archetype, block) {
-                    Ok(chunk) => chunk,
+                let found = layouts.chunk_entities(archetype, block).and_then(|chunk| {
+                    let meta = switches
+                        .as_ref()
+                        .map(|store| store.chunk_meta(archetype, block))
+                        .transpose()?;
+                    Ok((chunk, meta))
+                });
+                let (chunk, meta) = match found {
+                    Ok(found) => found,
                     Err(error) => {
                         failed = Some(error);
                         return false;
                     }
                 };
-                for &entity in chunk {
-                    let keep = match self.row_kept(filter, &entities, entity) {
-                        Ok(keep) => keep,
-                        Err(error) => {
-                            failed = Some(error);
-                            return false;
-                        }
-                    };
-                    if !keep {
+                for (offset, &entity) in chunk.iter().enumerate() {
+                    if let Some(changed) = filter.changed
+                        && !changed.contains(index_of(entity))
+                    {
+                        continue;
+                    }
+                    if let Some(meta) = &meta
+                        && !meta.switch(u32::try_from(offset).unwrap_or(u32::MAX))
+                    {
                         continue;
                     }
                     if kept >= page.skip && out.len() < page.limit {
@@ -131,27 +140,6 @@ impl WorldCells {
             }
         }
         Ok(kept)
-    }
-
-    /// Whether `filter` keeps the row of `entity`, an entity of an archetype it keeps.
-    fn row_kept(
-        &self,
-        filter: &EntityFilter<'_>,
-        entities: &crate::entity::table::EntityTable,
-        entity: EntityHandle,
-    ) -> Result<bool, EcsError> {
-        if let Some(changed) = filter.changed
-            && !changed.contains(index_of(entity))
-        {
-            return Ok(false);
-        }
-        match filter.enabled {
-            Some(key) => {
-                let at = entities.locate(entity)?;
-                self.stores.switch(key, at.archetype, at.row)
-            }
-            None => Ok(true),
-        }
     }
 
     /// The entities whose readable name is `name`, at most `limit` written into `out`; whether
@@ -282,13 +270,15 @@ impl WorldCells {
         WorldVersion(self.resources.version(rank))
     }
 
-    /// The seed of the world, when it holds one.
-    pub(crate) fn seed_now(&self) -> Option<WorldSeed> {
-        let mut seed = None;
-        self.with_resource_any(TypeId::of::<WorldSeed>(), &mut |held| {
-            seed = held.downcast_ref::<WorldSeed>().copied();
-        });
-        seed
+    /// The seed of the world.
+    /// `Busy` while it is written; the seed zero of a world whose seed was never set.
+    pub(crate) fn seed_now(&self) -> Result<WorldSeed, EcsError> {
+        let key = self.types.resources().key_or_unknown::<WorldSeed>()?;
+        match self.read_resource::<WorldSeed>(key) {
+            Ok(seed) => Ok(*seed),
+            Err(EcsError::NoComponent) => Ok(WorldSeed::default()),
+            Err(error) => Err(error),
+        }
     }
 
     /// The identity of the machine that owns `entity`, read in its row of `Authority`, and
@@ -297,8 +287,7 @@ impl WorldCells {
         &self,
         entity: EntityHandle,
     ) -> Result<Option<(crate::identity::MachineId, bool)>, EcsError> {
-        let types = &self.types;
-        let Some(authority) = types.key_of_decl(crate::identity::Authority::DECL) else {
+        let Some(authority) = self.authority_key else {
             return Ok(None);
         };
         let at = self.entities()?.locate(entity)?;
@@ -307,7 +296,7 @@ impl WorldCells {
         if !described.has(authority) {
             return Ok(None);
         }
-        let predicted = match types.key_of_decl(crate::identity::Predicted::DECL) {
+        let predicted = match self.predicted_key {
             Some(key) if described.has(key) => self.stores.switch(key, at.archetype, at.row)?,
             _ => false,
         };

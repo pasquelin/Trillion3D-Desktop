@@ -1300,6 +1300,13 @@ impl Registry {
         &self.host
     }
 
+    /// The size of a page a list asks, for the lists of every domain: `command.list_limit`
+    /// when `asked` is 0, at most `command.list_limit_max`, both read as they are now; the rule
+    /// of `command.list`, written once.
+    pub fn page_limit(&self, asked: u32) -> u32 {
+        crate::commands::page_limit(asked, &self.live.list_limit, &self.live.list_limit_max)
+    }
+
     /// The name of the project the host runs (`RegistryBuilder::project`); empty when none was
     /// given. A text not to trust: it comes from the file system.
     pub fn project(&self) -> &str {

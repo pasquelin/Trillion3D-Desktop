@@ -60,8 +60,9 @@ pub struct EntityListArgs {
     /// Only the entities whose switch of this type is on.
     #[reflect(length(1..=TYPE_TEXT_MAX))]
     pub enabled: Option<String>,
-    /// The entities of the page at most.
-    #[reflect(range(1..=PAGE_MAX), unit = "count(entities)")]
+    /// The entities of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(entities)")]
     pub limit: u32,
     /// Where the page starts: the `next` of the page before; the first page when absent.
     pub cursor: Option<u64>,
@@ -92,8 +93,9 @@ pub struct EntitySearchArgs {
     /// The readable name, as an author gave it.
     #[reflect(length(1..=TYPE_TEXT_MAX))]
     pub name: Option<String>,
-    /// The entities found at most.
-    #[reflect(range(1..=PAGE_MAX), unit = "count(entities)")]
+    /// The entities found at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(entities)")]
     pub limit: u32,
 }
 
@@ -128,11 +130,17 @@ pub struct EntityDestroyArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityDestroyResult {
     /// The entities destroyed, those of the trees included.
+    pub destroyed_count: u64,
+    /// The first of them, a page of `command.list_limit` at most, leaves before their parents.
     #[reflect(trusted)]
     pub destroyed: Vec<String>,
     /// The children detached, kept alive.
+    pub detached_count: u64,
+    /// The first of them, a page of `command.list_limit` at most.
     #[reflect(trusted)]
     pub detached: Vec<String>,
+    /// Whether a list holds fewer entities than its count.
+    pub more: bool,
 }
 
 /// The arguments of `entity.set_parent`.
@@ -223,8 +231,9 @@ pub struct RelationListArgs {
     /// Only this type of link; every type when absent.
     #[reflect(length(1..=TYPE_TEXT_MAX))]
     pub r#type: Option<String>,
-    /// The pairs of the page at most.
-    #[reflect(range(1..=PAGE_MAX), unit = "count(pairs)")]
+    /// The pairs of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(pairs)")]
     pub limit: u32,
     /// Where the page starts: the `next` of the page before.
     pub cursor: Option<u64>,
@@ -402,8 +411,9 @@ pub struct SwitchResult {
 #[reflect(name = "world.archetype_list_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArchetypeListArgs {
-    /// The archetypes of the page at most.
-    #[reflect(range(1..=PAGE_MAX), unit = "count(archetypes)")]
+    /// The archetypes of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(archetypes)")]
     pub limit: u32,
     /// Where the page starts: the `next` of the page before.
     pub cursor: Option<u64>,
@@ -497,9 +507,13 @@ pub struct ChangeListArgs {
     /// Only the records of these types; every type, and the records of no type, when empty.
     #[reflect(length(0..=FILTER_TYPES_MAX))]
     pub types: Vec<String>,
-    /// The records at most.
-    #[reflect(range(1..=PAGE_MAX), unit = "count(records)")]
+    /// The records at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`. A pair of a link (`relate` or `unrelate`, then its
+    /// `link_target`) is never cut: a page may end one record past it.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(records)")]
     pub limit: u32,
+    /// The records the filter keeps after `after` already read: the `next` of the page before.
+    pub cursor: Option<u64>,
 }
 
 /// One record of the structure log.
@@ -528,8 +542,9 @@ pub struct ChangeRow {
 pub struct ChangeListResult {
     /// The records, in the order they were made.
     pub records: Vec<ChangeRow>,
-    /// Whether more records matched than `limit`: read again after the version of the last.
-    pub more: bool,
+    /// The cursor of the next page, with the same `after`; none on the last. The records a page
+    /// skips are counted from `after`: a version is never cut in two pages that miss a record.
+    pub next: Option<u64>,
     /// The first version lost to the log, when versions after `after` are no longer kept: the
     /// whole world is then to be read again.
     pub gap_start: Option<u64>,
@@ -600,7 +615,7 @@ pub struct RandomSetResult {
     /// The seed now, in hexadecimal.
     #[reflect(trusted)]
     pub seed: String,
-    /// The seed before, in hexadecimal.
+    /// The seed before, in hexadecimal: zero for a world whose seed was never set.
     #[reflect(trusted)]
     pub seed_before: String,
 }

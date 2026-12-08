@@ -463,7 +463,7 @@ impl WorldCells {
     /// while it is written, `WrongType` for the key of another type, `NoComponent` when the
     /// world has none now. The type is checked by the cast of the value; the declaration of
     /// the key is read on a refusal only.
-    fn read_resource<T: Resource>(
+    pub(crate) fn read_resource<T: Resource>(
         &self,
         key: ResourceKey,
     ) -> Result<ResourceRead<'_, T>, EcsError> {

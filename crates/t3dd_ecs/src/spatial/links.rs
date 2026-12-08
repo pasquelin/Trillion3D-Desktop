@@ -86,18 +86,32 @@ impl World {
         Ok(())
     }
 
+    /// `WorldCells::check_parent`.
+    fn check_parent(&self, child: EntityHandle, parent: EntityHandle) -> Result<(), EcsError> {
+        self.cells.check_parent(child, parent)
+    }
+}
+
+impl WorldCells {
     /// Whether `parent` may be given to `child`: live, not `child`, not one of its descendants,
     /// and not so deep that the subtree of `child` would pass what a depth can say. Read in the
-    /// table: the parents of `parent` up to its root, and the slots of the run of `child`.
-    fn check_parent(&self, child: EntityHandle, parent: EntityHandle) -> Result<(), EcsError> {
+    /// table: the parents of `parent` up to its root, and the slots of the run of `child`. On
+    /// the cells, so that the plan of `entity.set_parent` refuses what its write refuses.
+    pub(crate) fn check_parent(
+        &self,
+        child: EntityHandle,
+        parent: EntityHandle,
+    ) -> Result<(), EcsError> {
         let refused = |refusal| Err(EcsError::ParentRefused(refusal));
-        if !self.contains(parent) {
+        if self.entities()?.locate(parent).is_err() {
             return refused(ParentRefusal::NotLive);
         }
         if parent == child {
             return refused(ParentRefusal::Itself);
         }
-        let table = self.resource::<HierarchyTable>()?;
+        let table = self.read_resource::<HierarchyTable>(
+            self.types.resources().key_or_unknown::<HierarchyTable>()?,
+        )?;
         let below = table.number_of(child, &[]);
         let above = table.number_of(parent, &[]);
         if let (Some(below), Some(above)) = (below, above)

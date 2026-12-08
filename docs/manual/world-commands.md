@@ -34,14 +34,22 @@ it declares. `component.list` lists them.
 | `world.change.list` | the records of the structure log after a version: creations, destructions, components added, removed or replaced, links made and undone |
 | `world.get_fingerprint` | the fingerprint of the world, `layout` or `content`, whole or type by type |
 
-A list is paged: give `limit`, then the `next` of a page as the `cursor` of the next one. A
-page is read in the world of its step: between two pages the entities may have changed.
+A list is paged: give `limit`, then the `next` of a page as the `cursor` of the next one.
+Without `limit` (or with 0), a page holds `command.list_limit` entries; never more than
+`command.list_limit_max`. A page is read in the world of its step: between two pages the
+entities may have changed.
 
 ```sh
 t3dd call entity.list '{"with":["game.health"],"without":["game.frozen"],"limit":100}'
 t3dd call entity.relation.list '{"entity":"4v1","side":"target","limit":50}'
 t3dd call world.change.list '{"after":"1200","kinds":["create","destroy"],"limit":100}'
 ```
+
+`world.change.list` pages by a cursor counted in records from `after`: keep the same
+`after` and give the `next` of a page as its `cursor`. Many records may share one version;
+the cursor never loses one between two pages. A record of a link (`relate`, `unrelate`) is
+always followed by its `link_target`, which names the target: a filter on `kinds` keeps it
+with its link, and a page never ends between the two.
 
 When `world.change.list` answers `gap_start` and `gap_end`, the log no longer keeps the
 records of those versions: read the world again (`entity.list`) rather than trust the records
@@ -56,23 +64,25 @@ alone.
   two builds of the same game give the same fingerprint for the same content.
 
 With `by_component`, each type gets its own fingerprint, in the order of the stable names;
-`components` restricts them, and `keys: "identity"` orders the rows by stable identity, so
+`components` restricts them (a name the world does not know is refused), and
+`keys: "identity"` orders the rows by stable identity, so
 that two machines whose handles differ compare equal.
 
 ## Changing the world
 
 | Command | What it does | What puts it back |
 |---------|--------------|-------------------|
-| `entity.destroy` | destroys entities with their links; with `recursive`, their whole trees; otherwise their children are detached and keep their place in the world | nothing: a destroyed entity does not come back with its handle; change the scene document to keep a step of undo |
+| `entity.destroy` | destroys entities with their links, each tree from its leaves; with `recursive`, their whole trees; otherwise their children are detached and keep their place in the world; the result counts the entities destroyed and detached and lists a page of each (`more` when the lists are shorter than the counts) | nothing: a destroyed entity does not come back with its handle; change the scene document to keep a step of undo |
 | `entity.set_parent` | gives an entity a parent at `position` among its children (the last when absent), or none; with `keep_global`, it keeps its place in the world | the same command with `parent_before` and `position_before` from its result |
 | `entity.relation.add` | links a source to a target; for a type of one target, the pair to the old target is replaced | `entity.relation.remove`, then `entity.relation.add` with `replaced_target` from its result |
 | `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
-| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves | nothing to put back: the world is the same, under new keys |
+| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that are those of the world already (same names, same shapes) change nothing (`rekeyed: false`) | nothing to put back: the world is the same, under new keys |
 
 Every one of them takes `dry_run`: the answer is then the plan of what the call would do, and
-nothing changes.
+nothing changes; the plan refuses what the call would refuse. A call checks everything before
+it writes anything: a refusal leaves the world as it was.
 
 ```sh
 t3dd call entity.set_parent '{"entity":"17v3","parent":"4v1","position":0,"keep_global":true}'
@@ -84,10 +94,12 @@ t3dd call world.random.set '{"seed":"2a"}'
 
 The children of a parent keep the order they were attached in. `position` puts the child at
 that rank among them: `0` makes it the first. Given its own parent and its own rank, the call
-changes nothing and says so (`changed: false`).
+writes nothing and says so (`changed: false`).
 
 With `keep_global`, the child keeps its place in the world: its placement local to the new
-parent is computed again. A parent scaled unevenly and turned can shear its child, which a
+parent is computed again. The places in the world are read from the chains of placements, so
+that a parent just made, whose place in the world the next step computes, holds the child where
+it is too. A parent scaled unevenly and turned can shear its child, which a
 placement cannot hold: the nearest rotation and scale are then taken, and the result says
 `sheared: true`. A parent scaled to nothing cannot hold a child in place: the call is refused.
 
@@ -130,7 +142,8 @@ every value is written.
 | `ecs.unknown_type` | no type of this world has this name |
 | `ecs.query_refused` | a filter names a type whose values do not live in the archetypes (keyed by entity, or a link) |
 | `ecs.not_toggle` | the type has no switch |
-| `ecs.not_relation` | the type is not a link between entities |
+| `ecs.not_relation` | the type is not a link between entities; the hierarchy (`spatial.parent`) is changed by `entity.set_parent` |
+| `ecs.not_copyable` | the type of link has no starting value for the payload of a pair |
 | `ecs.parent_refused` | the parent is not alive, is the entity itself, one of its descendants, or makes a tree too deep |
 | `command.busy` | a part of the world is in use by a node of the step: call again |
 | `ecs.rekey_refused`, `ecs.binding_open`, `ecs.step_open` | the types cannot take new keys now |

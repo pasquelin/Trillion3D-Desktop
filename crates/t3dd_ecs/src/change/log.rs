@@ -532,11 +532,26 @@ impl StructureLog {
     /// the first record after `since` is found by halves among the bases of the segments, that
     /// record by halves in it (the bases of the segments and the versions of a segment only
     /// grow): the cost is the records given and the segments they are in, plus two searches by
-    /// halves, never a walk of the records at or before `since`.
+    /// halves, never a walk of the records at or before `since`. What the tests of the log
+    /// read; the world reads through `read_since_while`.
+    #[cfg(test)]
     pub(crate) fn read_since(
         &self,
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> LogRead {
+        self.read_since_while(since, &mut |version, record| {
+            f(version, record);
+            true
+        })
+    }
+
+    /// `read_since`, which stops at the first record `f` answers `false` to: a reader that has
+    /// what it wants (a page of `world.change.list`) reads no record more.
+    pub(crate) fn read_since_while(
+        &self,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
     ) -> LogRead {
         let mut read = LogRead::default();
         let first_wanted = since.0.saturating_add(1);
@@ -570,8 +585,10 @@ impl StructureLog {
                 // Counted for the test of the cost of `read_since`.
                 #[cfg(test)]
                 self.reads.fetch_add(1, Ordering::Relaxed);
-                f(WorldVersion(segment.version_of(record)), record);
                 read.records += 1;
+                if !f(WorldVersion(segment.version_of(record)), record) {
+                    return read;
+                }
             }
             first = end;
         }

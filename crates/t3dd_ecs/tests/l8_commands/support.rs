@@ -82,10 +82,16 @@ impl Bench {
     /// A bench whose world holds the types of `declared`, which the registry publishes for a
     /// reload.
     pub fn new() -> Outcome<Self> {
+        Self::publishing(declared())
+    }
+
+    /// A bench whose world holds the types of `declared`, the registry publishing `published`
+    /// for a reload: the declarations of a code of the game reloaded.
+    pub fn publishing(published: TypeRegistry) -> Outcome<Self> {
         let types = declared();
         let registry = t3dd_command::test_support::test_registry(
             &[&t3dd_command::CORE_SET, &t3dd_ecs::commands::SET],
-            vec![Box::new(types.clone())],
+            vec![Box::new(published)],
         )?;
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
@@ -160,6 +166,16 @@ impl Bench {
     pub fn plan(&mut self, name: &str, args: &str) -> Outcome<t3dd_command::Plan> {
         let envelope = self.answer(CallRequest::json(name, args).dry_run(), false)?;
         Ok(result_of(name, &envelope)?)
+    }
+
+    /// The code the plan of `entity.set_parent` with `args` is refused with.
+    pub fn answer_code_of_plan(&mut self, args: &str) -> Outcome<String> {
+        let envelope = self.answer(
+            CallRequest::json("entity.set_parent", args).dry_run(),
+            false,
+        )?;
+        let error = envelope.error.as_ref().ok_or("the plan is refused")?;
+        Ok(error.0.code.as_str().to_owned())
     }
 
     /// The code `name` called with `args` is refused with.

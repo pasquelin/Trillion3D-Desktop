@@ -951,7 +951,20 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        let mut read = self.log.shared()?.read_since(since, f);
+        self.log_since_while(since, &mut |version, record| {
+            f(version, record);
+            true
+        })
+    }
+
+    /// `log_since`, which stops at the first record `f` answers `false` to (a page of
+    /// `world.change.list` read whole).
+    pub(crate) fn log_since_while(
+        &self,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> Result<LogRead, EcsError> {
+        let mut read = self.log.shared()?.read_since_while(since, f);
         // Records that could not be written while the log was read elsewhere are a gap too.
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
         if since.0.saturating_add(1) < unwritten {

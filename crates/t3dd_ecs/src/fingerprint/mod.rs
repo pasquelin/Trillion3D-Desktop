@@ -172,6 +172,15 @@ enum References<'w> {
     ByIdentity(&'w WorldCells),
 }
 
+/// Where a fingerprint works: the order of the identities, the targets of a link sorted, the
+/// hashers of a fingerprint by component and the slot of each type.
+struct FingerprintRoom<'r> {
+    order: &'r mut Vec<(StableId, EntityHandle)>,
+    links: &'r mut Vec<(u128, ContentHash)>,
+    hashers: &'r mut Vec<(&'static str, ContentHasher)>,
+    slots: &'r mut Vec<u32>,
+}
+
 /// The visitor that writes a value into a hasher.
 struct HashVisitor<'h, 'w> {
     hasher: &'h mut ContentHasher,
@@ -395,6 +404,7 @@ fn walk_value(
     location: Location,
     key: ComponentKey,
     visitor: &mut HashVisitor<'_, '_>,
+    sorted: &mut Vec<(u128, ContentHash)>,
 ) -> Result<(), EcsError> {
     let decl = cells.types.decl(key)?;
     if decl.relation.is_some() {
@@ -402,7 +412,6 @@ fn walk_value(
         let references = visitor.references;
         match references {
             References::ByIdentity(_) if decl.ops().order_of.is_none() => {
-                let mut sorted = cells.link_order.exclusive()?;
                 sorted.clear();
                 pairs.targets_of(entity, &mut |target, payload| {
                     let mut hasher = ContentHasher::new();
@@ -479,6 +488,7 @@ fn walk_components(
     archetype: &Archetype,
     visitor: &mut HashVisitor<'_, '_>,
     covered: &dyn Fn(ComponentKey) -> bool,
+    links: &mut Vec<(u128, ContentHash)>,
 ) -> Result<(), EcsError> {
     for_each_type(cells, entity, archetype, &mut |key| {
         if !covered(key) {
@@ -486,7 +496,7 @@ fn walk_components(
         }
         visitor.tag(Tag::Component);
         visitor.bytes(cells.types.name_of(key).as_bytes());
-        walk_value(cells, entity, location, key, visitor)
+        walk_value(cells, entity, location, key, visitor, links)
     })
 }
 
@@ -568,6 +578,47 @@ impl WorldCells {
     /// one walk of both, which the command `world.get_fingerprint` reads at node 1 or 2 of the
     /// boundary (docs/design/ecs.md amendment 26 point 1).
     pub(crate) fn fingerprint(&self, form: FingerprintForm) -> Result<ContentHash, EcsError> {
+        self.in_room(|room| self.fingerprint_in(form, room))
+    }
+
+    /// Calls `f` in the room of the fingerprints the world keeps between two calls when no
+    /// other reader holds it, else in a room of this call alone: two reads of one boundary
+    /// never refuse each other, and a read alone allocates no room once the world's has grown
+    /// (docs/design/ecs.md amendment 26 point 1).
+    fn in_room<R>(
+        &self,
+        f: impl FnOnce(&mut FingerprintRoom<'_>) -> Result<R, EcsError>,
+    ) -> Result<R, EcsError> {
+        let kept = (
+            self.identity_order.try_borrow_mut(),
+            self.link_order.try_borrow_mut(),
+            self.component_hashers.try_borrow_mut(),
+            self.hasher_slots.try_borrow_mut(),
+        );
+        if let (Ok(mut order), Ok(mut links), Ok(mut hashers), Ok(mut slots)) = kept {
+            return f(&mut FingerprintRoom {
+                order: &mut order,
+                links: &mut links,
+                hashers: &mut hashers,
+                slots: &mut slots,
+            });
+        }
+        let (mut order, mut links, mut hashers, mut slots) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        f(&mut FingerprintRoom {
+            order: &mut order,
+            links: &mut links,
+            hashers: &mut hashers,
+            slots: &mut slots,
+        })
+    }
+
+    /// `fingerprint`, in `room`.
+    fn fingerprint_in(
+        &self,
+        form: FingerprintForm,
+        room: &mut FingerprintRoom<'_>,
+    ) -> Result<ContentHash, EcsError> {
         let cells: &WorldCells = self;
         let mut hasher = ContentHasher::new();
         let mut visitor = HashVisitor {
@@ -594,14 +645,21 @@ impl WorldCells {
                     visitor.word(u64::from(
                         cells.stores.rank_of(location.archetype, location.row)?,
                     ));
-                    walk_components(cells, entity, location, archetype, &mut visitor, &|_| true)?;
+                    walk_components(
+                        cells,
+                        entity,
+                        location,
+                        archetype,
+                        &mut visitor,
+                        &|_| true,
+                        room.links,
+                    )?;
                 }
             }
             FingerprintForm::Content => {
                 visitor.bytes(b"content");
                 visitor.references = References::ByIdentity(cells);
-                let mut order = cells.identity_order.exclusive()?;
-                identity_order(cells, &mut order)?;
+                identity_order(cells, room.order)?;
                 let authored = |key: ComponentKey| {
                     cells
                         .types
@@ -610,12 +668,20 @@ impl WorldCells {
                 };
                 let entities = cells.entities()?;
                 let archetypes = cells.archetypes()?;
-                for &(id, entity) in order.iter() {
+                for &(id, entity) in room.order.iter() {
                     let location = entities.locate(entity)?;
                     let archetype = archetypes.get(location.archetype)?;
                     visitor.tag(Tag::EntityRecord);
                     visitor.stable(id);
-                    walk_components(cells, entity, location, archetype, &mut visitor, &authored)?;
+                    walk_components(
+                        cells,
+                        entity,
+                        location,
+                        archetype,
+                        &mut visitor,
+                        &authored,
+                        room.links,
+                    )?;
                 }
             }
         }
@@ -630,10 +696,26 @@ impl WorldCells {
         keys: IdentityKeys,
         out: &mut [(&'static str, ContentHash)],
     ) -> Result<FingerprintsWritten, EcsError> {
+        self.in_room(|room| self.fingerprint_components_in(filter, keys, out, room))
+    }
+
+    /// `fingerprint_components`, in `room`.
+    fn fingerprint_components_in(
+        &self,
+        filter: &ComponentFilter<'_>,
+        keys: IdentityKeys,
+        out: &mut [(&'static str, ContentHash)],
+        room: &mut FingerprintRoom<'_>,
+    ) -> Result<FingerprintsWritten, EcsError> {
         let cells: &WorldCells = self;
-        let mut order = cells.identity_order.exclusive()?;
+        let FingerprintRoom {
+            order,
+            links,
+            hashers,
+            slots,
+        } = room;
         if keys == IdentityKeys::Identity {
-            identity_order(cells, &mut order)?;
+            identity_order(cells, order)?;
         }
         let references = match keys {
             IdentityKeys::Layout => References::ByHandle,
@@ -641,8 +723,6 @@ impl WorldCells {
         };
         // One hasher per type covered that has a place in `out`, kept between two calls, and
         // the slot of each type: the entities are walked once.
-        let mut hashers = cells.component_hashers.exclusive()?;
-        let mut slots = cells.hasher_slots.exclusive()?;
         hashers.clear();
         slots.clear();
         slots.resize(cells.types.len(), NO_SLOT);
@@ -688,7 +768,7 @@ impl WorldCells {
                     Mark::Index(index) => visitor.word(u64::from(index)),
                     Mark::Identity(id) => visitor.stable(id),
                 }
-                walk_value(cells, entity, location, key, &mut visitor)
+                walk_value(cells, entity, location, key, &mut visitor, links)
             })
         };
         match keys {
@@ -790,6 +870,32 @@ mod tests {
             content,
             ContentHash::parse("af3d17471722552fcb2df6a64c525b2c729c066ee2ef5943f1d331fef6dfe7ec")?
         );
+        Ok(())
+    }
+
+    /// Two reads of one boundary never refuse each other: while a reader holds the room the
+    /// world keeps, another works in a room of its own and finds the same fingerprints.
+    #[test]
+    fn a_second_reader_works_in_a_room_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+        let world = small_world()?;
+        let content = world.fingerprint(FingerprintForm::Content)?;
+        let mut alone = [("", ContentHash([0; t3dd_collections::CONTENT_HASH_BYTES])); 4];
+        let written = world.fingerprint_components(
+            &super::ComponentFilter::All,
+            super::IdentityKeys::Identity,
+            &mut alone,
+        )?;
+        let held = world.cells.identity_order.try_borrow_mut();
+        assert!(held.is_ok(), "the first reader holds the room of the world");
+        assert_eq!(world.fingerprint(FingerprintForm::Content)?, content);
+        let mut beside = alone;
+        world.fingerprint_components(
+            &super::ComponentFilter::All,
+            super::IdentityKeys::Identity,
+            &mut beside,
+        )?;
+        assert_eq!(beside[..written.written], alone[..written.written]);
+        drop(held);
         Ok(())
     }
 

@@ -198,8 +198,10 @@ fn entity_destroy_recursive_takes_the_tree() -> Outcome {
     )?;
     assert_eq!(
         done.destroyed,
-        vec![text(root), text(child), text(grandchild)]
+        vec![text(grandchild), text(child), text(root)],
+        "leaves first"
     );
+    assert_eq!((done.destroyed_count, done.more), (3, false));
     assert!(done.detached.is_empty());
     assert!(bench.world.contains(other));
     Ok(())
@@ -342,6 +344,142 @@ fn relations_made_replaced_undone_and_listed() -> Outcome {
                 r#"{{"type":"game.health","source":"{}","target":"{}"}}"#,
                 text(source),
                 text(first)
+            ),
+        )?,
+        "ecs.not_relation"
+    );
+    Ok(())
+}
+
+#[test]
+fn destroy_counts_and_pages_a_big_tree() -> Outcome {
+    let mut bench = Bench::new()?;
+    let root = bench.spawn(at(0.0, 0.0, 1.0), None)?;
+    for leaf in 0..150 {
+        bench.spawn(at(f64::from(leaf), 0.0, 1.0), Some(root))?;
+    }
+    let done: EntityDestroyResult = bench.call(
+        "entity.destroy",
+        &format!(r#"{{"entities":["{}"],"recursive":true}}"#, text(root)),
+    )?;
+    assert_eq!(done.destroyed_count, 151);
+    assert!(
+        done.destroyed.len() < 151 && done.more,
+        "a page of the default size"
+    );
+    Ok(())
+}
+
+#[test]
+fn entity_list_without_limit_takes_the_default_page() -> Outcome {
+    let mut bench = Bench::new()?;
+    for at in 0..150_u32 {
+        bench
+            .world
+            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))?;
+    }
+    let page: EntityListResult = bench.call("entity.list", r#"{"with":["game.health"]}"#)?;
+    assert_eq!(page.total, 150);
+    assert!(
+        page.entities.len() < 150,
+        "the default page, `command.list_limit`"
+    );
+    assert_eq!(page.next, Some(u64::try_from(page.entities.len())?));
+    Ok(())
+}
+
+#[test]
+fn set_parent_at_its_own_place_writes_nothing() -> Outcome {
+    let mut bench = Bench::new()?;
+    let parent = bench.spawn(at(0.0, 0.0, 1.0), None)?;
+    let first = bench.spawn(at(1.0, 0.0, 1.0), Some(parent))?;
+    bench.spawn(at(2.0, 0.0, 1.0), Some(parent))?;
+    let version = bench.world.version();
+    let mut records = 0_u64;
+    bench
+        .world
+        .log_since(t3dd_ecs::change::WorldVersion(0), &mut |_, _| records += 1)?;
+    let fingerprint = bench.world.fingerprint(t3dd_ecs::FingerprintForm::Layout)?;
+    let plan = bench.plan(
+        "entity.set_parent",
+        &format!(
+            r#"{{"entity":"{}","parent":"{}","position":0,"keep_global":true}}"#,
+            text(first),
+            text(parent)
+        ),
+    )?;
+    assert!(plan.summary.contains("nothing would change"), "{plan:?}");
+    let same: SetParentResult = bench.call(
+        "entity.set_parent",
+        &format!(
+            r#"{{"entity":"{}","parent":"{}","position":0,"keep_global":true}}"#,
+            text(first),
+            text(parent)
+        ),
+    )?;
+    assert!(!same.changed);
+    assert_eq!((same.position, same.position_before), (0, 0));
+    let mut after = 0_u64;
+    bench
+        .world
+        .log_since(t3dd_ecs::change::WorldVersion(0), &mut |_, _| after += 1)?;
+    assert_eq!(after, records, "no change of structure");
+    assert_eq!(bench.world.version(), version);
+    assert_eq!(
+        bench.world.fingerprint(t3dd_ecs::FingerprintForm::Layout)?,
+        fingerprint
+    );
+    // A parent refused by the plan as by the write.
+    let refused = bench.answer_code_of_plan(&format!(
+        r#"{{"entity":"{}","parent":"{}"}}"#,
+        text(parent),
+        text(first)
+    ))?;
+    assert_eq!(refused, "ecs.parent_refused");
+    Ok(())
+}
+
+#[test]
+fn keep_global_reads_the_chain_before_any_propagation() -> Outcome {
+    let mut bench = Bench::new()?;
+    // A parent made with its placement alone: its global placement not computed yet.
+    let parent = bench.world.create_now(&mut ReflectedValues(&[(
+        Placement::DECL,
+        &at(5.0, 0.7, 2.0),
+    )]))?;
+    let child = bench.spawn(at(1.0, 0.0, 1.0), None)?;
+    let before = global_of(&bench.world, child)?;
+    let kept: SetParentResult = bench.call(
+        "entity.set_parent",
+        &format!(
+            r#"{{"entity":"{}","parent":"{}","keep_global":true}}"#,
+            text(child),
+            text(parent)
+        ),
+    )?;
+    assert!(kept.changed && !kept.sheared);
+    let local = placement_of(&bench.world, child)?;
+    let parent_place =
+        t3dd_ecs::spatial::GlobalPlacement::of_root(&placement_of(&bench.world, parent)?);
+    let after = parent_place.then_local(&local);
+    let [x, y, z] = after.position.to_array();
+    let [x0, y0, z0] = before.position.to_array();
+    assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn the_hierarchy_is_changed_by_set_parent_only() -> Outcome {
+    let mut bench = Bench::new()?;
+    let parent = bench.spawn(at(0.0, 0.0, 1.0), None)?;
+    let child = bench.spawn(at(1.0, 0.0, 1.0), None)?;
+    assert_eq!(
+        bench.refusal(
+            "entity.relation.add",
+            &format!(
+                r#"{{"type":"spatial.parent","source":"{}","target":"{}"}}"#,
+                text(child),
+                text(parent)
             ),
         )?,
         "ecs.not_relation"

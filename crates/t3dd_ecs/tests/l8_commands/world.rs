@@ -8,7 +8,18 @@ use t3dd_ecs::commands::{
 };
 use t3dd_ecs::{Component, ReflectedValues};
 
-use crate::support::{Bench, Health, Outcome, Visible, text};
+use t3dd_ecs::component_set;
+use t3dd_reflect::Reflect;
+
+use crate::support::{Bench, Health, Outcome, Visible, declared, text};
+
+/// A type a reload of the code of the game adds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "extra.mark")]
+struct Mark(u32);
+
+/// The module of the type a reload adds.
+static EXTRA: t3dd_ecs::ComponentSet = component_set!(extra: Mark);
 
 #[test]
 fn archetypes_say_their_rows_and_bytes() -> Outcome {
@@ -78,7 +89,19 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
         "world.change.list",
         &format!(r#"{{"after":"{after}","limit":1}}"#),
     )?;
-    assert_eq!((one.records.len(), one.more), (1, true));
+    assert_eq!((one.records.len(), one.next), (1, Some(1)));
+    // The next page, from the cursor, at the same version: nothing lost, nothing twice.
+    let two: ChangeListResult = bench.call(
+        "world.change.list",
+        &format!(r#"{{"after":"{after}","limit":1,"cursor":"1"}}"#),
+    )?;
+    assert_eq!(two.records.len(), 1);
+    assert_eq!(two.records[0].kind, "add");
+    assert_eq!(
+        two.records[0].version, one.records[0].version,
+        "one version, two pages"
+    );
+    assert_eq!(two.next, None);
     assert_eq!(
         bench.refusal(
             "world.change.list",
@@ -131,7 +154,15 @@ fn seed_set_and_set_back() -> Outcome {
 
 #[test]
 fn types_reload_gives_the_world_new_keys() -> Outcome {
-    let mut bench = Bench::new()?;
+    // The same declarations: nothing renumbered.
+    let mut same = Bench::new()?;
+    let kept = same.world.types().stamp();
+    let nothing: TypesReloadResult = same.call("world.types.reload", "{}")?;
+    assert!(!nothing.rekeyed);
+    assert_eq!(same.world.types().stamp(), kept, "no key changed");
+    let mut reloaded_types = declared();
+    reloaded_types.declare(&EXTRA);
+    let mut bench = Bench::publishing(reloaded_types)?;
     let entity = bench
         .world
         .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
@@ -149,6 +180,14 @@ fn types_reload_gives_the_world_new_keys() -> Outcome {
     let listed: EntityListResult =
         bench.call("entity.list", r#"{"with":["game.health"],"limit":10}"#)?;
     assert_eq!(listed.entities, vec![text(entity)]);
+    Ok(())
+}
+
+#[test]
+fn types_reload_refused_while_a_share_lives() -> Outcome {
+    let mut reloaded_types = declared();
+    reloaded_types.declare(&EXTRA);
+    let mut bench = Bench::publishing(reloaded_types)?;
     // Refused while a share of the storage lives, the world as it was.
     let share = bench.world.storage_binding()?.share();
     let held = bench.world.types().stamp();
@@ -158,5 +197,84 @@ fn types_reload_gives_the_world_new_keys() -> Outcome {
     );
     drop(share);
     assert_eq!(bench.world.types().stamp(), held);
+    Ok(())
+}
+
+#[test]
+fn a_pair_of_a_link_is_never_cut() -> Outcome {
+    let mut bench = Bench::new()?;
+    let step = crate::track::next(&bench.world);
+    crate::track::track_step(&mut bench.world, step)?;
+    let after = bench.world.version().0 - 1;
+    let [source, target] = [1_u32, 2].map(|at| {
+        bench
+            .world
+            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))
+    });
+    let (source, target) = (source?, target?);
+    let follows = bench
+        .world
+        .types()
+        .key_of::<crate::support::Follows>()
+        .ok_or("declared")?;
+    bench
+        .world
+        .relate_now(follows, source, target, &crate::support::Follows)?;
+    let relate: ChangeListResult = bench.call(
+        "world.change.list",
+        &format!(r#"{{"after":"{after}","kinds":["relate"],"limit":1}}"#),
+    )?;
+    let kinds: Vec<&str> = relate.records.iter().map(|row| row.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec!["relate", "link_target"],
+        "the target kept with its link"
+    );
+    assert_eq!(relate.records[1].entity, text(target));
+    // A page of two that ends on the link: its target comes with it.
+    let pages: ChangeListResult = bench.call(
+        "world.change.list",
+        &format!(r#"{{"after":"{after}","limit":3}}"#),
+    )?;
+    let kinds: Vec<&str> = pages.records.iter().map(|row| row.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["create", "create", "relate", "link_target"]);
+    Ok(())
+}
+
+#[test]
+fn fingerprint_refuses_an_unknown_type() -> Outcome {
+    let mut bench = Bench::new()?;
+    assert_eq!(
+        bench.refusal(
+            "world.get_fingerprint",
+            r#"{"form":"layout","by_component":true,"components":["game.nothing"]}"#,
+        )?,
+        "ecs.unknown_type"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_fingerprint_read_again_allocates_no_room() -> Outcome {
+    let mut bench = Bench::new()?;
+    for at in 0..8_u32 {
+        bench.world.create_now(&mut ReflectedValues(&[
+            (Health::DECL, &Health(at)),
+            (
+                t3dd_ecs::StableIdentity::DECL,
+                &t3dd_ecs::StableIdentity(t3dd_base::StableId::from_bits(u128::from(at) + 1)),
+            ),
+        ]))?;
+    }
+    let world = &bench.world;
+    let first = world.fingerprint(t3dd_ecs::FingerprintForm::Content)?;
+    let allocations = allocation_counter::measure(|| {
+        assert_eq!(
+            world.fingerprint(t3dd_ecs::FingerprintForm::Content),
+            Ok(first)
+        );
+    })
+    .count_total;
+    assert_eq!(allocations, 0, "the room of the world is kept");
     Ok(())
 }

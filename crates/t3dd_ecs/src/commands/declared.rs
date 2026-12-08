@@ -20,9 +20,15 @@ mod set {
     use crate::commands::reach::{read_cells, type_of, write_world};
     use crate::commands::{observe, write};
     use crate::registry::error::codes::{
-        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_RELATION, NOT_TOGGLE, PARENT_REFUSED, QUERY_REFUSED,
-        REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
+        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PARENT_REFUSED,
+        QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
     };
+
+    /// The size of a page a list asks, `asked` 0 for the default: the settings
+    /// `command.list_limit` and `command.list_limit_max` of the registry, read as they are now.
+    fn page(registry: &t3dd_command::Registry, asked: u32) -> usize {
+        usize::try_from(registry.page_limit(asked)).unwrap_or(usize::MAX)
+    }
 
     // ----- entities --------------------------------------------------------------------------
 
@@ -43,7 +49,11 @@ mod set {
         args: &EntityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntityListResult, CommandError> {
-        observe::entity_list(read_cells(ctx.world())?, args)
+        observe::entity_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
     }
 
     /// The entities that hold a stable identity or a readable name.
@@ -61,7 +71,11 @@ mod set {
         args: &EntitySearchArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntitySearchResult, CommandError> {
-        observe::entity_search(read_cells(ctx.world())?, args)
+        observe::entity_search(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
     }
 
     /// Destroy entities of the living world, and with them their trees or not.
@@ -80,7 +94,8 @@ mod set {
         args: &EntityDestroyArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EntityDestroyResult, CommandError> {
-        write::entity_destroy(write_world(ctx.world()?)?, args)
+        let limit = page(ctx.registry(), 0);
+        write::entity_destroy(write_world(ctx.world()?)?, args, limit)
     }
 
     /// What `entity.destroy` would destroy and detach.
@@ -89,7 +104,7 @@ mod set {
         args: &EntityDestroyArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        observe::entity_destroy_plan(read_cells(ctx.world())?, args)
+        observe::entity_destroy_plan(read_cells(ctx.world())?, args, page(ctx.registry(), 0))
     }
 
     /// Give an entity a parent at a place among its children, or none.
@@ -128,7 +143,7 @@ mod set {
     #[command(
         name = "entity.relation.add",
         effect = control,
-        errors(UNKNOWN_TYPE, NOT_RELATION, BUSY),
+        errors(UNKNOWN_TYPE, NOT_RELATION, NOT_COPYABLE, BUSY),
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
     fn entity_relation_add(
@@ -188,7 +203,11 @@ mod set {
         args: &RelationListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<RelationListResult, CommandError> {
-        observe::relation_list(read_cells(ctx.world())?, args)
+        observe::relation_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
     }
 
     // ----- components ------------------------------------------------------------------------
@@ -301,7 +320,11 @@ mod set {
         args: &ArchetypeListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ArchetypeListResult, CommandError> {
-        observe::archetype_list(read_cells(ctx.world())?, args)
+        observe::archetype_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
     }
 
     /// The declared resources: their modules and the version at which each last changed.
@@ -333,7 +356,11 @@ mod set {
         args: &ChangeListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ChangeListResult, CommandError> {
-        observe::change_list(read_cells(ctx.world())?, args)
+        observe::change_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
     }
 
     /// The fingerprint of the world, whole or type by type.
@@ -347,7 +374,7 @@ mod set {
         name = "world.get_fingerprint",
         effect = observe,
         idempotent,
-        errors(BUSY),
+        errors(UNKNOWN_TYPE, BUSY),
         example(args = r#"{"form":"layout"}"#),
         example(args = r#"{"form":"content","by_component":true,"keys":"identity"}"#),
     )]

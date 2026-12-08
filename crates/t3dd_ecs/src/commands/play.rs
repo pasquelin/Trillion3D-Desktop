@@ -27,11 +27,6 @@ impl<'w> PlayWorld<'w> {
         })
     }
 
-    /// The world, to read.
-    pub fn world(&self) -> &World {
-        self.world
-    }
-
     /// Gives `entity` the component `value`, a component it already has replaced: `Ok(true)`
     /// when written, `Ok(false)` when the world, in `remote`, refused it for an entity of
     /// another machine not predicted here (counted and said).
