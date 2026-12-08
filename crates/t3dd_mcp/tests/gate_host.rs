@@ -2292,6 +2292,13 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     // nothing queued, the key left in flight.
     let again = called_by_name(&gate, &args)?;
     assert_eq!(again["error"]["code"], "command.busy", "{again}");
+    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&advised)),
+        "{again}"
+    );
     assert_eq!(boundary.step(&registry), 0);
     // The router hands the first its answer, which the key keeps.
     go.send(())?;
@@ -2396,25 +2403,20 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     );
     assert_eq!(boundary.jobs.held(), 1);
     // Called again with a long wait: it waits, which a call again without a wait now finds,
-    // refused `busy`. Made again when it met such a probe in its short place, and was refused.
+    // refused `busy`. Such a probe is answered at once and never takes a place to wait in, so
+    // it never meets the call again in one.
     let probe = keyed_args("relay.value.run", 7, key);
-    let (waiting, cancelled) = loop {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let waiting = cancellable_call(
-            &gate,
-            t3dd_command::CALL_BY_NAME,
-            keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
-            &cancelled,
-        );
-        until("the call again waiting in its place, or refused", || {
-            waiting.is_finished()
-                || called_by_name(&gate, &probe)
-                    .is_ok_and(|answer| answer["error"]["code"] == "command.busy")
-        })?;
-        if !waiting.is_finished() {
-            break (waiting, cancelled);
-        }
-    };
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let waiting = cancellable_call(
+        &gate,
+        t3dd_command::CALL_BY_NAME,
+        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+        &cancelled,
+    );
+    until("the call again waiting in its place", || {
+        called_by_name(&gate, &probe).is_ok_and(|answer| answer["error"]["code"] == "command.busy")
+    })?;
+    assert!(!waiting.is_finished(), "the call again waits");
     // Cancelled while another call holds the source: it leaves at once, its place given back,
     // never the wait nor the key of the first call.
     let (inside, inside_told) = mpsc::channel();

@@ -140,14 +140,17 @@ knowing whether it ran: a wait that ran out, a client that restarted. The host t
 itself keeps the key, so a call again with it never runs the command twice:
 
 - called again while the first call still waits for its answer, or while that call is being
-  cancelled, it is refused `command.busy`, worth retrying: call again once the first is answered;
+  cancelled, it is refused `command.busy`, worth retrying: "a call of this key already waits on
+  this connection: its answer goes to it; call again once it is answered, in N ms at the
+  earliest";
 - called again while the first call runs with nobody waiting for it (you cancelled it while its
   job runs, or it waits for a person to confirm it), it waits for that call's answer as long as
-  its own `wait_ms` allows (without `wait_ms`, it answers at once), then answers
-  `command.timeout`, worth retrying by the same key, with the delay `command.busy` advises
-  (`retry in … ms`): wait that long before you call again. One call again waits at a time;
-  another meanwhile is refused `command.busy`, worth retrying. It is asked of no person again,
-  and cancelling it cancels nothing else;
+  its own `wait_ms` allows; without `wait_ms`, it answers at once. Then it answers
+  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and
+  did not answer within the wait: call again by the same key in N ms to wait for its answer",
+  where N is the delay `command.busy` advises; wait that long before you call again. One call
+  again waits at a time; another meanwhile is refused `command.busy`, worth retrying. It is asked
+  of no person again, and cancelling it cancels nothing else;
 - called again after the answer, it gets that answer again, of the same invocation, whatever its
   arguments; a call that launched a job gets the answer `pending`, then, once the job ended, its
   answer of end;

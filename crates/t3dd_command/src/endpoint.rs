@@ -241,7 +241,9 @@ fn key_hash(key: &str) -> u64 {
 
 /// What the table of the keys of a source does with an answer, read once
 /// ([`CallSource::key_taking`]) and applied without a second search
-/// ([`CallSource::remember_taken`]) while the source stays under the lock that read it.
+/// ([`CallSource::remember_taken`]). **Condition**: applied under the same lock of the source
+/// as the read, the source unchanged in between; public for the hosts that hold that lock (the
+/// host that serves MCP itself measures an answer only when the table keeps it).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyTaking {
     /// The place of its key.
@@ -546,20 +548,20 @@ impl CallSource {
     }
 
     /// [`CallSource::remember`] of `envelope` as `taken`, which [`CallSource::key_taking`] read
-    /// of it on this source, still under the lock that read it: no second search of the table.
-    /// A place no longer the one read (a source changed in between, against that rule) is
-    /// looked for again.
+    /// of it on this source. **Condition**: under the same lock of the source as that read, the
+    /// source unchanged in between: no second search of the table. The place read is checked
+    /// all the same (one comparison of its hash and its key), and looked for again when it is
+    /// not the one read: the rule is the caller's, which a public method cannot enforce, and a
+    /// stale place would keep this answer under another key, a wrong answer to its calls again.
     pub fn remember_taken(&mut self, taken: KeyTaking, envelope: &Envelope, bytes: u64) {
         let at = taken.at;
+        let key = envelope.request_key.as_deref().unwrap_or_default();
         if self
             .request_keys
             .get(at)
-            .is_none_or(|entry| entry.hash != taken.hash)
+            .is_none_or(|entry| entry.hash != taken.hash || *entry.key != *key)
         {
-            let Some(found) = self.key_taking(envelope) else {
-                return;
-            };
-            self.remember_taken(found, envelope, bytes);
+            self.remember(envelope, bytes);
             return;
         }
         if taken.nothing_ran {
@@ -576,16 +578,11 @@ impl CallSource {
         self.make_room((!taken.nothing_ran).then_some(at));
     }
 
-    /// Whether [`CallSource::remember`] keeps `envelope` under its key: what a host reads before
-    /// it measures an answer, so that it never measures one the table would not keep (a kept
-    /// answer given again, a dry run, a refusal of the gate, a refusal worth retrying, a call
-    /// waiting for a person). One hash and one pass over the table, for an answer with a key.
-    pub fn awaits_key(&self, envelope: &Envelope) -> bool {
-        self.key_taking(envelope).is_some_and(KeyTaking::keeps)
-    }
-
-    /// What the table does with `envelope` (`remember`): `None` when it takes nothing of it,
-    /// the rule written once for `remember` and `awaits_key`. One hash and one pass over the
+    /// What the table does with `envelope` (`remember`): `None` when it takes nothing of it; kept
+    /// or not ([`KeyTaking::keeps`]): what a host reads before it measures an answer, so that it
+    /// never measures one the table would not keep (a kept answer given again, a dry run, a
+    /// refusal of the gate, a refusal worth retrying, a call waiting for a person). The rule
+    /// written once, for `remember` too. One hash and one pass over the
     /// table, for an answer with a key. For one envelope, it only goes from `Some` to `None`
     /// over time: the key of its invocation is noted in flight before the answer exists, and
     /// only that answer, or the end of the source, changes it.

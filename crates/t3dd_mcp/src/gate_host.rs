@@ -47,7 +47,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{
@@ -65,8 +65,8 @@ const ROUTER_THREAD: &str = "t3dd-mcp-answers";
 /// The refusal of a call again of a key whose first call still waits in the gate (amendment 43
 /// point 42).
 static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
-    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered",
-    &[],
+    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered, in {retry_after_ms} ms at the earliest",
+    &["retry_after_ms"],
     None,
     None,
 );
@@ -162,11 +162,31 @@ fn call_again_refused(
     Box::new(refused)
 }
 
+/// The answer of a call again joined under its key to the call `invocation`, its own wait run
+/// out or none asked: `command.timeout`, worth retrying by the same key after
+/// `retry_after_ms`, never kept.
+fn first_runs_still(invocation: InvocationId, retry_after_ms: u64) -> Box<Envelope> {
+    call_again_refused(
+        invocation,
+        codes::TIMEOUT,
+        &FIRST_RUNS_STILL,
+        retry_args(retry_after_ms),
+    )
+}
+
+/// The arguments of a refusal worth retrying: the delay it advises, `retry_after_ms`.
+fn retry_args(retry_after_ms: u64) -> MessageArgs {
+    let mut args = MessageArgs::EMPTY;
+    args.writer().write_all(&[&retry_after_ms]);
+    args
+}
+
 /// The wait `call` asked: the field `wait_ms` of the arguments of `command.call`, the one way a
-/// call carries a key of request to this host; 0 for any other call, or arguments without it.
-/// Read for a call again joined under its key alone.
+/// call carries a key of request to this host; 0 for any other call, or arguments without a key
+/// (no call again can be joined without one) or without a wait. Read before the gate, off every
+/// lock, and parsed only for a call by name that names a key.
 fn asked_wait_ms(call: &HostCall<'_>) -> u32 {
-    if call.name != t3dd_command::CALL_BY_NAME {
+    if call.name != t3dd_command::CALL_BY_NAME || !call.args.contains("request_key") {
         return 0;
     }
     serde_json::from_str::<serde_json::Value>(call.args)
@@ -295,6 +315,19 @@ struct Answers {
     keys_bytes: Option<u64>,
 }
 
+/// What the router read of the key of an answer, with a short look at the source.
+enum KeyRead {
+    /// The table takes nothing of it (no key, a source that keeps none, a key not of this
+    /// call): nothing to give, the source not taken to hand it.
+    Nothing,
+    /// Its call ran nothing: given unmeasured, it lets the key go.
+    NothingRan,
+    /// The table keeps it: measured.
+    Keeps,
+    /// A call held the source: measured, given under the source later.
+    Unread,
+}
+
 /// What a call that waited in its place got.
 enum Awaited {
     /// The envelope of its invocation.
@@ -317,6 +350,12 @@ struct Gave {
     answered_later: bool,
     /// What finds the call held when it is cancelled.
     caller: Option<usize>,
+    /// A call again joined under its key, with no wait in the source: its own wait bounds it.
+    rejoined: bool,
+    /// The wait it asked, bounded (`Registry::joined_wait`): none answers it at once.
+    wait: Option<Duration>,
+    /// The delay a refusal worth retrying advises (`Registry::retry_after_ms`).
+    retry_after_ms: u64,
     /// The invocation a call that waits was given, when it is not one its source just drew for
     /// it: a call again joined under its key, or a call that started a job, which drew the
     /// number of its job after its own.
@@ -362,13 +401,20 @@ impl Answers {
         }
     }
 
-    /// Whether the source keeps `envelope` under its key, read now with a short look at it,
-    /// let go at once: `None` when a call holds the source, or when there is nothing to read (no
-    /// key, or a source that keeps none).
-    fn awaits_now(&self, source: &Mutex<CallSource>, envelope: &Envelope) -> Option<bool> {
-        self.keys_bytes?;
-        envelope.request_key.as_ref()?;
-        first_look(source).map(|source| source.awaits_key(envelope))
+    /// What the table of the source does with `envelope`, read now with a short look at it, let
+    /// go at once.
+    fn key_read(&self, source: &Mutex<CallSource>, envelope: &Envelope) -> KeyRead {
+        if self.keys_bytes.is_none() || envelope.request_key.is_none() {
+            return KeyRead::Nothing;
+        }
+        let Some(source) = first_look(source) else {
+            return KeyRead::Unread;
+        };
+        match source.key_taking(envelope) {
+            None => KeyRead::Nothing,
+            Some(taken) if taken.keeps() => KeyRead::Keeps,
+            Some(_) => KeyRead::NothingRan,
+        }
     }
 
     /// What the key of `envelope` keeps of it, as the source held now reads it: one search of
@@ -381,7 +427,6 @@ impl Answers {
         source: &CallSource,
     ) -> Option<Kept> {
         self.keys_bytes?;
-        envelope.request_key.as_ref()?;
         let taken = source.key_taking(envelope)?;
         let mut kept = self.kept_of(registry, envelope, Some(taken.keeps()))?;
         kept.taken = Some(taken);
@@ -520,7 +565,7 @@ impl Answers {
                 InvocationId::NONE,
                 codes::BUSY,
                 &CALL_AGAIN_WAITS,
-                MessageArgs::EMPTY,
+                retry_args(gave.retry_after_ms),
             );
             (Deposited::Now(busy), held)
         } else {
@@ -539,6 +584,12 @@ impl Answers {
                     Some(held) if held.envelope.invocation == invocation => {
                         remember(source, &held.envelope, held.kept.as_ref());
                         (Deposited::Now(held.envelope), None)
+                    }
+                    // A call again that asked no wait never takes a place to wait in: answered
+                    // now, as a poll without a wait is.
+                    other if gave.rejoined && gave.wait.is_none() => {
+                        let now = first_runs_still(invocation, gave.retry_after_ms);
+                        (Deposited::Now(now), other)
                     }
                     other => (wait_in(table, rank, invocation, gave.caller), other),
                 },
@@ -655,9 +706,13 @@ impl Answers {
         }
         while let Some(envelope) = commands.take_outbound() {
             // A short look at the source, let go before the measure: an answer it will not keep
-            // is never serialized.
-            let awaits = self.awaits_now(source, &envelope);
-            let kept = self.kept_of(commands, &envelope, awaits);
+            // is never serialized, and one it takes nothing of never takes the source.
+            let kept = match self.key_read(source, &envelope) {
+                KeyRead::Nothing => None,
+                KeyRead::NothingRan => self.kept_of(commands, &envelope, Some(false)),
+                KeyRead::Keeps => self.kept_of(commands, &envelope, Some(true)),
+                KeyRead::Unread => self.kept_of(commands, &envelope, None),
+            };
             if !self.deliver(source, Outbound { envelope, kept }) {
                 return false;
             }
@@ -1097,8 +1152,9 @@ impl GateHost {
     /// back. The source is taken as a call takes it, before the table, and given back under the
     /// lock of the table: a router that found it held is woken
     /// ([`Answers::source_given_back`]). An envelope routed to it meanwhile went to no call, and
-    /// is counted. A call again joined under its key (`joined`) has no wait of its own: it only
-    /// gives its place back, never the wait of the call it joined.
+    /// is counted. A call again joined under its key (`joined`) has no wait of its own: it gives
+    /// its place back at once, without taking the source, and never the wait of the call it
+    /// joined.
     fn left(&self, rank: usize, invocation: InvocationId, joined: bool) {
         let answers = self.gate.answers.as_ref();
         if joined {
@@ -1156,6 +1212,14 @@ impl GateHost {
         {
             return None;
         }
+        let commands = self.gate.commands.as_ref();
+        // Read before the gate, off every lock: the wait a call again would ask (parsed only for
+        // a call by name with a key, while keys are kept), and the delay a refusal advises (one
+        // atomic read).
+        let wait = answers
+            .keys_bytes
+            .and_then(|_| commands.joined_wait(asked_wait_ms(call)));
+        let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
         let mut source = self
             .gate
             .source
@@ -1166,7 +1230,6 @@ impl GateHost {
             answers,
             over: false,
         };
-        let commands = self.gate.commands.as_ref();
         let ticket = commands.call(&mut source, CallRequest::json(call.name, call.args));
         // The mark of the gate: a `pending` that announces its answer of end; one read of a field.
         let answered_later =
@@ -1209,6 +1272,9 @@ impl GateHost {
             kept,
             answered_later,
             caller,
+            rejoined,
+            wait,
+            retry_after_ms,
             joined,
         };
         let mut table = answers.table();
@@ -1235,34 +1301,14 @@ impl GateHost {
                 Some(Self::interrupted(invocation))
             }
             Deposited::Wait(invocation) => {
-                // The wait of a call again, read off every lock: the source given back, the table
-                // let go a moment (an answer or a cancellation meanwhile is read before a sleep).
-                let (table, until) = if rejoined {
-                    drop(table);
-                    let wait = commands.joined_wait(asked_wait_ms(call));
-                    (
-                        answers.table(),
-                        Some(Instant::now() + wait.unwrap_or_default()),
-                    )
-                } else {
-                    (table, None)
-                };
+                // A call again waits as long as it asked, read before the gate.
+                let until = wait.filter(|_| rejoined).map(|wait| Instant::now() + wait);
                 let cancelled = call.cancelled.filter(|_| caller.is_some());
                 match answers.answer_in(table, rank, cancelled, until) {
                     Awaited::Given(envelope) => Some(envelope),
                     Awaited::Interrupted => Some(Self::interrupted(Some(invocation))),
-                    Awaited::RanOut => {
-                        // The delay `busy` advises, so that a client never loops on the lock.
-                        let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
-                        let mut args = MessageArgs::EMPTY;
-                        args.writer().write_all(&[&retry_after_ms]);
-                        Some(call_again_refused(
-                            invocation,
-                            codes::TIMEOUT,
-                            &FIRST_RUNS_STILL,
-                            args,
-                        ))
-                    }
+                    // The delay `busy` advises, so that a client never loops on the lock.
+                    Awaited::RanOut => Some(first_runs_still(invocation, retry_after_ms)),
                     Awaited::Left => {
                         self.left(rank, invocation, rejoined);
                         None
