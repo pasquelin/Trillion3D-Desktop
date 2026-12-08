@@ -92,7 +92,8 @@ pub mod commands {
         pub TESTS_FAILED = "dev.build_settings.tests_failed"
     );
     t3dd_base::error_code!(
-        /// The declarations or the workspace could not be read: no test ran.
+        /// The declarations or the workspace could not be read, or a member calls `include!`
+        /// with anything but a literal path: no test ran.
         pub CHECK_FAILED = "dev.build_settings.check_failed"
     );
 
@@ -118,13 +119,15 @@ pub mod commands {
     /// Reads the crates that declare a numeric build setting (`build_setting!`) under the
     /// paths of `dev.hardcoded.paths`, and the variable of the build of each, a crate that
     /// compiles the file of a declaration as one of its own (by a `#[path]` on a module or an
-    /// `include!`) reading its variables too; then, crate by crate, runs its tests (`cargo test --package`, every feature permitted on this system on,
-    /// in `target/build-settings`) with every one of its variables set to `least`, then to
-    /// `most`, which give the least and the most value each setting admits. What the tests say
+    /// `include!`) reading its variables too; then, crate by crate, runs its tests
+    /// (`cargo test --package`, every feature permitted on this system on, in
+    /// `target/build-settings`) with every one of its variables set to `least`, then to `most`,
+    /// which give the least and the most value each setting admits. What the tests say
     /// goes to standard error as it comes. Fails with `dev.build_settings.tests_failed` when
     /// the tests of a crate fail or do not build at a bound, the crate, the bound and the tests
     /// that failed in the message and in the result; with `dev.build_settings.check_failed`
-    /// when the declarations or the workspace cannot be read.
+    /// when the declarations or the workspace cannot be read, or when a member calls `include!`
+    /// with anything but a literal path.
     #[command(name = "dev.build_settings.check", effect = control, phase = immediate,
               scope = global, idempotent, errors(TESTS_FAILED, CHECK_FAILED, PROJECT_FILE_INVALID),
               example(args = "{}"))]
