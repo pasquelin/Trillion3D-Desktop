@@ -198,3 +198,20 @@ pub fn synthetic_facts(name: &str) -> FactSet {
         None => panic!("the synthetic machine {name}"),
     }
 }
+
+/// The waits of `target` the last lot of `service` said: each world and the value that waits.
+pub fn reload_waits(
+    service: &crate::commands::SettingsService,
+    target: crate::ReloadTarget,
+) -> Vec<(t3dd_base::TrackId, Option<u64>)> {
+    service
+        .pending_reloads(target)
+        .iter()
+        .map(|reload| {
+            (
+                reload.track,
+                reload.value.as_ref().and_then(SettingValue::as_unsigned),
+            )
+        })
+        .collect()
+}
