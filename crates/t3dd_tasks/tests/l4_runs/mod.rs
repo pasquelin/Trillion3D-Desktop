@@ -48,21 +48,11 @@ pub fn held_run(
             NodeKind::Exclusive(Box::new(HeldOpen(Arc::clone(release)))),
         )],
     );
-    let compiled = match scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the graph compiles: {error}"),
-    };
-    let bound = match compiled.bind(&mut ()) {
-        Ok(bound) => bound,
-        Err(refused) => panic!("the graph binds: {}", refused.error.code),
-    };
     let slot = match scheduler.reserve_graph_slot() {
         Ok(slot) => slot,
         Err(error) => panic!("a slot: {error}"),
     };
-    if let Err(refused) = scheduler.install_graph(slot, bound) {
-        panic!("the graph installs: {}", refused.error);
-    }
+    t3dd_tasks::test_support::installed(scheduler, slot, spec);
     match me.run_graph(slot, Band::Frame, VersionBase(0)) {
         Ok(ticket) => ticket,
         Err(error) => panic!("the run starts: {error}"),

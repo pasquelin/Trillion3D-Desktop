@@ -4796,22 +4796,13 @@ mod tests {
     }
 
     /// A graph `name` of one node that does nothing, compiled and bound.
-    fn idle_graph(
-        scheduler: &Scheduler,
-        name: &'static str,
-    ) -> crate::step::tests::Outcome<BoundGraph> {
-        let spec = t3dd_tasks::GraphSpec::new(
+    fn idle_graph(scheduler: &Scheduler, name: &'static str) -> BoundGraph {
+        t3dd_tasks::test_support::one_node_graph(
+            scheduler,
             name,
-            vec![t3dd_tasks::NodeSpec::new(
-                name,
-                t3dd_base::ModuleName("frame_test"),
-                t3dd_tasks::NodeKind::Exclusive(Box::new(Idle)),
-            )],
-        );
-        scheduler
-            .compile_graph(spec)?
-            .bind(&mut ())
-            .map_err(|refused| format!("not bound: {}", refused.node).into())
+            t3dd_base::ModuleName("frame_test"),
+            Box::new(Idle),
+        )
     }
 
     /// The host opening the boundary of a track at home touches no list of returns: the next
@@ -4833,9 +4824,9 @@ mod tests {
             ConductorDrive::Owned,
         )?;
         let graphs = TrackGraphs {
-            step: idle_graph(&scheduler, "frame_test.step")?,
+            step: idle_graph(&scheduler, "frame_test.step"),
             service: ServiceGraph {
-                graph: idle_graph(&scheduler, "frame_test.service")?,
+                graph: idle_graph(&scheduler, "frame_test.service"),
                 main: true,
             },
             more: Vec::new(),
@@ -4950,7 +4941,7 @@ mod tests {
         // before its deadline, the flow going on.
         let slot = scheduler.reserve_graph_slot()?;
         if scheduler
-            .install_graph(slot, idle_graph(&scheduler, "frame_test.back")?)
+            .install_graph(slot, idle_graph(&scheduler, "frame_test.back"))
             .is_err()
         {
             return Err("the graph of the lot is not installed".into());

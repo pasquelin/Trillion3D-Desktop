@@ -183,15 +183,10 @@ pub fn graph_of(
     + Sync
     + 'static,
 ) -> BoundGraph {
-    let spec = GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]);
-    let compiled = match scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("not compiled: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(bound) => bound,
-        Err(refused) => panic!("not bound: {}", refused.node),
-    }
+    t3dd_tasks::test_support::bound(
+        scheduler,
+        GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]),
+    )
 }
 
 /// The lot of a track, in an input.

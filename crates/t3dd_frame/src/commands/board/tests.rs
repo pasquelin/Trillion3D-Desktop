@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::FixedRecord;
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec,
-    NodeKind, NodeSpec, RunInput, Scheduler, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, RunInput,
+    Scheduler, TaskContext, TaskFault,
 };
 use t3dd_topology::CpuTopology;
 
@@ -87,19 +87,8 @@ impl ExclusiveTask for Idle {
 }
 
 /// A graph of one exclusive node `task`, compiled and bound.
-fn graph_of(
-    scheduler: &Scheduler,
-    name: &'static str,
-    task: Box<dyn ExclusiveTask>,
-) -> Outcome<BoundGraph> {
-    let spec = GraphSpec::new(
-        name,
-        vec![NodeSpec::new(name, MODULE, NodeKind::Exclusive(task))],
-    );
-    let compiled = scheduler.compile_graph(spec)?;
-    compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("not bound: {}", refused.node).into())
+fn graph_of(scheduler: &Scheduler, name: &'static str, task: Box<dyn ExclusiveTask>) -> BoundGraph {
+    t3dd_tasks::test_support::one_node_graph(scheduler, name, MODULE, task)
 }
 
 /// A scheduler of one worker of frame, a conductor on the test's thread with a board, and the
@@ -143,9 +132,9 @@ impl Rig {
     /// Adds a track `name` at 120 steps a second, paused or not.
     fn add_track(&mut self, name: &str, paused: bool) -> Outcome<TrackId> {
         let graphs = TrackGraphs {
-            step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps))?,
+            step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps)),
             service: ServiceGraph {
-                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle))?,
+                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle)),
                 main: true,
             },
             more: Vec::new(),

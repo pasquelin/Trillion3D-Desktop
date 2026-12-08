@@ -679,15 +679,7 @@ mod tests {
     }
 
     /// Compiles, binds and installs `spec` in `slot`.
-    fn install_in(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
-        let Ok(compiled) = scheduler.compile_graph(spec) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
-    }
+    use crate::test_support::installed as install_in;
 
     /// One run of `slot`, waited for.
     fn run_once(me: &mut AttachedThread, slot: GraphSlot, band: Band) {

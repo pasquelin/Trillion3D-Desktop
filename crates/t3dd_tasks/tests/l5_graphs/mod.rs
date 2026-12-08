@@ -2,8 +2,8 @@
 //! participant, a slot of graph, a graph installed in it, and one run of it to its end.
 
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CoreOccupancy, GraphSlot, GraphSpec, RunOutcome, RunWait,
-    Scheduler, VersionBase,
+    AttachedRole, AttachedThread, Band, CoreOccupancy, GraphSlot, RunOutcome, RunWait, Scheduler,
+    VersionBase,
 };
 
 /// The calling thread, attached to `scheduler` as a participant.
@@ -25,19 +25,7 @@ pub fn slot(scheduler: &Scheduler) -> GraphSlot {
 }
 
 /// Compiles, binds and installs `spec` in `slot`.
-pub fn install(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
-    let compiled = match scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the graph compiles: {error}"),
-    };
-    let bound = match compiled.bind(&mut ()) {
-        Ok(bound) => bound,
-        Err(refused) => panic!("the graph binds: {}", refused.node),
-    };
-    if let Err(refused) = scheduler.install_graph(slot, bound) {
-        panic!("the graph is installed: {}", refused.error);
-    }
-}
+pub use t3dd_tasks::test_support::installed as install;
 
 /// Runs the graph of `slot` once on `me`, to its end, whatever it is.
 pub fn run_to_end(me: &mut AttachedThread, slot: GraphSlot) -> RunOutcome {

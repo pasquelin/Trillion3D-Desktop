@@ -28,8 +28,8 @@ use t3dd_module::{
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind,
-    NodeSpec, RunInput, Scheduler, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
+    TaskContext, TaskFault,
 };
 
 /// Fixed (structure): the delay of a due the test waits to pass, short against any wait.
@@ -555,19 +555,8 @@ impl ExclusiveTask for IdleStep {
 }
 
 /// A graph of steps of one node that does nothing, bound on `scheduler`.
-fn idle_steps(scheduler: &Scheduler) -> Outcome<BoundGraph> {
-    let spec = GraphSpec::new(
-        IDLE_STEPS,
-        vec![NodeSpec::new(
-            IDLE_STEPS,
-            IDLE_OWNER,
-            NodeKind::Exclusive(Box::new(IdleStep)),
-        )],
-    );
-    scheduler
-        .compile_graph(spec)?
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of steps was not bound: {}", refused.node).into())
+fn idle_steps(scheduler: &Scheduler) -> BoundGraph {
+    t3dd_tasks::test_support::one_node_graph(scheduler, IDLE_STEPS, IDLE_OWNER, Box::new(IdleStep))
 }
 
 /// The facade of the tests: it asks one lot of service of the main track when asked to, lends
@@ -692,7 +681,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         role: TrackRole::Authority,
     };
     let graphs = TrackGraphs {
-        step: idle_steps(&scheduler)?,
+        step: idle_steps(&scheduler),
         service,
         more: Vec::new(),
     };

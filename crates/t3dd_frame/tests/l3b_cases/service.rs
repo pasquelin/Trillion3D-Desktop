@@ -367,13 +367,9 @@ pub(crate) fn service_with_node(
     let mut spec = template.assemble();
     let node = t3dd_tasks::test_support::exclusive_node("test.inserted", MODULE, run);
     spec.nodes.insert(at, node);
-    let compiled = match rig.scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the graph of service compiles: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(graph) => ServiceGraph { graph, main },
-        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
+    ServiceGraph {
+        graph: t3dd_tasks::test_support::bound(&rig.scheduler, spec),
+        main,
     }
 }
 

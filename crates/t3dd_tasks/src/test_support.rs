@@ -2,7 +2,8 @@
 //! (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates;
 //! docs/design/core.md amendment 39 point 1, ordonnanceur.md amendment 41 point 4): the
 //! scheduler of the tests, the port of end that keeps what comes back, the exclusive node of a
-//! closure and the threads without the timekeeper, each written once.
+//! closure, a graph compiled, bound and installed, and the threads without the timekeeper, each
+//! written once.
 
 use core::num::NonZeroUsize;
 
@@ -11,9 +12,9 @@ use t3dd_collections::BoundedQueue;
 use t3dd_topology::CpuTopology;
 
 use crate::{
-    CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, NativeThreads, NodeKind, NodeSpec,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TIMEKEEPER_THREAD, TaskContext,
-    TaskError, TaskFault, ThreadProvider,
+    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot, GraphSpec,
+    NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
+    TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, ThreadProvider,
 };
 
 /// Fixed (structure): the stack of each worker of the scheduler of the tests, small so that many
@@ -119,6 +120,39 @@ pub fn exclusive_node(
     + 'static,
 ) -> NodeSpec {
     NodeSpec::new(name, module, NodeKind::Exclusive(exclusive_task(run)))
+}
+
+/// `spec` compiled on `scheduler` and bound without an input; a failure of the test, said, when
+/// either refuses.
+pub fn bound(scheduler: &Scheduler, spec: GraphSpec) -> BoundGraph {
+    let compiled = scheduler
+        .compile_graph(spec)
+        .unwrap_or_else(|error| panic!("the graph of the test compiles: {error}"));
+    compiled.bind(&mut ()).unwrap_or_else(|refused| {
+        panic!(
+            "the graph of the test binds: {} ({})",
+            refused.node, refused.error.code
+        )
+    })
+}
+
+/// The graph `name` of one exclusive node of the same name, of `module`, which runs `task`;
+/// [`bound`].
+pub fn one_node_graph(
+    scheduler: &Scheduler,
+    name: &'static str,
+    module: ModuleName,
+    task: Box<dyn ExclusiveTask>,
+) -> BoundGraph {
+    let node = NodeSpec::new(name, module, NodeKind::Exclusive(task));
+    bound(scheduler, GraphSpec::new(name, vec![node]))
+}
+
+/// `spec` [`bound`], then installed in `slot`; a failure of the test, said, when it is refused.
+pub fn installed(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
+    if let Err(refused) = scheduler.install_graph(slot, bound(scheduler, spec)) {
+        panic!("the graph of the test is installed: {}", refused.error);
+    }
 }
 
 /// The threads of the system, but never the thread of the timekeeper: the path where the provider
