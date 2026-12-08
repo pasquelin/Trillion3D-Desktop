@@ -579,7 +579,7 @@ impl BackgroundRunner for HeldJobs {
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
 pub fn ranked_events(
-    topics: &[crate::TopicId],
+    topics: &[TopicId],
     read: &crate::EventsRead,
 ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
     read.events

@@ -1177,7 +1177,6 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
 }
 
 /// What reads the events `confirmation.resolved`, subscribed before the calls of a test.
-/// The outcomes of the confirmations since a subscription.
 struct Resolutions(Watched);
 
 impl Resolutions {

@@ -30,7 +30,7 @@ use t3dd_scene::identity::{
 };
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
-use documents::open_document;
+use documents::{open_document, written};
 use t3dd_scene::test_support::MemoryFiles;
 
 use common::types::{
@@ -203,8 +203,6 @@ fn open_with(
 fn open(text: &str) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
     open_with(text, &types(true)?)
 }
-
-use documents::written;
 
 /// The text the syntax alone writes for `text`: the canonical form.
 fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {

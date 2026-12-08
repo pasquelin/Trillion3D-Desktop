@@ -334,8 +334,8 @@ pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
     }
 }
 
-/// The version of the last exclusive node of a test (`NONE` before the first), and whether
-/// every one was above the one before it.
+/// The version of the last exclusive node of a test (`NONE` before the first), and whether a
+/// version was ever not above the one before it.
 pub struct Versions {
     last: AtomicU64,
     fell: AtomicBool,

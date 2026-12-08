@@ -34,7 +34,7 @@ use t3dd_scene::index::codes as index_codes;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
 
-use documents::open_document;
+use documents::{open_document, written};
 use t3dd_scene::test_support::MemoryFiles;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
@@ -428,8 +428,6 @@ impl EntityIds for Handles {
         self.0.get(handle.index() as usize).copied()
     }
 }
-
-use documents::written;
 
 // ---- three levels: a board with its nail, a shelf of boards, a room with a shelf ----
 
