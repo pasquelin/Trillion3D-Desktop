@@ -89,6 +89,13 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// The tests of the filter, group after group.
     pub(crate) tests: Vec<Test>,
     pub(crate) groups: Vec<TestGroup>,
+    /// The groups a first run reads (`since` 0): those that test more than changes, a group of
+    /// tests of changes keeping every row then. Chosen once per walk (`groups_read`), so that an
+    /// ordinary walk reads `groups` as it is, with no test per group.
+    first_pass_groups: Vec<TestGroup>,
+    /// Whether a group of `first_pass_groups` reads a store of the filter: a first run whose
+    /// groups on those stores test changes only borrows none of their chunks.
+    first_pass_reads_own: bool,
     /// The types of the tests that the query does not read.
     pub(crate) own: Vec<ComponentKey>,
     /// The world the archetypes below are of.
@@ -263,6 +270,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             });
             start = end;
         }
+        let first_pass_groups: Vec<TestGroup> = groups
+            .iter()
+            .filter(|group| !group.changes_only)
+            .cloned()
+            .collect();
+        let first_pass_reads_own = first_pass_groups.iter().any(|group| !group.data_only);
         let keyed_name = data
             .iter()
             .find(|wanted| wanted.keyed)
@@ -279,6 +292,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             excluded: filter.excluded,
             tests,
             groups,
+            first_pass_groups,
+            first_pass_reads_own,
             own,
             world: None,
             matched: Vec::new(),
@@ -303,16 +318,30 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         self.tests.get(group.tests.clone()).unwrap_or_default()
     }
 
-    /// Whether a row may pass the tests of changes: each group of tests of changes has a test
-    /// `moved` says changed, and, when the walk keeps changed rows only (`data_since`), a type
-    /// read (by its rank) that `data_moved` says changed after it.
+    /// The groups of tests a walk whose last run is `since` reads, and whether one of them reads
+    /// a store of the filter: one comparison per walk. A first run (`since` 0) reads its groups
+    /// that test more than changes, a group of tests of changes keeping every row then; any
+    /// other run reads every group.
+    pub(crate) fn groups_read(&self, since: u64) -> (&[TestGroup], bool) {
+        if since == 0 {
+            (&self.first_pass_groups, self.first_pass_reads_own)
+        } else {
+            (&self.groups, !self.own.is_empty())
+        }
+    }
+
+    /// Whether a row may pass the tests of changes of `groups` (those the walk reads,
+    /// `groups_read`): each group of tests of changes has a test `moved` says changed, and,
+    /// when the walk keeps changed rows only (`data_since`), a type read (by its rank) that
+    /// `data_moved` says changed after it.
     pub(crate) fn changes_may_pass(
         &self,
+        groups: &[TestGroup],
         data_since: Option<u64>,
         moved: impl Fn(&Test) -> bool,
         data_moved: impl Fn(usize, u64) -> bool,
     ) -> bool {
-        self.groups
+        groups
             .iter()
             .filter(|group| group.changes_only)
             .all(|group| self.tests_of(group).iter().any(&moved))
