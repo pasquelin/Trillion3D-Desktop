@@ -493,15 +493,16 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             [u64::from(place), u64::from(class), count, 0, 0, 0]
         }
         StateTopic::Signal(Signal::WorkersChanged) => {
-            // `{frame, service, blocking allowed, changes}`.
+            // `{frame, service, blocking allowed, changes, waited}` (the waited workers,
+            // `ordonnanceur.md` amendment 42 point 16).
             let (frame, service) = word_pair(word);
-            let blocking = scheduler.worker_counts().blocking_allowed;
+            let counts = scheduler.worker_counts();
             [
                 u64::from(frame),
                 u64::from(service),
-                u64::from(blocking),
+                u64::from(counts.blocking_allowed),
                 count,
-                0,
+                u64::from(counts.waited),
                 0,
             ]
         }

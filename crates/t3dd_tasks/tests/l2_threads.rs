@@ -1829,7 +1829,10 @@ fn thread_count_constant_under_load() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Scheduler::start(&config, &one_level(8))?;
         let (live, workers, threads) = threads_of(&scheduler);
-        assert_eq!((live, workers), (4, 4));
+        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside the
+        // two families, listed apart.
+        let waited = scheduler.worker_counts().waited;
+        assert_eq!((live, workers), (4 + waited, 4));
         let release = Arc::new(AtomicBool::new(false));
         let released = Released(Arc::clone(&release));
         let blocking = TaskTraits {

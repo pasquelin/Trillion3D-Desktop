@@ -20,8 +20,8 @@ thread, and never slow a frame down.
 |---------|---------------|
 | `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
-| `task.worker.list` | one line per worker or attached thread: its role, its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters; `family` keeps one family |
-| `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took |
+| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters; `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, and `waited_absent` says why none runs (see below) |
+| `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
@@ -228,6 +228,9 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
+| `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for on the service workers, as before |
+| `task.waited_class` | `prompt` | the class of the waited workers; taken at the next wake of each |
+| `task.waited_job_budget_ms` | `2000` | how long a job a person waits for runs on the waited workers before its next steps go back to the service workers; raise it on a slow disk |
 | `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
@@ -250,3 +253,31 @@ is not taken: the rule decides, and the refusal says why.
 The full list of the settings and of the commands, with their bounds and units, is generated
 from the engine's registries: see the reference of the settings and the reference of the
 commands.
+
+## The work a person waits for
+
+A command declared `interactive` — saving a setting, reading one, a read of the graphics card
+— runs its background work on a **waited worker**: a worker of the service family at
+`task.waited_class` (`prompt`), asleep while nothing is waited for, so that a save you asked
+for is not held back by the low class the service workers run at to save energy (`idle` under
+macOS on a host that plays images). It never takes work of the image, never steals, never
+keeps time. Its steps count among the `task.service.max_blocking` blocking tasks; when that
+cap is reached, the step a person waits for is the first served at the next free place. When
+every waited worker is busy (a long write, a wait on the graphics card), the service workers
+take the next such step, at their class, as before: a step you wait for never waits longer
+than without the waited worker. A job that runs longer than `task.waited_job_budget_ms` on
+the waited workers goes back to the service workers until its end, written once to the
+journal.
+
+Each waited worker has a place of its own, beside the places of `task.max_participants`, reserved at start for the `task.waited_workers` of that moment: asking more in play makes none past them (`no_thread`), never one that would take the place of a frame or service worker.
+None runs when the service family has no worker (`no_service_worker`), when
+`task.waited_workers` is 0 (`none_asked`), when the service workers are not below
+`task.waited_class` (`service_class_not_below`: a thread more would gain nothing), when no
+thread could be made (`no_thread`), when the system read back a class not above that of the
+service workers (`class_refused`), or when the change was applied from a thread whose class
+is below `task.waited_class` (`waiting_for_a_higher_creator`: the next change applied from the
+start or from a thread high enough makes it). `task.worker.list` says which, in
+`waited_absent`. `task.status` counts the steps the waited workers played
+(`waited_tasks_run`), the longest wait of such a step before it started
+(`waited_start_delay_ns_max`), and the jobs sent back past their budget
+(`waited_jobs_demoted`); `task.workers.changed` carries the number of waited workers.

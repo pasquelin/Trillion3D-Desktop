@@ -1029,7 +1029,10 @@ fn registry_ends_on_facade_thread() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
-    let service_workers = host.scheduler().worker_counts().service;
+    // The waited workers of the service family (`ordonnanceur.md` amendment 42) rest as those of
+    // service do; read at the last moment the scheduler is reachable, as the serve stops it.
+    let counts = host.scheduler().worker_counts();
+    let service_workers = counts.service + counts.waited;
     let (code, report) = host.serve_and_report(Box::new(|served| {
         drop(served);
         Ok(())
@@ -1059,7 +1062,6 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
     let scheduler = Arc::clone(host.scheduler());
-    let service_workers = scheduler.worker_counts().service;
     let gone = Arc::downgrade(&scheduler);
     let began = Arc::new(AtomicBool::new(false));
     let saw_the_stop = Arc::new(AtomicBool::new(false));
@@ -1091,6 +1093,10 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
         }),
     );
     assert!(posted.is_ok(), "{posted:?}");
+    // Read at the last moment the scheduler is held here: the waited workers of the service
+    // family (`ordonnanceur.md` amendment 42) rest as those of service do.
+    let counts = scheduler.worker_counts();
+    let service_workers = counts.service + counts.waited;
     drop(scheduler);
     wait_for("the task that holds the scheduler began", || {
         began.load(Ordering::Acquire)

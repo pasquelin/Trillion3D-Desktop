@@ -7,7 +7,7 @@
 
 use core::sync::atomic::Ordering;
 
-use super::take::helper_takes_after_post;
+use super::take::{cap_has_room, helper_takes_after_post, wake_for_waited_token};
 use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskKind, TaskPayload, TaskTraits};
@@ -104,7 +104,36 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
+        Shelf::Waited => wake_for_waited(shared, start),
     }
+}
+
+/// A token went onto the shelf of the waited steps, or into its list of resumes (P1): its count
+/// goes up (P2), then, when `wake`, who takes it is woken (P3 to P5). Only a waited worker that
+/// posts again the step it just played leaves `wake` off: it looks at the shelf itself next,
+/// before any sleep, counted free again (amendment 42 point 5 (h), (P)).
+pub(crate) fn waited_posted(shared: &Shared, start: usize, wake: bool) {
+    // P2. `SeqCst`: the write a take reads at T3 and T4, and a sleep (S) in its last look.
+    shared.waited_pending.fetch_add(1, Ordering::SeqCst);
+    if wake {
+        notify_shelf(shared, Shelf::Waited, start, false);
+    }
+}
+
+/// P3 to P5 of the post of a waited step (amendment 42 point 5 (h)): a barrier, then the free
+/// waited workers and the cap read. No place under the cap: nobody is woken — the release of a
+/// place wakes (R). Otherwise a waited worker free: one asleep is woken, one that searches sees
+/// the token in its take (T3) or in the last look of its sleep (S); none free: a sleeper of
+/// service, as for a blocking task before the amendment.
+fn wake_for_waited(shared: &Shared, start: usize) {
+    // P3. The count of P2 before the reads below, as T2 orders T1 before T3 and T4.
+    core::sync::atomic::fence(Ordering::SeqCst);
+    // P4.
+    if !cap_has_room(shared) {
+        return;
+    }
+    // P5.
+    wake_for_waited_token(shared, start);
 }
 
 /// Where a reference of a task went (`route`).

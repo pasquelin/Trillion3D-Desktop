@@ -6,6 +6,11 @@
 //! the shelf of steps, taken by the frame workers between two runs and by the service family
 //! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
 //! back by the next take there. Only the jobs of priority `Background` give way to energy.
+//!
+//! A step of a job of a command declared `interactive` goes to the shelf of the waited steps
+//! while a waited worker lives (amendment 42): the waited worker counts the time the job spends
+//! on it, and past `task.waited_job_budget_ms` its next steps go back to the service, as before
+//! the amendment, until its end.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
@@ -15,7 +20,7 @@ use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{CacheAligned, TaskScratch};
-use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{
     BackgroundRunner, CommandError, JobId, JobPoll, JobPriority, JobStep, JobTask, Registry,
@@ -27,7 +32,7 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of,
 use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
-    notify_shelf, put_cell,
+    notify_shelf, put_cell, waited_posted,
 };
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
@@ -189,6 +194,12 @@ pub struct JobStatus {
     pub demotions: u64,
     /// The name of the last job whose step overran.
     pub last_overran: Option<&'static str>,
+    /// The steps the waited workers played (amendment 42 point 16).
+    pub waited_tasks_run: u64,
+    /// The longest time between the post of a waited step and its start, in nanoseconds.
+    pub waited_start_delay_ns_max: u64,
+    /// The jobs sent back to the service past `task.waited_job_budget_ms`.
+    pub waited_jobs_demoted: u64,
 }
 
 /// Fixed (structure): a place free, the state a place starts in.
@@ -313,8 +324,17 @@ struct JobPlace {
     stage: AtomicRefCell<Option<&'static str>>,
     /// Its overruns in a row.
     overruns: AtomicU32,
-    /// Sent to the service family until its end.
+    /// Sent to the service family until its end: a job in steps for its overruns, a job of a
+    /// command past `task.waited_job_budget_ms` on the waited workers.
     demoted: AtomicBool,
+    /// Sent back to the service past `task.waited_job_budget_ms`: counted once, whether its
+    /// overruns sent it there too or not.
+    sent_back: AtomicBool,
+    /// The time the steps of its job spent on the waited workers, in nanoseconds.
+    waited_spent_ns: AtomicU64,
+    /// When its token was last posted on the shelf of the waited steps, in nanoseconds of the
+    /// clock of the scheduler; 0 when it was not, or its step began since.
+    waited_posted_at: AtomicU64,
     /// Its priority, by `priority_code`.
     priority: AtomicU8,
     /// It blocks in the system (read at its spawn).
@@ -336,6 +356,9 @@ impl JobPlace {
             stage: AtomicRefCell::new(None),
             overruns: AtomicU32::new(0),
             demoted: AtomicBool::new(false),
+            sent_back: AtomicBool::new(false),
+            waited_spent_ns: AtomicU64::new(0),
+            waited_posted_at: AtomicU64::new(0),
             priority: AtomicU8::new(priority_code(JobPriority::Normal)),
             blocking: AtomicBool::new(false),
             ended: AtomicU64::new(0),
@@ -353,17 +376,19 @@ const STEP_RESUMES: usize = 2;
 const BLOCKING_RESUMES: usize = 3;
 /// Fixed (structure): the place of the list of resumes of the deferred blocking tasks.
 const DEFERRED_BLOCKING_RESUMES: usize = 4;
+/// Fixed (structure): the place of the list of resumes of the shelf of the waited steps.
+const WAITED_RESUMES: usize = 5;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
-/// one (amendment 21
-/// point 8): the bands `Service` and `Deferred`, the shelf of steps, the two shelves of
-/// blocking tasks.
-const RESUME_PLACES: [usize; 5] = [
+/// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
+/// the shelf of steps, the two shelves of blocking tasks, the shelf of the waited steps.
+const RESUME_PLACES: [usize; 6] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
     BLOCKING_RESUMES,
     DEFERRED_BLOCKING_RESUMES,
+    WAITED_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -398,6 +423,7 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::DeferredForFrame => Some(STEP_RESUMES),
         Shelf::Blocking(Band::Deferred) => Some(DEFERRED_BLOCKING_RESUMES),
         Shelf::Blocking(_) => Some(BLOCKING_RESUMES),
+        Shelf::Waited => Some(WAITED_RESUMES),
     }
 }
 
@@ -687,6 +713,12 @@ pub(crate) struct JobTable {
     step_overruns: AtomicU64,
     demotions: AtomicU64,
     last_overran: AtomicRefCell<Option<&'static str>>,
+    /// The steps the waited workers played.
+    waited_tasks_run: AtomicU64,
+    /// The longest time between the post of a waited step and its start.
+    waited_start_delay_ns_max: AtomicU64,
+    /// The jobs sent back to the service past their budget on the waited workers.
+    waited_demotions: AtomicU64,
 }
 
 impl JobTable {
@@ -729,6 +761,9 @@ impl JobTable {
             step_overruns: AtomicU64::new(0),
             demotions: AtomicU64::new(0),
             last_overran: AtomicRefCell::new(None),
+            waited_tasks_run: AtomicU64::new(0),
+            waited_start_delay_ns_max: AtomicU64::new(0),
+            waited_demotions: AtomicU64::new(0),
         }
     }
 
@@ -809,6 +844,9 @@ impl JobTable {
             step_overruns: self.step_overruns.load(Ordering::Relaxed),
             demotions: self.demotions.load(Ordering::Relaxed),
             last_overran: copy_cell(&self.last_overran),
+            waited_tasks_run: self.waited_tasks_run.load(Ordering::Relaxed),
+            waited_start_delay_ns_max: self.waited_start_delay_ns_max.load(Ordering::Relaxed),
+            waited_jobs_demoted: self.waited_demotions.load(Ordering::Relaxed),
         }
     }
 }
@@ -891,13 +929,14 @@ fn resume_paused(shared: &Shared) {
                 .is_ok()
         {
             table.paused_now.fetch_sub(1, Ordering::AcqRel);
-            post_token(shared, place, generation_of(now), true);
+            post_token(shared, place, generation_of(now), PostedBy::Other);
         }
     }
 }
 
 /// Posts `token` on `shelf`, a background shelf; refused, it waits in the list of resumes of
-/// that shelf. Then who serves the shelf is told, when `tell`.
+/// that shelf. Then who serves the shelf is told, when `tell`; a token of the shelf of the
+/// waited steps is counted whatever `tell` says (amendment 42 point 5 (h), P2).
 pub(crate) fn post_background(
     shared: &Shared,
     shelf: Shelf,
@@ -917,7 +956,9 @@ pub(crate) fn post_background(
         };
         overflow(&shared.jobs.resumes.counts[at], &engine, token.to_bits());
     }
-    if tell {
+    if shelf == Shelf::Waited {
+        waited_posted(shared, start, tell);
+    } else if tell {
         notify_shelf(shared, shelf, start, false);
     }
 }
@@ -948,6 +989,14 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
             JobPriority::Interactive => Band::Service,
             JobPriority::Normal | JobPriority::Background => Band::Deferred,
         };
+        // A person waits: the waited workers, while one lives, until the job passes its budget
+        // on them (amendment 42 point 5 (a), (e), (f)).
+        if band == Band::Service
+            && !held.demoted.load(Ordering::Relaxed)
+            && shared.waited_live.load(Ordering::Acquire) > 0
+        {
+            return Shelf::Waited;
+        }
         if blocking {
             Shelf::Blocking(band)
         } else {
@@ -966,19 +1015,59 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     }
 }
 
+/// Who posts the next step of a job: what the post wakes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PostedBy {
+    /// A thread that does not take it itself next: who serves the shelf is told.
+    Other,
+    /// A worker of service, after the step it played: it takes every background shelf itself,
+    /// nobody is told (amendment 23 point 4) — but the shelf of the waited steps, which it
+    /// takes only while no waited worker is free.
+    Service,
+    /// A waited worker, after the step it played: it looks at the shelf of the waited steps
+    /// itself next, before any sleep; another shelf is told.
+    Waited,
+}
+
+impl PostedBy {
+    /// Who the participant of `place` is, as a poster of the step it just played.
+    fn of(shared: &Shared, place: usize) -> Self {
+        match shared.slots[place].occupant() {
+            Occupant::ServiceWorker => Self::Service,
+            Occupant::WaitedWorker => Self::Waited,
+            _ => Self::Other,
+        }
+    }
+
+    /// Whether a post on `shelf` tells who serves it.
+    fn tells(self, shelf: Shelf) -> bool {
+        match (shelf, self) {
+            (Shelf::Waited, by) => by != Self::Waited,
+            (_, by) => by != Self::Service,
+        }
+    }
+}
+
 /// Posts the token of the next step of the job of `place`, of generation `generation`; who
-/// serves the shelf is told when `tell`.
-fn post_token(shared: &Shared, place: u32, generation: u64, tell: bool) {
+/// serves the shelf is told by the rule of `by`. A token of the shelf of the waited steps is
+/// dated, for the longest wait before its start (amendment 42 point 16).
+fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     let Some(held) = shared.jobs.place(place) else {
         return;
     };
     let command = place < shared.jobs.command_places;
     let shelf = shelf_of_place(shared, held, command);
+    if shelf == Shelf::Waited {
+        // Never 0, which says « not dated »; read by the step that takes the token, after the
+        // queue that carries it.
+        held.waited_posted_at
+            .store(shared.clock.now().0.max(1), Ordering::Relaxed);
+    }
     let token = TaskRef::token(Token::Job {
         place,
         generation: generation & TOKEN_GENERATION_MASK,
     });
-    post_background(shared, shelf, token, place as usize, tell);
+    post_background(shared, shelf, token, place as usize, by.tells(shelf));
 }
 
 /// Takes a free place of `free` and gives it the traits of its job; the reserve full, `None`.
@@ -1001,6 +1090,9 @@ fn claim(
     held.command_job.store(0, Ordering::Relaxed);
     held.overruns.store(0, Ordering::Relaxed);
     held.demoted.store(false, Ordering::Relaxed);
+    held.sent_back.store(false, Ordering::Relaxed);
+    held.waited_spent_ns.store(0, Ordering::Relaxed);
+    held.waited_posted_at.store(0, Ordering::Relaxed);
     held.priority
         .store(priority_code(priority), Ordering::Relaxed);
     held.blocking.store(blocking, Ordering::Relaxed);
@@ -1026,19 +1118,26 @@ pub(crate) fn drop_left(shared: &Shared) {
 /// (§3.13): the job put back, a barrier, then the stop read. Of the two barriers one comes
 /// first: the walk finds the job, or the step reads the stop and lets the job go itself. Out of
 /// line, so that a task that is no step pays nothing for it in the participant's loop.
+///
+/// `past_budget`: the name of the job and the time it spent on the waited workers past its
+/// budget — sent back to the service before its post, only when it goes on.
 #[inline(never)]
 fn goes_on_unless_stopped(
     shared: &Shared,
     held: &JobPlace,
     place: u32,
     generation: u64,
-    tell: bool,
+    by: PostedBy,
+    past_budget: Option<(&'static str, u64)>,
 ) {
     core::sync::atomic::fence(Ordering::SeqCst);
     if shared.stopping.load(Ordering::Relaxed) {
         let_go_at_the_stop(held);
     } else {
-        requeue(shared, held, place, generation, tell);
+        if let Some((name, spent_ns)) = past_budget {
+            send_back_to_service(shared, held, name, spent_ns);
+        }
+        requeue(shared, held, place, generation, by);
     }
 }
 
@@ -1062,7 +1161,7 @@ fn put_work(held: &JobPlace, work: Work) {
 /// first step.
 fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Work) {
     put_work(held, work);
-    requeue(shared, held, place, generation, true);
+    requeue(shared, held, place, generation, PostedBy::Other);
 }
 
 /// Ends the job of `place` as `ending`: its place is free again, its end kept for its handle
@@ -1100,6 +1199,71 @@ fn count_step(shared: &Shared, name: &'static str, spent: NanoDuration) -> bool 
     table.step_overruns.fetch_add(1, Ordering::Relaxed);
     put_cell(&table.last_overran, Some(name));
     true
+}
+
+/// The start of a step of the job of `held` at `started`: a token posted on the shelf of the
+/// waited steps gives its wait, kept when it is the longest (amendment 42 point 16). One read
+/// for a step that is not waited; the exchange, and a maximum, only for a waited step.
+///
+/// The read before the exchange is safe: only the post of the token of this place writes the
+/// date, before the token is pushed on its shelf, and only the participant that took the token
+/// clears it, here; the next post of the place comes after this step answers. Nothing writes the
+/// date between the read and the exchange.
+#[inline]
+fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
+    if held.waited_posted_at.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let posted = held.waited_posted_at.swap(0, Ordering::Relaxed);
+    if posted != 0 {
+        shared
+            .jobs
+            .waited_start_delay_ns_max
+            .fetch_max(started.0.saturating_sub(posted), Ordering::Relaxed);
+    }
+}
+
+/// A step of the job of `held` played on a waited worker, `spent` long (amendment 42 point 5
+/// (e)): counted, and its time added to the job's. Past `task.waited_job_budget_ms`, the time
+/// the job spent: the caller sends it back to the service (`send_back_to_service`) only once it
+/// knows the job goes on — never after its last step, nor when a stop lets it go. The step is
+/// never cut: a job of one long step passes the budget by one step at most. Two writes of the
+/// place, a read of the budget.
+fn count_waited_step(shared: &Shared, held: &JobPlace, spent: NanoDuration) -> Option<u64> {
+    shared.jobs.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+    let total = held
+        .waited_spent_ns
+        .load(Ordering::Relaxed)
+        .saturating_add(spent.0);
+    // Only the participant that plays the step writes it: one step of a job at a time.
+    held.waited_spent_ns.store(total, Ordering::Relaxed);
+    let budget = shared.tunables.waited_budget_ns.load(Ordering::Relaxed);
+    (total > budget).then_some(total)
+}
+
+/// The job `name` of `held`, which goes on, passed its budget on the waited workers with
+/// `spent_ns`: its next steps go back to the service until its end, counted and said once.
+fn send_back_to_service(shared: &Shared, held: &JobPlace, name: &'static str, spent_ns: u64) {
+    // Its own mark: a job its overruns sent to the service at the same step is counted here too.
+    held.demoted.store(true, Ordering::Relaxed);
+    if !held.sent_back.swap(true, Ordering::Relaxed) {
+        shared.jobs.waited_demotions.fetch_add(1, Ordering::Relaxed);
+        demoted_from_the_waited_workers(name, spent_ns);
+    }
+}
+
+/// Says once that the job `name` passed its budget on the waited workers. Off every image:
+/// once per job.
+#[cold]
+#[inline(never)]
+fn demoted_from_the_waited_workers(name: &'static str, spent_ns: u64) {
+    t3dd_journal::journal!(
+        info,
+        "task",
+        "the job {} spent {} ns on the waited workers, past `task.waited_job_budget_ms`: its next steps go back to the workers of service until its end",
+        name,
+        spent_ns
+    );
 }
 
 /// Runs the step of the job of `place` whose token is `generation`, on participant
@@ -1146,7 +1310,7 @@ pub(crate) fn run_step(
             ),
             Paused::Resumed => {
                 table.paused_now.fetch_sub(1, Ordering::AcqRel);
-                post_token(shared, place, generation, true);
+                post_token(shared, place, generation, PostedBy::Other);
             }
             Paused::TakenByCancel => {}
         }
@@ -1159,8 +1323,10 @@ pub(crate) fn run_step(
         return;
     };
     // A worker of service takes every background shelf at any time: the token it posts again
-    // after `Continue` it takes itself, nobody woken (amendment 23 point 4).
-    let tell = shared.slots[participant].occupant() != Occupant::ServiceWorker;
+    // after `Continue` it takes itself, nobody woken (amendment 23 point 4); a waited worker,
+    // the shelf of the waited steps (amendment 42).
+    let by = PostedBy::of(shared, participant);
+    let waited = by == PostedBy::Waited;
     match work {
         Work::Command { task, registry } => {
             let Some(owner) = registry.upgrade() else {
@@ -1172,6 +1338,7 @@ pub(crate) fn run_step(
             };
             let name = task.command();
             let started = shared.clock.now();
+            waited_step_starts(shared, held, started);
             // The step under the catch of a panic, as a node's batch is (§3.24): the registry
             // catches its handler itself and answers its call, so that this one sees a panic of
             // the registry's own code only. A job that goes on is put back in its place within
@@ -1195,9 +1362,18 @@ pub(crate) fn run_step(
                     return;
                 }
             };
-            count_step(shared, name, shared.clock.now().saturating_since(started));
+            let spent = shared.clock.now().saturating_since(started);
+            count_step(shared, name, spent);
+            let past_budget = if waited {
+                count_waited_step(shared, held, spent)
+            } else {
+                None
+            };
             if continues {
-                requeue(shared, held, place, generation, tell);
+                if let Some(spent_ns) = past_budget {
+                    send_back_to_service(shared, held, name, spent_ns);
+                }
+                requeue(shared, held, place, generation, by);
             } else {
                 end(shared, place, Ending::Finished);
             }
@@ -1213,6 +1389,7 @@ pub(crate) fn run_step(
             }
             held.started.store(true, Ordering::Relaxed);
             let started = shared.clock.now();
+            waited_step_starts(shared, held, started);
             let ctx = TaskContext {
                 shared,
                 participant,
@@ -1234,12 +1411,18 @@ pub(crate) fn run_step(
                 }
             };
             let name = job.name();
-            let overran = count_step(shared, name, shared.clock.now().saturating_since(started));
+            let spent = shared.clock.now().saturating_since(started);
+            let overran = count_step(shared, name, spent);
+            let past_budget = if waited {
+                count_waited_step(shared, held, spent).map(|spent_ns| (name, spent_ns))
+            } else {
+                None
+            };
             demote_on_overruns(shared, held, name, overran);
             match step {
                 JobStep::Continue => {
                     put_work(held, Work::Stepped(job));
-                    goes_on_unless_stopped(shared, held, place, generation, tell);
+                    goes_on_unless_stopped(shared, held, place, generation, by, past_budget);
                 }
                 JobStep::Done => {
                     drop(job);
@@ -1347,10 +1530,11 @@ fn count_overrun(held: &JobPlace) -> u32 {
 }
 
 /// The place of a job just started, or whose step answered `Continue`: queued, its token
-/// posted at the end of its shelf (each job has its turn); who serves it told when `tell`.
-fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, tell: bool) {
+/// posted at the end of its shelf (each job has its turn); who serves it told by the rule of
+/// `by`.
+fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, by: PostedBy) {
     held.word.store(word(generation, QUEUED), Ordering::Release);
-    post_token(shared, place, generation, tell);
+    post_token(shared, place, generation, by);
 }
 
 /// The job of a command `id` was cancelled by its registry (amendment 23 point 3), which told
@@ -1373,7 +1557,7 @@ fn command_job_cancelled(shared: &Shared, id: JobId) {
         }
         if cancel_place::<Hardware>(&held.word, &held.cancel, generation) == Cancelled::Resumed {
             table.paused_now.fetch_sub(1, Ordering::AcqRel);
-            post_token(shared, place, generation, true);
+            post_token(shared, place, generation, PostedBy::Other);
         }
         return;
     }
@@ -1457,6 +1641,29 @@ impl BackgroundRunner for JobRunner {
     }
 }
 
+/// Starts `job`, a job in steps, in a place of the jobs of the commands, at `priority`, its
+/// steps blocking as those of a store that answers at once: what the steps of a job of a
+/// command do to the scheduler, without a registry (`test_support::spawn_command_steps`).
+///
+/// # Errors
+///
+/// `task.job_table_full`, `task.stopping`.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) fn spawn_in_command_place(
+    shared: &Shared,
+    job: Box<dyn SteppedJob>,
+    priority: JobPriority,
+) -> Result<JobHandle, TaskError> {
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(TaskError::Stopping);
+    }
+    let (place, generation) =
+        claim(shared, &shared.jobs.free_command, priority, true).ok_or(TaskError::JobTableFull)?;
+    let held = shared.jobs.place(place).ok_or(TaskError::JobTableFull)?;
+    start(shared, held, place, generation, Work::Stepped(job));
+    Ok(JobHandle { place, generation })
+}
+
 /// What starts the jobs in steps of the engine (amendment 21 point 6): clonable, it holds the
 /// shared state of the scheduler.
 #[derive(Clone)]
@@ -1513,7 +1720,7 @@ impl JobSpawner {
             Cancelled::Told => true,
             Cancelled::Resumed => {
                 shared.jobs.paused_now.fetch_sub(1, Ordering::AcqRel);
-                post_token(shared, handle.place, handle.generation, true);
+                post_token(shared, handle.place, handle.generation, PostedBy::Other);
                 true
             }
         }

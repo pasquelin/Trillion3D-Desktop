@@ -2205,6 +2205,61 @@ fn timers(registry: &Registry) -> Result<(u64, u64), String> {
     Ok((read("timers_armed")?, read("timers_fired")?))
 }
 
+/// The steps of the commands a person waits for the waited workers of the scheduler of
+/// `registry` played, as `task.status` says them.
+fn waited_tasks_run(registry: &Registry) -> Result<u64, String> {
+    let status =
+        answer(registry, "task.status", "{}").ok_or_else(|| String::from("task.status waits"))?;
+    count_of(&status["result"]["waited_tasks_run"])
+        .ok_or_else(|| format!("task.status says waited_tasks_run: {status}"))
+}
+
+/// A `setting.project.set` played by a host whose workers of service run at `idle`, with
+/// `waited` waited workers (`task.waited_workers`, `ordonnanceur.md` amendment 42): it answers,
+/// done; the steps the waited workers played meanwhile. The bounded load of computation of the
+/// measure (`ordonnanceur.md` amendment 38 point 4) is laid by the agent of measures around the
+/// run, never by the test.
+fn a_project_setting_saved_with(waited: u32) -> u64 {
+    let _alone = alone();
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = {waited}\n"
+    )));
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, move |lent| {
+        at_rest(lent)?;
+        let before = waited_tasks_run(lent)?;
+        let _waits = waits_of_a_call(
+            lent,
+            (
+                "setting.project.set",
+                r#"{"name":"journal.history_records","value":"2048"}"#,
+                Effect::Answer,
+            ),
+            false,
+        )?;
+        Ok(waited_tasks_run(lent)? - before)
+    })
+    .unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// (l) A setting of the project saved with the workers of service at `idle` answers, its
+/// writing played by the waited worker (`ordonnanceur.md` amendment 42 point 13 (l)).
+#[test]
+fn a_project_setting_saved_under_load_answers() {
+    let run = a_project_setting_saved_with(1);
+    assert!(
+        run >= 1,
+        "the waited worker played {run} steps of the writing"
+    );
+}
+
+/// The same without a waited worker, the conduct before amendment 42, kept for the measure:
+/// the writing runs on the workers of service.
+#[test]
+fn a_project_setting_saved_under_load_answers_without_waited_worker() {
+    assert_eq!(a_project_setting_saved_with(0), 0);
+}
+
 /// Whether the scheduler of `registry` says its background paused for the low power mode.
 fn paused_for_low_power(registry: &Registry) -> bool {
     answer(registry, "task.status", "{}").is_some_and(|status| {
