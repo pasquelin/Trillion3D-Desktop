@@ -1618,7 +1618,9 @@ pub(crate) mod tests {
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::encode::ImageTapes;
     use crate::encode::owed_tests::give_back;
-    use crate::encode::tests::{buffer, images, lend_ranked, ranked_tape, refused_images, words};
+    use crate::encode::tests::{
+        buffer, copy_tape, images, lend_all, lend_ranked, ranked_tape, refused_images, words,
+    };
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
     use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
@@ -1870,7 +1872,7 @@ pub(crate) mod tests {
         for region in 0..cases {
             assert_eq!(device.claim_image_cases(region), Ok(()));
             let tape = ranked_tape(&device, QueueRole::Main, region, last, each);
-            crate::encode::tests::lend_all(&device, vec![tape]);
+            lend_all(&device, vec![tape]);
             images.run();
             assert!(device.take_back_image_tapes().is_some());
             assert_eq!(device.image_case_word(main, region), Some(PENDING));
@@ -1954,8 +1956,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_block_never_spans_two_queues() {
-        use crate::encode::tests::ranked_tape;
-
         let (device, mut images) = opened();
         let queues = device.queues();
         let (main, copy) = (
@@ -1981,7 +1981,7 @@ pub(crate) mod tests {
                 ranked_tape(&device, role, rank, last, each)
             })
             .collect();
-        crate::encode::tests::lend_all(&device, tapes);
+        lend_all(&device, tapes);
         assert_eq!(device.claim_image_cases(0), Ok(()));
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2053,12 +2053,12 @@ pub(crate) mod tests {
             assert_eq!(device.claim_image_cases(region), Ok(()));
             region = (region + 1) % 2;
             let form = kept.take().unwrap_or_else(|| panic!("the kept tape"));
-            crate::encode::tests::lend_all(
+            lend_all(
                 &device,
                 vec![
-                    crate::encode::tests::ranked_tape(&device, QueueRole::Main, 0, last, each),
+                    ranked_tape(&device, QueueRole::Main, 0, last, each),
                     crate::encode::ImageTape::Kept(form),
-                    crate::encode::tests::ranked_tape(&device, QueueRole::Main, 1, last, each),
+                    ranked_tape(&device, QueueRole::Main, 1, last, each),
                 ],
             );
             encoding.run();
@@ -2096,7 +2096,7 @@ pub(crate) mod tests {
         tapes: Vec<crate::encode::ImageTape>,
     ) -> ImageTapes {
         assert_eq!(device.claim_image_cases(region), Ok(()));
-        crate::encode::tests::lend_all(device, tapes);
+        lend_all(device, tapes);
         images.run();
         device
             .take_back_image_tapes()
@@ -2154,8 +2154,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_region_without_main_work_is_sealed() {
-        use crate::encode::tests::ranked_tape;
-
         let (device, mut images) = opened();
         let main = main_of(&device);
         let (last, each) = (buffer(&device, 1), buffer(&device, 1));
@@ -2213,7 +2211,7 @@ pub(crate) mod tests {
         // The only tape of the image, on the copy queue, fills a buffer: a pass of an image off
         // the main queue never reads the region of the image.
         let header = PassHeader::on(1, QueueRole::Copy, PassRegion::image(0));
-        let tape = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let tape = copy_tape(&device, &header, |pass| {
             pass.fill_buffer(
                 BufferRange {
                     buffer: BufferRef::Buffer(target),
@@ -2224,7 +2222,7 @@ pub(crate) mod tests {
             );
         });
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        crate::encode::tests::lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
         encoding.run();
         // The token of the copy queue held: its list deposited, and the empty submission of the
         // main queue deposited behind its case, nothing submitted there, the region not sealed.
@@ -2278,8 +2276,6 @@ pub(crate) mod tests {
 
     #[test]
     fn an_image_never_passes_a_deposited_empty_submission() {
-        use crate::encode::tests::ranked_tape;
-
         let (device, mut images) = opened();
         let main = main_of(&device);
         let copy = device.queues().native(QueueRole::Copy);
@@ -2390,7 +2386,7 @@ pub(crate) mod tests {
         to: BufferId,
     ) -> CommandTape {
         let header = PassHeader::main(1, region);
-        crate::encode::tests::copy_tape(device, &header, |pass| {
+        copy_tape(device, &header, |pass| {
             let sent = pass
                 .upload(4, &mut |bytes| {
                     assert!(bytes.write(0, &value.to_le_bytes()).is_ok());
@@ -2564,7 +2560,7 @@ pub(crate) mod tests {
     ) {
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
         let header = PassHeader::main(1, PassRegion::image(0));
-        let tape = crate::encode::tests::copy_tape(device, &header, |pass| {
+        let tape = copy_tape(device, &header, |pass| {
             let asked = usize::try_from(bytes).unwrap_or(usize::MAX);
             let from = pass
                 .upload(asked, &mut |_| {})
@@ -2576,7 +2572,7 @@ pub(crate) mod tests {
             });
         });
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        crate::encode::tests::lend_all(device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(device, vec![crate::encode::ImageTape::Recorded(tape)]);
         reference(device).refuse_next_submission(main_of(device));
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2675,7 +2671,7 @@ pub(crate) mod tests {
         let main = main_of(&device);
         let (from, to) = (buffer(&device, 2), buffer(&device, 2));
         let header = PassHeader::main(1, PassRegion::image(0));
-        let tape = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let tape = copy_tape(&device, &header, |pass| {
             pass.copy_buffer(&BufferCopy {
                 from: BufferRange {
                     buffer: BufferRef::Buffer(from),
@@ -2705,7 +2701,7 @@ pub(crate) mod tests {
         let tape = upload_tape(&device, leased.pass_region(), 7, to);
         let commands = u64::from(tape.commands());
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        crate::encode::tests::lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
+        lend_all(&device, vec![crate::encode::ImageTape::Recorded(tape)]);
         images.run();
         assert!(device.take_back_image_tapes().is_some());
         assert_eq!(words(&device, to), [0], "the tape skipped");
@@ -2739,7 +2735,7 @@ pub(crate) mod tests {
         // A pattern of 3 × 2 texels of four bytes, rows of twelve bytes.
         let pattern: Vec<u8> = (1..=24).collect();
         let header = PassHeader::main(1, leased.pass_region());
-        let tape = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        let tape = copy_tape(&device, &header, |pass| {
             let range = pass
                 .upload(24, &mut |bytes| assert!(bytes.write(0, &pattern).is_ok()))
                 .unwrap_or_else(|error| panic!("an upload into the lease: {error}"));

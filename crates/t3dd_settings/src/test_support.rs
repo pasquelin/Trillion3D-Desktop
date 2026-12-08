@@ -222,7 +222,8 @@ pub fn notes_json(count: usize) -> String {
     format!("[{}]", vec!["\"n\""; count].join(","))
 }
 
-/// The path `relative` in the project, made for a test: a path that climbs out stops the test.
+/// The path `relative` in the project, made for a test: a text that is no path of the project
+/// (empty, climbing out, naming a root) stops the test.
 pub fn project_path(relative: &str) -> StoragePath {
     match StoragePath::new(StorageRoot::Project, relative) {
         Some(path) => path,

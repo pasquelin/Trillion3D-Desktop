@@ -14,7 +14,9 @@ use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
-use t3dd_settings::test_support::{name_key, put_text, session_write, setting_key, user_profile};
+use t3dd_settings::test_support::{
+    name_key, project_path, put_text, session_write, setting_key, user_profile,
+};
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
     FieldIndex, PublishTarget, ReloadTarget, ReplyOutcome, SettingRef, SettingSetDecl,
@@ -743,8 +745,6 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     service.user_saved(Some(user_profile("player")), generation, true);
     assert!(service.user_saves().is_empty());
 }
-
-use t3dd_settings::test_support::project_path;
 
 #[test]
 fn file_work_migrates_and_merges_on_the_storage() {

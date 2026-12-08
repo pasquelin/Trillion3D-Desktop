@@ -794,7 +794,7 @@ pub(crate) mod tests {
     use crate::commands::status::{encode_status_of, kept_status_of};
     use crate::conformance::whole;
     use crate::encode::ImageTape;
-    use crate::encode::tests::images;
+    use crate::encode::tests::{copy_tape, images, lend_all};
     use crate::memory::kinds::DeviceObject;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
@@ -832,7 +832,7 @@ pub(crate) mod tests {
 
     /// A tape of `fills` fills of `range`, kept.
     fn kept_fills(device: &GpuDevice, range: BufferRange, fills: u32) -> KeptTape {
-        let tape = crate::encode::tests::copy_tape(device, &HEADER, |recorder| {
+        let tape = copy_tape(device, &HEADER, |recorder| {
             for value in 0..fills {
                 recorder.fill_buffer(range, value);
             }
@@ -882,7 +882,7 @@ pub(crate) mod tests {
         let device = device(&DeviceOptions::default());
         let range = whole(buffer(&device, 16), 16);
         let parts = device.free_kept_parts();
-        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+        let tape = copy_tape(&device, &HEADER, |recorder| {
             recorder.fill_buffer(range, 1);
         });
         let counted = allocation_counter::measure(|| {
@@ -904,7 +904,7 @@ pub(crate) mod tests {
         let ring = device
             .create_readback_ring(2, 16)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
-        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+        let tape = copy_tape(&device, &HEADER, |recorder| {
             let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
             assert!(ticket.is_ok(), "{ticket:?}");
         });
@@ -914,7 +914,7 @@ pub(crate) mod tests {
         assert!(device.tape_chunks().free > before, "its chunks come back");
         assert_eq!(device.free_kept_parts(), parts, "no part taken");
         // Nor does the realization keep one.
-        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+        let tape = copy_tape(&device, &HEADER, |recorder| {
             let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
             assert!(ticket.is_ok(), "{ticket:?}");
         });
@@ -930,7 +930,7 @@ pub(crate) mod tests {
         assert!(device.begin_upload_region(0).is_ok());
         let parts = device.free_kept_parts();
         // A copy from an upload.
-        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+        let tape = copy_tape(&device, &HEADER, |recorder| {
             let sent = recorder
                 .upload(16, &mut |_| {})
                 .unwrap_or_else(|error| panic!("an upload: {error}"));
@@ -944,7 +944,7 @@ pub(crate) mod tests {
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeNamesUploadRing));
         assert!(device.tape_chunks().free > before, "its chunks come back");
         // A copy whose source names the ring by hand.
-        let tape = crate::encode::tests::copy_tape(&device, &HEADER, |recorder| {
+        let tape = copy_tape(&device, &HEADER, |recorder| {
             recorder.copy_buffer(&BufferCopy {
                 from: BufferRange {
                     buffer: BufferRef::Upload,
@@ -1016,9 +1016,7 @@ pub(crate) mod tests {
             "a fault of the tape is never asked again"
         );
         // The next image encodes it, skipping the command, and counts it.
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, vec![ImageTape::Kept(kept)]);
         images(&device, 1, true).run();
         let skipped = encode_status_of(&device).skipped;
         assert_eq!(skipped.use_after_destroy, 1, "the command skipped, counted");
@@ -1151,9 +1149,7 @@ pub(crate) mod tests {
         part.state
             .store(FormState::StaleHeld.pack(), Ordering::Release);
         assert_eq!(part.holders.load(Ordering::Acquire) & DEPOSITS, 0);
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, vec![ImageTape::Kept(kept)]);
         images(&device, 1, true).run();
         assert_eq!(refused_images(&device), 0);
         let kept = device

@@ -158,7 +158,6 @@ pub(crate) mod tests {
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
     use crate::surface::{GpuSurface, SurfaceImage};
     use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
-
     use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the bound of a step of a test.

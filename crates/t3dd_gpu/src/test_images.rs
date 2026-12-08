@@ -105,7 +105,7 @@ mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::objects::ObjectBackend;
     use crate::encode::ImageTape;
-    use crate::encode::tests::{buffer, images, words};
+    use crate::encode::tests::{buffer, images, lend_all, tape_on, words};
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
     use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
@@ -124,21 +124,20 @@ mod tests {
     fn images_run_an_image_to_its_end() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let (source, target) = (buffer(&device, 1), buffer(&device, 1));
-        let band =
-            crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |pass| {
-                let whole = BufferRange {
-                    buffer: BufferRef::Buffer(source),
-                    offset: 0,
-                    bytes: WORD_BYTES,
-                };
-                pass.fill_buffer(whole, WORD);
-                pass.copy_buffer(&BufferCopy {
-                    from: whole,
-                    to: target,
-                    to_offset: 0,
-                });
+        let band = tape_on(&device, QueueRole::Main, 1, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(source),
+                offset: 0,
+                bytes: WORD_BYTES,
+            };
+            pass.fill_buffer(whole, WORD);
+            pass.copy_buffer(&BufferCopy {
+                from: whole,
+                to: target,
+                to_offset: 0,
             });
-        crate::encode::tests::lend_all(&device, vec![ImageTape::Recorded(band)]);
+        });
+        lend_all(&device, vec![ImageTape::Recorded(band)]);
         let main = device.queues().native(QueueRole::Main);
         let before = reference(&device).completed(main);
         let mut images = images(&device, 1, true);
