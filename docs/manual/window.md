@@ -96,7 +96,8 @@ t3dd call window.status
   (`window.unknown_display`; before the loop has read the displays once, the loop judges it), and so is an exclusive mode on a display without a video mode of
   its own size (`window.system_refused`): a window never says a mode it does not have.
 - `window.list` gives the windows from `cursor` (the slot its previous answer gives in
-  `next_cursor`, absent when no window remains), at most `limit` of them (1 to 256). Each window says the display its mode names
+  `next_cursor`, absent when no slot further held a window; a window may go in between, and a
+  next page be empty), at most `limit` of them (1 to 256). Each window says the display its mode names
   (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
@@ -106,7 +107,8 @@ t3dd call window.status
 - An identifier that does not read as one, or a display named for the mode `windowed`, is a bad
   argument.
 - `window.display.reread` asks the loop to read the displays at its next turn; its answer gives
-  the reads made so far and what the last one found added, removed and changed; the events of the
+  the reads finished so far (the one asked comes after them, though not always as the next: the
+  loop may read the displays in between) and what the last one found added, removed and changed; the events of the
   displays say what the read asked finds.
 - `window.status` says, beside the counts, the class the loop posed on the main thread
   (`window.pump_class`) and the class read back from the system (`not_readable` where nothing
