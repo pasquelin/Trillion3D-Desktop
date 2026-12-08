@@ -1,7 +1,9 @@
 //! What the tests of this crate and of the crates that read the journal share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates): two sinks of a read, the wait for the drains that settle the history, and the count
-//! of the records of a channel that hold a text once it is settled.
+//! crates): the drains that settle the history (`drain_until_idle`, `settle`, `settle_within`),
+//! and five readings of it: the messages of a channel (`messages_after`), the lines written from
+//! an instant (`lines_since`), the instants of a channel (`instants_after`), the records a filter
+//! keeps (`count_matching`) and those that hold a text (`count_after`).
 
 use core::time::Duration;
 use std::time::Instant;
@@ -18,7 +20,7 @@ const SETTLING_PAUSE: Duration = Duration::from_millis(1);
 
 /// What a read of the journal keeps: the text of each message, in the order of the history.
 #[derive(Default)]
-pub struct Messages(pub Vec<String>);
+struct Messages(Vec<String>);
 
 impl JournalSink for Messages {
     fn record(&mut self, entry: &JournalEntry<'_>) {
@@ -32,16 +34,16 @@ impl JournalSink for Messages {
 }
 
 /// What a read of the journal counts: the messages that hold `text`.
-pub struct TextSearch<'a> {
+struct TextSearch<'a> {
     /// The text a message must hold.
-    pub text: &'a str,
+    text: &'a str,
     /// The messages read that hold it.
-    pub found: usize,
+    found: usize,
 }
 
 impl<'a> TextSearch<'a> {
     /// A search of `text`, nothing found yet.
-    pub fn new(text: &'a str) -> Self {
+    fn new(text: &'a str) -> Self {
         Self { text, found: 0 }
     }
 }
