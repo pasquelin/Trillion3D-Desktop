@@ -1291,7 +1291,6 @@ mod tests {
     #[test]
     fn the_removals_follow_the_records() -> Outcome {
         let mut log = log("test.ecs.log.removals")?;
-        let check = check_removals;
         let sinces = [0, 2, 3, 10, 12, 25, 40, 59, 60, 69, 70, 80, 1000];
         log.append(3, &mixed(6, 0, 3), Some(u64::MAX));
         log.open_step(10, 2, u64::MAX);
@@ -1303,19 +1302,19 @@ mod tests {
         log.open_step(60, 2, u64::MAX);
         log.append(61, &mixed(4, 400, usize::MAX), None);
         log.append(70, &mixed(4, 500, 1), Some(u64::MAX));
-        check(&log, &sinces);
+        check_removals(&log, &sinces);
         // The oldest segments go.
         log.open_step(80, 2, u64::MAX);
         log.open_step(90, 2, u64::MAX);
-        check(&log, &sinces);
+        check_removals(&log, &sinces);
         // Out of a step, a bound of a few records: the oldest records go with their removals,
         // and a batch past it keeps only its end, its removals counted twice.
         let bound = bytes_of(6, RECORD_BYTES) + bytes_of(2, size_of::<Segment>());
         log.append(95, &mixed(3, 700, 2), Some(bound));
-        check(&log, &sinces);
+        check_removals(&log, &sinces);
         assert!(log.bound_bytes() <= bound);
         log.append(96, &mixed(9, 800, 2), Some(bound));
-        check(&log, &[0, 94, 95, 96]);
+        check_removals(&log, &[0, 94, 95, 96]);
         assert!(log.bound_bytes() <= bound);
         let (seen, read) = removals_of(&log, 95);
         assert!(!seen.is_empty());
