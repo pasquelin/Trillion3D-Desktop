@@ -133,6 +133,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
     let scheduler = common::started(&config, topology, steal.workers, path.name())?;
     let scheduler_config = format!("{config:?}");
     let units = u64::from(steal.tasks);
+    let places = scheduler.participant_slots();
     OPENED.store(0, Ordering::Release);
     let played = (|| {
         if units == 0 {
@@ -172,7 +173,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
                     status.pool_in_use
                 ));
             }
-            let before = counted().0;
+            let before = counted(places).0;
             for _ in 0..steal.tasks {
                 scheduler
                     .spawn_fixed(&COUNT_TAKEN, TaskPayload::default(), path.band())
@@ -182,10 +183,10 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
             OPENED.store(lot + 1, Ordering::Release);
             // Past the wait limit, the count falls short and the lot is refused.
             spin_until(steal.lots.wait_limit, || {
-                counted().0.wrapping_sub(before) >= units
+                counted(places).0.wrapping_sub(before) >= units
             });
             let took = start.elapsed();
-            let ran = counted().0.wrapping_sub(before);
+            let ran = counted(places).0.wrapping_sub(before);
             if let Some(lot) = refused_lot(lot, units, ran) {
                 refused = Some(lot);
                 break;

@@ -111,10 +111,11 @@ pub const DEFAULT_GRAIN_BLOCKS: u64 = 256;
 /// Setting default (bench.ordonnanceur.grain.rounds): R, the runs of a lot of `fine-grain`, 16:
 /// N = 16 × 256 = 4 096 batches.
 pub const DEFAULT_GRAIN_ROUNDS: u64 = 16;
-/// Setting default (bench.ordonnanceur.steal.tasks): K, the tasks of a burst, 4 096: about a
+/// Setting default (bench.ordonnanceur.steal.tasks): K, the tasks of a burst, 16 384: about four
 /// thousand takes per worker at the default workers, so that the opening of the gates and the
-/// last take, which are no take, divide by 4 096.
-pub const DEFAULT_STEAL_TASKS: u64 = 4096;
+/// end of the burst, seen by a sweep of the counters of the order of a microsecond, which are no
+/// take, divide by 16 384; the N of a lot of a periodic path of « fire ».
+pub const DEFAULT_STEAL_TASKS: u64 = 16_384;
 /// Setting default (bench.ordonnanceur.retake.posters): 1, 4 and 8 posters, the counts amendment
 /// 43 point 2 (d) names.
 pub const DEFAULT_RETAKE_POSTERS: &str = "1,4,8";

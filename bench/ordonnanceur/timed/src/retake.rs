@@ -120,18 +120,18 @@ fn poster(
 ) -> (Vec<Duration>, Vec<u64>) {
     let mut times = Vec::new();
     let mut counts = Vec::new();
-    let attached = scheduler
+    let mut attached = scheduler
         .attach_current_thread(
             AttachedRole::Participant(POSTER),
             CoreOccupancy::DuringFrame,
         )
         .map_err(|e| stop_on(format!("attaching a poster: {e}")))
         .ok();
-    let mut attached = attached;
     let budget = NanoDuration(retake.pump_budget_ns);
+    let places = scheduler.participant_slots();
     let first = TaskPayload([retake.chain.saturating_sub(1), 0, 0, 0]);
     for _ in 0..retake.lots.all() {
-        let before = counted().0;
+        let before = counted(places).0;
         if let Some(me) = attached.as_ref().and_then(|a| a.id())
             && !STOPPED.load(Ordering::Acquire)
             && let Err(e) = scheduler.spawn_fixed_to(me, &LINK, first, Band::Frame)
@@ -149,7 +149,7 @@ fn poster(
         times.push(start.elapsed());
         barrier.wait();
         if rank == 0 {
-            counts.push(counted().0.wrapping_sub(before));
+            counts.push(counted(places).0.wrapping_sub(before));
         }
     }
     (times, counts)

@@ -21,7 +21,8 @@
 //!
 //! The gap between `inbox-waiting` and `inbox-away`, in the same build, bounds what the wait of
 //! the conductor costs a post: the word of the borrow, but also the lines of the queue the
-//! conductor pops from. Under the noise, point 5 cannot pay at a post; past it, it may, and only
+//! conductor pops from, and the queue of the free places of the reserve its ends of tasks fill
+//! while the poster takes from it. Under the noise, point 5 cannot pay at a post; past it, it may, and only
 //! the head against the reference, point 5 coded, tells its share.
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -228,17 +229,18 @@ fn bound_nodes(
         return Err("bound-nodes: a lot of no bound node measures nothing".to_owned());
     }
     let place = me.participant().0;
+    let places = scheduler.participant_slots();
     let mut values = Vec::new();
     let mut refused = None;
     for lot in 0..bound.lots.all() {
-        let (before, mine) = (counted().1, counted_at(place));
+        let (before, mine) = (counted(places).1, counted_at(place));
         let start = Instant::now();
         for _ in 0..bound.rounds {
             common::run_once(&mut conductor, slot)?;
         }
         let took = start.elapsed();
         // Each run counts C free nodes on the workers and C bound nodes on the conductor.
-        let ran = counted().1.wrapping_sub(before);
+        let ran = counted(places).1.wrapping_sub(before);
         let bound_ran = counted_at(place).wrapping_sub(mine);
         let all = refused_lot(lot, units.saturating_add(units), ran);
         if let Some(lot) = all.or_else(|| refused_lot(lot, units, bound_ran)) {

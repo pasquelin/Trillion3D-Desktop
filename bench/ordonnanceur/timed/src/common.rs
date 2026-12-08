@@ -69,14 +69,20 @@ pub fn count(ctx: &TaskContext<'_>, units: u64) {
     }
 }
 
-/// What every counter holds now: the calls and the units, summed.
-pub fn counted() -> (u64, u64) {
-    LANES.iter().fold((0, 0), |(calls, units), lane| {
-        (
-            calls + lane.calls.load(Ordering::Relaxed),
-            units + lane.units.load(Ordering::Relaxed),
-        )
-    })
+/// What the counters of the first `places` places hold now — every place of participant of the
+/// scheduler, `Scheduler::participant_slots`: the calls and the units, summed. One sweep reads
+/// those lines only, so that a thread that waits for a count while the lot runs reads no more
+/// than it must.
+pub fn counted(places: usize) -> (u64, u64) {
+    LANES
+        .iter()
+        .take(places)
+        .fold((0, 0), |(calls, units), lane| {
+            (
+                calls + lane.calls.load(Ordering::Relaxed),
+                units + lane.units.load(Ordering::Relaxed),
+            )
+        })
 }
 
 /// The calls counted on the place `place` alone.

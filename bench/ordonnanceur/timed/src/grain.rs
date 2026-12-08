@@ -3,9 +3,10 @@
 //! today three read-modify-writes there, `unclaimed`, `batches` and `units_left`; point 6 leaves
 //! one where the rule of the last batches does not run.
 //!
-//! One path, `fine-grain`, on a scheduler of its own: `workers` workers of frame, none of service
-//! (so the rule of the last batches, which only a worker of service applies, never runs), and the
-//! conductor attached as a `Participant`, which takes batches while it waits. The graph is one
+//! One path, `fine-grain`, on a scheduler of its own: `workers` workers of frame, none of service,
+//! the service never helping the frame (so the rule of the last batches, which only a worker of
+//! service applies, is off in every run of both builds), and the conductor attached as a
+//! `Participant`, which takes batches while it waits. The graph is one
 //! parallel node of B blocks whose blocks do nothing but count themselves; the batches of the node
 //! are of one block each: `task.batches_per_participant` at its highest and
 //! `task.min_blocks_per_batch` at its lowest, B at most the workers times that highest, so that
@@ -17,7 +18,7 @@ use std::time::Instant;
 
 use serde_json::json;
 use t3dd_tasks::{
-    AttachedRole, CoreOccupancy, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig,
+    AttachedRole, Choice, CoreOccupancy, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig,
     TaskContext, TaskFault, TaskSettings, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
@@ -73,9 +74,14 @@ fn most_batches() -> u32 {
 
 /// The settings of the part's scheduler: `workers` workers of frame, none of service, the probe
 /// off; batches of one block (`task.batches_per_participant` at its highest,
-/// `task.min_blocks_per_batch` at its lowest).
+/// `task.min_blocks_per_batch` at its lowest); the service never helping the frame
+/// (`task.service_helps_frame` off), which it could not without a worker of service: the rule
+/// of the last batches is off in every run, whatever the levels of the machine and whatever
+/// either build derives from them — the case where point 6 takes two read-modify-writes off a
+/// batch.
 fn config(grain: &Grain) -> SchedulerConfig {
     let mut config = common::config(grain.workers);
+    config.service_helps_frame = Choice::Off;
     config.graph.batches_per_participant = most_batches();
     config.graph.min_blocks_per_batch = *TaskSettings::MIN_BLOCKS_PER_BATCH_RANGE.start();
     config
@@ -114,19 +120,20 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
             )],
         )?;
         let units = grain.rounds.saturating_mul(u64::from(grain.blocks));
+        let places = scheduler.participant_slots();
         if units == 0 {
             return Err(format!("{FINE_GRAIN}: a lot of no batch measures nothing"));
         }
         let mut values = Vec::new();
         let mut refused = None;
         for lot in 0..grain.lots.all() {
-            let (calls, blocks) = counted();
+            let (calls, blocks) = counted(places);
             let start = Instant::now();
             for _ in 0..grain.rounds {
                 common::run_once(&mut conductor, slot)?;
             }
             let took = start.elapsed();
-            let (after_calls, after_blocks) = counted();
+            let (after_calls, after_blocks) = counted(places);
             // Each batch of one block: as many batches as blocks, and every block run.
             let batches = refused_lot(lot, units, after_calls.wrapping_sub(calls));
             let ran = refused_lot(lot, units, after_blocks.wrapping_sub(blocks));
