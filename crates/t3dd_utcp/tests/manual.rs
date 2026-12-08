@@ -14,7 +14,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde_json::{Value, json};
-use t3dd_command::test_support::surface_modules::{MODULES, compositions, registry};
+use t3dd_command::test_support::surface_modules::{MODULES, compositions, every, registry};
 use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
 use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
@@ -97,7 +97,7 @@ fn utcp_manual_conforms() -> Outcome {
     let schema: Value = serde_json::from_str(MANUAL_SCHEMA)?;
     jsonschema::meta::validate(&schema).map_err(|error| error.to_string())?;
     let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
-    let registry = registry(&["garden", "weather", "archive"], None)?;
+    let registry = registry(&every(), None)?;
     let catalogue = catalogue(&registry)?;
     for endpoints in every_endpoint()? {
         let written = utcp_manual(&registry.catalog().full, &endpoints)?;

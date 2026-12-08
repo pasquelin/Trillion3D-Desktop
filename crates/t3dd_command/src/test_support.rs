@@ -69,7 +69,13 @@ pub fn local_person(admin: bool) -> CallSource {
 /// The source of the calls of a person at the interface, the one source of the tests that call as
 /// such a person: every class the interface grants.
 pub fn interface_person() -> CallSource {
-    let mut source = CallSource::interface(INTERFACE_PERSON);
+    interface_person_numbered(INTERFACE_PERSON)
+}
+
+/// [`interface_person`] under the number `number`, for a test that needs a second person at the
+/// interface beside it.
+pub fn interface_person_numbered(number: u32) -> CallSource {
+    let mut source = CallSource::interface(number);
     source.set_grants(Grants::interface().grant_all());
     source
 }

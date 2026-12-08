@@ -1,7 +1,7 @@
 //! The three modules the tests of the surfaces (MCP and UTCP) declare with the macros, as a game
 //! declares its own, written once (docs/design/commandes.md amendment 61): `garden`, `weather` and
-//! `archive`, the list of their sets ([`MODULES`]), their directory ([`DIRECTORY`]), a registry
-//! of the foundation and of some of them ([`registry`]), and the three compositions of a test of
+//! `archive`, the list of their sets ([`MODULES`]) and of their names ([`every`]), a registry of
+//! the foundation and of some of them ([`registry`]), and the three compositions of a test of
 //! parity ([`compositions`]).
 //!
 //! Between them they hold every effect (`observe`, `control`, `edit`, `persist`, `destroy`),
@@ -161,31 +161,33 @@ pub mod archive {
     }
 }
 
+/// The names of the modules of the tests, in the order of [`MODULES`]: written once, read by the
+/// list of their sets and by their directory.
+const NAMES: [&str; 3] = ["garden", "weather", "archive"];
+
 /// The modules of the tests and their sets: every module the engine of the tests knows.
 pub const MODULES: [(&str, &CommandSet); 3] = [
-    ("garden", &garden::SET),
-    ("weather", &weather::SET),
-    ("archive", &archive::SET),
+    (NAMES[0], &garden::SET),
+    (NAMES[1], &weather::SET),
+    (NAMES[2], &archive::SET),
 ];
 
+/// A module of the tests in their directory: known on every host, no domain of its own.
+const fn known(name: &'static str) -> KnownModule {
+    KnownModule {
+        name: ModuleName(name),
+        extra_domains: &[],
+        hosts: HostSet::of(&HostKind::ALL),
+    }
+}
+
 /// The directory of the modules of the tests.
-pub static DIRECTORY: &[KnownModule] = &[
-    KnownModule {
-        name: ModuleName("garden"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-    KnownModule {
-        name: ModuleName("weather"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-    KnownModule {
-        name: ModuleName("archive"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-];
+static DIRECTORY: &[KnownModule] = &[known(NAMES[0]), known(NAMES[1]), known(NAMES[2])];
+
+/// The names of every module of the tests, in the order of [`MODULES`].
+pub fn every() -> Vec<&'static str> {
+    NAMES.to_vec()
+}
 
 /// A registry of the foundation and of the modules `present`, frozen after `previous` when one
 /// is given (a hot reload: a new generation); the refusal said when a step refuses.
@@ -205,7 +207,7 @@ pub fn registry(present: &[&str], previous: Option<&Registry>) -> Result<Registr
 /// `seed`, one draw of the engine per module, the same on every machine. A seed that draws none
 /// or all of them is refused, named: the third composition must be a part of the modules.
 pub fn compositions(seed: u64) -> Result<[Vec<&'static str>; 3], String> {
-    let every: Vec<&'static str> = MODULES.iter().map(|(module, _)| *module).collect();
+    let every = every();
     let drawn: Vec<&'static str> = (0_u64..)
         .zip(MODULES)
         .filter(|(rank, _)| t3dd_math::draw::word(seed, 0, *rank) & 1 == 1)
@@ -213,7 +215,7 @@ pub fn compositions(seed: u64) -> Result<[Vec<&'static str>; 3], String> {
         .collect();
     if drawn.is_empty() || drawn.len() == every.len() {
         return Err(format!(
-            "the seed {seed:#x} draws a part of the modules: {drawn:?}"
+            "the seed {seed:#x} draws no strict part of the modules: {drawn:?}"
         ));
     }
     Ok([every, Vec::new(), drawn])

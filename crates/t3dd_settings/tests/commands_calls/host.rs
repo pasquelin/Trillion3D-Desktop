@@ -573,8 +573,7 @@ impl Host {
             ],
         };
         let compiler = registry.profile_compiler();
-        let mut saves = CallSource::interface(SAVES_SOURCE);
-        saves.set_grants(t3dd_command::Grants::interface().grant_all());
+        let saves = t3dd_command::test_support::interface_person_numbered(SAVES_SOURCE);
         let service = SettingsService::new(registry, compiler, saves.id());
         let record = commands.open_global_record();
         let source = t3dd_command::test_support::interface_person();

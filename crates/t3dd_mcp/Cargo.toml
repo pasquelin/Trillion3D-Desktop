@@ -49,8 +49,9 @@ default = ["rmcp"]
 rmcp = ["dep:rmcp", "dep:tokio"]
 
 # For the tests only, never in what the crate ships: real registries behind a host of test,
-# the schemas validated by an independent validator; and the level "texts" of the reflection, so that the budget of the
-# initial call of the mode `search` is checked with the texts a tool's catalogue carries; and
+# the schemas validated by an independent validator; and the level "texts" of the reflection,
+# so that the budget of the initial call of the mode `search` is checked with the texts a
+# tool's catalogue carries; and
 # the counter of the allocations of one thread, for the test that the wake of the router at a
 # boundary allocates nothing.
 [dev-dependencies]

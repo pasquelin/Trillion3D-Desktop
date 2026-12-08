@@ -586,11 +586,7 @@ impl Parts {
         let items = match desc.item() {
             Some(item) => {
                 let item = item.type_desc();
-                let followed = if followed {
-                    true
-                } else {
-                    judged.verdict(item).walk()?
-                };
+                let followed = followed || judged.verdict(item).walk()?;
                 Some(Items {
                     desc: item,
                     followed,
@@ -644,20 +640,18 @@ impl Parts {
     /// description its composite names.
     #[inline]
     fn part(&self, index: usize, field: &dyn Reflect, judged: &mut Judged) -> Part {
-        let desc = match self.items {
-            Some(items) => {
-                if items.references
-                    && let Some(held) = entity_in(field)
-                {
-                    return Part::Held(held);
-                }
-                return Part::Entered(items.desc, items.followed);
+        if let Some(items) = self.items {
+            if items.references
+                && let Some(held) = entity_in(field)
+            {
+                return Part::Held(held);
             }
-            None => self
-                .named
-                .get(index)
-                .map_or_else(|| field.type_desc(), FieldDesc::type_desc),
-        };
+            return Part::Entered(items.desc, items.followed);
+        }
+        let desc = self
+            .named
+            .get(index)
+            .map_or_else(|| field.type_desc(), FieldDesc::type_desc);
         if let Some(held) = held_entity(field, desc) {
             return Part::Held(held);
         }
@@ -693,10 +687,9 @@ fn held_entity(value: &dyn Reflect, desc: &TypeDesc) -> Option<EntityHandle> {
     entity_in(value)
 }
 
-/// The entity `value` names, a value whose description says it is a reference to an entity
-/// (an `EntityHandle` or a `RawHandle`), as an `EntityHandle`; `None` for any other value. The
-/// reading of `held_entity`, called alone where the kind is already known: the items of a list
-/// of references, the table of the references.
+/// The entity `value` names, a value [`is_reference`] says is a reference, as an
+/// `EntityHandle`; `None` for any other value. The reading of `held_entity`, called alone where
+/// the kind is already known: the items of a list of references, the table of the references.
 #[inline]
 pub(super) fn entity_in(value: &dyn Reflect) -> Option<EntityHandle> {
     <EntityHandle as Reflected>::from_reflected(value)
@@ -2082,12 +2075,6 @@ mod tests {
     /// replaced in every item.
     #[test]
     fn a_reference_under_two_composites_in_a_list_is_replaced() {
-        let outer = |index| Outer {
-            colour: Colour::default(),
-            wrap: Wrap {
-                target: EntityHandle::first_of(index),
-            },
-        };
         let mut items: Vec<Outer> = (0..4).map(outer).collect();
         assert!(
             map_entity_references(&mut items, &mut |held| EntityHandle::first_of(
@@ -2270,13 +2257,7 @@ mod tests {
     fn tangled(index: u32, long: usize) -> Tangled {
         let target = EntityHandle::first_of(index);
         Tangled {
-            outers: vec![
-                Outer {
-                    colour: Colour::default(),
-                    wrap: Wrap { target },
-                };
-                long
-            ],
+            outers: vec![outer(index); long],
             aims: vec![Some(Aim::At(target)), None, Some(Aim::Nowhere)],
             maybe: Some(Wrap { target }),
             aim: Aim::At(target),

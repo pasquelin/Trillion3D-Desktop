@@ -26,7 +26,9 @@ use common::{
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
 use serde_json::{Value, json};
-use t3dd_command::test_support::surface_modules::{MODULES, PLANT_NAME, compositions, registry};
+use t3dd_command::test_support::surface_modules::{
+    MODULES, PLANT_NAME, compositions, every, registry,
+};
 use t3dd_command::{AuthorKind, CallOrigin, CallSource, envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, GateHost, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
@@ -529,8 +531,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
     for served in BOTH {
         for exchange in &exchanges {
             let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
-                let inner =
-                    RegistryHost::new(registry(&["garden", "weather", "archive"], None)?, settings);
+                let inner = RegistryHost::new(registry(&every(), None)?, settings);
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
