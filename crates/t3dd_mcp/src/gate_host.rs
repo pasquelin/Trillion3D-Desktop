@@ -112,19 +112,11 @@ fn in_place_of(
     code: ErrorCode,
     template: &'static MessageTemplate,
 ) -> Envelope {
-    let mut kept = Envelope::link_interrupted(envelope.invocation);
+    let mut kept = refusal(envelope.invocation, code, template);
     if envelope.status == Status::Pending {
         kept.status = Status::Pending;
         kept.error = None;
         kept.job = envelope.job;
-    } else {
-        kept.error = Some(CommandError::new(
-            code,
-            ErrorMessage::Encoded {
-                template,
-                args: MessageArgs::EMPTY,
-            },
-        ));
     }
     kept.command = envelope.command;
     kept.track = envelope.track;
@@ -135,18 +127,27 @@ fn in_place_of(
 /// The refusal of a call again whose first call still waits: `busy`, worth retrying, of no
 /// invocation, never kept.
 fn call_again_busy() -> Box<Envelope> {
-    let mut busy = Envelope::link_interrupted(InvocationId::NONE);
-    busy.error = Some(
-        CommandError::new(
-            codes::BUSY,
-            ErrorMessage::Encoded {
-                template: &CALL_AGAIN_WAITS,
-                args: MessageArgs::EMPTY,
-            },
-        )
-        .worth_retrying(),
-    );
+    let mut busy = refusal(InvocationId::NONE, codes::BUSY, &CALL_AGAIN_WAITS);
+    busy.error = busy.error.map(CommandError::worth_retrying);
     Box::new(busy)
+}
+
+/// A refusal the gate makes of the call `invocation`, with `code` and the text of `template`:
+/// an envelope that never enters the registry.
+fn refusal(
+    invocation: InvocationId,
+    code: ErrorCode,
+    template: &'static MessageTemplate,
+) -> Envelope {
+    let mut refusal = Envelope::link_interrupted(invocation);
+    refusal.error = Some(CommandError::new(
+        code,
+        ErrorMessage::Encoded {
+            template,
+            args: MessageArgs::EMPTY,
+        },
+    ));
+    refusal
 }
 
 /// One place of the table of the answers.
@@ -170,6 +171,17 @@ enum Slot {
     /// gives the place back once its wait left the source; till then, a call again of its key
     /// is refused `busy`, as while it waited.
     Left { invocation: InvocationId },
+}
+
+impl Slot {
+    /// The call that waits here leaves, its wait cancelled; whether one waited.
+    fn leave(&mut self) -> bool {
+        let Self::Waiting { invocation, .. } = *self else {
+            return false;
+        };
+        *self = Self::Left { invocation };
+        true
+    }
 }
 
 /// The table of the answers, under its lock.
@@ -261,9 +273,10 @@ struct Gave {
     answered_later: bool,
     /// What finds the call held when it is cancelled.
     caller: Option<usize>,
-    /// The invocation given is not one its source just drew for it: a call again joined under
-    /// its key, or a call that started a job, which drew the number of its job after its own.
-    joined: bool,
+    /// The invocation a call that waits was given, when it is not one its source just drew for
+    /// it: a call again joined under its key, or a call that started a job, which drew the
+    /// number of its job after its own.
+    joined: Option<InvocationId>,
 }
 
 /// Where a call stands once the gate answered it.
@@ -322,6 +335,7 @@ impl Answers {
             JsonMeasure::Unwritable => (codes::IO_FAILED, &UNWRITABLE),
         };
         let short = in_place_of(envelope, code, template);
+        // Unbounded, a short envelope always fits.
         let bytes = match short.measure_json(registry, u64::MAX) {
             JsonMeasure::Fits(bytes) => bytes,
             JsonMeasure::Past | JsonMeasure::Unwritable => 0,
@@ -409,30 +423,31 @@ impl Answers {
         self.depositing.store(false, Ordering::SeqCst);
         let held = table.held.take();
         let resume = held.is_some();
-        let joined_to = match &gave.ticket {
-            CallTicket::Ready(envelope) if gave.answered_later => Some(envelope.invocation),
-            CallTicket::Ready(_) => None,
-            CallTicket::Queued(invocation) => Some(*invocation),
-        }
-        .filter(|invocation| gave.joined && awaited(table, *invocation));
-        let (deposited, other) = match gave.ticket {
-            _ if joined_to.is_some() => (Deposited::Now(call_again_busy()), held),
-            // Its answer of end comes from a service of the waits, never through the outbound
-            // queue: no envelope held is its own, and its answer now is dropped for it.
-            CallTicket::Ready(envelope) if gave.answered_later => {
-                (wait_in(table, rank, envelope.invocation, gave.caller), held)
-            }
-            CallTicket::Ready(envelope) => {
-                remember(source, &envelope, gave.kept.as_ref());
-                (Deposited::Now(envelope), held)
-            }
-            CallTicket::Queued(invocation) => match held {
-                Some(held) if held.envelope.invocation == invocation => {
-                    remember(source, &held.envelope, held.kept.as_ref());
-                    (Deposited::Now(held.envelope), None)
+        let refused = gave
+            .joined
+            .is_some_and(|invocation| awaited(table, invocation));
+        let (deposited, other) = if refused {
+            (Deposited::Now(call_again_busy()), held)
+        } else {
+            match gave.ticket {
+                // Its answer of end comes from a service of the waits, never through the
+                // outbound queue: no envelope held is its own, and its answer now is dropped
+                // for it.
+                CallTicket::Ready(envelope) if gave.answered_later => {
+                    (wait_in(table, rank, envelope.invocation, gave.caller), held)
                 }
-                other => (wait_in(table, rank, invocation, None), other),
-            },
+                CallTicket::Ready(envelope) => {
+                    remember(source, &envelope, gave.kept.as_ref());
+                    (Deposited::Now(envelope), held)
+                }
+                CallTicket::Queued(invocation) => match held {
+                    Some(held) if held.envelope.invocation == invocation => {
+                        remember(source, &held.envelope, held.kept.as_ref());
+                        (Deposited::Now(held.envelope), None)
+                    }
+                    other => (wait_in(table, rank, invocation, None), other),
+                },
+            }
         };
         if !matches!(deposited, Deposited::Wait(_)) {
             self.free(table, rank);
@@ -460,10 +475,8 @@ impl Answers {
         rank: usize,
         cancelled: Option<&AtomicBool>,
     ) -> Awaited {
-        if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
-            && let Slot::Waiting { invocation, .. } = table.slots[rank]
-        {
-            table.slots[rank] = Slot::Left { invocation };
+        if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
+            table.slots[rank].leave();
         }
         while matches!(table.slots[rank], Slot::Waiting { .. }) {
             table = self.called[rank]
@@ -544,14 +557,14 @@ impl Answers {
     /// call, which takes it in its deposit or wakes the router once it gave the source back
     /// ([`Answers::second_look`]). Whether it was handed or counted (`false`: held).
     fn deliver(&self, source: &Mutex<CallSource>, outbound: Outbound) -> bool {
-        let Some(kept) = &outbound.kept else {
+        if outbound.kept.is_none() {
             return self.route(&mut self.table(), outbound.envelope);
-        };
+        }
         let Some(mut taken) = first_look(source).or_else(|| self.second_look(source)) else {
             self.table().held = Some(outbound);
             return false;
         };
-        remember(&mut taken, &outbound.envelope, Some(kept));
+        remember(&mut taken, &outbound.envelope, outbound.kept.as_ref());
         // The source held while it is handed: no call reads the key between the two.
         let handed = self.route(&mut self.table(), outbound.envelope);
         drop(taken);
@@ -1042,11 +1055,11 @@ impl GateHost {
         let nearer = answered_later && source.take_nearest_advanced();
         // A call that waits, given an invocation its source did not just draw: one comparison.
         let joined = match &ticket {
-            CallTicket::Ready(envelope) => {
-                answered_later && !source.is_latest_invocation(envelope.invocation)
-            }
-            CallTicket::Queued(invocation) => !source.is_latest_invocation(*invocation),
-        };
+            CallTicket::Ready(envelope) if answered_later => Some(envelope.invocation),
+            CallTicket::Ready(_) => None,
+            CallTicket::Queued(invocation) => Some(*invocation),
+        }
+        .filter(|invocation| !source.is_latest_invocation(*invocation));
         // Its answer now, measured before the table is taken, when its key keeps it.
         let kept = match &ticket {
             CallTicket::Ready(envelope) if !answered_later => answers.kept_of(commands, envelope),
@@ -1118,9 +1131,8 @@ impl McpHost for GateHost {
             |slot| matches!(slot, Slot::Waiting { caller: found, .. } if *found == caller),
         );
         if let Some(rank) = held
-            && let Slot::Waiting { invocation, .. } = table.slots[rank]
+            && table.slots[rank].leave()
         {
-            table.slots[rank] = Slot::Left { invocation };
             answers.called[rank].notify_one();
         }
     }

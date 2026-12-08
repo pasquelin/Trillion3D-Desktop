@@ -2266,7 +2266,7 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     let args = keyed_args("relay.value.set", 5, "set-five");
     let first = {
         let (gate, args) = (gate.clone(), args.clone());
-        std::thread::spawn(move || gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args)))
+        std::thread::spawn(move || called_by_name(&gate, &args))
     };
     // The first call applied at the boundary: its answer waits for the router, not started.
     boundary.apply(&registry, 1)?;
@@ -2277,7 +2277,7 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     assert_eq!(boundary.step(&registry), 0);
     // The router hands the first its answer, which the key keeps.
     go.send(())?;
-    let first = json_of(&joined(first, "the answer of the first call")?)?;
+    let first = joined(first, "the answer of the first call")??;
     assert_eq!(first["status"], "done", "{first}");
     assert_eq!(first["result"]["value"], 5, "{first}");
     // Called again once answered: the answer kept, of the first invocation; nothing applied.
