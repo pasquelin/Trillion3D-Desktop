@@ -125,6 +125,7 @@ impl Rig {
                     Box::new(FinishingNode),
                 ),
                 main: true,
+                trim: None,
             },
             more: Vec::new(),
         };

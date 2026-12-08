@@ -631,7 +631,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LENT], true, &scheduler, &commands)?;
-    let track_world = world()?;
+    let mut track_world = world()?;
     let recipe = host.launch_recipe(launch_target(&track_world)?, 0)?;
     let service = recipe
         .compile(
@@ -642,7 +642,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         )?
         .service
         .ok_or("the graph of service")?
-        .bind()
+        .bind(&mut track_world)
         .map_err(|refused| refused.error)?;
     host.board().give_recipe_back(recipe);
     let mut world = world()?;

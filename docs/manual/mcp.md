@@ -132,6 +132,46 @@ If the connection breaks on an error of its input, the answers already queued ar
 written, each line whole; if its output fails, they are dropped. Either way, the calls still in
 flight are cancelled; a job is cancelled only for a call you had cancelled yourself.
 
+## Calling again with a key of request
+
+Give a call a key of request (`request_key` in the arguments of `command.call`, a text of 1 to
+128 bytes of your choice, a UUID for example) when you may have to call it again without
+knowing whether it ran: a wait that ran out, a client that restarted. The host that serves MCP
+itself keeps the key, so a call again with it never runs the command twice:
+
+- called again while the first call still waits for its answer, or while that call is being
+  cancelled, it is refused `command.busy`, worth retrying: "a call of this key already waits on
+  this connection: its answer goes to it; call again once it is answered, in N ms at the
+  earliest";
+- called again while the first call runs with nobody waiting for it (you cancelled it while its
+  job runs, or it waits for a person to confirm it), it waits for that call's answer as long as
+  its own `wait_ms` allows; without `wait_ms`, it answers at once. Then it answers
+  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and
+  did not answer within the wait: call again by the same key in N ms to wait for its answer",
+  where N is the delay `command.busy` advises; wait that long before you call again. One call
+  again waits at a time; another meanwhile is refused `command.busy`, worth retrying. It is asked
+  of no person again, and cancelling it cancels nothing else;
+- called again after the answer, it gets that answer again, of the same invocation, whatever its
+  arguments; a call that launched a job gets the answer `pending`, then, once the job ended, its
+  answer of end;
+- a refusal that ran nothing (worth retrying, a confirmation no person gave in time, a dry run)
+  keeps nothing: called again, the call runs;
+- the same key for another command is refused `command.invalid_arguments`.
+
+The host keeps `mcp.request_keys_kept` keys, the oldest answers forgotten first, never a call
+still in flight. With every place taken by calls in flight, a new key is refused `busy`. The
+answers kept take at most `mcp.request_keys_bytes`; an answer longer than that is kept as the
+refusal `command.answer_too_large`, which says the call was applied: do not call it again, read
+its result again in smaller parts. An answer that cannot be written is kept as `command.io_failed`,
+which says the call ran. At `mcp.request_keys_kept` 0, no key is kept, and a call again runs.
+
+The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys too, under
+`link.request_keys_kept` and `link.request_keys_bytes`, with three differences for now: an answer
+too long for its key is kept there as `link.answer_too_large`, not `command.answer_too_large`;
+the refusal `command.busy` of a call again whose first call waits gives no delay to wait; and a
+call again joined to a first call nobody waits for waits there until that call answers, without
+the bound of its own `wait_ms`. A later version brings the two ways into one.
+
 ## Writes that always wait for a person
 
 A setting marked admin (the manual of the settings lists them: `mcp.grants`,
@@ -165,3 +205,10 @@ take effect while the session stays open. A new value of `mcp.exposure`, `mcp.pi
 (`notifications/tools/list_changed`, as above), and a cursor of the list before is refused
 (`-32602`): list again from the start. A new `mcp.list_page_size` makes a new list of resources
 too; the other three leave it as it was, its cursors still good.
+
+Set by the project, read when the host starts serving MCP:
+
+| Setting | Default | Bounds | What it does |
+|---------|---------|--------|--------------|
+| `mcp.request_keys_kept` | 256 | 0 to 65536 | the keys of request the connection keeps, in flight or with their answers; 0 keeps none |
+| `mcp.request_keys_bytes` | 16777216 | 65536 to 1073741824 | the bytes (16 MiB by default) the answers kept under those keys may take; the oldest go first |
