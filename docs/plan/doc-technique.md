@@ -67,8 +67,96 @@ animation, assets, scripts…) n'ont pas de design ; rien n'est fini.
 
 ## 3. L'arborescence de la documentation
 
-Voir `docs/help/README.md` et `docs/help/en/README.md`. Les pages de `docs/help/` ont été
-déplacées avec `git mv` dans `docs/help/en/` ; les autres langues auront chacune
-`docs/help/<code de langue>/` (la place est réservée par `docs/help/README.md`).
+```
+docs/help/
+  README.md                 les règles d'un dossier de langue ; la place des autres langues
+  en/                       l'anglais, la référence (écrit d'abord)
+    README.md               l'index, par section
+    tools/                  profiling.md, workspace-tools.md
+    engine-core/            foundation-types.md*, math.md*, journal.md*, reflection.md, modules.md
+    memory/                 allocator.md, arenas-and-pools.md*, collections.md*
+    scheduler/              scheduler.md
+    frame/                  frame.md
+    world/                  systems.md, queries.md, deferred-changes.md
+    commands-and-automation/ link.md, mcp.md, settings-host.md
+    settings/               settings.md
+    gpu-and-display/        gpu-readback.md, gpu-tapes.md, gpu-surfaces.md, input.md
+    editor/                 editor.md
+  <code de langue>/         réservé : fr/, de/, ja/… mêmes sections et mêmes noms de fichiers
+```
 
-(La suite de ce document est complétée par les étapes 2 et 3.)
+`*` : page écrite pour DEC-309 (les autres sont les pages de l'ancien `docs/manual/`, déplacées
+avec `git mv`, leurs liens relatifs corrigés).
+
+Sections annoncées dans l'index, sans page : démarrer, scènes et projet, rendu, physique, son,
+réseau. Elles viendront quand le travail sera fini.
+
+Ce qui lisait `docs/manual/` et a été suivi :
+
+| Lecteur | Ce qui a changé |
+|---------|-----------------|
+| `crates/t3dd_mcp/tests/surface.rs:4453` | `include_str!` vers la page `mcp.md` à son nouveau chemin |
+| `crates/t3dd_settings/tests/commands_schema.rs:659` | le chemin de `settings.md`, dont l'essai `manual_matches_schema` relit le bloc généré |
+| `crates/t3dd_settings/src/commands/catalog.rs:845` | commentaire : le chemin de `settings.md` |
+| `tools/conformity/src/sections/vocabulary.rs:34` | `MANUAL` vaut `docs/help` : toutes les langues sont lues par le contrôle du vocabulaire (aucun nom du moteur étudié) |
+| `tools/conformity/tests/corpus/6-vocabulary.case:172` | le cas d'essai « racine dans la documentation d'utilisation » écrit `docs/help/en/a.md` |
+| `tools/conformity/src/lib.rs:134` | commentaire |
+| `bench/README.md`, `bench/shared/README.md`, `bench/temps-de-build/README.md` | renvois à `workspace-tools.md` |
+| `AGENTS.md`, `README.md`, `docs/README.md`, `docs/agents/implementeur.md`, `docs/regles/01…`, `docs/regles/07…` | `docs/manual/` devient `docs/help/` |
+
+Les renvois des designs, du plan et de l'état à une page **déjà déplacée** ont été suivis. Restent
+tels quels, parce qu'ils nomment une page qui n'existe pas encore (ils ne sont donc pas cassés) :
+`docs/manual/rewind.md`, `placement.md`, `commands.md`, `gpu.md`, `presentation.md`
+(`docs/design/ecs.md`, `frame.md`, `commandes.md`, `ordonnanceur.md`, `gpu.md`, `presentation.md`).
+Quand ces pages s'écriront, elles iront dans `docs/help/en/<section>/`.
+
+Vérifié : `tools/check.sh conformity` passe ; l'essai de la crate `conformity-check` passe. Non
+lancés (consigne : pas de build complet) : `tools/check.sh doc`, l'essai `manual_matches_schema`
+(il demande l'option `author-files`), l'essai `the_manual_table_matches_the_declarations`.
+
+## 4. Les pages écrites (étape 3)
+
+| Page | Sujet | Écrite d'après |
+|------|-------|----------------|
+| `docs/help/en/engine-core/foundation-types.md` | types de base | `crates/t3dd_base/src/*` |
+| `docs/help/en/engine-core/math.md` | maths | `crates/t3dd_math/src/*` |
+| `docs/help/en/engine-core/journal.md` | journal | `crates/t3dd_journal/src/*`, `crates/t3dd_engine/src/{settings/foundation.rs, engine_commands/mod.rs}` |
+| `docs/help/en/memory/arenas-and-pools.md` | arènes, tampons, bassins, étiquettes, pression | `crates/t3dd_alloc/src/*`, `crates/t3dd_engine/src/settings/memory.rs`, `engine_commands/mod.rs` |
+| `docs/help/en/memory/collections.md` | conteneurs, noms internés | `crates/t3dd_collections/src/*`, mêmes fichiers du moteur |
+
+Corrigé au passage : `memory/allocator.md` disait que la commande `memory.info` n'était pas servie ;
+elle l'est (`crates/t3dd_engine/src/engine_commands/mod.rs:620`).
+
+## 5. Écarts entre le design (`core.md`) et le code
+
+Rien de ce qui suit n'est écrit dans la documentation comme existant.
+
+| Le design dit | Le code |
+|---------------|---------|
+| `core.md:85` (EX-8) : `memory.arena.list` et `memory.pool.list` | aucune commande de ce nom. `PoolStats` (`crates/t3dd_alloc/src/pool/mod.rs`) cite `memory.pool.list` dans un commentaire ; seules `memory.status`, `memory.info`, `memory.tag.list`, `memory.pressure.get` sont déclarées |
+| `core.md:1153`, `:2315` : `memory.trim` (commande, portée) | pas de commande ; `request_trim` n'est qu'une fonction Rust (`crates/t3dd_alloc/src/trim.rs:91`), appelée par la pression |
+| `core.md:2915` : l'événement `memory.trimmed` | je n'ai trouvé aucun sujet d'événement de ce nom |
+| `core.md:86` : l'événement `memory.pressure.changed` | je n'ai trouvé aucun sujet de ce nom ; `memory.pressure.get` existe |
+| `memory.pressure.simulate` (design) | `simulate_pressure` n'est qu'une fonction Rust (`crates/t3dd_alloc/src/pressure.rs:113`), pas une commande |
+| `journal.cleared`, `journal.max_writer_threads`, `journal.idle_drain_interval_ms` (cités par `core.md`) | aucun réglage ni événement de ce nom dans `crates/t3dd_engine/src/settings/foundation.rs` ; je ne sais pas s'ils ont été retirés par un amendement |
+| `journal.level.task`, `journal.record` | `journal.level.<canal>` existe pour chaque canal déclaré ; je n'ai pas cherché si un canal `task` est déclaré |
+
+Ces écarts sont ceux que je n'ai pas pu rapprocher d'un amendement. Un amendement postérieur a
+pu les retirer : le mainteneur ou l'architecte tranche. Rien n'est supprimé.
+
+## 6. Ce qui reste à faire
+
+- Les sujets « pas finis » (§2.2) : écrire leur page quand leurs lots seront fusionnés. Pour
+  ceux qui ont déjà une page (`settings`, `scheduler`, `frame`, `modules`, `input`, `gpu-*`,
+  `editor`), la relire alors contre le code final.
+- Les pages déplacées de l'ancien manuel n'ont pas été relues ici contre le code (seule
+  `allocator.md` l'a été, sur un point).
+- Le contrôle automatique « un design `VALIDÉ` pour coder dans une crate » : DEC-309 demande de
+  lui faire accepter « documentation faite » à la place d'un design supprimé. Je n'y ai pas
+  touché (`tools/conformity/`, section 5).
+- `docs/regles/` et `AGENTS.md` : la mention de `docs/manual/` est suivie, la règle « où est quoi »
+  attend la décision du mainteneur sur la suppression des specs.
+- Les pages de `tools/` (`workspace-tools.md`, 1 749 lignes) sont très longues : à couper en
+  plusieurs pages à la relecture.
+- Les autres langues : `docs/help/<code>/` à remplir après validation de l'anglais.
+- Pas de suppression avant la validation du mainteneur (DEC-309).
