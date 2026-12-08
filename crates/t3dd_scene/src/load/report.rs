@@ -18,9 +18,23 @@ pub struct LoadIssue {
     pub spot: SourceSpot,
     /// What it names: a type, a key, a field.
     pub subject: String,
-    /// The document it lies in: `None` for the document loaded, the identity of a source of
-    /// its compositions otherwise.
-    pub document: Option<DocumentKey>,
+    /// The document it lies in.
+    pub document: IssueDocument,
+}
+
+/// The document a remark of a loading lies in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssueDocument {
+    /// The document loaded.
+    Loaded,
+    /// A source of its compositions: its rank among the sources given to the loading, and its
+    /// identity when it has one (a source unreadable has none).
+    Source {
+        /// Its rank among the sources of the loading.
+        rank: u32,
+        /// Its identity, when it was read.
+        key: Option<DocumentKey>,
+    },
 }
 
 /// What a loading reports.
@@ -59,15 +73,15 @@ impl LoadReport {
     /// said; at most `max_detailed` remarks in detail.
     pub fn of(read: &ReadReport, not_hosted: &ModulesNotHosted, max_detailed: u32) -> Self {
         let mut report = Self::default();
-        report.add((None, read), not_hosted, max_detailed);
+        report.add((IssueDocument::Loaded, read), not_hosted, max_detailed);
         report
     }
 
-    /// Adds what the reading `read` of the document `document` (`None` for the one loaded, a
-    /// source otherwise) met: each remark says the document it lies in.
+    /// Adds what the reading `read` of the document `document` met: each remark says the
+    /// document it lies in.
     pub fn add(
         &mut self,
-        (document, read): (Option<DocumentKey>, &ReadReport),
+        (document, read): (IssueDocument, &ReadReport),
         not_hosted: &ModulesNotHosted,
         max_detailed: u32,
     ) {

@@ -56,6 +56,7 @@ impl FillJob {
                 TrackWork::FillFailed {
                     document: order.prepared.document,
                     handles: order.handles,
+                    slice: order.prepared.options.reserve_chunk,
                 },
             );
         }

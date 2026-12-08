@@ -81,6 +81,10 @@ applies nothing — a game never starts on a world half read — and `continue` 
 and lists the rest. At most `scene.load.max_reported_errors` errors are listed in detail; the
 others are counted.
 
+The list covers the document and every document it includes: each entry names the document
+it lies in — the scene itself, or an included document by its place among them, with its
+identity when it could be read. A loading refused gives the same list.
+
 ## Memory
 
 Before a loading reads anything, its peak is estimated from the size of its text: the reading
@@ -94,8 +98,8 @@ refused at once with `scene.memory_insufficient`, before anything is allocated.
 An object written `load = "deferred"` is not loaded with its scene, nor anything under it, and
 the sources of a deferred instance are not even opened. `scene.projection.add` loads such
 objects into the world of the document when you ask, with everything under them;
-`scene.projection.remove` takes them back out. This is how very large models stay workable:
-only the part you look at is in the world.
+`scene.projection.remove` takes them back out, and they are again left out until you ask for
+them. This is how very large models stay workable: only the part you look at is in the world.
 
 ## Unloading
 

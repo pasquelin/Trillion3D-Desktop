@@ -25,6 +25,13 @@ struct Entry {
     next: Option<StableId>,
 }
 
+impl Entry {
+    /// Its entity, unless it is a mark: a row the world refused (`EntityHandle::DANGLING`).
+    fn live(&self) -> Option<EntityHandle> {
+        (self.entity != EntityHandle::DANGLING).then_some(self.entity)
+    }
+}
+
 /// A step of a removal: an object to take out, and whether its next sibling goes too (every
 /// object under a root named, never a sibling of the root).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,6 +50,8 @@ pub struct ProjectionMap {
     order: Vec<StableId>,
     /// The first object waiting for each parent that is not in the map.
     orphans: FastMap<StableId, StableId>,
+    /// The entries that are marks: rows the world refused.
+    marks: usize,
 }
 
 impl ProjectionMap {
@@ -51,19 +60,40 @@ impl ProjectionMap {
         Self::default()
     }
 
-    /// The count of objects projected.
+    /// The count of objects projected: their entities live, the marks of the rows the world
+    /// refused left out.
     pub fn len(&self) -> usize {
-        self.order.len()
+        self.order.len().saturating_sub(self.marks)
     }
 
     /// Whether no object is projected.
     pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether the map holds nothing at all, marks included.
+    pub(crate) fn is_drained(&self) -> bool {
         self.order.is_empty()
     }
 
-    /// The entity of the object `id`, when it is projected.
+    /// The entity of the object `id`, when it is projected (never for a mark).
     pub fn entity(&self, id: StableId) -> Option<EntityHandle> {
-        self.by_id.get(&id).map(|entry| entry.entity)
+        self.by_id.get(&id).and_then(Entry::live)
+    }
+
+    /// Turns the entry at `rank` into a mark: a row the world refused, which holds no entity but
+    /// keeps its place in the hierarchy, so that the objects under it are still reached from
+    /// its parent. Constant work, the order unchanged.
+    pub(crate) fn mark_at(&mut self, rank: usize) {
+        let Some(id) = self.order.get(rank) else {
+            return;
+        };
+        if let Some(entry) = self.by_id.get_mut(id)
+            && entry.entity != EntityHandle::DANGLING
+        {
+            entry.entity = EntityHandle::DANGLING;
+            self.marks += 1;
+        }
     }
 
     /// Whether the object `id` is projected.
@@ -77,7 +107,13 @@ impl ProjectionMap {
     /// work, whatever the count of children.
     pub fn insert(&mut self, id: StableId, entity: EntityHandle, parent: Option<StableId>) {
         if let Some(found) = self.by_id.get_mut(&id) {
+            let was_mark = found.entity == EntityHandle::DANGLING;
             found.entity = entity;
+            match (was_mark, entity == EntityHandle::DANGLING) {
+                (true, false) => self.marks = self.marks.saturating_sub(1),
+                (false, true) => self.marks += 1,
+                _ => {}
+            }
             return;
         }
         let next = match parent {
@@ -89,6 +125,9 @@ impl ProjectionMap {
         };
         if let Some(next) = next.and_then(|next| self.by_id.get_mut(&next)) {
             next.previous = Some(id);
+        }
+        if entity == EntityHandle::DANGLING {
+            self.marks += 1;
         }
         let rank = t3dd_base::noise::saturated_u32(self.order.len());
         self.by_id.insert(
@@ -140,7 +179,7 @@ impl ProjectionMap {
                 });
             }
             self.forget(taking.id, entry.rank);
-            Some(entry.entity)
+            entry.live()
         } else {
             // Its children go with it: none is left an orphan.
             if let Some(found) = self.by_id.get_mut(&taking.id) {
@@ -150,7 +189,8 @@ impl ProjectionMap {
         }
     }
 
-    /// Forgets the object `id`: its entity, when it had one. Its siblings are linked past it;
+    /// Forgets the object `id`: its entity, when it had one (never for a mark). Its siblings are
+    /// linked past it;
     /// its children, if it has any, wait for it among the orphans. Constant work.
     pub fn remove(&mut self, id: StableId) -> Option<EntityHandle> {
         let entry = *self.by_id.get(&id)?;
@@ -177,13 +217,19 @@ impl ProjectionMap {
             self.orphans.insert(id, child);
         }
         self.forget(id, entry.rank);
-        Some(entry.entity)
+        entry.live()
     }
 
     /// Takes the object `id`, at `rank`, out of the table and of the order: the last object
     /// takes its place in the order, no walk.
     fn forget(&mut self, id: StableId, rank: u32) {
-        self.by_id.remove(&id);
+        if self
+            .by_id
+            .remove(&id)
+            .is_some_and(|entry| entry.entity == EntityHandle::DANGLING)
+        {
+            self.marks = self.marks.saturating_sub(1);
+        }
         let at = rank as usize;
         self.order.swap_remove(at);
         if let Some(moved) = self.order.get(at)
@@ -193,14 +239,18 @@ impl ProjectionMap {
         }
     }
 
-    /// An object projected and its entity, taken out of a map that goes whole (an
-    /// unloading): its links are not mended, every object going.
-    pub fn pop(&mut self) -> Option<(StableId, EntityHandle)> {
+    /// The next entry of a map emptied whole (an unloading), taken out: its entity, `None` for
+    /// a mark. Its links are not mended, every object going.
+    pub(crate) fn drain_next(&mut self) -> Option<Option<EntityHandle>> {
         let id = self.order.pop()?;
         if self.order.is_empty() {
             self.orphans.clear();
         }
-        self.by_id.remove(&id).map(|entry| (id, entry.entity))
+        let entity = self.by_id.remove(&id).and_then(|entry| entry.live());
+        if entity.is_none() {
+            self.marks = self.marks.saturating_sub(1);
+        }
+        Some(entity)
     }
 }
 
@@ -283,5 +333,34 @@ mod tests {
         assert_eq!(taken.len(), 200_001);
         assert!(most <= 2, "a step pushed {most} objects");
         assert!(map.is_empty());
+    }
+
+    /// A row the world refused, between a root and a leaf, is a mark: it counts for nothing,
+    /// gives no entity, and the leaf is still reached from the root.
+    #[test]
+    fn a_mark_keeps_what_lies_under_it_reachable() {
+        let mut map = ProjectionMap::new();
+        let [root, middle, leaf] = [1_u128, 2, 3].map(StableId::from_bits);
+        map.insert(root, entity(0), None);
+        map.insert(middle, entity(1), Some(root));
+        map.insert(leaf, entity(2), Some(middle));
+        map.mark_at(1);
+        map.mark_at(1);
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.entity(middle), None);
+        let (mut taken, _) = take_under(&mut map, root);
+        taken.sort();
+        assert_eq!(taken, [root, leaf]);
+        assert!(map.is_drained());
+        // Emptied whole, a mark gives no entity.
+        map.insert(root, entity(0), None);
+        map.insert(middle, EntityHandle::DANGLING, Some(root));
+        assert_eq!(map.len(), 1);
+        let mut drained = Vec::new();
+        while let Some(entity) = map.drain_next() {
+            drained.push(entity);
+        }
+        assert_eq!(drained, [None, Some(entity(0))]);
+        assert!(map.is_empty() && map.is_drained());
     }
 }

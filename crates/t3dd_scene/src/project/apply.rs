@@ -9,7 +9,6 @@
 //! cancelled, failed or removed. Everything per track lives in its world: two tracks' batches
 //! never share a state.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration, StableId, ThreadStopwatch, TrackId};
@@ -22,10 +21,10 @@ use crate::project::map::{ProjectionMap, Taking};
 use crate::project::partial::{AddRequest, revision_of, snapshot};
 use crate::project::reserve::HandleReservation;
 use crate::project::resource::{
-    FilledProjection, PreparedProjection, Projected, ProjectionMode, ProjectionOptions,
-    SCENE_MODULE, SceneWorld, TrackWork,
+    FilledProjection, Inbox, PreparedProjection, Projected, ProjectionMode, ProjectionOptions,
+    SCENE_MODULE, SceneWorld, TrackWork, WorkNumber,
 };
-use crate::settings::{Resume, Reveal, SceneLoadSettings};
+use crate::settings::{Resume, Reveal};
 
 /// Fixed (format): the owner the batches of the scene are applied under: the module `scene`,
 /// as the directory of the modules knows it.
@@ -173,16 +172,31 @@ impl RemovalEnd {
     }
 }
 
+/// Handles reserved and never applied, to give back to the world by slices.
+#[derive(Default)]
+pub(crate) struct GiveBack {
+    handles: Vec<EntityHandle>,
+    /// The slice they go back by (`scene.load.reserve_chunk` of their projection); without
+    /// handles, nothing reads it.
+    slice: u32,
+}
+
+impl GiveBack {
+    /// `handles`, given back by slices of `slice`.
+    fn of(handles: Vec<EntityHandle>, slice: u32) -> Self {
+        Self { handles, slice }
+    }
+}
+
 /// What a removal takes out, by slices under the budget of the node: handles to give back to
 /// the world, objects of a map with what lies under them, entities, a whole map.
 pub(crate) struct Removal {
-    /// Handles reserved and never applied, given back by slices of `slice`.
-    give_back: Vec<EntityHandle>,
-    /// The slice handles are given back by (`scene.load.reserve_chunk`).
-    slice: u32,
+    /// Handles reserved and never applied.
+    give_back: GiveBack,
     /// Objects of the map of `end`'s document still to take out, with what lies under them.
     pending: Vec<Taking>,
-    /// The objects taken out that were projected on demand: deferred again at the end.
+    /// The objects named by a removal, and those taken out under them that were projected on
+    /// demand: deferred again at the end.
     unexpanded: Vec<StableId>,
     /// Entities to destroy; one the world no longer holds is skipped.
     entities: Vec<EntityHandle>,
@@ -194,12 +208,10 @@ pub(crate) struct Removal {
 }
 
 impl Removal {
-    /// A removal with nothing to take out yet, that ends with `end`, giving back by slices of
-    /// `slice`.
-    fn of(end: RemovalEnd, slice: u32) -> Self {
+    /// A removal with nothing to take out yet, that ends with `end`.
+    fn of(end: RemovalEnd) -> Self {
         Self {
-            give_back: Vec::new(),
-            slice,
+            give_back: GiveBack::default(),
             pending: Vec::new(),
             unexpanded: Vec::new(),
             entities: Vec::new(),
@@ -211,23 +223,26 @@ impl Removal {
 
     /// Whether nothing is left to take out.
     fn is_done(&self) -> bool {
-        self.give_back.is_empty()
+        self.give_back.handles.is_empty()
             && self.pending.is_empty()
             && self.entities.is_empty()
-            && self.unloaded.is_empty()
+            && self.unloaded.is_drained()
     }
 }
 
 /// Where the installation of a projection stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum InstallStage {
-    /// The rows the world refused taken out of the map made, from the end of its order down
-    /// to `next` (a row taken out leaves the last in its place, already looked at).
-    Filtering { next: usize },
+    /// The rows the world refused marked in the map made, from `next` up: kept in their place,
+    /// without an entity.
+    Marking { next: usize },
     /// The entries of the map made added to the map of the document, from `next` up: a partial
     /// projection.
     Adding { next: usize },
 }
+
+/// The work under way at the node, with the number it was deposited under.
+pub(crate) type Current = Option<(WorkNumber, UnderWay)>;
 
 /// The work under way at the node.
 pub(crate) enum UnderWay {
@@ -241,8 +256,6 @@ pub(crate) enum UnderWay {
     Waiting {
         document: DocumentKey,
         mode: ProjectionMode,
-        /// The slice its handles, if any, are given back by.
-        slice: u32,
         cancelled: bool,
         /// For a partial projection, what it asked: made again when its result comes from a
         /// revision the document has left. `None` while a filling is waited for.
@@ -283,14 +296,15 @@ impl UnderWay {
         matches!(self, Self::Waiting { .. })
     }
 
-    /// Whether `work` answers it: the end of the job it waits for, or its cancellation. Only a
-    /// partial projection answers a partial projection asked: a whole projection of the same
-    /// document is another work, which waits its turn.
-    fn answered_by(&self, work: &TrackWork) -> bool {
+    /// Whether `work` answers it, `number` the number it was deposited under: the end of the
+    /// job it waits for, or its cancellation, which names that number. Only a partial
+    /// projection answers a partial projection asked: a whole projection of the same document
+    /// is another work, which waits its turn.
+    fn answered_by(&self, number: WorkNumber, work: &TrackWork) -> bool {
         let document = self.document();
         match (self, work) {
             (Self::Removing(_) | Self::Installing { .. }, _) => false,
-            (_, TrackWork::Cancel(of)) => *of == document,
+            (_, TrackWork::Cancel(of)) => *of == number,
             (Self::Waiting { again: None, .. }, TrackWork::Filled(filled)) => {
                 filled.prepared.document == document
             }
@@ -312,9 +326,11 @@ impl UnderWay {
 /// Whether the node has work it can do now: a work under way that does not wait, the answer to
 /// one that waits, or a work received while nothing is under way. What lowers the flag of the
 /// track, and what the conductor asks a service batch for.
-pub(crate) fn ready(under_way: Option<&UnderWay>, inbox: &VecDeque<TrackWork>) -> bool {
+pub(crate) fn ready(under_way: Option<&(WorkNumber, UnderWay)>, inbox: &Inbox) -> bool {
     match under_way {
-        Some(current) if current.waits() => inbox.iter().any(|work| current.answered_by(work)),
+        Some((number, current)) if current.waits() => inbox
+            .iter()
+            .any(|(_, work)| current.answered_by(*number, work)),
         Some(_) => true,
         None => !inbox.is_empty(),
     }
@@ -400,43 +416,45 @@ pub fn apply_pending(
 
 /// The loop of a passage: the work received begun in its order, the work under way moved on,
 /// until the budget is spent or the node waits for the background.
-fn run(
-    world: &mut World,
-    (inbox, under_way): (&mut VecDeque<TrackWork>, &mut Option<UnderWay>),
-    node: &mut Node<'_>,
-) {
+fn run(world: &mut World, (inbox, under_way): (&mut Inbox, &mut Current), node: &mut Node<'_>) {
     loop {
-        let Some(current) = under_way.take() else {
-            let Some(work) = inbox.pop_front() else {
+        let Some((number, current)) = under_way.take() else {
+            let Some((number, work)) = inbox.pop_front() else {
                 return;
             };
             let document = work.document();
             match start(world, work, node) {
-                Ok(next) => *under_way = next,
+                Ok(next) => *under_way = next.map(|next| (number, next)),
                 Err(error) => {
-                    node.service.failed(node.track, document, error);
+                    // Only a cancellation names no document, and it is never refused.
+                    if let Some(document) = document {
+                        node.service.failed(node.track, document, error);
+                    }
                     node.ended();
                 }
             }
             continue;
         };
         // A cancellation, or the end of the job of the background, of the work under way.
-        if let Some(at) = inbox.iter().position(|work| current.answered_by(work))
-            && let Some(work) = inbox.remove(at)
+        if let Some(at) = inbox
+            .iter()
+            .position(|(_, work)| current.answered_by(number, work))
+            && let Some((_, work)) = inbox.remove(at)
         {
             let document = current.document();
             *under_way = answer(world, current, work, node)
-                .unwrap_or_else(|error| Some(failure(document, error)));
+                .unwrap_or_else(|error| Some(failure(document, error)))
+                .map(|next| (number, next));
             continue;
         }
         let document = current.document();
         match advance(world, current, node) {
-            Ok(Next::Go(next)) => *under_way = next,
+            Ok(Next::Go(next)) => *under_way = next.map(|next| (number, next)),
             Ok(Next::Stop(next)) => {
-                *under_way = next;
+                *under_way = next.map(|next| (number, next));
                 return;
             }
-            Err(error) => *under_way = Some(failure(document, error)),
+            Err(error) => *under_way = Some((number, failure(document, error))),
         }
         if node.passage.spent() {
             return;
@@ -444,32 +462,22 @@ fn run(
     }
 }
 
-/// The slice handles are given back by when no projection says it: the declared default of
-/// `scene.load.reserve_chunk`.
-fn default_slice() -> u32 {
-    SceneLoadSettings::RESERVE_CHUNK_DEFAULT
-}
-
-/// The removal of `entities` and the giving back of `give_back` by slices of `slice`, then the
+/// The removal of `entities` and the giving back of `give_back` by its slices, then the
 /// word `end`. An entity the world no longer holds (a row never applied, its handle given back;
 /// one destroyed by the game) is skipped there, under the budget: nothing is walked to sort
 /// them.
-fn removing(
-    (give_back, slice): (Vec<EntityHandle>, u32),
-    entities: Vec<EntityHandle>,
-    end: RemovalEnd,
-) -> UnderWay {
+fn removing(give_back: GiveBack, entities: Vec<EntityHandle>, end: RemovalEnd) -> UnderWay {
     UnderWay::Removing(Box::new(Removal {
         give_back,
         entities,
-        ..Removal::of(end, slice)
+        ..Removal::of(end)
     }))
 }
 
 /// A work in fault with nothing made, said at once.
 fn failure(document: DocumentKey, error: ProjectionError) -> UnderWay {
     removing(
-        (Vec::new(), default_slice()),
+        GiveBack::default(),
         Vec::new(),
         RemovalEnd::Failed(document, error),
     )
@@ -524,8 +532,12 @@ fn start(
         }
         TrackWork::Filled(filled) => Some(applying(filled)),
         // The end of a job whose work is gone: what it holds is given back.
-        TrackWork::FillFailed { document, handles } => Some(removing(
-            (handles, default_slice()),
+        TrackWork::FillFailed {
+            document,
+            handles,
+            slice,
+        } => Some(removing(
+            GiveBack::of(handles, slice),
             Vec::new(),
             RemovalEnd::Failed(document, ProjectionError::Unfilled),
         )),
@@ -541,7 +553,7 @@ fn start(
                 .ok_or(ProjectionError::WrongTrack)?;
             Some(UnderWay::Removing(Box::new(Removal {
                 unloaded: Arc::unwrap_or_clone(state.projected.swap_remove(at).map),
-                ..Removal::of(RemovalEnd::Removed(document), default_slice())
+                ..Removal::of(RemovalEnd::Removed(document))
             })))
         }
         TrackWork::Remove { document, objects } => {
@@ -552,12 +564,15 @@ fn start(
             {
                 return Err(ProjectionError::WrongTrack);
             }
+            // The objects named are deferred again whatever the map holds of them: one never
+            // made, or refused, does not stay projected on demand.
             Some(UnderWay::Removing(Box::new(Removal {
                 pending: objects
-                    .into_iter()
-                    .map(|id| Taking { id, under: false })
+                    .iter()
+                    .map(|&id| Taking { id, under: false })
                     .collect(),
-                ..Removal::of(RemovalEnd::Removed(document), default_slice())
+                unexpanded: objects,
+                ..Removal::of(RemovalEnd::Removed(document))
             })))
         }
         TrackWork::Add(request) => {
@@ -566,13 +581,11 @@ fn start(
             }
             let document = request.document;
             let mode = request.options.mode;
-            let slice = request.options.reserve_chunk;
             node.service
                 .prepare(node.track, snapshot(world, node.track, &request)?);
             Some(UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 cancelled: false,
                 again: Some(request),
             })
@@ -617,26 +630,29 @@ fn answer(
             if !cancelled {
                 return Ok(Some(applying(filled)));
             }
-            // Nothing of it was applied: its handles go back with its batch.
+            // Nothing of it was applied: its handles go back with its batch, by slices when the
+            // world could not take the batch back.
             let end = cancelled_end(filled.prepared.document, filled.prepared.options.mode);
-            give_back_batch(world, &mut filled.batch);
-            Ok(Some(removing(
-                (Vec::new(), default_slice()),
-                Vec::new(),
-                end,
-            )))
+            let give_back = if give_back_batch(world, &mut filled.batch) {
+                GiveBack::default()
+            } else {
+                GiveBack::of(
+                    core::mem::take(&mut filled.handles),
+                    filled.prepared.options.reserve_chunk,
+                )
+            };
+            Ok(Some(removing(give_back, Vec::new(), end)))
         }
         (
             UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 cancelled,
                 ..
             },
-            TrackWork::FillFailed { handles, .. },
+            TrackWork::FillFailed { handles, slice, .. },
         ) => Ok(Some(removing(
-            (handles, slice),
+            GiveBack::of(handles, slice),
             Vec::new(),
             waiting_end((document, mode, cancelled), ProjectionError::Unfilled),
         ))),
@@ -644,13 +660,12 @@ fn answer(
             UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 cancelled,
                 ..
             },
             TrackWork::PrepareFailed { error, .. },
         ) => Ok(Some(removing(
-            (Vec::new(), slice),
+            GiveBack::default(),
             Vec::new(),
             waiting_end(
                 (document, mode, cancelled),
@@ -661,7 +676,6 @@ fn answer(
             UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 cancelled,
                 again,
             },
@@ -669,7 +683,7 @@ fn answer(
         ) => {
             if cancelled {
                 return Ok(Some(removing(
-                    (Vec::new(), slice),
+                    GiveBack::default(),
                     Vec::new(),
                     cancelled_end(document, mode),
                 )));
@@ -684,7 +698,6 @@ fn answer(
                 return Ok(Some(UnderWay::Waiting {
                     document,
                     mode,
-                    slice,
                     cancelled: false,
                     again: Some(request),
                 }));
@@ -695,7 +708,6 @@ fn answer(
             UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 again,
                 ..
             },
@@ -703,7 +715,6 @@ fn answer(
         ) if cancel => Ok(Some(UnderWay::Waiting {
             document,
             mode,
-            slice,
             cancelled: true,
             again,
         })),
@@ -714,17 +725,14 @@ fn answer(
             },
             _,
         ) if cancel => Ok(Some(removing(
-            (reservation.take(), prepared.options.reserve_chunk),
+            GiveBack::of(reservation.take(), prepared.options.reserve_chunk),
             Vec::new(),
             cancelled_end(prepared.document, prepared.options.mode),
         ))),
-        (UnderWay::Applying { mut filled, .. }, _) if cancel => {
-            // What was made is taken back out; nothing was installed yet. The handles are
-            // taken first: a fault of the world below leaves them to the removal all the same.
+        (UnderWay::Applying { filled, .. }, _) if cancel => {
+            // What was made is taken back out; nothing was installed yet.
             let end = cancelled_end(filled.prepared.document, filled.prepared.options.mode);
-            let handles = core::mem::take(&mut filled.handles);
-            give_back_batch(world, &mut filled.batch);
-            Ok(Some(removing((Vec::new(), default_slice()), handles, end)))
+            Ok(Some(taking_back(world, filled, end)))
         }
         // Any other pairing: the work under way stays.
         (current, _) => Ok(Some(current)),
@@ -732,15 +740,33 @@ fn answer(
 }
 
 /// Gives back to the world the handles of `batch` never applied, whole (the creation batch of
-/// the world has no giving back by slices: amendment 27 point 10). A fault is said, never
-/// stops the removal that follows.
-fn give_back_batch(world: &mut World, batch: &mut CreationBatch) {
-    if let Err(error) = world.cancel_creation_batch(batch) {
-        said_fault(
-            &error,
-            "the handles of a batch of the scene could not be given back",
-        );
+/// the world has no giving back by slices: amendment 27 point 10). Whether it did: a fault is
+/// said, and its handles are then given back by the removal that follows.
+fn give_back_batch(world: &mut World, batch: &mut CreationBatch) -> bool {
+    match world.cancel_creation_batch(batch) {
+        Ok(_) => true,
+        Err(error) => {
+            said_fault(
+                &error,
+                "the handles of a batch of the scene could not be given back",
+            );
+            false
+        }
     }
+}
+
+/// The removal of what the projection `filled` applied, which ends with `end`: its entities
+/// destroyed by slices, and the handles of its rows never applied given back with its batch —
+/// or, when the world could not take the batch back, given back by slices too: the world gives
+/// back only those still reserved, and destroys only those that live.
+fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: RemovalEnd) -> UnderWay {
+    let handles = core::mem::take(&mut filled.handles);
+    let give_back = if give_back_batch(world, &mut filled.batch) {
+        GiveBack::default()
+    } else {
+        GiveBack::of(handles.clone(), filled.prepared.options.reserve_chunk)
+    };
+    removing(give_back, handles, end)
 }
 
 /// Writes a fault of the world met while the scene takes something out: the work goes on.
@@ -771,7 +797,7 @@ fn advance(
                 // A fault: what was reserved is given back by slices, then the fault said.
                 Err(error) => {
                     return Ok(Next::Go(Some(removing(
-                        (reservation.take(), slice),
+                        GiveBack::of(reservation.take(), slice),
                         Vec::new(),
                         RemovalEnd::Failed(prepared.document, error.into()),
                     ))));
@@ -805,7 +831,6 @@ fn advance(
             Ok(Next::Stop(Some(UnderWay::Waiting {
                 document,
                 mode,
-                slice,
                 cancelled: false,
                 again: None,
             })))
@@ -832,16 +857,11 @@ fn advance(
                         at_once,
                     })));
                 }
-                // A fault: the handles taken first, what is reserved given back, what is made
-                // taken back out by slices, then the fault said.
+                // A fault: what is reserved given back, what is made taken back out by slices,
+                // then the fault said.
                 Err(error) => {
-                    let handles = core::mem::take(&mut filled.handles);
-                    give_back_batch(world, &mut filled.batch);
-                    return Ok(Next::Go(Some(removing(
-                        (Vec::new(), filled.prepared.options.reserve_chunk),
-                        handles,
-                        RemovalEnd::Failed(finished.document, error),
-                    ))));
+                    let end = RemovalEnd::Failed(finished.document, error);
+                    return Ok(Next::Go(Some(taking_back(world, filled, end))));
                 }
             }
             said_collisions(&finished);
@@ -884,8 +904,8 @@ fn advance(
     }
 }
 
-/// The objects `taken`, projected on demand and taken out, deferred again: the next resolution
-/// leaves them out. One merge of two sorted lists.
+/// The objects `taken`, named by a removal or projected on demand and taken out, deferred
+/// again: the next resolution leaves them out unless asked. One sort, then one pass.
 fn defer_again(
     world: &mut World,
     document: DocumentKey,
@@ -908,16 +928,23 @@ fn remove_slices(
     removal: &mut Removal,
     passage: &mut Passage,
 ) -> Result<(), ProjectionError> {
-    while !removal.give_back.is_empty() {
-        let keep = removal
-            .give_back
+    let give_back = &mut removal.give_back;
+    while !give_back.handles.is_empty() {
+        let keep = give_back
+            .handles
             .len()
-            .saturating_sub(removal.slice.max(1) as usize);
-        if let Err(error) = world.cancel_reserved(removal.give_back.get(keep..).unwrap_or_default())
-        {
-            said_fault(&error, "handles of the scene could not be given back");
+            .saturating_sub(give_back.slice.max(1) as usize);
+        let slice = give_back.handles.get(keep..).unwrap_or_default();
+        if world.cancel_reserved(slice).is_err() {
+            // The world stopped within the slice: the rest is given back one handle at a time
+            // (one already given back is no longer reserved, and is skipped).
+            for handle in slice.chunks(1) {
+                if let Err(error) = world.cancel_reserved(handle) {
+                    said_fault(&error, "a handle of the scene could not be given back");
+                }
+            }
         }
-        removal.give_back.truncate(keep);
+        give_back.handles.truncate(keep);
         if passage.spent() {
             return Ok(());
         }
@@ -931,7 +958,8 @@ fn remove_slices(
                 while let Some(taking) = removal.pending.pop() {
                     if let Some(entity) = map.take(taking, &mut removal.pending) {
                         removal.entities.push(entity);
-                        if projected.expanded.binary_search(&taking.id).is_ok() {
+                        // An object named is already among those deferred again.
+                        if taking.under && projected.expanded.binary_search(&taking.id).is_ok() {
                             removal.unexpanded.push(taking.id);
                         }
                     }
@@ -945,15 +973,18 @@ fn remove_slices(
     }
     loop {
         let entity = match removal.entities.pop() {
-            Some(entity) => entity,
-            None if removal.pending.is_empty() => match removal.unloaded.pop() {
-                Some((_, entity)) => entity,
+            Some(entity) => Some(entity),
+            None if removal.pending.is_empty() => match removal.unloaded.drain_next() {
+                Some(entity) => entity,
                 None => return Ok(()),
             },
             None => return Ok(()),
         };
-        // An entity already gone (destroyed by the game, a row never applied) is skipped.
-        if world.contains(entity) {
+        // An entity already gone (destroyed by the game, a row never applied) is skipped; a
+        // mark has none.
+        if let Some(entity) = entity
+            && world.contains(entity)
+        {
             match world.destroy_now(entity) {
                 Ok(()) => {
                     removal.destroyed = removal.destroyed.saturating_add(1);
@@ -1021,9 +1052,7 @@ fn said_collisions(finished: &ProjectionFinished) {
 }
 
 /// Installs the projection `prepared` in the state of the world, `made` the map made off the
-/// frame: by slices (`install_slices`) when rows were refused, whose entries are taken out
-/// first, or when it is partial, whose entries are added to the map of its document; at once
-/// otherwise — the map moves in, its document too when it is edited here.
+/// frame, by slices (`install_slices`): the rows the world refused, if any, marked first.
 fn install(
     world: &mut World,
     (prepared, made): (Box<PreparedProjection>, ProjectionMap),
@@ -1031,18 +1060,20 @@ fn install(
     node: &mut Node<'_>,
 ) -> Result<Next, ProjectionError> {
     let stage = if finished.refused > 0 {
-        InstallStage::Filtering { next: made.len() }
+        InstallStage::Marking { next: 0 }
     } else {
         InstallStage::Adding { next: 0 }
     };
     install_slices(world, (prepared, made, stage), finished, node)
 }
 
-/// Moves an installation on under the budget of the passage: the rows the world refused taken
-/// out of `made`; then, for a partial projection, its entries added to the map of its document
-/// (found once per passage), parents or not first — an object waits for its parent among the
-/// orphans —, and its roots kept as projected on demand by one merge of sorted lists; for a
-/// whole projection, `made` moved in as its map.
+/// Moves an installation on under the budget of the passage: the rows the world refused marked
+/// in `made` — kept in their place in the hierarchy, without an entity, so that what lies under
+/// them is still reached from their parent; then, for a whole projection, `made` moved in as
+/// its map, its document too when it is edited here; for a partial projection, its entries
+/// added to the map of its document (found once per passage), an object waiting for its parent
+/// among the orphans, and its roots that the world holds kept as projected on demand, merged in
+/// place.
 fn install_slices(
     world: &mut World,
     (mut prepared, mut made, stage): (Box<PreparedProjection>, ProjectionMap, InstallStage),
@@ -1051,19 +1082,17 @@ fn install_slices(
 ) -> Result<Next, ProjectionError> {
     let mut next = match stage {
         InstallStage::Adding { next } => next,
-        InstallStage::Filtering { mut next } => {
-            while let Some(at) = next.checked_sub(1) {
-                if let Some((id, entity, _)) = made.entry_at(at)
-                    && !world.contains(entity)
-                {
-                    made.remove(id);
+        InstallStage::Marking { mut next } => {
+            while let Some((_, entity, _)) = made.entry_at(next) {
+                if !world.contains(entity) {
+                    made.mark_at(next);
                 }
-                next = at;
-                if node.passage.spent() {
+                next += 1;
+                if node.passage.spent() && made.entry_at(next).is_some() {
                     return Ok(Next::Stop(Some(UnderWay::Installing {
                         prepared,
                         made,
-                        stage: InstallStage::Filtering { next },
+                        stage: InstallStage::Marking { next },
                         finished,
                     })));
                 }
@@ -1106,8 +1135,10 @@ fn install_slices(
         while let Some((id, entity, parent)) = made.entry_at(next) {
             next += 1;
             map.insert(id, entity, parent);
-            finished.entities = finished.entities.saturating_add(1);
-            if node.passage.spent() && next < made.len() {
+            if entity != EntityHandle::DANGLING {
+                finished.entities = finished.entities.saturating_add(1);
+            }
+            if node.passage.spent() && made.entry_at(next).is_some() {
                 return Ok(Next::Stop(Some(UnderWay::Installing {
                     prepared,
                     made,
@@ -1116,28 +1147,74 @@ fn install_slices(
                 })));
             }
         }
+        // Only the roots the world holds now are projected on demand: one refused is not.
         let mut roots = core::mem::take(&mut prepared.roots);
+        roots.retain(|id| made.entity(*id).is_some());
         roots.sort_unstable();
-        let expanded = Arc::make_mut(&mut projected.expanded);
-        let mut merged = Vec::with_capacity(expanded.len() + roots.len());
-        let (mut old, mut new) = (expanded.iter().peekable(), roots.iter().peekable());
-        loop {
-            let take = match (old.peek(), new.peek()) {
-                (Some(a), Some(b)) if a <= b => old.next(),
-                (Some(_), Some(_)) | (None, Some(_)) => new.next(),
-                (Some(_), None) => old.next(),
-                (None, None) => break,
-            };
-            if let Some(&id) = take
-                && merged.last() != Some(&id)
-            {
-                merged.push(id);
-            }
-        }
-        *expanded = merged;
+        roots.dedup();
+        merge_sorted(Arc::make_mut(&mut projected.expanded), &roots);
     }
     node.service
         .finished(node.track, &finished, &prepared.report);
     node.ended();
     Ok(Next::Go(None))
+}
+
+/// Merges the sorted `added`, without a double, into the sorted `into`, in place, from the
+/// back, after one reservation: each element moved once, an identity already there kept once,
+/// nothing else allocated.
+fn merge_sorted(into: &mut Vec<StableId>, added: &[StableId]) {
+    let fresh = added
+        .iter()
+        .filter(|id| into.binary_search(id).is_err())
+        .count();
+    if fresh == 0 {
+        return;
+    }
+    let old = into.len();
+    into.reserve(added.len());
+    into.resize(old + fresh, StableId::from_bits(0));
+    let (mut read, mut write, mut from) = (old, old + fresh, added.len());
+    while let Some(at) = from.checked_sub(1) {
+        let Some(&id) = added.get(at) else {
+            break;
+        };
+        let last = read.checked_sub(1).and_then(|at| into.get(at).copied());
+        match last {
+            // Every identity above `id` is moved already: one equal to it is the last kept.
+            Some(last) if last == id => from = at,
+            Some(last) if last > id => {
+                read -= 1;
+                write -= 1;
+                into.swap(read, write);
+            }
+            _ => {
+                write -= 1;
+                if let Some(slot) = into.get_mut(write) {
+                    *slot = id;
+                }
+                from = at;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merge_in_place_keeps_the_order_and_each_identity_once() {
+        let ids = |bits: &[u128]| -> Vec<StableId> {
+            bits.iter().copied().map(StableId::from_bits).collect()
+        };
+        let mut into = ids(&[2, 5, 9]);
+        merge_sorted(&mut into, &ids(&[1, 5, 6, 10]));
+        assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
+        merge_sorted(&mut into, &ids(&[2, 9]));
+        assert_eq!(into, ids(&[1, 2, 5, 6, 9, 10]));
+        let mut empty = Vec::new();
+        merge_sorted(&mut empty, &ids(&[3, 4]));
+        assert_eq!(empty, ids(&[3, 4]));
+    }
 }

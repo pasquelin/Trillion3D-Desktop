@@ -16,7 +16,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
-use t3dd_command::JobPriority;
+use t3dd_command::{JobPriority, JobStep};
 use t3dd_ecs::spatial::{ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
@@ -31,21 +31,21 @@ use t3dd_scene::document::{
 };
 use t3dd_scene::format::syntax::{Blocks, cut_blocks};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
-use t3dd_scene::load::{LoadJob, LoadReport, LoadRequest, ModulesNotHosted};
+use t3dd_scene::load::{IssueDocument, LoadJob, LoadReport, LoadRequest, ModulesNotHosted};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
     AddRequest, ApplyProgress, BatchFill, FillInputs, FillJob, FillOrder, FilledProjection,
     PlanOptions, PreparedProjection, ProjectionError, ProjectionFinished, ProjectionMode,
     ProjectionOptions, ProjectionPlan, ProjectionSources, SCENE_NODE, SCENE_RESOURCES, SceneNode,
-    SceneService, TrackWork, WorkReturn, apply_pending, deposit, entity_of, has_work, install,
-    projected_len, with_document, with_scene_node,
+    SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending, deposit, entity_of, has_work,
+    install, projected_len, with_document, with_scene_node,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
 };
 use t3dd_tasks::{
     ExclusiveOutcome, JobHandle, JobSpawner, JobTraits, Scheduler, SchedulerConfig, SteppedJob,
-    TaskError,
+    TaskContext, TaskError,
 };
 use t3dd_topology::CpuTopology;
 
@@ -414,6 +414,7 @@ impl SceneService for Inline {
             lock(&self.kept.back).push(TrackWork::FillFailed {
                 document: prepared.document,
                 handles,
+                slice: prepared.options.reserve_chunk,
             });
             return;
         }
@@ -441,6 +442,7 @@ impl SceneService for Inline {
             })),
             Err(_) => TrackWork::FillFailed {
                 document: prepared.document,
+                slice: prepared.options.reserve_chunk,
                 handles,
             },
         };
@@ -479,11 +481,14 @@ fn settle(
     Err("the projection never settled".into())
 }
 
-/// Deposits the projection of `text` for the node of `world`.
-fn queue(world: &mut World, text: &str, options: ProjectionOptions) -> Outcome {
+/// Deposits the projection of `text` for the node of `world`: the number of its work.
+fn queue(
+    world: &mut World,
+    text: &str,
+    options: ProjectionOptions,
+) -> Result<WorkNumber, Box<dyn std::error::Error>> {
     let work = prepared(text, world, options)?;
-    deposit(world, TrackWork::Prepared(work))?;
-    Ok(())
+    Ok(deposit(world, TrackWork::Prepared(work))?)
 }
 
 /// Projects `text` into `world` and waits for its end.
@@ -876,14 +881,14 @@ fn a_cancelled_projection_leaves_the_world_as_before() -> Outcome {
         let mut world = tight(world()?)?;
         let mut small = options(ProjectionMode::Edit);
         small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
-        queue(&mut world, &many(200), small)?;
+        let number = queue(&mut world, &many(200), small)?;
         for _ in 0..passages_before_cancel {
             for work in service.take_back() {
                 deposit(&mut world, work)?;
             }
             apply_pending(TRACK, &mut world, NONE, &service)?;
         }
-        deposit(&mut world, TrackWork::Cancel(KEY))?;
+        deposit(&mut world, TrackWork::Cancel(number))?;
         let passages = settle(&mut world, &service, AMPLE)?;
         let destroyed: u32 = passages.iter().map(|passage| passage.destroyed).sum();
         // Only a projection being applied had made entities, all taken back out.
@@ -1003,9 +1008,9 @@ fn every_end_is_said() -> Outcome {
     // A projection cancelled while its handles are reserved.
     let mut small = options(ProjectionMode::Play);
     small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
-    queue(&mut world, &many(200), small)?;
+    let number = queue(&mut world, &many(200), small)?;
     apply_pending(TRACK, &mut world, NONE, &service)?;
-    deposit(&mut world, TrackWork::Cancel(KEY))?;
+    deposit(&mut world, TrackWork::Cancel(number))?;
     settle(&mut world, &service, AMPLE)?;
     let heard = lock(&service.heard);
     let failed: Vec<_> = heard.failed.iter().map(|(_, error)| error.code()).collect();
@@ -1040,7 +1045,7 @@ fn add_then_cancel_leaves_nothing() -> Outcome {
     // Cancelled while the job of the background prepares it, then once its handles are
     // being reserved: nothing made, nothing reserved, and the objects stay deferred.
     for passages in [0_usize, 1] {
-        deposit(
+        let number = deposit(
             &mut world,
             TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
         )?;
@@ -1054,7 +1059,7 @@ fn add_then_cancel_leaves_nothing() -> Outcome {
             }
             apply_pending(TRACK, &mut world, NONE, &service)?;
         }
-        deposit(&mut world, TrackWork::Cancel(KEY))?;
+        deposit(&mut world, TrackWork::Cancel(number))?;
         settle(&mut world, &service, AMPLE)?;
         assert!(world.find_stable(id(0x11)).is_none());
         assert_eq!(projected_len(&world, KEY), 2);
@@ -1270,10 +1275,58 @@ fn a_whole_projection_never_answers_an_addition() -> Outcome {
     Ok(())
 }
 
+/// Takes `objects` of `ROOM`'s document out of `world`, and waits for the end.
+fn remove(world: &mut World, service: &Inline, objects: &[StableId]) -> Outcome {
+    deposit(
+        world,
+        TrackWork::Remove {
+            document: KEY,
+            objects: objects.to_vec(),
+        },
+    )?;
+    settle(world, service, AMPLE)?;
+    Ok(())
+}
+
+/// Projects `objects` of `ROOM`'s document into `world` on demand, and waits for the end.
+fn add(world: &mut World, service: &Inline, objects: &[StableId]) -> Outcome {
+    deposit(world, TrackWork::Add(Box::new(add_request(objects))))?;
+    settle(world, service, AMPLE)?;
+    Ok(())
+}
+
 #[test]
 fn an_object_projected_before_its_parent_goes_with_it() -> Outcome {
-    // The box and its lid are deferred, the lid on its own too: asked first, the lid waits in
-    // the map for the box, which adopts it when it comes; the box goes with its lid.
+    // The floor taken out, the box asked on its own waits in the map for its parent; the
+    // floor asked again adopts it, and the box goes when the floor goes.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
+    remove(&mut world, &service, &[id(0x10)])?;
+    assert!(world.find_stable(id(0x10)).is_none());
+    add(&mut world, &service, &[id(0x11)])?;
+    add(&mut world, &service, &[id(0x10)])?;
+    for object in [0x10, 0x11, 0x14] {
+        assert!(world.find_stable(id(object)).is_some(), "{object:x} made");
+    }
+    remove(&mut world, &service, &[id(0x10)])?;
+    for object in [0x10, 0x11, 0x14] {
+        assert!(world.find_stable(id(object)).is_none(), "{object:x} gone");
+    }
+    assert_eq!(projected_len(&world, KEY), 1, "the lamp alone");
+    assert_eq!(world.status()?.entities, 1);
+    Ok(())
+}
+
+#[test]
+fn an_object_removed_is_deferred_again() -> Outcome {
+    // The lid is deferred in a deferred box: asked on its own, it is not made, its box being
+    // out of the world; taken out, it is no longer asked — the box asked then comes without it.
     let text = deferred_room().replace(
         "name = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\n",
         "name = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\nload = \"deferred\"\n",
@@ -1281,32 +1334,89 @@ fn an_object_projected_before_its_parent_goes_with_it() -> Outcome {
     let mut world = world()?;
     let service = Inline::new()?;
     project(&mut world, &text, options(ProjectionMode::Edit), &service)?;
-    deposit(
-        &mut world,
-        TrackWork::Add(Box::new(add_request(&[id(0x14)]))),
-    )?;
+    add(&mut world, &service, &[id(0x14)])?;
+    assert!(world.find_stable(id(0x14)).is_none());
+    remove(&mut world, &service, &[id(0x14)])?;
+    add(&mut world, &service, &[id(0x11)])?;
+    assert!(world.find_stable(id(0x11)).is_some());
+    assert!(
+        world.find_stable(id(0x14)).is_none(),
+        "the lid is deferred again"
+    );
+    assert_eq!(projected_len(&world, KEY), 3);
+    Ok(())
+}
+
+#[test]
+fn a_row_the_world_refuses_keeps_what_lies_under_it() -> Outcome {
+    // The box, between the floor and its lid, is refused by the world (its handle no longer
+    // reserved when its batch is applied): the lid lives, and goes when the floor goes.
+    let text = format!(
+        "{ROOM}\n[[object]]\nid = \"dddd000000000000-0000000000000014\"\nname = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\n\n[object.\"test.crate@1\"]\nlabel = \"lid\"\nmass = 0.5\n"
+    );
+    let mut world = world()?;
+    let service = Inline::new()?;
+    queue(&mut world, &text, options(ProjectionMode::Edit))?;
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    for work in service.take_back() {
+        if let TrackWork::Filled(filled) = &work {
+            let crate_box = filled.made.entity(id(0x11)).ok_or("the box reserved")?;
+            assert_eq!(world.cancel_reserved(&[crate_box])?, 1);
+        }
+        deposit(&mut world, work)?;
+    }
     settle(&mut world, &service, AMPLE)?;
+    let done = *service.finished().first().ok_or("an end")?;
+    assert_eq!(done.refused, 1);
+    assert_eq!(done.entities, 3);
+    assert!(world.find_stable(id(0x11)).is_none(), "the box refused");
+    assert!(world.find_stable(id(0x14)).is_some(), "the lid made");
+    assert_eq!(projected_len(&world, KEY), 3);
+    assert_eq!(entity_of(&world, KEY, id(0x11)), None);
+    remove(&mut world, &service, &[id(0x10)])?;
+    assert!(world.find_stable(id(0x10)).is_none());
+    assert!(
+        world.find_stable(id(0x14)).is_none(),
+        "the lid went with the floor, through the box refused"
+    );
+    assert_eq!(projected_len(&world, KEY), 1, "the lamp alone");
+    assert_eq!(world.status()?.entities, 1);
+    // Unloaded, the rest goes; nothing is left reserved.
+    deposit(&mut world, TrackWork::Unload(KEY))?;
+    settle(&mut world, &service, AMPLE)?;
+    assert_eq!(world.status()?.entities, 0);
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+#[test]
+fn a_cancellation_names_its_work() -> Outcome {
+    // An addition waits for its preparation; a whole projection of the same document comes,
+    // and its cancellation: the addition is not the work cancelled, and ends.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
     deposit(
         &mut world,
         TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
     )?;
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    let whole = queue(&mut world, &deferred_room(), options(ProjectionMode::Play))?;
+    deposit(&mut world, TrackWork::Cancel(whole))?;
     settle(&mut world, &service, AMPLE)?;
-    assert!(world.find_stable(id(0x11)).is_some());
-    assert!(world.find_stable(id(0x14)).is_some());
-    deposit(
-        &mut world,
-        TrackWork::Remove {
-            document: KEY,
-            objects: vec![id(0x11)],
-        },
-    )?;
-    settle(&mut world, &service, AMPLE)?;
-    assert!(world.find_stable(id(0x11)).is_none());
-    assert!(
-        world.find_stable(id(0x14)).is_none(),
-        "the lid went with the box"
+    assert_eq!(
+        service.finished().len(),
+        2,
+        "the projection and the addition"
     );
-    assert_eq!(projected_len(&world, KEY), 2);
+    assert!(lock(&service.heard).cancelled.is_empty());
+    assert!(world.find_stable(id(0x11)).is_some());
+    assert_eq!(world.status()?.reserved, 0);
     Ok(())
 }
 
@@ -1391,13 +1501,13 @@ fn a_broken_source_in_play_is_refused_when_told_to_fail() -> Outcome {
     // The document reads; the document it includes has a value that does not: in play, with
     // `fail`, nothing is applied; with `continue`, the document loads.
     let source = "format = \"t3dd.scene.v1\"\nid = \"dddd000000000000-0000000000000009\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000090\"\norder = \"a0\"\n\n[object.\"test.crate@1\"]\nlabel = \"source\"\nmass = \"heavy\"\n";
-    let (world, failed) = load_on(1, (ROOM, &[source]), ProjectionMode::Play, OnError::Fail)?;
+    let (world, failed, _) = load_on(1, (ROOM, &[source]), ProjectionMode::Play, OnError::Fail)?;
     assert!(matches!(
         failed.as_slice(),
         [Some(ProjectionError::LoadFailed { errors: 1 })]
     ));
     assert!(world.find_stable(id(0x10)).is_none(), "nothing applied");
-    let (world, failed) = load_on(
+    let (world, failed, _) = load_on(
         1,
         (ROOM, &[source]),
         ProjectionMode::Play,
@@ -1405,6 +1515,128 @@ fn a_broken_source_in_play_is_refused_when_told_to_fail() -> Outcome {
     )?;
     assert!(failed.is_empty());
     assert!(world.find_stable(id(0x10)).is_some());
+    Ok(())
+}
+
+#[test]
+fn the_report_of_a_refusal_says_the_errors_of_the_sources() -> Outcome {
+    // The document reads; its source has three values that do not: in play, with `fail`, the
+    // refusal reports the three errors, each in the source.
+    let source = "format = \"t3dd.scene.v1\"\nid = \"dddd000000000000-0000000000000009\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000090\"\norder = \"a0\"\n\n[object.\"test.crate@1\"]\nlabel = \"one\"\nmass = \"heavy\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000091\"\norder = \"a1\"\n\n[object.\"test.crate@1\"]\nlabel = \"two\"\nmass = \"heavy\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000092\"\norder = \"a2\"\n\n[object.\"test.crate@1\"]\nlabel = \"three\"\nmass = \"heavy\"\n";
+    let (_, failed, reports) = load_on(1, (ROOM, &[source]), ProjectionMode::Play, OnError::Fail)?;
+    assert!(matches!(
+        failed.as_slice(),
+        [Some(ProjectionError::LoadFailed { errors: 3 })]
+    ));
+    let report = reports.first().ok_or("the report of the refusal")?;
+    assert_eq!(report.errors, 3);
+    let in_source = IssueDocument::Source {
+        rank: 0,
+        key: Some(DocumentKey(id(0x09))),
+    };
+    assert_eq!(report.detailed.len(), 3);
+    assert!(
+        report
+            .detailed
+            .iter()
+            .all(|issue| issue.document == in_source)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_source_without_identity_is_named_by_its_rank() -> Outcome {
+    // The second source has no identity and a value that does not read: what it met is
+    // reported, named by its rank among the sources.
+    let named = "format = \"t3dd.scene.v1\"\nid = \"dddd000000000000-0000000000000009\"\n";
+    let nameless = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000090\"\norder = \"a0\"\n\n[object.\"test.crate@1\"]\nlabel = \"one\"\nmass = \"heavy\"\n";
+    let (_, failed, reports) = load_on(
+        1,
+        (ROOM, &[named, nameless]),
+        ProjectionMode::Play,
+        OnError::Fail,
+    )?;
+    assert_eq!(failed.len(), 1);
+    let report = reports.first().ok_or("the report of the refusal")?;
+    assert!(
+        report
+            .detailed
+            .iter()
+            .any(|issue| issue.document == IssueDocument::Source { rank: 1, key: None }),
+        "{report:?}"
+    );
+    Ok(())
+}
+
+/// A loading whose first step, once started on its worker, waits until the test lets it go
+/// on: the cancellation the test sends meanwhile comes while the job runs, every time.
+struct Gate {
+    inner: LoadJob,
+    started: std::sync::mpsc::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
+    waited: bool,
+}
+
+impl SteppedJob for Gate {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        if !self.waited {
+            self.waited = true;
+            let _ = self.started.send(());
+            let _ = self.go.recv();
+        }
+        self.inner.step(ctx)
+    }
+}
+
+#[test]
+fn a_loading_cancelled_after_its_start_says_it_ended() -> Outcome {
+    let scheduler = Scheduler::start(
+        &SchedulerConfig::for_tests(1, 1),
+        &CpuTopology::given_one_level(4)?,
+    )?;
+    let spawner = scheduler.job_spawner();
+    let world = world()?;
+    let kept = Kept::default();
+    let request = LoadRequest {
+        track: TRACK,
+        text: format!("{ROOM}{}", crates(400)),
+        source_texts: Vec::new(),
+        types: world.types().clone(),
+        migrations: Arc::new(MigrationRegistry::new()),
+        document_limits: DocumentLimits::default(),
+        resolve_limits: ResolveLimits::default(),
+        options: options(ProjectionMode::Play),
+        on_error: OnError::Fail,
+        max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
+        not_hosted: ModulesNotHosted::new(),
+        partial: None,
+    };
+    let (started, started_here) = std::sync::mpsc::channel();
+    let (go_there, go) = std::sync::mpsc::channel();
+    let job = Gate {
+        inner: LoadJob::new(request, Box::new(kept.clone())),
+        started,
+        go,
+        waited: false,
+    };
+    let handle = kept.spawn(&spawner, Box::new(job))?;
+    started_here.recv()?;
+    assert!(spawner.cancel_job(handle));
+    go_there.send(())?;
+    for _ in 0..PASSAGES_MOST {
+        if !kept.running() {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    assert!(!kept.running(), "its end said");
+    assert!(
+        matches!(lock(&kept.failed).as_slice(), [None]),
+        "{:?}",
+        lock(&kept.failed)
+    );
+    assert!(lock(&kept.back).is_empty(), "nothing given to the track");
+    drop(scheduler);
     Ok(())
 }
 
@@ -1546,6 +1778,8 @@ fn reading_in_pieces_gives_the_same_document() -> Outcome {
 struct Kept {
     back: Arc<Mutex<Vec<TrackWork>>>,
     failed: Arc<Mutex<Vec<Option<ProjectionError>>>>,
+    /// The reports of the loadings refused.
+    reports: Arc<Mutex<Vec<LoadReport>>>,
     /// The jobs started and not ended.
     running: Arc<AtomicU32>,
 }
@@ -1578,7 +1812,11 @@ impl WorkReturn for Kept {
     }
 
     fn failed(&mut self, _track: TrackId, refusal: Option<(ProjectionError, LoadReport)>) {
-        lock(&self.failed).push(refusal.map(|(error, _)| error));
+        let error = refusal.map(|(error, report)| {
+            lock(&self.reports).push(report);
+            error
+        });
+        lock(&self.failed).push(error);
         self.ended();
     }
 }
@@ -1625,8 +1863,9 @@ impl SceneService for Scheduled {
 /// Fixed (structure): how long the thread of a test waits between two looks at the jobs.
 const POLL: Duration = Duration::from_millis(1);
 
-/// A world once its loading ended, and what failed: a refusal, or `None` for a cancellation.
-type Loaded = (World, Vec<Option<ProjectionError>>);
+/// A world once its loading ended, what failed — a refusal, or `None` for a cancellation —
+/// and the reports of the refusals.
+type Loaded = (World, Vec<Option<ProjectionError>>, Vec<LoadReport>);
 
 /// Loads `text` into a new world on a scheduler of `workers` frame workers, in `mode`, with
 /// `on_error`: the world once the loading ended, and what failed.
@@ -1675,8 +1914,9 @@ fn load_on(
         }
         if !lock(&service.done).is_empty() || !lock(&kept.failed).is_empty() {
             let failed = lock(&kept.failed).clone();
+            let reports = lock(&kept.reports).clone();
             drop(scheduler);
-            return Ok((world, failed));
+            return Ok((world, failed, reports));
         }
         std::thread::sleep(POLL);
     }
@@ -1686,9 +1926,9 @@ fn load_on(
 #[test]
 fn load_same_document_1_and_n_workers() -> Outcome {
     let text = format!("{ROOM}{}", crates(400));
-    let (one, failed) = load_on(1, (&text, &[]), ProjectionMode::Play, OnError::Fail)?;
+    let (one, failed, _) = load_on(1, (&text, &[]), ProjectionMode::Play, OnError::Fail)?;
     assert!(failed.is_empty());
-    let (several, failed) = load_on(4, (&text, &[]), ProjectionMode::Play, OnError::Fail)?;
+    let (several, failed, _) = load_on(4, (&text, &[]), ProjectionMode::Play, OnError::Fail)?;
     assert!(failed.is_empty());
     assert_eq!(
         one.fingerprint(FingerprintForm::Content)?,
@@ -1709,7 +1949,7 @@ fn load_same_document_1_and_n_workers() -> Outcome {
 #[test]
 fn a_loading_in_play_stops_on_an_error_unless_told_to_go_on() -> Outcome {
     let broken = ROOM.replace("mass = 2.5", "mass = \"heavy\"");
-    let (world, failed) = load_on(1, (&broken, &[]), ProjectionMode::Play, OnError::Fail)?;
+    let (world, failed, _) = load_on(1, (&broken, &[]), ProjectionMode::Play, OnError::Fail)?;
     assert!(matches!(
         failed.as_slice(),
         [Some(ProjectionError::LoadFailed { errors: 1 })]
@@ -1726,7 +1966,7 @@ fn a_loading_in_play_stops_on_an_error_unless_told_to_go_on() -> Outcome {
         (ProjectionMode::Play, OnError::Continue),
         (ProjectionMode::Edit, OnError::Fail),
     ] {
-        let (world, failed) = load_on(1, (&broken, &[]), mode, on_error)?;
+        let (world, failed, _) = load_on(1, (&broken, &[]), mode, on_error)?;
         assert!(failed.is_empty());
         assert!(world.find_stable(id(0x10)).is_some());
     }

@@ -20,7 +20,7 @@ use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, Docum
 use crate::format::syntax::{Blocks, DocumentFormat, cut_blocks};
 use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::load::hosts::ModulesNotHosted;
-use crate::load::report::LoadReport;
+use crate::load::report::{IssueDocument, LoadReport};
 use crate::migrate::MigrationRegistry;
 use crate::project::{
     PartialLoad, PlanOptions, PreparedProjection, ProjectionError, ProjectionMode,
@@ -92,8 +92,11 @@ pub struct LoadJob {
     /// The documents the resolution reads, frozen.
     sources: Option<Arc<ProjectionSources>>,
     report: LoadReport,
-    /// What the sources read met, each with its document.
-    sources_read: Vec<(Option<DocumentKey>, ReadReport)>,
+    /// Whether `report` holds all that was read, its readings let go (from `Stage::Finish`).
+    tallied: bool,
+    /// What the sources read met, each with its document — a source that could not be read
+    /// too, with what it met before.
+    sources_read: Vec<(IssueDocument, ReadReport)>,
     /// For objects of a document already open, the document: its track waits for the end of
     /// the job, whatever it is. Kept from the start of the job.
     partial_of: Option<DocumentKey>,
@@ -126,6 +129,7 @@ impl LoadJob {
             building: None,
             sources,
             report: LoadReport::default(),
+            tallied: false,
             sources_read: Vec::new(),
             partial_of,
             resolution: Resolution::new(),
@@ -142,7 +146,8 @@ impl LoadJob {
             if matches!(next, Stage::Done) {
                 return Ok(true);
             }
-            if ctx.should_yield() {
+            // A cancellation stops it at the next stage, not at the end of the step.
+            if ctx.should_yield() || ctx.is_cancelled() {
                 return Ok(false);
             }
         }
@@ -202,8 +207,16 @@ impl LoadJob {
                     // `scene.load.on_error`.
                     let mut document = Document::new();
                     let mut read = ReadReport::new();
-                    document.read(source, &context, &mut self.reader, &mut read)?;
-                    self.sources_read.push((document.key(), read));
+                    let outcome = document.read(source, &context, &mut self.reader, &mut read);
+                    // What it met is kept before a fault goes up: the refusal reports it.
+                    self.sources_read.push((
+                        IssueDocument::Source {
+                            rank: t3dd_base::noise::saturated_u32(next),
+                            key: document.key(),
+                        },
+                        read,
+                    ));
+                    outcome?;
                     if let Some(building) = self.building.as_mut() {
                         building.push(document);
                     }
@@ -220,6 +233,10 @@ impl LoadJob {
                 self.blocks = Blocks::new();
                 self.reading = DocumentReading::new();
                 self.reader = RecordReader::new();
+                // What they met is in the report now.
+                self.read = ReadReport::new();
+                self.sources_read = Vec::new();
+                self.tallied = true;
                 Stage::Resolve
             }
             Stage::Resolve => {
@@ -296,9 +313,9 @@ impl LoadJob {
         Ok(())
     }
 
-    /// The report of what was read so far, each remark with the document it lies in; refused
-    /// for a document played with errors when `scene.load.on_error` is `fail`.
-    fn judge(&mut self) -> Result<(), ProjectionError> {
+    /// The report of what was read so far — the document loaded, then each source read, a
+    /// source that could not be read included — each remark with the document it lies in.
+    fn tally(&mut self) {
         let request = &self.request;
         self.report = LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
         for (document, read) in &self.sources_read {
@@ -308,6 +325,13 @@ impl LoadJob {
                 request.max_reported_errors,
             );
         }
+    }
+
+    /// The report of what was read so far (`tally`); refused for a document played with errors
+    /// when `scene.load.on_error` is `fail`.
+    fn judge(&mut self) -> Result<(), ProjectionError> {
+        self.tally();
+        let request = &self.request;
         let play = matches!(request.options.mode, ProjectionMode::Play);
         if play && matches!(request.on_error, OnError::Fail) && self.report.errors > 0 {
             return Err(ProjectionError::LoadFailed {
@@ -338,13 +362,12 @@ impl LoadJob {
             );
             return;
         }
+        // The report says all that was read, the sources with the document loaded.
         let refusal = refusal.map(|error| {
-            let report = LoadReport::of(
-                &self.read,
-                &self.request.not_hosted,
-                self.request.max_reported_errors,
-            );
-            (error, report)
+            if !self.tallied {
+                self.tally();
+            }
+            (error, core::mem::take(&mut self.report))
         });
         self.back.failed(self.request.track, refusal);
     }

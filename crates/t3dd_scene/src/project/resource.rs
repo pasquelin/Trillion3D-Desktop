@@ -145,6 +145,14 @@ pub struct FilledProjection {
     pub made: ProjectionMap,
 }
 
+/// The number a work received by the node of a track takes when it is deposited: what a
+/// cancellation names (`TrackWork::Cancel`). Drawn per world, in the order of the deposits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WorkNumber(pub u64);
+
+/// The works deposited for the node and not yet taken, each with its number.
+pub(crate) type Inbox = VecDeque<(WorkNumber, TrackWork)>;
+
 /// What the scene node of a track receives, deposited by its boundary.
 pub enum TrackWork {
     /// A projection prepared: its handles to reserve.
@@ -157,10 +165,12 @@ pub enum TrackWork {
         document: DocumentKey,
         /// The handles reserved for it.
         handles: Vec<EntityHandle>,
+        /// The slice they are given back by (`scene.load.reserve_chunk` of the projection).
+        slice: u32,
     },
-    /// Stop the projection of a document under way: what is applied is taken back out of the
-    /// world, what is reserved given back.
-    Cancel(DocumentKey),
+    /// Stop the work of that number (`deposit` gave it): what it applied is taken back out of
+    /// the world, what it reserved given back.
+    Cancel(WorkNumber),
     /// Take a projected document out of the world: its entities destroyed by slices, its
     /// document (edit mode) closed.
     Unload(DocumentKey),
@@ -187,16 +197,16 @@ pub enum TrackWork {
 
 impl TrackWork {
     /// The document it works for.
-    pub(crate) fn document(&self) -> DocumentKey {
+    pub(crate) fn document(&self) -> Option<DocumentKey> {
         match self {
-            Self::Prepared(prepared) => prepared.document,
-            Self::Filled(filled) => filled.prepared.document,
+            Self::Prepared(prepared) => Some(prepared.document),
+            Self::Filled(filled) => Some(filled.prepared.document),
             Self::FillFailed { document, .. }
             | Self::PrepareFailed { document, .. }
-            | Self::Cancel(document)
             | Self::Unload(document)
-            | Self::Remove { document, .. } => *document,
-            Self::Add(request) => request.document,
+            | Self::Remove { document, .. } => Some(*document),
+            Self::Add(request) => Some(request.document),
+            Self::Cancel(_) => None,
         }
     }
 }
@@ -221,9 +231,11 @@ pub(crate) struct SceneWorld {
     /// The documents projected into this world.
     pub(crate) projected: Vec<Projected>,
     /// The work received, in the order of its arrival.
-    pub(crate) inbox: VecDeque<TrackWork>,
+    pub(crate) inbox: Inbox,
     /// The work under way at the node, one projection or unloading at a time.
-    pub(crate) under_way: Option<crate::project::apply::UnderWay>,
+    pub(crate) under_way: crate::project::apply::Current,
+    /// The number the next work deposited takes.
+    pub(crate) next_work: u64,
 }
 
 impl Resource for SceneWorld {
@@ -236,6 +248,7 @@ impl SceneWorld {
             projected: Vec::new(),
             inbox: VecDeque::new(),
             under_way: None,
+            next_work: 0,
         }
     }
 
@@ -266,14 +279,18 @@ pub fn install(world: &mut World) -> Result<(), EcsError> {
 /// Deposits `work` for the scene node of the track of `world`: what its boundary does with
 /// the end of a background job of the scene, given back as an internal continuation. The
 /// caller then raises the flag of the track (`PendingFlags::raise`), so that the conductor asks
-/// for its service batch.
+/// for its service batch. The number of the work, which its cancellation names
+/// (`TrackWork::Cancel`).
 ///
 /// # Errors
 ///
 /// The world holds no state of the scene (`install` first).
-pub fn deposit(world: &mut World, work: TrackWork) -> Result<(), EcsError> {
-    world.resource_mut::<SceneWorld>()?.inbox.push_back(work);
-    Ok(())
+pub fn deposit(world: &mut World, work: TrackWork) -> Result<WorkNumber, EcsError> {
+    let mut state = world.resource_mut::<SceneWorld>()?;
+    let number = WorkNumber(state.next_work);
+    state.next_work = state.next_work.saturating_add(1);
+    state.inbox.push_back((number, work));
+    Ok(number)
 }
 
 /// The entity of the object `id` of the document `document` in `world`, when it is projected

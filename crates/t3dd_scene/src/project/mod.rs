@@ -44,6 +44,6 @@ pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
 pub use reserve::{HandleReservation, ReservedSlices};
 pub use resource::{
     FilledProjection, PreparedProjection, ProjectionMode, ProjectionOptions, SCENE_RESOURCES,
-    TrackWork, deposit, entity_of, has_work, install, projected_len, with_document,
+    TrackWork, WorkNumber, deposit, entity_of, has_work, install, projected_len, with_document,
 };
 pub use sources::ProjectionSources;

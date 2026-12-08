@@ -12,4 +12,4 @@ mod report;
 pub use estimate::{admit_loading, estimate_peak};
 pub use hosts::ModulesNotHosted;
 pub use job::{LoadJob, LoadRequest};
-pub use report::{LoadIssue, LoadReport};
+pub use report::{IssueDocument, LoadIssue, LoadReport};
