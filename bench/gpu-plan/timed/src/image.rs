@@ -276,7 +276,6 @@ fn room_for_the_bands(shape: Shape, bands: u32, options: &DeviceOptions) -> Resu
 
 /// Plays `shape` with `setup` on `topology`.
 fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, String> {
-    timed_gpu::threads_fit(setup.parts, topology, shape.name())?;
     let adapter = simulated_adapter(
         ADAPTER,
         AdapterKind::Discrete,
@@ -347,8 +346,8 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
         "kept_tapes_held": stage.bands.kept.len(),
         "adapter": "the simulated adapter of the reference backend, column Vulkan, every link",
     });
-    // Dropped in order: the tapes, the thread attached and the graph, the scheduler (the graph's
-    // own order), the device, the system.
+    // Dropped in order: the thread attached, then the scheduler stops (the order of the fields
+    // of the graph), then the bands kept; then the device and the system.
     drop(stage);
     drop(device);
     drop(system);

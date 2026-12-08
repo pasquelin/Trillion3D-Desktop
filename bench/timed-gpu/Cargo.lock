@@ -27,6 +27,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4"
 
 [[package]]
+name = "bench-runner"
+version = "0.0.0"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "serde_json",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -955,6 +964,7 @@ dependencies = [
 name = "timed-gpu"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_gpu",

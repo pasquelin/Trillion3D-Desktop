@@ -41,8 +41,8 @@ pub use reading::{
     Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
 };
 pub use settings::{
-    CHECKED_BY_THE_TAIL, Revision, Session, bench_commit, differing, enough_for_a_tail, parts_fit,
-    revisions, units, variant_parts,
+    CHECKED_BY_THE_TAIL, PROGRAM_THREADS, Revision, Session, bench_commit, differing,
+    enough_for_a_tail, parts_fit, revisions, units, variant_parts,
 };
 
 /// The build folder, at the root of a copy.

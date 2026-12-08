@@ -162,8 +162,9 @@ pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), St
 }
 
 /// Fixed (structure): the thread of a measured program, attached to its scheduler beside the
-/// parts of an image, busy while they run.
-const PROGRAM_THREADS: u64 = 1;
+/// parts of an image, busy while they run: the one count of it, read by the command
+/// ([`parts_fit`]) and by the measured programs of `t3dd_gpu` (`bench/timed-gpu`).
+pub const PROGRAM_THREADS: u64 = 1;
 
 /// Refuses, for a bench whose image is shared in parts, parts that do not divide the bands, or
 /// more busy threads — the parts and the thread of the measured program — than `units`, the units

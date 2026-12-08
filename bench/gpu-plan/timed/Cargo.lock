@@ -979,6 +979,7 @@ dependencies = [
 name = "timed-gpu"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_gpu",

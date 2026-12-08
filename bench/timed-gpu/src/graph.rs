@@ -14,11 +14,9 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-use crate::{Clocks, NO_SERVICE_WORKER, Reading, config, install, run_once};
+use bench_runner::pair::PROGRAM_THREADS;
 
-/// Fixed (structure): the thread of the program, attached while the workers of frame run; a
-/// shape refuses more busy threads than the units of the machine.
-const ATTACHED_THREADS: u64 = 1;
+use crate::{Clocks, NO_SERVICE_WORKER, Reading, config, install, run_once};
 
 /// The names a program gives its graph: the module of its nodes, the graph, the role of its
 /// thread attached.
@@ -56,7 +54,7 @@ pub fn push(tapes: &mut ImageTapes, tape: ImageTape) -> Result<(), String> {
 }
 
 /// The point of the last value submitted on the main queue of `device`.
-pub fn last_submitted(device: &GpuDevice) -> TimelinePoint {
+fn last_submitted(device: &GpuDevice) -> TimelinePoint {
     let value = device
         .queue_report()
         .iter()
@@ -68,16 +66,13 @@ pub fn last_submitted(device: &GpuDevice) -> TimelinePoint {
     }
 }
 
-/// Refuses more busy threads — `parts` and the thread of the program — than the units of
-/// `topology` (DEC-148: the units read, never assumed): a thread that waits for a core measures
-/// the system. `shape` names the shape in the refusal.
-///
-/// # Errors
-///
-/// The refusal.
-pub fn threads_fit(parts: u32, topology: &CpuTopology, shape: &str) -> Result<(), String> {
+/// Refuses more busy threads — `parts` and the thread of the program
+/// (`bench_runner::pair::PROGRAM_THREADS`, the one count the command checks too) — than the units
+/// of `topology` (DEC-148: the units read, never assumed): a thread that waits for a core
+/// measures the system. `shape` names the shape in the refusal.
+fn threads_fit(parts: u32, topology: &CpuTopology, shape: &str) -> Result<(), String> {
     let units = u64::from(topology.permitted_units().len());
-    let busy = u64::from(parts).saturating_add(ATTACHED_THREADS);
+    let busy = u64::from(parts).saturating_add(PROGRAM_THREADS);
     if busy > units {
         return Err(format!(
             "{shape}: {busy} busy threads on a machine of {units} units; lower the parts"
@@ -86,13 +81,35 @@ pub fn threads_fit(parts: u32, topology: &CpuTopology, shape: &str) -> Result<()
     Ok(())
 }
 
-/// The graph of an image of a shape on its device, with its scheduler.
+/// A scheduler that stops when dropped.
+struct Running(Option<Scheduler>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(scheduler) = self.0.take() {
+            scheduler.stop();
+        }
+    }
+}
+
+impl Running {
+    /// The scheduler, running.
+    fn get(&self) -> Result<&Scheduler, String> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| "the scheduler stopped".to_owned())
+    }
+}
+
+/// The graph of an image of a shape on its device, with its scheduler. Its fields drop in their
+/// order: the thread attached first, then the scheduler stops, then the rest.
 pub struct ImageGraph {
+    me: AttachedThread,
+    /// Held for its drop alone: the scheduler stops after the thread attached went.
+    _scheduler: Running,
     device: Arc<GpuDevice>,
     clocks: Arc<Clocks>,
-    me: Option<AttachedThread>,
     slot: GraphSlot,
-    scheduler: Option<Scheduler>,
     lists: Option<ImageTapes>,
     region: u32,
     submitted: u64,
@@ -118,46 +135,39 @@ impl ImageGraph {
     ) -> Result<ImageGraph, String> {
         threads_fit(parts, topology, shape)?;
         let config = config(parts);
-        let scheduler = Scheduler::start(&config, topology)
-            .map_err(|e| format!("the scheduler of {shape}: {e}"))?;
-        let counts = scheduler.worker_counts();
+        // Stopped when dropped, a refusal below included; `me`, declared after it, goes first.
+        let scheduler = Running(Some(
+            Scheduler::start(&config, topology)
+                .map_err(|e| format!("the scheduler of {shape}: {e}"))?,
+        ));
+        let counts = scheduler.get()?.worker_counts();
         if counts.frame != parts || counts.service != NO_SERVICE_WORKER {
-            let why = format!(
+            return Err(format!(
                 "{shape}: the scheduler runs {} workers of frame and {} of service, not {parts} \
                  and 0",
                 counts.frame, counts.service
-            );
-            scheduler.stop();
-            return Err(why);
+            ));
         }
-        let attached = scheduler
+        let me = scheduler
+            .get()?
             .attach_current_thread(
                 AttachedRole::Participant(names.attached),
                 CoreOccupancy::Sleeping,
             )
-            .map_err(|e| format!("the thread of the program: {e}"));
-        let me = match attached {
-            Ok(me) => me,
-            Err(why) => {
-                scheduler.stop();
-                return Err(why);
-            }
-        };
+            .map_err(|e| format!("the thread of the program: {e}"))?;
         let clocks = Arc::new(Clocks::default());
-        let slot = match install(&scheduler, device, &clocks, (names.module, names.graph)) {
-            Ok(slot) => slot,
-            Err(why) => {
-                drop(me);
-                scheduler.stop();
-                return Err(why);
-            }
-        };
+        let slot = install(
+            scheduler.get()?,
+            device,
+            &clocks,
+            (names.module, names.graph),
+        )?;
         Ok(ImageGraph {
+            me,
+            _scheduler: scheduler,
             device: Arc::clone(device),
             clocks,
-            me: Some(me),
             slot,
-            scheduler: Some(scheduler),
             lists: Some(device.new_image_tapes()),
             region: 0,
             submitted: last_submitted(device).value,
@@ -195,11 +205,7 @@ impl ImageGraph {
         self.device
             .lend_image_tapes(tapes)
             .map_err(|_| "the tapes were not lent".to_owned())?;
-        let me = self
-            .me
-            .as_mut()
-            .ok_or("the thread of the program was let go")?;
-        run_once(me, self.slot)?;
+        run_once(&mut self.me, self.slot)?;
         let mut tapes = self
             .device
             .take_back_image_tapes()
@@ -223,15 +229,5 @@ impl ImageGraph {
             )));
         }
         Ok(Ok(self.clocks.take()))
-    }
-}
-
-impl Drop for ImageGraph {
-    fn drop(&mut self) {
-        // The thread attached first, then the scheduler stopped.
-        drop(self.me.take());
-        if let Some(scheduler) = self.scheduler.take() {
-            scheduler.stop();
-        }
     }
 }

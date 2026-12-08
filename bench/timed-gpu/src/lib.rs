@@ -15,7 +15,7 @@
 
 mod graph;
 
-pub use graph::{Bands, GraphNames, ImageGraph, last_submitted, push, threads_fit};
+pub use graph::{Bands, GraphNames, ImageGraph, push};
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;

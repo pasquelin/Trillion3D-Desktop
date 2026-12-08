@@ -34,6 +34,10 @@ t3dd_topology = { path = "../../crates/t3dd_topology" }
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 # The name of the module of the nodes.
 t3dd_base = { path = "../../crates/t3dd_base" }
+# The count of the thread of a measured program, the one the command checks too
+# (`bench_runner::pair::PROGRAM_THREADS`). The common side only: what the programs time keeps the
+# features its crates declare.
+bench-runner = { path = "../shared", default-features = false }
 
 # The lints of the engine's workspace (root Cargo.toml), restated.
 [lints.rust]

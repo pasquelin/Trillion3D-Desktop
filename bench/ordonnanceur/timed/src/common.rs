@@ -357,11 +357,6 @@ pub fn run_once(conductor: &mut AttachedThread, slot: GraphSlot) -> Result<(), S
     }
 }
 
-/// The whole number `key` of `params`, within 32 bits.
-pub fn narrow(params: &ParamsReader, key: &str) -> Result<u32, String> {
-    u32::try_from(params.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
-}
-
 /// The changes of the clock its step is read over, read from `params` with the other settings of
 /// a part, before any lot: a malformed field stops the launch before anything is played.
 pub fn clock_step_changes(params: &ParamsReader) -> Result<u64, String> {

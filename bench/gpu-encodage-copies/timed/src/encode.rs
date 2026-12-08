@@ -409,7 +409,6 @@ fn check(
 
 /// Plays the encoding shape `shape` with `setup` on `topology`: its path, as the command reads it.
 pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value, String> {
-    timed_gpu::threads_fit(setup.parts, topology, shape.name())?;
     let options: DeviceOptions = options_for(setup.parts)?;
     if setup.bands > options.tapes.tape.tapes_per_image {
         return Err(format!(
