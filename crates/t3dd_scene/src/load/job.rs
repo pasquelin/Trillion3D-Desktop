@@ -92,7 +92,8 @@ pub struct LoadJob {
     /// The documents the resolution reads, frozen.
     sources: Option<Arc<ProjectionSources>>,
     report: LoadReport,
-    /// Whether `report` holds all that was read, its readings let go (from `Stage::Finish`).
+    /// Whether `report` holds all that was read, so that a refusal gives it as it is: once
+    /// `Stage::Finish` let the readings go, or once `judge` refused the loading.
     tallied: bool,
     /// What the sources read met, each with its document — a source that could not be read
     /// too, with what it met before.

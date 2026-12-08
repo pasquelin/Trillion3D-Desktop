@@ -150,8 +150,56 @@ pub struct FilledProjection {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct WorkNumber(pub u64);
 
-/// The works deposited for the node and not yet taken, each with its number.
-pub(crate) type Inbox = VecDeque<(WorkNumber, TrackWork)>;
+/// The works deposited for the node and not yet taken, each with its number, and the count of
+/// cancellations among them: a work about to begin looks for its cancellation only when one
+/// waits.
+#[derive(Default)]
+pub(crate) struct Inbox {
+    works: VecDeque<(WorkNumber, TrackWork)>,
+    cancels: u32,
+}
+
+impl Inbox {
+    /// Adds `work`, of `number`, at the end.
+    pub(crate) fn push(&mut self, number: WorkNumber, work: TrackWork) {
+        if matches!(work, TrackWork::Cancel(_)) {
+            self.cancels = self.cancels.saturating_add(1);
+        }
+        self.works.push_back((number, work));
+    }
+
+    /// Takes the work at `at` out, the first by default.
+    pub(crate) fn take(&mut self, at: usize) -> Option<(WorkNumber, TrackWork)> {
+        let taken = self.works.remove(at)?;
+        if matches!(taken.1, TrackWork::Cancel(_)) {
+            self.cancels = self.cancels.saturating_sub(1);
+        }
+        Some(taken)
+    }
+
+    /// The works, in their order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(WorkNumber, TrackWork)> {
+        self.works.iter()
+    }
+
+    /// The place of the first work that `wanted` accepts.
+    pub(crate) fn position(
+        &self,
+        wanted: impl FnMut(&(WorkNumber, TrackWork)) -> bool,
+    ) -> Option<usize> {
+        self.works.iter().position(wanted)
+    }
+
+    /// Whether no work waits.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.works.is_empty()
+    }
+
+    /// Whether a cancellation waits.
+    pub(crate) fn has_cancels(&self) -> bool {
+        self.cancels > 0
+    }
+}
 
 /// What the scene node of a track receives, deposited by its boundary.
 pub enum TrackWork {
@@ -246,7 +294,7 @@ impl SceneWorld {
     fn new() -> Self {
         Self {
             projected: Vec::new(),
-            inbox: VecDeque::new(),
+            inbox: Inbox::default(),
             under_way: None,
             next_work: 0,
         }
@@ -289,7 +337,7 @@ pub fn deposit(world: &mut World, work: TrackWork) -> Result<WorkNumber, EcsErro
     let mut state = world.resource_mut::<SceneWorld>()?;
     let number = WorkNumber(state.next_work);
     state.next_work = state.next_work.saturating_add(1);
-    state.inbox.push_back((number, work));
+    state.inbox.push(number, work);
     Ok(number)
 }
 

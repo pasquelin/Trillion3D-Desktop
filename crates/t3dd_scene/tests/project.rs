@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
 use t3dd_command::JobPriority;
-use t3dd_ecs::spatial::{ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::{
+    GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES,
+};
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle, FingerprintForm,
@@ -125,6 +127,8 @@ fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error:
     registry.declare_resources(&SPATIAL_RESOURCES);
     registry.declare_resources(&SCENE_RESOURCES);
     let mut world = World::new(&registry.freeze()?, &test_rules())?;
+    // As a world of the engine: its hierarchy kept, so that a parent can be given again.
+    world.keep_hierarchy()?;
     install(&mut world)?;
     Ok(world)
 }
@@ -554,15 +558,23 @@ fn meta_never_projected() -> Outcome {
     let mut world = world()?;
     let service = Inline::new()?;
     project(&mut world, ROOM, options(ProjectionMode::Edit), &service)?;
-    // The box carries its identity, its name, its link to its parent and its crate: its
-    // metadata, kept in the document, is no component of the world.
+    // The box carries its identity, its name, its link to its parent and its crate, besides
+    // what the world keeps of its hierarchy: its metadata, kept in the document, is no
+    // component of the world.
     let crate_box = world.find_stable(id(0x11)).ok_or("the box")?;
-    let carried = world
-        .types()
+    let types = world.types();
+    let kept_by_the_world = [
+        types.key_of::<HierarchyLinks>(),
+        types.key_of::<HierarchyDepth>(),
+        types.key_of::<GlobalPlacement>(),
+    ];
+    let carried: Vec<_> = types
         .keys()
         .filter(|key| world.has(crate_box, *key).unwrap_or(false))
-        .count();
-    assert_eq!(carried, 4);
+        .filter(|key| !kept_by_the_world.contains(&Some(*key)))
+        .map(|key| types.name_of(key))
+        .collect();
+    assert_eq!(carried.len(), 4, "{carried:?}");
     let mut text = String::new();
     let held = with_document(&world, KEY, &mut |document| {
         let _ = DocumentWriter::new().write_text(document, &mut text);
@@ -1349,25 +1361,49 @@ fn an_object_removed_is_deferred_again() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_row_the_world_refuses_keeps_what_lies_under_it() -> Outcome {
-    // The box, between the floor and its lid, is refused by the world (its handle no longer
-    // reserved when its batch is applied): the lid lives, and goes when the floor goes.
-    let text = format!(
+/// `ROOM` with a lid in its box: the floor, the box, the lid.
+fn room_with_lid() -> String {
+    format!(
         "{ROOM}\n[[object]]\nid = \"dddd000000000000-0000000000000014\"\nname = \"Lid\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a0\"\n\n[object.\"test.crate@1\"]\nlabel = \"lid\"\nmass = 0.5\n"
-    );
-    let mut world = world()?;
-    let service = Inline::new()?;
-    queue(&mut world, &text, options(ProjectionMode::Edit))?;
-    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    )
+}
+
+/// Projects `text` for edit into `world`, the handle of its box given back before its batch is
+/// applied: the world refuses the box.
+fn project_refusing_the_box(world: &mut World, text: &str, service: &Inline) -> Outcome {
+    queue(world, text, options(ProjectionMode::Edit))?;
+    apply_pending(TRACK, world, AMPLE, service)?;
     for work in service.take_back() {
         if let TrackWork::Filled(filled) = &work {
             let crate_box = filled.made.entity(id(0x11)).ok_or("the box reserved")?;
             assert_eq!(world.cancel_reserved(&[crate_box])?, 1);
         }
-        deposit(&mut world, work)?;
+        deposit(world, work)?;
     }
-    settle(&mut world, &service, AMPLE)?;
+    settle(world, service, AMPLE)?;
+    Ok(())
+}
+
+/// The parent the world gives `entity`.
+fn parent_of(
+    world: &World,
+    entity: EntityHandle,
+) -> Result<Option<EntityHandle>, Box<dyn std::error::Error>> {
+    let key = world
+        .types()
+        .key_of::<ParentLink>()
+        .ok_or("spatial.parent")?;
+    let link = world.read_reflected(entity, key)?;
+    Ok(value_as::<ParentLink>(&*link).map(|link| link.parent))
+}
+
+#[test]
+fn a_row_the_world_refuses_keeps_what_lies_under_it() -> Outcome {
+    // The box, between the floor and its lid, is refused by the world (its handle no longer
+    // reserved when its batch is applied): the lid lives, and goes when the floor goes.
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project_refusing_the_box(&mut world, &room_with_lid(), &service)?;
     let done = *service.finished().first().ok_or("an end")?;
     assert_eq!(done.refused, 1);
     assert_eq!(done.entities, 3);
@@ -1393,27 +1429,40 @@ fn a_row_the_world_refuses_keeps_what_lies_under_it() -> Outcome {
 
 #[test]
 fn a_row_the_world_refused_can_be_asked_again() -> Outcome {
-    // The box refused by the world stays a mark: asked again, it is made, under its floor.
+    // The box refused by the world stays a mark: asked again, it is made under its floor, and
+    // the lid, which lived under the mark, is linked to the new box; the map and the world
+    // agree, and the floor taken out takes everything under it.
     let mut world = world()?;
     let service = Inline::new()?;
-    queue(&mut world, ROOM, options(ProjectionMode::Edit))?;
-    apply_pending(TRACK, &mut world, AMPLE, &service)?;
-    for work in service.take_back() {
-        if let TrackWork::Filled(filled) = &work {
-            let crate_box = filled.made.entity(id(0x11)).ok_or("the box reserved")?;
-            assert_eq!(world.cancel_reserved(&[crate_box])?, 1);
-        }
-        deposit(&mut world, work)?;
-    }
-    settle(&mut world, &service, AMPLE)?;
+    project_refusing_the_box(&mut world, &room_with_lid(), &service)?;
     assert!(world.find_stable(id(0x11)).is_none(), "the box refused");
     add(&mut world, &service, &[id(0x11)])?;
-    let crate_box = world.find_stable(id(0x11)).ok_or("the box asked again")?;
-    assert_eq!(entity_of(&world, KEY, id(0x11)), Some(crate_box));
-    assert_eq!(projected_len(&world, KEY), 3);
-    // It goes with its floor.
+    let [floor, crate_box, lid] = [0x10, 0x11, 0x14].map(|object| world.find_stable(id(object)));
+    let (floor, crate_box, lid) = (
+        floor.ok_or("the floor")?,
+        crate_box.ok_or("the box asked again")?,
+        lid.ok_or("the lid")?,
+    );
+    for (object, entity) in [(0x10, floor), (0x11, crate_box), (0x14, lid)] {
+        assert_eq!(
+            entity_of(&world, KEY, id(object)),
+            Some(entity),
+            "{object:x}"
+        );
+    }
+    assert_eq!(parent_of(&world, crate_box)?, Some(floor));
+    assert_eq!(
+        parent_of(&world, lid)?,
+        Some(crate_box),
+        "the lid under the new box"
+    );
+    assert_eq!(projected_len(&world, KEY), 4);
     remove(&mut world, &service, &[id(0x10)])?;
-    assert!(!world.contains(crate_box));
+    for entity in [floor, crate_box, lid] {
+        assert!(!world.contains(entity));
+    }
+    assert_eq!(projected_len(&world, KEY), 1, "the lamp alone");
+    assert_eq!(world.status()?.entities, 1);
     assert_eq!(world.status()?.reserved, 0);
     Ok(())
 }
@@ -1664,6 +1713,8 @@ fn wait_until(done: impl Fn() -> bool) -> bool {
 
 #[test]
 fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
+    HELD.store(false, Ordering::Release);
+    RELEASED.store(false, Ordering::Release);
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(1, 1),
         &CpuTopology::given_one_level(4)?,
