@@ -158,7 +158,7 @@ pub(crate) mod tests {
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
     use crate::surface::{GpuSurface, SurfaceImage};
     use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
-    use crate::tape::recorder::{PassHeader, PassRecorder, PassRegion};
+
     use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the bound of a step of a test.
@@ -372,11 +372,7 @@ pub(crate) mod tests {
             ])
         );
         // The step of another path: refused, the image held and given back next.
-        let header = PassHeader::main(1, PassRegion::without());
-        let tape = device
-            .begin_copy(&header)
-            .and_then(PassRecorder::finish)
-            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let tape = crate::encode::tests::tape_on(&device, crate::queue::QueueRole::Main, 1, |_| {});
         let image = acquired(&mut surface, &device);
         let case = image.image.case;
         let refused = surface.present(

@@ -52,25 +52,21 @@ pub(crate) fn texture_sent(
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let header = PassHeader::main(1, leased.pass_region());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    let range = pass
-        .upload(texels.len(), &mut |bytes| {
-            assert!(bytes.write(0, texels).is_ok());
-        })
-        .unwrap_or_else(|error| panic!("an upload: {error}"));
-    pass.copy_texture(&TextureCopy::BufferToTexture {
-        from: BufferTexels {
-            range,
-            row_bytes: width * 4,
-        },
-        to: TextureRegion::corner(texture),
-        extent: [width, height],
+    let tape = crate::encode::tests::copy_tape(device, &header, |pass| {
+        let range = pass
+            .upload(texels.len(), &mut |bytes| {
+                assert!(bytes.write(0, texels).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range,
+                row_bytes: width * 4,
+            },
+            to: TextureRegion::corner(texture),
+            extent: [width, height],
+        });
     });
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
     let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));
     assert!(
         matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
@@ -214,20 +210,16 @@ fn a_read_waits_for_every_queue() {
     let reference = reference(&device);
     reference.hold_queue(copy, true);
     let header = PassHeader::on(1, QueueRole::Copy, PassRegion::without());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    pass.fill_buffer(
-        BufferRange {
-            buffer: BufferRef::Buffer(buffer),
-            offset: 0,
-            bytes: 64,
-        },
-        0x0102_0304,
-    );
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let tape = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(buffer),
+                offset: 0,
+                bytes: 64,
+            },
+            0x0102_0304,
+        );
+    });
     let Ok(BackgroundSubmit::Submitted(written)) =
         device.submit_background(QueueRole::Copy, &[&tape], &[], None)
     else {
