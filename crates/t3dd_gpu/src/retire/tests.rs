@@ -16,8 +16,8 @@ use crate::backend::objects::{
     NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
-    BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
-    SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
+    SlotRead, SubmitBackend, WaitOutcome,
 };
 use crate::backend::surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
@@ -1250,6 +1250,31 @@ pub(crate) fn reference(device: &GpuDevice) -> &ReferenceDevice {
         .realization()
         .downcast_ref()
         .unwrap_or_else(|| panic!("a device of the reference backend"))
+}
+
+/// Encodes `tapes` into a new batch of `kind` on the native queue `queue` of the reference
+/// realization of `device`: the batch and the report.
+pub(crate) fn encoded_on(
+    device: &GpuDevice,
+    queue: NativeQueue,
+    kind: BatchKind,
+    tapes: &[&crate::tape::recorder::CommandTape],
+) -> (NativeBatch, EncodeReport) {
+    let mut batch = NativeBatch::empty(kind, queue);
+    let report = reference(device).encode(tapes, &device.handles(), 0, HeadCuts::NONE, &mut batch);
+    (batch, report)
+}
+
+/// Submits `batch` alone on the native queue `queue` of the reference realization of `device`:
+/// the value it signals.
+pub(crate) fn submitted_on(
+    device: &GpuDevice,
+    queue: NativeQueue,
+    batch: NativeBatch,
+) -> Result<u64, crate::GpuError> {
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    reference(device).submit(queue, &mut list, &[])
 }
 
 /// The account of the objects of these tests.

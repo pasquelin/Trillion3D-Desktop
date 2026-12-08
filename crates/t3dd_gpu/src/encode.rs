@@ -3060,9 +3060,21 @@ pub(crate) mod tests {
         pass: u32,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        let header = PassHeader::on(pass, role, PassRegion::without());
+        copy_tape(
+            device,
+            &PassHeader::on(pass, role, PassRegion::without()),
+            record,
+        )
+    }
+
+    /// A tape of the pass of copies `header` on `device`, what `record` writes.
+    pub(crate) fn copy_tape(
+        device: &GpuDevice,
+        header: &PassHeader,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
         let mut recorder = device
-            .begin_copy(&header)
+            .begin_copy(header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         record(&mut recorder);
         recorder

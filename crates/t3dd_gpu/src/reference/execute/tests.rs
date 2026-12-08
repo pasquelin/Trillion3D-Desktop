@@ -68,13 +68,7 @@ fn tape(
     device: &GpuDevice,
     record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
 ) -> CommandTape {
-    let mut recorder = device
-        .begin_copy(&HEADER)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    record(&mut recorder);
-    recorder
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"))
+    crate::encode::tests::copy_tape(device, &HEADER, record)
 }
 
 /// Encodes `tapes` into a new batch of `kind` on the main queue: the batch and the report.
@@ -83,16 +77,12 @@ fn encoded(
     tapes: &[&CommandTape],
     kind: BatchKind,
 ) -> (NativeBatch, EncodeReport) {
-    let mut batch = NativeBatch::empty(kind, MAIN);
-    let report = reference(device).encode(tapes, &device.handles(), 0, HeadCuts::NONE, &mut batch);
-    (batch, report)
+    crate::retire::tests::encoded_on(device, MAIN, kind, tapes)
 }
 
 /// Submits `batch` alone on the main queue.
 fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
-    let mut list = BatchList::with_capacity(1);
-    assert!(list.push(batch).is_ok());
-    reference(device).submit(MAIN, &mut list, &[])
+    crate::retire::tests::submitted_on(device, MAIN, batch)
 }
 
 /// Encodes and submits `tapes` on the main queue: the report of the encoding.
