@@ -329,35 +329,15 @@ impl PumpCore {
         };
         self.close_all(out);
         self.finish();
-        // The fields of a life replaced, those of the loop (its clock, its report, its writer of
-        // turns) kept: the destructuring names every field, so that a new one is placed here.
-        let Self {
-            shared,
-            table,
-            displays,
-            clock: _,
-            producers,
-            translator,
-            outlets,
-            displays_dirty,
-            started,
-            report: _,
-            #[cfg(any(test, feature = "conformance"))]
-                turn_writer: _,
-            #[cfg(any(test, feature = "conformance"))]
-            due,
-        } = Self::new(*next, self.clock);
-        self.shared = shared;
-        self.table = table;
-        self.displays = displays;
-        self.producers = producers;
-        self.translator = translator;
-        self.outlets = outlets;
-        self.displays_dirty = displays_dirty;
-        self.started = started;
+        // The state of a life replaced; that of the loop (its report, its writer of turns) kept.
+        let report = self.report;
+        #[cfg(any(test, feature = "conformance"))]
+        let writer = self.turn_writer.take();
+        *self = Self::new(*next, self.clock);
+        self.report = report;
         #[cfg(any(test, feature = "conformance"))]
         {
-            self.due = due;
+            self.turn_writer = writer;
         }
         // The waker of the loop is the link's, which the new life shares: nothing to set.
     }
@@ -743,16 +723,15 @@ impl PumpCore {
     /// Changes the window `id`, every change of one request in order; what the system did comes
     /// back by its events.
     fn change(&mut self, id: WindowId, changes: &[WindowChange], out: &mut dyn NativeWindows) {
-        let Some(native) = self.table.native_of(id) else {
-            return;
-        };
-        let Some((slot, _)) = self.table.find(native) else {
+        let Some((slot, native)) = self.table.native_of(id) else {
             return;
         };
         let Some(described) = self.table.described_mut(slot) else {
             return;
         };
-        // Every change applied to one description, written to the board once, then told.
+        // Every change applied to one description, written to the board once when the system
+        // took one, then told.
+        let mut applied = false;
         let mut title = None;
         let mut visible = None;
         let mut mode_changed = false;
@@ -760,6 +739,7 @@ impl PumpCore {
             if out.change(native, change).is_err() {
                 continue;
             }
+            applied = true;
             match change {
                 WindowChange::Title(text) => title = Some(&**text),
                 WindowChange::Cursor(mode) => described.cursor = *mode,
@@ -787,7 +767,9 @@ impl PumpCore {
                 | WindowChange::Attention(_) => {}
             }
         }
-        self.shared.board.describe(slot, described, title);
+        if applied {
+            self.shared.board.describe(slot, described, title);
+        }
         if let Some(on) = visible {
             self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
         }

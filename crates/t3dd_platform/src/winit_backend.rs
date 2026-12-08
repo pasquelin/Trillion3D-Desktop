@@ -875,7 +875,9 @@ fn info_of(monitor: &MonitorHandle) -> DisplayInfo {
 /// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
 /// Each variant is named as the key of winit it is the usage of; `usages!` names them again, and
 /// the compiler holds the two lists equal: a name of the list missing here does not build, and a
-/// variant missing from the list is never made, which the refused warnings say.
+/// variant missing from the list is never made, which the refused warnings say. The numbers stay
+/// out of the call of the macro: the rule of the hard-coded values reads such a call token by
+/// token, and admits a number only in an item documented `Fixed`.
 #[repr(u16)]
 enum Usage {
     KeyA = 0x04,

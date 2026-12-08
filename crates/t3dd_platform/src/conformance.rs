@@ -355,8 +355,7 @@ mod tests {
     use crate::backend::{
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
-    use crate::client::PumpShared;
-    use crate::client::{WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey, HdrCaps};
     use crate::pump::{
@@ -865,7 +864,12 @@ mod tests {
 
     #[test]
     fn a_wheel_in_pixels_is_written_in_lines() {
-        let mut driven = Driven::new(1);
+        assert_eq!(wheel_of_48_pixels(1.0), vec![[0.0, 3.0]]);
+    }
+
+    /// The wheels written for a scroll of 48 pixels of the system, on a window at `scale`.
+    fn wheel_of_48_pixels(scale: f64) -> Vec<[f64; 2]> {
+        let mut driven = Driven::on(1, vec![display()], scale);
         driven.focus(0, true);
         drained(&mut driven.rings);
         driven.event(&PlatformEvent::Wheel {
@@ -873,12 +877,11 @@ mod tests {
             delta: [0.0, 48.0],
             unit: WheelUnit::Pixels,
         });
-        let wheels: Vec<_> = drained(&mut driven.rings)
+        drained(&mut driven.rings)
             .iter()
             .filter(|record| record.kind == InputKind::Wheel)
             .filter_map(InputRecord::motion_delta)
-            .collect();
-        assert_eq!(wheels, vec![[0.0, 3.0]]);
+            .collect()
     }
 
     #[test]
@@ -932,20 +935,7 @@ mod tests {
     fn a_wheel_in_pixels_counts_its_lines_at_the_scale_of_the_window() {
         // The setting counts the pixels of a line at the scale of one: at the scale of two, a line
         // is twice as many pixels of the system.
-        let mut driven = Driven::on(1, vec![display()], 2.0);
-        driven.focus(0, true);
-        drained(&mut driven.rings);
-        driven.event(&PlatformEvent::Wheel {
-            window: Driven::native(0),
-            delta: [0.0, 48.0],
-            unit: WheelUnit::Pixels,
-        });
-        let wheels: Vec<_> = drained(&mut driven.rings)
-            .iter()
-            .filter(|record| record.kind == InputKind::Wheel)
-            .filter_map(InputRecord::motion_delta)
-            .collect();
-        assert_eq!(wheels, vec![[0.0, 1.5]]);
+        assert_eq!(wheel_of_48_pixels(2.0), vec![[0.0, 1.5]]);
     }
 
     #[test]

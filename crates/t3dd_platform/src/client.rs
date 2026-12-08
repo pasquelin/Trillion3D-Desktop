@@ -20,6 +20,7 @@ use crate::backend::{LoopWaker, PAIR, WindowError};
 use crate::codes;
 use crate::cursor::CursorMode;
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::pump::LifeState;
 use crate::settings::ClosePolicy;
 use crate::window::{BoardRead, SlotState, WindowBoard};
 
@@ -176,9 +177,6 @@ pub(crate) struct PumpCounts {
     pub display_changes_published: AtomicU64,
 }
 
-/// What a life of the module hands the loop already running when it is switched on again.
-pub(crate) type NextLife = Box<crate::pump::LifeState>;
-
 /// What every life of the module shares with the loop, for the life of the engine: what wakes it,
 /// what asks it to leave, whether it left on a fault, and the state of a next life.
 pub(crate) struct LoopLink {
@@ -190,7 +188,7 @@ pub(crate) struct LoopLink {
     pub(crate) failed: AtomicBool,
     /// The state of the next life of the module, waiting for the loop to take it at its next turn:
     /// one place, a newer life replacing an older one not taken yet.
-    pub(crate) next: BoundedQueue<NextLife>,
+    pub(crate) next: BoundedQueue<Box<LifeState>>,
 }
 
 impl LoopLink {
@@ -224,7 +222,7 @@ impl LoopLink {
 
     /// Hands the loop the state of a next life of the module, and wakes it: an older one not
     /// taken yet is dropped.
-    pub(crate) fn hand_next(&self, life: NextLife) {
+    pub(crate) fn hand_next(&self, life: Box<LifeState>) {
         let mut life = life;
         while let Err(back) = self.next.push(life) {
             drop(self.next.pop());
@@ -325,11 +323,17 @@ impl PumpShared {
         self.link.wake();
     }
 
-    /// Pushes `request` and wakes the loop.
-    pub(crate) fn post(&self, request: Request) -> Result<(), WindowError> {
+    /// Whether the loop serves: `window.loop_failed` once it left on a fault.
+    pub(crate) fn serving(&self) -> Result<(), WindowError> {
         if self.link.failed.load(Ordering::Acquire) {
             return Err(loop_failed());
         }
+        Ok(())
+    }
+
+    /// Pushes `request` and wakes the loop.
+    pub(crate) fn post(&self, request: Request) -> Result<(), WindowError> {
+        self.serving()?;
         if self.requests.push(request).is_err() {
             self.counts.busy.fetch_add(1, Ordering::Relaxed);
             return Err(busy());
@@ -435,9 +439,7 @@ impl WindowClient {
     ///
     /// `window.table_full`; `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
-        if self.shared.link.failed.load(Ordering::Acquire) {
-            return Err(loop_failed());
-        }
+        self.shared.serving()?;
         let id = self.shared.board.claim().ok_or_else(table_full)?;
         let request = Request::Create {
             id,
@@ -461,9 +463,9 @@ impl WindowClient {
         changes: &[WindowChange],
     ) -> Result<(), WindowError> {
         self.live(id)?;
-        // Nothing to change: the window checked, nothing posted, the loop not woken.
+        // Nothing to change: the window and the loop checked, nothing posted, the loop not woken.
         if changes.is_empty() {
-            return Ok(());
+            return self.shared.serving();
         }
         self.shared.post(Request::Change {
             id,

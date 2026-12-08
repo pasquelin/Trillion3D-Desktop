@@ -690,9 +690,21 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_empty()
         );
+        made_then_left(&mut host, &mut ctx, asker, main, scheduler, "second life")
+    }
+
+    /// A window made by the life running, then the loop asked to leave and the host stopped.
+    fn made_then_left(
+        host: &mut ModuleHost,
+        ctx: &mut ServiceContext<'_>,
+        asker: Option<LeaveAsker>,
+        main: std::thread::JoinHandle<bool>,
+        scheduler: t3dd_tasks::Scheduler,
+        title: &str,
+    ) -> Outcome {
         let client = ctx.world.resource::<WindowState>()?.client.clone();
         let spec = WindowSpec {
-            title: "second life".into(),
+            title: title.into(),
             size_px: Some([320, 200]),
             mode: WindowMode::Windowed,
             decorations: true,
@@ -705,14 +717,14 @@ mod tests {
             until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
                 .window(id)
                 .is_ok_and(|view| view.created)),
-            "the loop serves the new life"
+            "the loop serves the life running"
         );
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };
         asker.ask();
         assert!(main.join().unwrap_or(false));
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        host.stop_all(ctx, ChangeCause::HostStop);
         scheduler.stop();
         Ok(())
     }
@@ -745,28 +757,14 @@ mod tests {
             serve_until(&mut host, &mut ctx, "window", ModuleState::On),
             "the second start takes the ring the first gave back"
         );
-        let client = ctx.world.resource::<WindowState>()?.client.clone();
-        let spec = WindowSpec {
-            title: "after a cancelled start".into(),
-            size_px: Some([320, 200]),
-            mode: WindowMode::Windowed,
-            decorations: true,
-            ime: false,
-        };
-        let id = client
-            .request_create(&spec)
-            .map_err(|refused| refused.to_string())?;
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
-            .window(id)
-            .is_ok_and(|view| view.created)));
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
-        assert!(main.join().unwrap_or(false));
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
-        Ok(())
+        made_then_left(
+            &mut host,
+            &mut ctx,
+            asker,
+            main,
+            scheduler,
+            "after a cancelled start",
+        )
     }
 
     #[test]

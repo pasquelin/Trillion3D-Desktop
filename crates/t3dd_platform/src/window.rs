@@ -92,12 +92,12 @@ impl ModeNumber {
 
     /// The mode of its number, on `display`.
     fn mode(number: u8, display: Option<DisplayKey>) -> WindowMode {
-        if number == Self::Borderless as u8 {
-            WindowMode::Borderless { display }
-        } else if number == Self::Exclusive as u8 {
-            WindowMode::Exclusive { display }
-        } else {
-            WindowMode::Windowed
+        const BORDERLESS: u8 = ModeNumber::Borderless as u8;
+        const EXCLUSIVE: u8 = ModeNumber::Exclusive as u8;
+        match number {
+            BORDERLESS => WindowMode::Borderless { display },
+            EXCLUSIVE => WindowMode::Exclusive { display },
+            _ => WindowMode::Windowed,
         }
     }
 }
@@ -455,6 +455,14 @@ pub(crate) fn centre_of(position: [i32; PAIR], size: [u32; PAIR]) -> [i64; PAIR]
     ]
 }
 
+/// The bounds of the display of `displays` that holds `centre`, when one does.
+fn display_holding(displays: &[DisplayInfo], centre: [i64; PAIR]) -> Option<DisplayBounds> {
+    displays
+        .iter()
+        .map(DisplayBounds::of)
+        .find(|bounds| bounds.holds(centre))
+}
+
 /// The main thread's side of one slot.
 #[derive(Clone, Copy, Default)]
 struct TableSlot {
@@ -509,12 +517,15 @@ impl WindowTable {
         }
     }
 
-    /// The window of the system of `id`, when its slot holds it.
-    pub(crate) fn native_of(&self, id: WindowId) -> Option<NativeWindowId> {
+    /// The slot of `id` and its window of the system, when the slot holds it: by the index of
+    /// the handle, the slot of the last hit of `find` left as it is.
+    pub(crate) fn native_of(&self, id: WindowId) -> Option<(usize, NativeWindowId)> {
+        let at = index_of(id);
         self.slots
-            .get(index_of(id))
+            .get(at)
             .filter(|slot| slot.id == Some(id))
             .and_then(|slot| slot.native)
+            .map(|native| (at, native))
     }
 
     /// The slot and the handle of the window of the system `native`: the slot of the last hit
@@ -548,9 +559,7 @@ impl WindowTable {
             kept.id.is_some()
                 && match kept.on_display {
                     Some(bounds) => !bounds.holds(centre),
-                    None => displays
-                        .iter()
-                        .any(|display| DisplayBounds::of(display).holds(centre)),
+                    None => display_holding(displays, centre).is_some(),
                 }
         })
     }
@@ -567,10 +576,7 @@ impl WindowTable {
     pub(crate) fn place_on(&mut self, displays: &[DisplayInfo]) {
         for slot in self.slots.iter_mut().filter(|slot| slot.id.is_some()) {
             let centre = centre_of(slot.described.position_px, slot.described.size_px);
-            slot.on_display = displays
-                .iter()
-                .map(DisplayBounds::of)
-                .find(|bounds| bounds.holds(centre));
+            slot.on_display = display_holding(displays, centre);
         }
     }
 
