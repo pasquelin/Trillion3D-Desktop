@@ -205,8 +205,11 @@ pub(crate) struct Removal {
     unloaded: ProjectionMap,
     /// The entities destroyed so far.
     destroyed: u32,
-    /// Whether a fault of the world was written for this removal: once is enough.
-    fault_said: bool,
+    /// Whether a fault of the world giving back handles was written for this removal: once is
+    /// enough.
+    give_back_fault_said: bool,
+    /// Whether a fault of the world destroying entities was written for this removal.
+    destroy_fault_said: bool,
     end: RemovalEnd,
 }
 
@@ -220,7 +223,8 @@ impl Removal {
             entities: Vec::new(),
             unloaded: ProjectionMap::new(),
             destroyed: 0,
-            fault_said: false,
+            give_back_fault_said: false,
+            destroy_fault_said: false,
             end,
         }
     }
@@ -244,7 +248,8 @@ pub(crate) enum InstallStage {
     /// projection.
     Adding { next: usize },
     /// The objects under the marks brought back to life linked to their new entity: the mark
-    /// at `next` of the list, from its child `child` (`None`: its first).
+    /// at `next` of the list, from its child `child` (`None`: the first it had when it came
+    /// back to life).
     Relinking {
         next: usize,
         child: Option<StableId>,
@@ -258,11 +263,16 @@ type RelinkStep = (EntityHandle, Option<EntityHandle>, Option<StableId>);
 /// An installation under way.
 pub(crate) struct Installation {
     prepared: Box<PreparedProjection>,
+    /// Whether the projection is partial (objects of a document already here), decided once,
+    /// before its roots are taken.
+    partial: bool,
     made: ProjectionMap,
     stage: InstallStage,
-    /// The marks of the map of the document this projection brought back to life, with objects
-    /// under them.
-    revived: Vec<StableId>,
+    /// The marks of the map of the document this projection brought back to life, each with
+    /// the first of the objects that were under it then: those to link to its new entity.
+    revived: Vec<(StableId, StableId)>,
+    /// Whether a fault of the world linking them was written: once per installation.
+    relink_fault_said: bool,
     finished: ProjectionFinished,
 }
 
@@ -938,7 +948,7 @@ fn advance(
             let FilledProjection { prepared, made, .. } = *filled;
             install(world, (prepared, made), finished, node)
         }
-        UnderWay::Installing(install) => install_slices(world, install, node),
+        UnderWay::Installing(install) => install_slices(world, *install, node),
         UnderWay::Removing(mut removal) => {
             remove_slices(world, &mut removal, &mut node.passage)?;
             if !removal.is_done() {
@@ -993,7 +1003,7 @@ fn remove_slices(
     passage: &mut Passage,
 ) -> Result<(), ProjectionError> {
     const NOT_GIVEN_BACK: &str = "handles of the scene could not be given back";
-    let (give_back, said) = (&mut removal.give_back, &mut removal.fault_said);
+    let (give_back, said) = (&mut removal.give_back, &mut removal.give_back_fault_said);
     while !give_back.handles.is_empty() {
         let keep = give_back
             .handles
@@ -1065,7 +1075,7 @@ fn remove_slices(
                 }
                 Err(error) => {
                     said_once(
-                        &mut removal.fault_said,
+                        &mut removal.destroy_fault_said,
                         &error,
                         "entities of the scene could not be destroyed",
                     );
@@ -1149,15 +1159,18 @@ fn install(
     } else {
         InstallStage::Adding { next: 0 }
     };
+    let partial = !prepared.roots.is_empty();
     install_slices(
         world,
-        Box::new(Installation {
+        Installation {
             prepared,
+            partial,
             made,
             stage,
             revived: Vec::new(),
+            relink_fault_said: false,
             finished,
-        }),
+        },
         node,
     )
 }
@@ -1171,9 +1184,12 @@ fn install(
 /// place, and the objects under a mark it brought back to life linked to its new entity.
 fn install_slices(
     world: &mut World,
-    mut install: Box<Installation>,
+    mut install: Installation,
     node: &mut Node<'_>,
 ) -> Result<Next, ProjectionError> {
+    // Boxed only when it goes on at the next passage.
+    let stop =
+        |install: Installation| Ok(Next::Stop(Some(UnderWay::Installing(Box::new(install)))));
     if let InstallStage::Marking { mut next } = install.stage {
         while let Some((_, entity, _)) = install.made.entry_at(next) {
             if !world.contains(entity) {
@@ -1182,18 +1198,18 @@ fn install_slices(
             next += 1;
             if node.passage.spent() && install.made.entry_at(next).is_some() {
                 install.stage = InstallStage::Marking { next };
-                return Ok(Next::Stop(Some(UnderWay::Installing(install))));
+                return stop(install);
             }
         }
         install.stage = InstallStage::Adding { next: 0 };
     }
-    if install.prepared.roots.is_empty() {
+    if !install.partial {
         let Installation {
             prepared,
             made,
             mut finished,
             ..
-        } = *install;
+        } = install;
         finished.entities = t3dd_base::noise::saturated_u32(made.len());
         let PreparedProjection {
             document,
@@ -1227,15 +1243,15 @@ fn install_slices(
         let map = Arc::make_mut(&mut projected.map);
         while let Some((id, entity, parent)) = install.made.entry_at(next) {
             next += 1;
-            if map.insert(id, entity, parent) {
-                install.revived.push(id);
+            if let Some(first) = map.insert(id, entity, parent) {
+                install.revived.push((id, first));
             }
             if entity != EntityHandle::DANGLING {
                 install.finished.entities = install.finished.entities.saturating_add(1);
             }
             if node.passage.spent() && install.made.entry_at(next).is_some() {
                 install.stage = InstallStage::Adding { next };
-                return Ok(Next::Stop(Some(UnderWay::Installing(install))));
+                return stop(install);
             }
         }
         // Only the roots the world holds now are projected on demand: one refused is not.
@@ -1260,20 +1276,26 @@ fn install_slices(
             .resource::<SceneWorld>()?
             .find(install.prepared.document)
             .map(|projected| Arc::clone(&projected.map));
-        while let Some(&revived) = install.revived.get(next) {
+        while let Some(&(revived, first)) = install.revived.get(next) {
             match map
                 .as_deref()
-                .and_then(|map| relink_step(map, revived, child))
+                .and_then(|map| relink_step(map, revived, child.unwrap_or(first)))
             {
                 Some((parent, under, after)) => {
                     if let Some(under) = under
                         && let Err(error) =
                             world.set_parent_now(under, Some(parent), ChildPlace::First)
                     {
-                        said_fault(
+                        said_once(
+                            &mut install.relink_fault_said,
                             &error,
-                            "an object of the scene could not be linked to its parent made again",
+                            "objects of the scene could not be linked to their parent made again",
                         );
+                        // The world held elsewhere: this child is linked at the next passage.
+                        if error == EcsError::Busy {
+                            install.stage = InstallStage::Relinking { next, child };
+                            return stop(install);
+                        }
                     }
                     child = after;
                 }
@@ -1284,7 +1306,7 @@ fn install_slices(
             }
             if node.passage.spent() && install.revived.get(next).is_some() {
                 install.stage = InstallStage::Relinking { next, child };
-                return Ok(Next::Stop(Some(UnderWay::Installing(install))));
+                return stop(install);
             }
         }
     }
@@ -1294,16 +1316,11 @@ fn install_slices(
     Ok(Next::Go(None))
 }
 
-/// One step of the linking of what lies under the mark `revived`, brought back to life, from
-/// `child` (`None`: its first child): its new entity, the entity of that child when it lives,
-/// and the child after it. `None` once nothing is left under it. Constant work.
-fn relink_step(
-    map: &ProjectionMap,
-    revived: StableId,
-    child: Option<StableId>,
-) -> Option<RelinkStep> {
+/// One step of the linking of what lies under the mark `revived`, brought back to life, at
+/// its child `at`: its new entity, the entity of that child when it lives, and the child after
+/// it. `None` once the mark is gone from the map. Constant work.
+fn relink_step(map: &ProjectionMap, revived: StableId, at: StableId) -> Option<RelinkStep> {
     let parent = map.entity(revived)?;
-    let at = child.or_else(|| map.first_child_of(revived))?;
     Some((parent, map.entity(at), map.next_of(at)))
 }
 

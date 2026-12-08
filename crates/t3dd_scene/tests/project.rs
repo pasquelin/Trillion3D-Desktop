@@ -1457,6 +1457,81 @@ fn a_row_the_world_refused_can_be_asked_again() -> Outcome {
     Ok(())
 }
 
+/// `ROOM` with three lids in its box, in this order.
+fn room_with_lids() -> String {
+    let mut text = String::from(ROOM);
+    for (rank, object) in [0x14_u64, 0x15, 0x16].into_iter().enumerate() {
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"dddd000000000000-{object:016x}\"\nname = \"Lid {rank}\"\nparent = \"dddd000000000000-0000000000000011\"\norder = \"a{rank}\"\n\n[object.\"test.crate@1\"]\nlabel = \"lid {rank}\"\nmass = 0.5\n"
+        ));
+    }
+    text
+}
+
+/// The identities of the children of `parent`, in the order the world keeps them.
+fn children_of(
+    world: &World,
+    parent: EntityHandle,
+) -> Result<Vec<Option<StableId>>, Box<dyn std::error::Error>> {
+    let mut children = Vec::new();
+    world.for_each_child(parent, &mut |child, _| children.push(child))?;
+    Ok(children
+        .into_iter()
+        .map(|child| world.stable_id_of(child).ok().flatten())
+        .collect())
+}
+
+#[test]
+fn a_mark_asked_again_links_its_children_across_passages() -> Outcome {
+    // The box refused, with three lids under it, then asked again with no budget: the linking
+    // of the lids goes on over several passages, and the projection stays partial — one
+    // document, its map whole, each lid under the new box, in the order a projection without
+    // refusal gives.
+    let text = room_with_lids();
+    let lids = [0x14, 0x15, 0x16].map(id);
+    let mut reference = world()?;
+    project(
+        &mut reference,
+        &text,
+        options(ProjectionMode::Edit),
+        &Inline::new()?,
+    )?;
+    let order = children_of(
+        &reference,
+        reference.find_stable(id(0x11)).ok_or("the box")?,
+    )?;
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project_refusing_the_box(&mut world, &text, &service)?;
+    deposit(
+        &mut world,
+        TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
+    )?;
+    let passages = settle(&mut world, &service, NONE)?;
+    assert!(passages.len() > 3, "the linking took several passages");
+    let crate_box = world.find_stable(id(0x11)).ok_or("the box asked again")?;
+    let done = *service.finished().last().ok_or("an end")?;
+    assert_eq!(done.entities, 1, "the box alone made");
+    assert_eq!(projected_len(&world, KEY), 6);
+    for lid in lids {
+        let entity = world.find_stable(lid).ok_or("a lid")?;
+        assert_eq!(entity_of(&world, KEY, lid), Some(entity));
+        assert_eq!(parent_of(&world, entity)?, Some(crate_box));
+    }
+    assert_eq!(children_of(&world, crate_box)?, order);
+    // One document: unloaded, nothing of it is left.
+    deposit(&mut world, TrackWork::Unload(KEY))?;
+    settle(&mut world, &service, AMPLE)?;
+    assert_eq!(projected_len(&world, KEY), 0);
+    assert!(
+        !with_document(&world, KEY, &mut |_| ()),
+        "no second document"
+    );
+    assert_eq!(world.status()?.entities, 0);
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
 #[test]
 fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
     // An addition and its cancellation deposited together: the cancellation is said, no job

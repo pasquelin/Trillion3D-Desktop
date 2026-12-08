@@ -105,21 +105,27 @@ impl ProjectionMap {
     /// Records the entity of the object `id`, under `parent`: linked under it when the map
     /// holds it, kept among its orphans otherwise. An object that was waiting for `id` is
     /// adopted. An object already projected takes the new entity and keeps its place. Constant
-    /// work, whatever the count of children. Whether a mark came back to life with objects
-    /// under it: their entities still name the entity the world refused, and are to be linked
-    /// to the new one.
-    pub fn insert(&mut self, id: StableId, entity: EntityHandle, parent: Option<StableId>) -> bool {
+    /// work, whatever the count of children. When a mark comes back to life with objects under
+    /// it, its first child then: from it, by `next_of`, the objects that still name the entity
+    /// the world refused, to link to the new one — those added under it afterwards come before
+    /// it in the chain, already under the new entity.
+    pub fn insert(
+        &mut self,
+        id: StableId,
+        entity: EntityHandle,
+        parent: Option<StableId>,
+    ) -> Option<StableId> {
         if let Some(found) = self.by_id.get_mut(&id) {
             let was_mark = found.entity == EntityHandle::DANGLING;
             let is_mark = entity == EntityHandle::DANGLING;
             found.entity = entity;
-            let has_children = found.first_child.is_some();
+            let first_child = found.first_child;
             match (was_mark, is_mark) {
                 (true, false) => self.marks = self.marks.saturating_sub(1),
                 (false, true) => self.marks += 1,
                 _ => {}
             }
-            return was_mark && !is_mark && has_children;
+            return first_child.filter(|_| was_mark && !is_mark);
         }
         let next = match parent {
             Some(parent) => match self.by_id.get_mut(&parent) {
@@ -147,13 +153,7 @@ impl ProjectionMap {
             },
         );
         self.order.push(id);
-        false
-    }
-
-    /// The first object under `id` in the map, then each next one by `next_of`: the chain a
-    /// mark brought back to life walks to link what lies under it.
-    pub(crate) fn first_child_of(&self, id: StableId) -> Option<StableId> {
-        self.by_id.get(&id).and_then(|entry| entry.first_child)
+        None
     }
 
     /// The object after `id` among the children of its parent.
