@@ -1260,31 +1260,27 @@ fn run_waited_turns(
     turns: &mut Turns,
 ) {
     let place = start.place;
+    // The band of the task just played: a request of priming is played at the look after a
+    // step, a task of no band of an image.
+    let mut after = None;
     loop {
         #[cfg(test)]
         tests::engine_fault(shared);
         if !turns.waited_free {
-            // Counted free at its birth, after each step, and after a panic of the application
-            // taken up during one. `SeqCst`: the write a post reads at P4 and a leave at its
-            // last look.
+            // Counted free at its birth, after each step — before the look after it: a departure
+            // decided there gives the count back —, and after a panic of the application taken
+            // up during one. `SeqCst`: the write a post reads at P4 and a leave at its last look.
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
         }
-        if ends_turn(shared, slot, place, None) {
+        if ends_turn(shared, slot, place, after.take()) {
             break;
         }
         // The take gives its count back first (T1), and takes it again when it finds nothing.
         turns.waited_free = false;
         if let Some(found) = take_as_waited(shared) {
             run_found(shared, place, arena, stage, found);
-            // Counted free again before the look after the task: a departure decided there
-            // gives the count back.
-            shared.waited_free.fetch_add(1, Ordering::SeqCst);
-            turns.waited_free = true;
-            // A request of priming is played now, after a task of no band of an image.
-            if ends_turn(shared, slot, place, Some(Band::Service)) {
-                break;
-            }
+            after = Some(Band::Service);
             continue;
         }
         turns.waited_free = true;
