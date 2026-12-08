@@ -6,7 +6,7 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::{listen, test_registry_builder};
+use t3dd_command::test_support::{HeldJobs, listen, test_registry_builder};
 use t3dd_command::{CallSource, CommandSet, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
@@ -1489,21 +1489,12 @@ mod saves {
     }
 }
 
-/// A runner of background jobs that takes them and never runs them.
-struct HeldJobs;
-
-impl t3dd_command::BackgroundRunner for HeldJobs {
-    fn spawn(&self, _job: t3dd_command::JobTask) -> Result<(), Box<t3dd_command::SpawnRefused>> {
-        Ok(())
-    }
-}
-
 #[test]
 fn one_write_per_profile_at_a_time() {
     let commands = t3dd_command::test_support::test_registry(&[&saves::SET], Vec::new())
         .unwrap_or_else(|said| panic!("{said}"));
     // The jobs are held, never run: a write that has begun and not ended.
-    if !commands.set_runner(Box::new(HeldJobs)) {
+    if !commands.set_runner(Box::new(HeldJobs::default())) {
         panic!("the runner is installed");
     }
     let mut registry = registry(FactSet::new());

@@ -15,7 +15,7 @@ use t3dd_collections::ContentHash;
 use t3dd_command::test_support::{CommandGate, ResourceList, listen, local_person};
 use t3dd_command::{
     CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
-    JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
+    JobStep, Registry, RegistryBuilder, SourceId, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
@@ -1003,13 +1003,7 @@ pub fn result<T: t3dd_reflect::Reflect + Clone>(
     args: &str,
 ) -> Outcome<T> {
     let envelope = call(registry, CallRequest::json(name, args))?;
-    if envelope.status != Status::Done {
-        return Err(format!("{name}: {:?}", envelope.error).into());
-    }
-    envelope
-        .result_as::<T>()
-        .cloned()
-        .ok_or_else(|| format!("{name} answers its result").into())
+    Ok(t3dd_command::test_support::result_of(name, &envelope)?)
 }
 
 /// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md amendment 50

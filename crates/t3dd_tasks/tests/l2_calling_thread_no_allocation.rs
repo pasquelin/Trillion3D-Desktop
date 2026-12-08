@@ -16,8 +16,8 @@ use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, TaskContext,
-    TaskError, TaskKind, TaskPayload, calling_thread,
+    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, SchedulerConfig,
+    TaskContext, TaskError, TaskKind, TaskPayload, calling_thread,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -134,9 +134,7 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
-    let mut config = quiet_config();
-    config.frame_workers = Count::Set(0);
-    config.service_workers = Count::Set(1);
+    let mut config = SchedulerConfig::for_tests(0, 1);
     config.service_helps_frame = Choice::On;
     let scheduler = Scheduler::start(&config, &one_level(4))?;
     read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;

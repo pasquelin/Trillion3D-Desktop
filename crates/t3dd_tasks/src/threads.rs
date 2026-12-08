@@ -888,7 +888,7 @@ mod thread_bodies;
 mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
-    use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+    use crate::{Scheduler, SchedulerConfig, TaskError};
     use t3dd_topology::CpuTopology;
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
@@ -899,10 +899,7 @@ mod stop_tests {
     /// thread before it.
     #[test]
     fn stop_requests_in_every_order_reach_only_their_thread() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
@@ -970,8 +967,8 @@ pub(crate) mod priming_tests {
     use super::until;
     use crate::priming::primings_of;
     use crate::{
-        Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
-        TaskOwner, TaskPayload,
+        Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError, TaskOwner,
+        TaskPayload,
     };
 
     /// The workers of frame of the scheduler of the test: each plays the enlistment once.
@@ -1043,10 +1040,7 @@ pub(crate) mod priming_tests {
     /// opened by no module enlists under no module.
     #[test]
     fn a_module_thread_enlists_a_priming() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(FRAME_WORKERS);
-        config.service_workers = Count::Set(SERVICE_WORKERS);
+        let config = SchedulerConfig::for_tests(FRAME_WORKERS, SERVICE_WORKERS);
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),

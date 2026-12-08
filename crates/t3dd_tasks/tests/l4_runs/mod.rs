@@ -11,7 +11,6 @@ use t3dd_tasks::{
 };
 
 use crate::l4_common::LIMIT;
-use crate::workers::workers;
 
 /// The module of the graphs of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
@@ -63,7 +62,7 @@ pub fn held_run(
 /// service, the service never helping the frame — on one level it would, and a worker of
 /// service that took the run held open would leave the background to nobody.
 pub fn held_run_config(frame: u32, service: u32) -> SchedulerConfig {
-    let mut config = workers(frame, service);
+    let mut config = SchedulerConfig::for_tests(frame, service);
     config.service_helps_frame = Choice::Off;
     config
 }

@@ -143,11 +143,9 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
     within(|| {
         // The fewest places the settings admit, so that the queues fill soon.
         let global = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
-        let mut config = quiet_config();
+        let mut config = SchedulerConfig::for_tests(0, 0);
         config.global_queue_slots = Count::Set(global);
         config.local_queue_slots = *TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
         // No worker takes anything: the queues fill.
         for _ in 0..global {

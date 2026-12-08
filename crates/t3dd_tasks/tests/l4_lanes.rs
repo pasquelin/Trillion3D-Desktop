@@ -10,7 +10,6 @@ mod l4_common;
 mod l4_runs;
 mod poll;
 mod released;
-mod workers;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -21,10 +20,9 @@ use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use released::Released;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
-    TaskKind, TaskPayload, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, SchedulerConfig, TaskContext,
+    TaskError, TaskKind, TaskPayload, TaskTraits,
 };
-use workers::workers;
 
 /// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
 /// is one.
@@ -66,7 +64,7 @@ const SEQUENCE: u64 = 500;
 #[test]
 fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(3, 3), &one_level(8))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(3, 3), &one_level(8))?;
         let lane = scheduler.open_lane(spec("test.sequencer", 1, 1_024, Band::Deferred))?;
         for at in 0..SEQUENCE {
             lane.push(&IN_SEQUENCE, TaskPayload([at, 0, 0, 0]), None)?;
@@ -110,7 +108,7 @@ static LIMITED: TaskKind = TaskKind {
 #[test]
 fn a_limiter_runs_at_most_its_places() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(4, 4), &one_level(8))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(4, 4), &one_level(8))?;
         let lane = scheduler.open_lane(spec("test.limiter", 2, 256, Band::Service))?;
         for _ in 0..100 {
             lane.push(&LIMITED, TaskPayload::default(), None)?;
@@ -330,7 +328,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
 #[test]
 fn the_table_of_the_lanes_refuses_when_full() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.lanes.max_lanes = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let table = spec("test.table", 1, 4, Band::Deferred);
@@ -354,7 +352,7 @@ fn the_table_of_the_lanes_refuses_when_full() {
 #[test]
 fn a_lane_past_its_most_capacity_is_refused_and_keeps_its_case() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.lanes.max_lanes = 1;
         config.lanes.max_lane_capacity = 8;
         let topology = one_level(4);
@@ -428,7 +426,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         // The budget of a step is a fraction of the period of the image: without one, a drain
         // never gives the hand back (amendment 26 point 9). The period the conductor gives at
         // 120 Hz.
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         const LONG: u64 = 20;

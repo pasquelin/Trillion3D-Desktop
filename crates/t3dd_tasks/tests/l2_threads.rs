@@ -20,7 +20,7 @@ use std::time::Instant;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
-use t3dd_tasks::test_support::WithoutTimekeeper;
+use t3dd_tasks::test_support::{DOES_NOTHING, WithoutTimekeeper, start_without_workers};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
@@ -249,13 +249,6 @@ impl PerfHintSink for RecordingSink {
     }
 }
 
-fn note_nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
-
-static NOTE_NOTHING: TaskKind = TaskKind {
-    name: "test.nothing",
-    run: note_nothing,
-};
-
 /// Lots reported by the tests of the performance hint.
 const LOTS: u64 = 10_000;
 
@@ -297,7 +290,7 @@ fn perf_hint_receives_targets_and_actuals() {
             }
             assert!(until(|| {
                 // A task of service brings the owner to its rest.
-                let _ = scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service);
+                let _ = scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Service);
                 received.actuals.load(Ordering::Acquire) == lot
             }));
         }
@@ -429,10 +422,7 @@ const DELAY_STEPS: u64 = 200;
 fn an_attached_participant_that_waits_sees_what_another_posts() {
     within(|| {
         // Zero worker, and callers that may block: the two attached threads run everything.
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let scheduler = start_without_workers(&one_level(4), Box::new(NativeThreads))?;
         let handle: Mutex<Option<TaskHandle>> = Mutex::new(None);
         let missed = AtomicU64::new(0);
         let posted = Barrier::new(3);
@@ -583,7 +573,7 @@ fn the_main_thread_leaves_without_losing_a_task() {
                 {
                     let _ = scheduler.spawn_fixed_to(
                         id,
-                        &NOTE_NOTHING,
+                        &DOES_NOTHING,
                         TaskPayload::default(),
                         Band::Frame,
                     );
@@ -1084,7 +1074,7 @@ fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
         // The frame worker busy; one task of a frame waits: the slow worker of service leaves
         // the last task to the fast family, so it does not take it — nor turns before it.
         let busy = hold(&scheduler, Band::Frame, &release)?;
-        scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Frame)?;
+        scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)?;
         let rested = settles(&scheduler, Counter::EmptySearches);
         release.store(true, Ordering::Release);
         assert!(
@@ -1191,11 +1181,11 @@ fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
             .clock()
             .now()
             .saturating_add(NanoDuration(60_000_000_000));
-        scheduler.wake_service_at(at, &NOTE_NOTHING, TaskPayload::default());
+        scheduler.wake_service_at(at, &DOES_NOTHING, TaskPayload::default());
         assert!(until(|| scheduler.status().asleep[service] >= 2));
     }
     let before = scheduler.status().counter(Counter::WakesReceived);
-    scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service)?;
+    scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Service)?;
     assert!(until(|| scheduler.status().pool_in_use == 0));
     assert!(until(|| scheduler.status().asleep[service] >= 2));
     Ok(scheduler.status().counter(Counter::WakesReceived) - before)
@@ -1282,7 +1272,7 @@ fn a_single_frame_task_wakes_no_slow_helper() {
         let before = scheduler.status().counter(Counter::WakesReceived);
         // One task of a frame: the slow helper leaves the last task to the fast family, so
         // the post does not wake it.
-        scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Frame)?;
+        scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)?;
         std::thread::sleep(Duration::from_millis(100));
         let woken = scheduler.status().counter(Counter::WakesReceived) - before;
         release.store(true, Ordering::Release);
@@ -1455,7 +1445,7 @@ fn perf_hint_opens_with_the_first_period() {
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
         // The owner at rest a few times: the session stays closed.
         for _ in 0..LOTS_PER_BURST {
-            let _ = scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service);
+            let _ = scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Service);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(received.opens.load(Ordering::Acquire), 0);

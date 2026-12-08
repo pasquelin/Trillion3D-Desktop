@@ -29,8 +29,8 @@ use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, GraphSlot, GraphSpec,
-    RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSlot, GraphSpec, RunInput,
+    Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
 
 /// The bound of time of a test.
@@ -129,17 +129,11 @@ pub fn wakes(count: usize) -> core::num::NonZeroUsize {
 /// The settings of a scheduler of `frame` workers of frame and one of service, the probe off
 /// unless `probe_ms` is given, small stacks.
 pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
+    let mut config = SchedulerConfig::for_tests(frame, 1);
     config.throttle.probe = probe_ms.is_some();
     if let Some(interval) = probe_ms {
         config.throttle.interval = t3dd_base::NanoDuration(interval * MS);
     }
-    config.frame_workers = Count::Set(frame);
-    config.service_workers = Count::Set(1);
-    config.max_participants = Count::Set(frame + 2);
-    config.stack_bytes_frame = 256 << 10;
-    config.stack_bytes_service = 256 << 10;
-    config.arena_initial_bytes = Some(64 << 10);
     config
 }
 

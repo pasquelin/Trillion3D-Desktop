@@ -13,7 +13,6 @@ mod l4_common;
 mod l4_holds;
 mod poll;
 mod released;
-mod workers;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -32,11 +31,10 @@ use t3dd_command::{
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobHandle, JobSpawner,
-    JobTraits, Scheduler, SettingNumber, SteppedJob, SteppedJobState, TaskContext, TaskError,
-    TaskSettings, TaskTraits,
+    JobTraits, Scheduler, SchedulerConfig, SettingNumber, SteppedJob, SteppedJobState, TaskContext,
+    TaskError, TaskSettings, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
-use workers::workers;
 
 /// The families the steps of the jobs of the commands ran on, and the steps run.
 static COMMAND_FAMILIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -181,7 +179,7 @@ fn start(registry: &Registry, source: &mut CallSource, command: &str) -> bool {
 #[test]
 fn command_job_never_on_frame_worker() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(3, 2), &one_level(8))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(3, 2), &one_level(8))?;
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
         let commands = ["demo.bake.run", "demo.import.run", "demo.index.run"];
@@ -212,7 +210,7 @@ fn command_job_never_on_frame_worker() {
 #[test]
 fn registry_gone_drops_its_jobs() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
         // The worker of service busy: the job of the command waits on its shelf.
@@ -297,7 +295,7 @@ fn traits(priority: JobPriority) -> JobTraits {
 #[test]
 fn stepped_job_taken_by_service_while_a_run_is_open() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(2, 1), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         scheduler.open_frame_run();
         let (job, ran, families) = steps(50);
@@ -342,7 +340,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
 #[test]
 fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
@@ -394,7 +392,7 @@ fn energy(thermal: ThermalLevel) -> EnergyState {
 /// A job in steps of `priority` started while hot, then the machine cooled: how many steps it
 /// ran while hot, and whether it ended with all its steps once cool.
 fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
-    let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
     let spawner = scheduler.job_spawner();
     let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
     let handle = spawner.spawn_job(job, traits(priority))?;
@@ -493,7 +491,7 @@ impl SteppedJob for BlockingSteps {
 #[test]
 fn blocking_write_never_runs_on_a_frame_worker() {
     within(|| {
-        let mut config = workers(3, 2);
+        let mut config = SchedulerConfig::for_tests(3, 2);
         config.max_blocking = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(8))?;
         let spawner = scheduler.job_spawner();
@@ -559,7 +557,7 @@ fn overflowed_token_comes_back() {
     /// The jobs past the room of the shelf.
     const OVERFLOWED: u32 = 8;
     within(|| {
-        let mut config = workers(0, 1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         // The fewest places the setting admits for the shelf, and eight jobs more.
         let shelf = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
         config.global_queue_slots = Count::Set(shelf);
@@ -594,7 +592,7 @@ fn overflowed_token_comes_back() {
 #[test]
 fn the_reserve_of_the_jobs_refuses_when_full() {
     within(|| {
-        let mut config = workers(0, 1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         let least = *TaskSettings::JOB_SLOTS_RANGE.start();
         config.jobs.job_slots = Count::Set(least);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
@@ -626,7 +624,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
 #[test]
 fn a_long_job_in_steps_wakes_nobody_between_its_steps() {
     within(|| {
-        let mut config = workers(1, 2);
+        let mut config = SchedulerConfig::for_tests(1, 2);
         config.frame_helps_background = FrameHelpsBackground::Never;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         std::thread::sleep(Duration::from_millis(100));
@@ -653,7 +651,7 @@ fn a_long_job_in_steps_wakes_nobody_between_its_steps() {
 #[test]
 fn a_job_paused_for_energy_is_reached_by_its_cancel() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
         let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
@@ -683,7 +681,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
 #[test]
 fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place_back() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
         let envelope = registry
@@ -715,7 +713,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
 #[test]
 fn the_places_of_the_commands_hold_one_more_per_participant() {
     within(|| {
-        let mut config = workers(1, 2);
+        let mut config = SchedulerConfig::for_tests(1, 2);
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let status = scheduler.status();
@@ -768,7 +766,7 @@ impl SteppedJob for GatedSteps {
 #[test]
 fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         const BLOCKING_STEPS: u64 = 50;
@@ -839,7 +837,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
 #[test]
 fn a_job_in_steps_ends_on_one_core() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(1))?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(1))?;
         let spawner = scheduler.job_spawner();
         let (job, ran, _) = steps(200);
         let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
@@ -858,7 +856,7 @@ fn a_job_in_steps_ends_on_one_core() {
 #[test]
 fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.jobs.job_slots = Count::Set(*TaskSettings::JOB_SLOTS_RANGE.start());
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
@@ -909,7 +907,7 @@ fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
 #[test]
 fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
@@ -958,7 +956,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
 #[test]
 fn the_largest_number_of_lanes_starts() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         config.lanes.max_lanes = *TaskSettings::MAX_LANES_RANGE.end();
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(scheduler.status().jobs.stepped_places > 0);
@@ -973,7 +971,7 @@ fn the_largest_number_of_lanes_starts() {
 fn a_setting_outside_its_range_is_refused_with_it() {
     let range = TaskSettings::JOB_SLOTS_RANGE;
     let below = *range.start() - 1;
-    let mut config = workers(1, 1);
+    let mut config = SchedulerConfig::for_tests(1, 1);
     config.jobs.job_slots = Count::Set(below);
     let refused = Scheduler::start(&config, &one_level(4)).map(drop);
     assert_eq!(
@@ -997,7 +995,7 @@ fn a_setting_outside_its_range_is_refused_with_it() {
 #[test]
 fn a_job_is_demoted_after_its_count_of_overruns() {
     within(|| {
-        let mut config = workers(1, 1);
+        let mut config = SchedulerConfig::for_tests(1, 1);
         // A period known: the budget of a step is a part of it.
         config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let row = TaskSettings::STEP_OVERRUNS_BEFORE_DEMOTION_DEFAULT + 2;
@@ -1079,7 +1077,8 @@ fn end_of(spawner: &JobSpawner, handle: JobHandle) -> Option<SteppedJobState> {
 fn a_panicking_job_step_keeps_its_worker() {
     within(|| {
         for (frame, service) in [(0, 1), (1, 0)] {
-            let scheduler = Scheduler::start(&workers(frame, service), &one_level(4))?;
+            let scheduler =
+                Scheduler::start(&SchedulerConfig::for_tests(frame, service), &one_level(4))?;
             let live = scheduler.status().live_workers;
             assert_eq!(live, 1, "{frame} of frame, {service} of service");
             let spawner = scheduler.job_spawner();
@@ -1155,7 +1154,7 @@ fn a_panicking_job_step_keeps_its_worker() {
 #[test]
 fn a_panicking_command_job_answers_its_caller() {
     within(|| {
-        let mut config = workers(0, 1);
+        let mut config = SchedulerConfig::for_tests(0, 1);
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let mut settings = t3dd_command::test_support::test_command_settings();

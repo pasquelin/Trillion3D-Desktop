@@ -286,8 +286,7 @@ mod tests {
     /// other: the probe sees work in flight, and never runs during it.
     #[test]
     fn a_task_run_on_the_spot_is_in_flight() -> Result<(), TaskError> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
+        let mut config = SchedulerConfig::for_tests(0, 0);
         config.global_queue_slots = Count::Set(GLOBAL);
         config.local_queue_slots = LOCAL;
         let scheduler = Scheduler::start_with(

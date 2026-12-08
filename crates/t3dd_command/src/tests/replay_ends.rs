@@ -66,7 +66,7 @@ fn cancel(registry: &Registry, pending: &Envelope) -> Outcome {
 }
 
 /// Turns of jobs and steps, with what comes out read, `turns` times.
-fn settle(registry: &Registry, runner: &RecordingRunner, track: &mut Track, turns: usize) {
+fn settle(registry: &Registry, runner: &HeldJobs, track: &mut Track, turns: usize) {
     for _ in 0..turns {
         runner.run_once(registry);
         track.step(registry);
@@ -77,7 +77,7 @@ fn settle(registry: &Registry, runner: &RecordingRunner, track: &mut Track, turn
 /// Replays `script` with `script.run`, as soon as possible, until its report comes back.
 fn replay(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     track: &mut Track,
     script: &str,
 ) -> Result<ScriptReport, Box<dyn std::error::Error>> {
@@ -88,7 +88,7 @@ fn replay(
 /// Replays `script` with `script.run` and `args` besides, until its report comes back.
 fn replay_with(
     registry: &Registry,
-    runner: &RecordingRunner,
+    runner: &HeldJobs,
     track: &mut Track,
     script: &str,
     args: serde_json::Value,
@@ -105,7 +105,7 @@ fn replay_with(
 #[test]
 fn a_finished_replay_gives_back_its_places() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let script = script_of(&[MOVE]);
     // One replay more than a player has places: each one finished before the next.
@@ -124,7 +124,7 @@ fn a_finished_replay_gives_back_its_places() -> Outcome {
 #[test]
 fn a_cancelled_replay_gives_back_its_places() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let script = script_of(&[MOVE]);
     for round in 1..=places(&track) + 1 {
@@ -143,7 +143,7 @@ fn a_cancelled_replay_gives_back_its_places() -> Outcome {
 fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     // Its move given, then a line that stops it: past the gate, its handler, played at once on
     // the caller's thread, refuses an unknown player; the move is still to apply.
     let refused = "{\"call\":\"play.binding.set\",\"args\":{\"player\":40},\"track\":0}";
@@ -166,7 +166,7 @@ fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
 #[test]
 fn every_source_of_a_replay_ends_with_it() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     // Two sources recorded, each a place of the player in each replay.
     let first = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0,\"player\":0,\"source\":\"3\",\"seq\":0}";
@@ -187,7 +187,7 @@ fn every_source_of_a_replay_ends_with_it() -> Outcome {
 #[test]
 fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let script = script_of(&[MOVE]);
     for round in 1..=places(&track) + 1 {
@@ -212,7 +212,7 @@ fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
 #[test]
 fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let script = script_of(&[MOVE]);
     let pending = start(&registry, &script, serde_json::json!({"timing": "asap"}))?;
@@ -267,7 +267,7 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
 #[test]
 fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     // The gate says the call it unwraps is a game action: the replay marks its track.
     let by_name = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1}},\"track\":0}";
@@ -450,7 +450,7 @@ fn a_mark_is_done_with_on_a_closed_track_and_kept_by_a_full_queue() -> Outcome {
 #[test]
 fn a_mark_owed_to_a_closed_track_is_given_up() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let _track = Track::open(&registry, MAIN)?;
     // Stopped with its move still in the queue: the mark waits for the move.
     let pending = start(&registry, &script_of(&[MOVE]), serde_json::json!({}))?;
@@ -496,7 +496,7 @@ fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&FAULTY_NOW_SET).map(|_| ())
     })?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     // Its move given, then a line whose handler panics in the step of the job.
     let fault = "{\"call\":\"demo.fault.get\",\"args\":{},\"track\":0}";

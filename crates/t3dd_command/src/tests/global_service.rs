@@ -785,7 +785,7 @@ static GI_WRITE_SET: CommandSet = CommandSet {
 /// what the lot lends with its tool.
 struct Prepared3 {
     registry: Registry,
-    runner: std::sync::Arc<RecordingRunner>,
+    runner: std::sync::Arc<HeldJobs>,
     storage: std::sync::Arc<MemoryStorage>,
     main: Track,
     lent: TestWorld,
@@ -813,9 +813,9 @@ impl Prepared3 {
             builder.with_storage(Box::new(shared));
             builder.add_set(&GI_WRITE_SET)
         })?;
-        let runner = std::sync::Arc::new(RecordingRunner::default());
+        let runner = std::sync::Arc::new(HeldJobs::default());
         if runs_jobs {
-            registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+            registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
         }
         let main = Track::open(&registry, MAIN)?;
         let mut lent = TestWorld::lent(&main.limits);
@@ -920,7 +920,7 @@ impl Prepared3 {
 
     /// The jobs waiting in the runner.
     fn jobs(&self) -> usize {
-        held(&self.runner)
+        self.runner.held()
     }
 
     /// The preparations played so far, by value.
@@ -981,24 +981,14 @@ fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
     host.lot();
     // A global job that is not prepared ends, and its end is applied at S2; the holder's
     // job, set aside, does not run yet.
-    let holding = host
-        .runner
-        .jobs
-        .lock()
-        .map_err(|_| "poisoned")?
-        .pop_front()
-        .ok_or("the holder's job")?;
+    let holding = host.runner.take_first().ok_or("the holder's job")?;
     let ticket = host
         .registry
         .call(&mut host.source, CallRequest::json("gi.run", "{}"));
     assert!(matches!(ticket, CallTicket::Ready(_)));
     host.runner.run_once(&host.registry);
     host.lot();
-    host.runner
-        .jobs
-        .lock()
-        .map_err(|_| "poisoned")?
-        .push_back(holding);
+    host.runner.hold(holding);
     // The waiting one was prepared once, when it came: nothing gave the tool back since.
     assert_eq!(host.prepares()?, [1, 2]);
     assert!(answer_of(&drain(&host.registry), waiter).is_err());
@@ -1194,7 +1184,7 @@ fn prepared_answered_starts_no_job() -> Outcome {
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert_eq!(envelope.job, None);
     assert_eq!(host.jobs(), 0);
-    assert!(host.runner.bands.lock().is_ok_and(|bands| bands.is_empty()));
+    assert_eq!(host.runner.given(), 0);
     assert_eq!(host.slot()?, (Some(7), Vec::new()));
     Ok(())
 }
@@ -1967,12 +1957,11 @@ static GI_ENDS_SET: CommandSet = CommandSet {
 };
 
 /// A registry of the jobs whose ends enter a queue, run by the runner of the tests.
-fn ends_registry() -> Result<(Registry, std::sync::Arc<RecordingRunner>), Box<dyn std::error::Error>>
-{
+fn ends_registry() -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::error::Error>> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     Ok((registry, runner))
 }
 
@@ -2517,7 +2506,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
     assert_eq!(ends_waiting_room(&registry, MAIN), 1);
-    assert_eq!(held(&runner), 0);
+    assert_eq!(runner.held(), 0);
     // Under the boundary of the main track, after its read made room, the boundary of the
     // other track runs whole, its queue with room: it takes nothing out of the list of the
     // main track, which only the end of its own boundary empties.
@@ -2526,7 +2515,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
         during: || {
             second.step(&registry);
             if let Ok(mut seen) = seen.lock() {
-                *seen = (ends_waiting_room(&registry, MAIN), held(&runner));
+                *seen = (ends_waiting_room(&registry, MAIN), runner.held());
             }
         },
         done: false,
@@ -2540,14 +2529,14 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     );
     // The end of the boundary of the main track wakes it.
     assert_eq!(ends_waiting_room(&registry, MAIN), 0);
-    assert_eq!(held(&runner), 1);
+    assert_eq!(runner.held(), 1);
     Ok(())
 }
 
 #[test]
 fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let registry = registry()?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut source = interface();
     moved(&registry, &mut source, 0)?;
@@ -2562,7 +2551,7 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     runner.run_once(&registry);
     registry.pause_job(job)?;
     runner.run_once(&registry);
-    assert_eq!(held(&runner), 0);
+    assert_eq!(runner.held(), 0);
     // Under the boundary of a step, it falls asleep until that step: the end of the
     // boundary does not look at it.
     moved(&registry, &mut source, 1)?;
@@ -2575,10 +2564,10 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     };
     main.step_with(&registry, Some(&mut hook));
     assert!(hook.done);
-    assert_eq!(held(&runner), 0, "the end of the boundary looked at it");
+    assert_eq!(runner.held(), 0, "the end of the boundary looked at it");
     // The beginning of the next boundary wakes it, as before.
     main.step(&registry);
-    assert_eq!(held(&runner), 1);
+    assert_eq!(runner.held(), 1);
     Ok(())
 }
 
@@ -2596,19 +2585,19 @@ fn a_job_asleep_is_listed_once() -> Outcome {
     let inbound = registry.track(MAIN).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
     // Taken up before any boundary (as when it saw room, then lost it), it finds the queue
     // full again: not listed twice, asleep again, no worker turning for nothing.
     assert!(registry.wake_job(job));
     assert_eq!(runner.run_once(&registry), 1);
-    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
     // The boundary reads the queue: its end takes the one entry out, and wakes the job.
     main.step(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (0, 1));
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (0, 1));
     // Out of the list, it lists itself again when it finds the queue full again.
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), held(&runner)), (1, 0));
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
     Ok(())
 }
 
@@ -2617,7 +2606,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = recording_runner(&registry);
+    let runner = held_jobs(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     main.world.resources.resources.push(Box::new(ToolSlot {
         tool: None,
@@ -3995,7 +3984,7 @@ fn start_left_then_served_in_one_pass_is_not_counted_again() -> Outcome {
 
 /// A runner of test that keeps the jobs for `run_once`, then refuses each once told to.
 struct RefusingOnceTold {
-    keeps: SharedRunner,
+    keeps: std::sync::Arc<HeldJobs>,
     refuses: std::sync::Arc<core::sync::atomic::AtomicBool>,
 }
 
@@ -4014,7 +4003,7 @@ fn retry_that_changes_the_order_counts_each_wait_once() -> Outcome {
     let mut host = Prepared3::with(&settings(), false, &WITNESSES_UNCOUNTED)?;
     let refuses = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
     host.registry.set_runner(Box::new(RefusingOnceTold {
-        keeps: SharedRunner(std::sync::Arc::clone(&host.runner)),
+        keeps: std::sync::Arc::clone(&host.runner),
         refuses: std::sync::Arc::clone(&refuses),
     }));
     // A budget spent by the first call: the boundary of the main track leaves the four

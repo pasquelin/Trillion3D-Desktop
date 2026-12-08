@@ -1,5 +1,5 @@
 //! What the test programs of lot L5 share: a bound of time on every test, a machine given
-//! rather than read, the settings of a quiet scheduler held as the facade holds it, and a
+//! rather than read, a scheduler held as the facade holds it, and a
 //! registry with the commands `task.*`, the scheduler published when given.
 
 pub mod bound;
@@ -8,24 +8,10 @@ use std::sync::Arc;
 
 use t3dd_command::Registry;
 use t3dd_command::test_support::test_registry;
-use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
+use t3dd_tasks::{Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET};
 use t3dd_topology::CpuTopology;
 
 pub use t3dd_topology::test_support::one_level_machine as one_level;
-
-/// The settings of a test: two frame workers, one service worker, the probe off.
-pub fn quiet() -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
-    SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        ..defaults
-    }
-}
 
 /// A scheduler of `config` on `topology`, held as the facade holds it.
 pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Arc<Scheduler> {
