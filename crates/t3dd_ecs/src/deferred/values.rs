@@ -1104,21 +1104,24 @@ mod tests {
         count: u32,
     }
 
-    /// The handle of index `index`.
-    fn handle(index: u32) -> EntityHandle {
-        EntityHandle::from_raw(t3dd_base::RawHandle::new(index, core::num::NonZeroU32::MIN))
-    }
-
     /// A mixed value whose handles have the indices `first`, `first + 1`…, and whose long
     /// lists hold `long` items.
     fn mixed(first: u32, long: usize) -> Mixed {
         Mixed {
             weights: vec![0.5; long],
             points: vec![Point { x: 1.0, y: 2.0 }; long],
-            maybe: Some(handle(first)),
-            many: vec![handle(first + 1), handle(first + 2), handle(first + 3)],
-            aim: Aim::At(handle(first + 4)),
-            aims: vec![Some(Aim::At(handle(first + 5))), None, Some(Aim::Nowhere)],
+            maybe: Some(EntityHandle::first_of(first)),
+            many: vec![
+                EntityHandle::first_of(first + 1),
+                EntityHandle::first_of(first + 2),
+                EntityHandle::first_of(first + 3),
+            ],
+            aim: Aim::At(EntityHandle::first_of(first + 4)),
+            aims: vec![
+                Some(Aim::At(EntityHandle::first_of(first + 5))),
+                None,
+                Some(Aim::Nowhere),
+            ],
             count: 9,
         }
     }
@@ -1133,8 +1136,10 @@ mod tests {
         let mut value = mixed(1, LONG);
         let before = VISITED.get();
         assert!(
-            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + SHIFT))
-                .is_ok()
+            map_entity_references(&mut value, &mut |held| EntityHandle::first_of(
+                held.raw().index() + SHIFT
+            ))
+            .is_ok()
         );
         let visited = VISITED.get() - before;
         let expected = mixed(1 + SHIFT, LONG);
@@ -1169,16 +1174,18 @@ mod tests {
     fn map_entity_references_walks_no_item_of_a_list_of_numbers() {
         const FIELDS: u64 = 2;
         let mut value = AimedNumbers {
-            target: handle(1),
+            target: EntityHandle::first_of(1),
             numbers: vec![0.5; 1_000],
         };
         let before = VISITED.get();
         assert!(
-            crate::map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1))
-                .is_ok()
+            crate::map_entity_references(&mut value, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 1
+            ))
+            .is_ok()
         );
         let visited = VISITED.get() - before;
-        assert_eq!(value.target, handle(2));
+        assert_eq!(value.target, EntityHandle::first_of(2));
         assert!(value.numbers.iter().all(|&number| number == 0.5));
         assert!(visited < FIELDS, "{visited} values met");
     }
@@ -1244,7 +1251,7 @@ mod tests {
     fn each_entity_reference_walks_no_item_of_a_list_of_composites_of_numbers() {
         const FIELDS: u64 = 2;
         let value = SampledAim {
-            target: handle(7).raw(),
+            target: EntityHandle::first_of(7).raw(),
             samples: vec![
                 Sample {
                     at: 0.5,
@@ -1268,7 +1275,10 @@ mod tests {
             .is_ok()
         );
         let visited = VISITED.get() - before;
-        assert_eq!(found, vec![("target".to_owned(), handle(7))]);
+        assert_eq!(
+            found,
+            vec![("target".to_owned(), EntityHandle::first_of(7))]
+        );
         assert!(visited < FIELDS, "{visited} values met");
     }
 
@@ -1529,14 +1539,17 @@ mod tests {
         const LONG: usize = 1_000;
         let mut mesh = Mesh {
             vertices: vec![Vertex::default(); LONG],
-            target: handle(1),
+            target: EntityHandle::first_of(1),
         };
         let before = VISITED.get();
         assert!(
-            map_entity_references(&mut mesh, &mut |held| handle(held.raw().index() + 1)).is_ok()
+            map_entity_references(&mut mesh, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 1
+            ))
+            .is_ok()
         );
         let visited = VISITED.get() - before;
-        assert_eq!(mesh.target, handle(2));
+        assert_eq!(mesh.target, EntityHandle::first_of(2));
         if REFERENCE_DEPTH >= 2 {
             assert!(visited < 8, "{visited} values entered");
         }
@@ -1549,15 +1562,17 @@ mod tests {
         let outer = |index| Outer {
             colour: Colour::default(),
             wrap: Wrap {
-                target: handle(index),
+                target: EntityHandle::first_of(index),
             },
         };
         let judged = |count: u32| {
             let mut items: Vec<Outer> = (0..count).map(outer).collect();
             let before = JUDGED.get();
             assert!(
-                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
-                    .is_ok()
+                map_entity_references(&mut items, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
             );
             assert!(
                 items
@@ -1628,9 +1643,9 @@ mod tests {
         w9: Vec<W9>,
     }
 
-    /// A wide composite whose references all are `handle(index)`.
+    /// A wide composite whose references all are `EntityHandle::first_of(index)`.
     fn wide(index: u32) -> Wide {
-        let target = handle(index);
+        let target = EntityHandle::first_of(index);
         Wide {
             w1: vec![W1 { target }],
             w2: vec![W2 { target }],
@@ -1654,8 +1669,10 @@ mod tests {
             let mut items: Vec<Wide> = (0..count).map(wide).collect();
             let before = JUDGED.get();
             assert!(
-                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
-                    .is_ok()
+                map_entity_references(&mut items, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
             );
             assert!(
                 items
@@ -1690,9 +1707,9 @@ mod tests {
         w9: Vec<W9>,
     }
 
-    /// A headed composite whose references all are `handle(index)`.
+    /// A headed composite whose references all are `EntityHandle::first_of(index)`.
     fn headed(index: u32) -> Headed {
-        let target = handle(index);
+        let target = EntityHandle::first_of(index);
         Headed {
             head: Wrap { target },
             w1: vec![W1 { target }],
@@ -1717,8 +1734,10 @@ mod tests {
             let mut items: Vec<Headed> = (0..count).map(headed).collect();
             let before = JUDGED.get();
             assert!(
-                map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 1))
-                    .is_ok()
+                map_entity_references(&mut items, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
             );
             assert!(
                 items
@@ -1743,21 +1762,23 @@ mod tests {
             let mut lists: Vec<Vec<Wrap>> = (0..count)
                 .map(|index| {
                     vec![Wrap {
-                        target: handle(index),
+                        target: EntityHandle::first_of(index),
                     }]
                 })
                 .collect();
             let before = FOLLOWED.get();
             assert!(
-                map_entity_references(&mut lists, &mut |held| handle(held.raw().index() + 1))
-                    .is_ok()
+                map_entity_references(&mut lists, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
             );
             assert!(
                 lists
                     .iter()
                     .flatten()
                     .zip(1..)
-                    .all(|(wrap, index)| wrap.target == handle(index))
+                    .all(|(wrap, index)| wrap.target == EntityHandle::first_of(index))
             );
             FOLLOWED.get() - before
         };
@@ -1791,12 +1812,15 @@ mod tests {
         let outer = |index| Outer {
             colour: Colour::default(),
             wrap: Wrap {
-                target: handle(index),
+                target: EntityHandle::first_of(index),
             },
         };
         let mut items: Vec<Outer> = (0..4).map(outer).collect();
         assert!(
-            map_entity_references(&mut items, &mut |held| handle(held.raw().index() + 10)).is_ok()
+            map_entity_references(&mut items, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 10
+            ))
+            .is_ok()
         );
         let expected: Vec<Outer> = (10..14).map(outer).collect();
         assert_eq!(items, expected);
@@ -1859,13 +1883,16 @@ mod tests {
     #[test]
     fn a_walk_judges_each_description_once() {
         const LEVELS: u64 = 8;
-        let mut value = N0::holding(handle(1));
+        let mut value = N0::holding(EntityHandle::first_of(1));
         let before = ENTERED.get();
         assert!(
-            map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1)).is_ok()
+            map_entity_references(&mut value, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 1
+            ))
+            .is_ok()
         );
         let entered = ENTERED.get() - before;
-        assert_eq!(value.target(), handle(2));
+        assert_eq!(value.target(), EntityHandle::first_of(2));
         let depth = u64::from(REFERENCE_DEPTH);
         let room = u64::try_from(JUDGED_ROOM).unwrap_or(u64::MAX);
         // A room of `LEVELS - 1` keeps a verdict for each composite under the first; a smaller
@@ -1914,7 +1941,10 @@ mod tests {
         let mut numbers = lists!(vec![0_u32; LONG]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         let before = VISITED.get();
         assert!(
-            map_entity_references(&mut numbers, &mut |held| handle(held.raw().index() + 1)).is_ok()
+            map_entity_references(&mut numbers, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 1
+            ))
+            .is_ok()
         );
         let visited = VISITED.get() - before;
         // Entered: each list whose items' chain is cut, from 33 containers down to
@@ -1923,14 +1953,16 @@ mod tests {
         let containers = crate::settings::REFERENCE_DEPTH_MOST + 1;
         let most = containers - u64::from(REFERENCE_DEPTH) - 1;
         assert!(visited <= most, "{visited} values entered");
-        let mut references = options!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        let mut references = options!(vec![EntityHandle::first_of(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert!(
-            map_entity_references(&mut references, &mut |held| handle(held.raw().index() + 1))
-                .is_ok()
+            map_entity_references(&mut references, &mut |held| EntityHandle::first_of(
+                held.raw().index() + 1
+            ))
+            .is_ok()
         );
-        let expected = options!(vec![handle(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        let expected = options!(vec![EntityHandle::first_of(2)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(references, expected);
-        let mut too_deep = lists!(vec![handle(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+        let mut too_deep = lists!(vec![EntityHandle::first_of(1)]; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
         assert_eq!(
             map_entity_references(&mut too_deep, &mut |held| held),
             Err(EcsError::Reflect(ReflectError::PathTooLong))
@@ -1960,10 +1992,10 @@ mod tests {
         deep: options_of!(Vec<EntityHandle>; 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32),
     }
 
-    /// A tangled value whose references all are `handle(index)`, its lists of composites
+    /// A tangled value whose references all are `EntityHandle::first_of(index)`, its lists of composites
     /// holding `long` items.
     fn tangled(index: u32, long: usize) -> Tangled {
-        let target = handle(index);
+        let target = EntityHandle::first_of(index);
         Tangled {
             outers: vec![
                 Outer {
@@ -1987,8 +2019,10 @@ mod tests {
         let mut value = tangled(1, LONG);
         let allocations = allocation_counter::measure(|| {
             assert!(
-                map_entity_references(&mut value, &mut |held| handle(held.raw().index() + 1))
-                    .is_ok()
+                map_entity_references(&mut value, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
             );
         })
         .count_total;

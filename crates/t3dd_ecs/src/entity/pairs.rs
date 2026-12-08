@@ -504,9 +504,6 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
 
     use super::*;
 
@@ -515,11 +512,6 @@ mod tests {
     #[reflect(name = "pairs.mark")]
     struct Mark;
 
-    /// The live entity of index `index`.
-    fn entity(index: u32) -> EntityHandle {
-        EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
-    }
-
     /// Every pair of a target left dangling leaves its ring, whose head goes: once the sources
     /// are gone too, no page of the store is left.
     #[test]
@@ -527,7 +519,14 @@ mod tests {
         let account =
             t3dd_alloc::declare_account("test.ecs.pairs").map_err(|_| EcsError::NoMemoryAccount)?;
         let mut store = pair_column_for::<Mark>(1024, account);
-        let (target, sources) = (entity(0), [entity(1), entity(2), entity(3)]);
+        let (target, sources) = (
+            EntityHandle::first_of(0),
+            [
+                EntityHandle::first_of(1),
+                EntityHandle::first_of(2),
+                EntityHandle::first_of(3),
+            ],
+        );
         for source in sources {
             store.link(
                 source,

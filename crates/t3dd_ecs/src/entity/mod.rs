@@ -38,6 +38,12 @@ impl EntityHandle {
     /// one. Every read by it is `Stale`, as for a stale handle, without a case of its own.
     pub const DANGLING: EntityHandle =
         EntityHandle::from_raw(RawHandle::new(u32::MAX, NonZeroU32::MIN));
+
+    /// The handle of index `index` and of the first generation, as the tests name entities.
+    #[cfg(test)]
+    pub(crate) const fn first_of(index: u32) -> EntityHandle {
+        EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
+    }
 }
 
 /// An entity recorded for creation by a deferred writer, not created yet: a rank in the lane
