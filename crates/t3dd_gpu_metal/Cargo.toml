@@ -45,8 +45,10 @@ t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
 # The history of the journal the line of a refused adapter is read in.
 t3dd_journal = { path = "../t3dd_journal" }
-# The scheduler the images of the tests run on: their encoding node and their submission node.
-t3dd_tasks = { path = "../t3dd_tasks" }
+# The scheduler the images of the tests run on: their encoding node and their submission node;
+# its configuration of the tests (`SchedulerConfig::for_tests`), under the profile `bridge-alloc`
+# too: exception (1) of the rule of the aids of tests.
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 # Its machine given rather than read (`CpuTopology::given_one_level`), under the profile
 # `bridge-alloc` too: exception (1) of the rule of the aids of tests.
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }

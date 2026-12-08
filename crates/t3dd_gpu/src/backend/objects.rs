@@ -200,6 +200,19 @@ pub struct MemoryReading {
     pub used_bytes: Option<u64>,
 }
 
+/// The table of the native objects of the device, as the realization reads it now: the reading of
+/// `gpu.status` (`native_table`). A snapshot, read when it is asked, off the image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct NativeTableReading {
+    /// The slots of the table: its capacity.
+    pub slots: u64,
+    /// The slots whose generations are spent: never given back, they serve no more.
+    pub spent_slots: u64,
+    /// The epoch the device reached, every object retired at it or before given back at the
+    /// next release; `None` for a realization that keeps no epochs.
+    pub reached_epoch: Option<u64>,
+}
+
 /// A wait on a native queue of this device: until the GPU reaches `value` on `queue`. The
 /// realization checks the queue against its count and the value against what was submitted
 /// there.
@@ -362,4 +375,9 @@ pub trait ObjectBackend: Send + Sync {
     /// takes its slices from already: a ring left never serves again, and the one in use is never
     /// switched to; nothing changed. `gpu.stale_handle`.
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError>;
+
+    /// Its table of native objects now: its slots, those whose generations are spent, and the
+    /// epoch reached where it keeps epochs. A few atomic loads, without allocation, off the
+    /// image: `gpu.status` reads it when it is called.
+    fn native_table(&self) -> NativeTableReading;
 }

@@ -37,43 +37,50 @@ fn thresholds_in(word: u64) -> (u32, u32) {
     (part(word), part(word >> u32::BITS))
 }
 
-/// How close the memory in use is to the budget.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum MemoryPressure {
-    /// Under `gpu.memory.warning_permille` of the budget.
-    #[default]
-    Normal,
-    /// From `gpu.memory.warning_permille` of the budget on.
-    Warning,
-    /// From `gpu.memory.critical_permille` of the budget on: the service point gives the empty
-    /// blocks back.
-    Critical,
+/// How close the memory in use is to the budget: the pressure of the base layer, one type for
+/// the memory of the system and for the memory of a device; the field that carries it says which
+/// (`MemoryStatus::pressure`, the event `gpu.memory.pressure_changed`). On a device, `normal` is
+/// under `gpu.memory.warning_permille` of the budget, `warning` from it on, and `critical` from
+/// `gpu.memory.critical_permille` on, where the service point gives the empty blocks back.
+pub use t3dd_alloc::MemoryPressure;
+
+/// Fixed (format): the code of `normal`, in the atomic byte of the budget and in the first word
+/// of `gpu.memory.pressure_changed`.
+const PRESSURE_NORMAL: u8 = 0;
+/// Fixed (format): the code of `warning`, likewise.
+const PRESSURE_WARNING: u8 = 1;
+/// Fixed (format): the code of `critical`, likewise.
+const PRESSURE_CRITICAL: u8 = 2;
+
+/// The code of `pressure` in the atomic byte of the budget and in the event: written here, so
+/// that it never depends on the order of the cases of a type of another crate.
+pub(crate) const fn pressure_code(pressure: MemoryPressure) -> u8 {
+    match pressure {
+        MemoryPressure::Normal => PRESSURE_NORMAL,
+        MemoryPressure::Warning => PRESSURE_WARNING,
+        MemoryPressure::Critical => PRESSURE_CRITICAL,
+    }
 }
 
-impl MemoryPressure {
-    /// Fixed (structure): every pressure, in the order of its rank.
-    const ALL: [MemoryPressure; 3] = [Self::Normal, Self::Warning, Self::Critical];
-
-    /// The text form, for the commands and the event.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::Warning => "warning",
-            Self::Critical => "critical",
-        }
+/// The pressure of a code of `pressure_code`; any other code is `normal`.
+const fn pressure_from_code(code: u8) -> MemoryPressure {
+    match code {
+        PRESSURE_WARNING => MemoryPressure::Warning,
+        PRESSURE_CRITICAL => MemoryPressure::Critical,
+        _ => MemoryPressure::Normal,
     }
+}
 
-    /// The pressure of `used` bytes under `budget`, against the two thresholds in thousandths.
-    fn of(used: u64, budget: u64, warning: u32, critical: u32) -> Self {
-        let used = u128::from(used) * u128::from(PERMILLE);
-        let at = |threshold: u32| used >= u128::from(budget) * u128::from(threshold);
-        if at(critical) {
-            Self::Critical
-        } else if at(warning) {
-            Self::Warning
-        } else {
-            Self::Normal
-        }
+/// The pressure of `used` bytes under `budget`, against the two thresholds in thousandths.
+fn pressure_of(used: u64, budget: u64, warning: u32, critical: u32) -> MemoryPressure {
+    let used = u128::from(used) * u128::from(PERMILLE);
+    let at = |threshold: u32| used >= u128::from(budget) * u128::from(threshold);
+    if at(critical) {
+        MemoryPressure::Critical
+    } else if at(warning) {
+        MemoryPressure::Warning
+    } else {
+        MemoryPressure::Normal
     }
 }
 
@@ -131,7 +138,7 @@ impl MemoryBudget {
             used: AtomicU64::new(UNREAD),
             taken: AtomicU64::new(0),
             heaps_past_footprint: AtomicU64::new(0),
-            pressure: AtomicU8::new(MemoryPressure::Normal as u8),
+            pressure: AtomicU8::new(pressure_code(MemoryPressure::Normal)),
             thresholds: AtomicU64::new(thresholds_of(settings)),
             list_limit: AtomicU32::new(settings.list_limit),
             #[cfg(test)]
@@ -149,10 +156,7 @@ impl MemoryBudget {
 
     /// The pressure as last classed.
     pub(crate) fn pressure(&self) -> MemoryPressure {
-        MemoryPressure::ALL
-            .get(usize::from(self.pressure.load(Ordering::Relaxed)))
-            .copied()
-            .unwrap_or_default()
+        pressure_from_code(self.pressure.load(Ordering::Relaxed))
     }
 
     /// The engine took `bytes` more: a heap or a resource of its own allocation made.
@@ -200,7 +204,7 @@ impl MemoryBudget {
             .store(reading.used_bytes.unwrap_or(UNREAD), Ordering::Relaxed);
         // One load: the two thresholds of one change, never one of before and one of after.
         let (warning, critical) = thresholds_in(self.thresholds.load(Ordering::Relaxed));
-        let pressure = MemoryPressure::of(
+        let pressure = pressure_of(
             reading
                 .used_bytes
                 .unwrap_or_else(|| self.taken.load(Ordering::Relaxed)),
@@ -208,10 +212,12 @@ impl MemoryBudget {
             warning,
             critical,
         );
-        let previous = self.pressure.swap(pressure as u8, Ordering::Relaxed);
+        let previous = self
+            .pressure
+            .swap(pressure_code(pressure), Ordering::Relaxed);
         BudgetChange {
             budget_bytes: (before != reading.budget_bytes).then_some(reading.budget_bytes),
-            pressure: (previous != pressure as u8).then_some(pressure),
+            pressure: (previous != pressure_code(pressure)).then_some(pressure),
         }
     }
 }
@@ -252,6 +258,20 @@ impl GpuDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each pressure is given back by its code (`docs/design/gpu.md` amendment 34 line 6 (d)).
+    /// Fault seen failing: `warning` written on the code of `critical`, which reads back as
+    /// `critical`.
+    #[test]
+    fn the_pressure_code_round_trips() {
+        for pressure in [
+            MemoryPressure::Normal,
+            MemoryPressure::Warning,
+            MemoryPressure::Critical,
+        ] {
+            assert_eq!(pressure_from_code(pressure_code(pressure)), pressure);
+        }
+    }
 
     #[test]
     fn the_thresholds_class_the_pressure() {
@@ -313,7 +333,7 @@ mod tests {
         };
         let (before, after) = (settings(BEFORE), settings(AFTER));
         let of = |settings: &GpuMemorySettings| {
-            MemoryPressure::of(
+            pressure_of(
                 USED_BYTES,
                 BUDGET_BYTES,
                 settings.warning_permille,

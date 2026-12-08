@@ -34,9 +34,11 @@ reference-backend = []
 # realizations turn it on; it takes the reference backend, its point of comparison, and a
 # shipped game never has it, so that it weighs nothing in its binary.
 conformance = ["reference-backend"]
-# The graph of the images the tests of the crate and of its backends run (`test_images`).
-# Asked only by a `[dev-dependencies]`; under `cfg(any(test, feature = "test-support"))`
-# (exception (4) of docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`).
+# The aids of the tests of the crate and of its backends: the graph of the images they run
+# (`test_images`, under `cfg(any(test, feature = "test-support"))`, exception (4) of
+# docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), and the levers of the
+# tests of the reference backend (under the two barriers of the rule). Asked only by a
+# `[dev-dependencies]`.
 test-support = []
 
 [dependencies]
@@ -83,7 +85,8 @@ raw-window-handle = { workspace = true }
 # module switched off costs nothing; the allocator that counts every allocation of the process,
 # for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
-# Its own aids of the tests, for its programs of tests (`test_images::TestImages`).
+# Its own aids of the tests, for its programs of tests (`test_images::TestImages`), and the
+# levers of the tests of the reference (`refuse_next_retire`, `serve_from_inside_service`).
 t3dd_gpu = { path = ".", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
@@ -102,10 +105,11 @@ allocation-counter = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 
 # Its own program, so that no other test allocates while its window is open; on the reference
-# backend.
+# backend, whose levers of the tests (a `retire` refused, a service point asked from inside)
+# the option `test-support` opens, with the debug assertions: the program is empty without them.
 [[test]]
 name = "objects_no_allocation"
-required-features = ["reference-backend"]
+required-features = ["reference-backend", "test-support"]
 
 [[test]]
 name = "image_no_allocation"
