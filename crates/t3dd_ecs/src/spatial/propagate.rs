@@ -1085,24 +1085,17 @@ pub(crate) fn run_blocks(
     let stores = Stores::borrow(run)?;
     // The work of the trees and what it borrows, once: none for a task without a block of
     // trees.
-    let work = if blocks.end > step.lone_blocks {
-        match step.work {
-            PassWork::Nothing => None,
-            PassWork::Series => Some(TreeWork::Series),
-            PassWork::Depths(work) => Some(TreeWork::Depths(work, DepthStores::borrow(run)?)),
-        }
-    } else {
-        None
-    };
-    let trees = match work {
-        Some(work) => Some((
-            TreeStores {
-                layouts: run.cells.stores.read_layouts()?,
-            },
-            work,
-        )),
-        None => None,
-    };
+    let trees = match step.work {
+        _ if blocks.end <= step.lone_blocks => None,
+        PassWork::Nothing => None,
+        PassWork::Series => Some(TreeWork::Series),
+        PassWork::Depths(work) => Some(TreeWork::Depths(work, DepthStores::borrow(run)?)),
+    }
+    .map(|work| {
+        let layouts = run.cells.stores.read_layouts()?;
+        Ok::<_, EcsError>((TreeStores { layouts }, work))
+    })
+    .transpose()?;
     let mut parents = LastParent::default();
     for block in blocks {
         if block < step.lone_blocks {

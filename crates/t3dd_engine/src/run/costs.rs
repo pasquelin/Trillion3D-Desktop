@@ -150,7 +150,9 @@ impl PropagationMeasure {
         board: Arc<ModuleBoard>,
         scheduler: &Scheduler,
     ) -> Result<Self, EngineError> {
-        let types = spatial_types().map_err(|refused| {
+        // The types of every world, which hold the module `spatial` (`ecs.md` amendment 27
+        // point 6).
+        let types = TypeRegistry::new().freeze().map_err(|refused| {
             error::part("the types of the measure of the propagation", &refused)
         })?;
         let spatial = SpatialRules::from_settings(&resolved::<EcsSpatialSettings>(
@@ -289,12 +291,6 @@ impl Drop for InFlight<'_> {
             self.shared.board.raise(ModuleDemand::WORK);
         }
     }
-}
-
-/// The types of a world of the module `spatial`: those of every world, which hold it
-/// (`ecs.md` amendment 27 point 6).
-fn spatial_types() -> Result<FrozenTypes, t3dd_ecs::EcsError> {
-    TypeRegistry::new().freeze()
 }
 
 /// The task of the measure: both forms timed on a world of their own, the costs kept by the

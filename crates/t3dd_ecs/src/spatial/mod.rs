@@ -48,7 +48,7 @@ pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationC
 
 use t3dd_alloc::declare_account;
 
-use crate::entity::world::World;
+use crate::entity::world::{World, WorldCells};
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::resource::{Resource, ResourceSet};
@@ -121,10 +121,7 @@ impl World {
 /// Gives the propagation and the keeper of the world of `cells` the rules `rules`, through the
 /// cell of the table: written only when they differ. A rule read at the next plan, never an
 /// input of a row: the version of the table is not raised.
-pub(crate) fn set_spatial_rules(
-    cells: &crate::entity::world::WorldCells,
-    rules: SpatialRules,
-) -> Result<(), EcsError> {
+pub(crate) fn set_spatial_rules(cells: &WorldCells, rules: SpatialRules) -> Result<(), EcsError> {
     let key = cells.types.resources().key_or_unknown::<HierarchyTable>()?;
     let (mut table, _) = cells.write_resource::<HierarchyTable>(key)?;
     if table.rules != rules {

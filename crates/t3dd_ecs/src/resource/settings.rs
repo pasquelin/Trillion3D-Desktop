@@ -180,7 +180,7 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let cells: &crate::entity::world::WorldCells = &self.cells;
+        let cells = &self.cells;
         // The copies borrowed first: a refusal leaves the world as it was.
         let mut held = cells
             .settings
@@ -191,8 +191,7 @@ impl World {
             SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL)),
         )?;
         *held = SettingsCopies::from_published(copies, self.version);
-        drop(held);
-        self.cells
+        cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         Ok(())
