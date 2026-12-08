@@ -127,24 +127,18 @@ pub fn check(
     let mut resolved = resolved.into_iter();
     for (label, manifest) in &present {
         let mut found = Vec::new();
+        // Once per game: the path seen on the first system is kept, whatever the others see.
+        let mut macro_support_path = None;
         for graph in resolved.by_ref().take(PLATFORM_TARGETS.len()) {
             let graph = graph?;
             check_graph(label, &graph.linked, &mut found);
-            // Once per game: the path seen on the first system is kept, whatever the others
-            // see.
-            let reported = || {
-                found
-                    .iter()
-                    .any(|violation| matches!(violation, Violation::MacroSupportInGame { .. }))
-            };
-            if let Some(path) = graph.macro_support_path
-                && !reported()
-            {
-                found.push(Violation::MacroSupportInGame {
-                    game: label.clone(),
-                    path,
-                });
-            }
+            macro_support_path = macro_support_path.or(graph.macro_support_path);
+        }
+        if let Some(path) = macro_support_path {
+            found.push(Violation::MacroSupportInGame {
+                game: label.clone(),
+                path,
+            });
         }
         check_marks(label, manifest, members, &mut found);
         // The same fault seen on several systems is reported once. Each violation names
