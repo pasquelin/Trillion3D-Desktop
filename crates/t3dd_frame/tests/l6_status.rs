@@ -21,10 +21,8 @@ use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
-use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope, Grants,
-    HostFacts, Registry, RegistryBuilder, Status, codes as command_codes,
-};
+use t3dd_command::test_support::{local_person, result_of, test_registry};
+use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
@@ -118,53 +116,25 @@ impl Drop for LetGo {
 
 /// A registry with the commands `frame.*`, and the board published when given.
 fn registry(reader: Option<StatusReader>) -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&FRAME_SET) {
-        panic!("the set of the domain `frame` is taken: {error}");
-    }
-    if let Some(reader) = reader
-        && let Err(error) = builder.publish(Box::new(reader))
-    {
-        panic!("the board is published: {error}");
-    }
-    match builder.freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    let published: Vec<Box<dyn core::any::Any + Send + Sync>> = reader
+        .map(|reader| Box::new(reader) as _)
+        .into_iter()
+        .collect();
+    test_registry(&[&FRAME_SET], published).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// Makes `name` with `args` as a person on the machine; the envelope, at once.
 fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
-    let mut source = CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
-    match registry
-        .call(&mut source, CallRequest::json(name, args))
-        .ready()
-    {
-        Some(envelope) => envelope,
-        None => panic!("{name} answers at once"),
-    }
+    t3dd_command::test_support::call_now(
+        registry,
+        &mut local_person(false),
+        CallRequest::json(name, args),
+    )
 }
 
 /// The result of `name` called with `args`, read as `T`.
 fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    let envelope = call(registry, name, args);
-    assert_eq!(
-        envelope.status,
-        Status::Done,
-        "{name}: {:?}",
-        envelope.error
-    );
-    match envelope.result_as::<T>() {
-        Some(value) => value.clone(),
-        None => panic!("{name} answers its result"),
-    }
+    result_of(name, &call(registry, name, args)).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// A conductor with a board, its reading end, and three tracks at 120 steps a second: two in
@@ -212,9 +182,10 @@ impl Scene {
     fn play(&mut self, steps: u64) -> Nanos {
         let start = self.rig.conductor.time();
         for step in 0..steps {
-            self.rig.settle(Nanos(start.0 + step * STEP_120));
+            self.rig
+                .settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        Nanos(start.0 + steps * STEP_120)
+        start.saturating_add(NanoDuration(steps * STEP_120))
     }
 }
 
@@ -445,7 +416,8 @@ fn wait_centiles_read_by_the_command() {
                     wakes(settings.wait_precision_window),
                 );
                 while waiter.precision().samples < WAKES_MEASURED {
-                    let _ = waiter.wait_until(Some(Nanos(clock.now().0 + WAKE_IN_NS)));
+                    let _ = waiter
+                        .wait_until(Some(clock.now().saturating_add(NanoDuration(WAKE_IN_NS))));
                 }
                 Box::new(waiter)
             },
@@ -481,7 +453,7 @@ fn an_outside_waiter_feeds_the_board() {
                 let mut window = LatenessWindow::new(wakes(settings.wait_precision_window));
                 for wake in 0..u64::from(WAKES_MEASURED) {
                     let deadline = Nanos((wake + 1) * WAKE_IN_NS);
-                    let late = Nanos(deadline.0 + OUTSIDE_LATE_NS);
+                    let late = deadline.saturating_add(NanoDuration(OUTSIDE_LATE_NS));
                     assert_eq!(window.outcome(late, Some(deadline)), WakeCause::Deadline);
                     // Woken before its deadline: nothing measured.
                     assert_eq!(
@@ -537,7 +509,7 @@ fn status_board_allocates_nothing_once_warm() {
         let allocations = allocation_counter::measure(|| {
             for _ in 0..1_000 {
                 scene.rig.settle(now);
-                now = Nanos(now.0 + STEP_120);
+                now = now.saturating_add(NanoDuration(STEP_120));
             }
         });
         assert_eq!(
@@ -756,13 +728,13 @@ fn status_board_sees_every_change() {
         says_what_the_conductor_holds(&scene, &registry, &stages, "launched");
         // Taken back: its step played, its next step.
         scene.rig.settle(now);
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
         says_what_the_conductor_holds(&scene, &registry, &stages, "taken back");
         // Its lots end asleep.
         scene.probe.sleep_after.store(true, Ordering::Release);
         scene.rig.settle(now);
         scene.probe.sleep_after.store(false, Ordering::Release);
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
         let state = |scene: &Scene, track: TrackId| {
             scene
                 .rig
@@ -785,7 +757,7 @@ fn status_board_sees_every_change() {
         };
         for _ in 0..4 {
             scene.rig.settle(now);
-            now = Nanos(now.0 + STEP_120);
+            now = now.saturating_add(NanoDuration(STEP_120));
         }
         assert!(
             matches!(state(&scene, first), Some((TrackState::Awake, slept)) if slept > 0),
@@ -813,10 +785,10 @@ fn status_board_sees_every_change() {
         let start = now;
         scene.rig.cycle(start);
         says_what_the_conductor_holds(&scene, &registry, &stages, "image launched");
-        scene.rig.settle(Nanos(start.0 + MS));
+        scene.rig.settle(start.saturating_add(NanoDuration(MS)));
         assert_eq!(images.images_count(), 1, "the stage drew");
         says_what_the_conductor_holds(&scene, &registry, &stages, "image back");
-        now = Nanos(start.0 + 2 * STEP_120);
+        now = start.saturating_add(NanoDuration(2 * STEP_120));
         scene.rig.cycle(now);
         assert_eq!(
             stages
@@ -827,7 +799,7 @@ fn status_board_sees_every_change() {
         );
         says_what_the_conductor_holds(&scene, &registry, &stages, "second image launched");
         scene.rig.settle(now);
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
         // A track added, born paused: no lot of its own says it.
         let service = idle_service(&scene.rig.scheduler);
         let probe = Arc::clone(&scene.probe);
@@ -835,7 +807,7 @@ fn status_board_sees_every_change() {
             .rig
             .add_track("l6.added", Rate::whole(120), true, &probe, service);
         scene.rig.settle(now);
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
         says_what_the_conductor_holds(&scene, &registry, &stages, "added");
         let removed = scene.born_paused;
         assert!(

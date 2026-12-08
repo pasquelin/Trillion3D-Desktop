@@ -1,5 +1,6 @@
-//! The cache line of the machine, read by a bench itself on macOS, and how it was read: written
-//! once for every bench that writes the traits of its machine (DEC-148: read, never assumed).
+//! The cache line of the machine, read by a bench itself on macOS, the page of its memory, and
+//! how each was read: written once for every bench that writes the traits of its machine
+//! (DEC-148: read, never assumed).
 
 use crate::text;
 
@@ -21,15 +22,26 @@ pub fn cache_line_by_sysctl() -> Result<u64, String> {
     line_from_sysctl(text("sysctl", &["-n", "hw.cachelinesize"]))
 }
 
-/// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none: a reading that
-/// failed, a text that is no whole number, or zero.
+/// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none.
 fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
-    let text = text.map_err(|e| format!("sysctl hw.cachelinesize: {e}"))?;
+    bytes_from(text, "sysctl hw.cachelinesize", "a line")
+}
+
+/// How the page of the memory is read, on every system the benches run on.
+pub const PAGE_READ_WITH: &str = "getconf PAGESIZE";
+
+/// The page of the memory, read by [`PAGE_READ_WITH`], or why none.
+pub fn page_by_getconf() -> Result<u64, String> {
+    bytes_from(text("getconf", &["PAGESIZE"]), PAGE_READ_WITH, "a page")
+}
+
+/// A size in bytes from the text of the reading `how`, or why none: a reading that failed, a text
+/// that is no whole number, or zero; `what` names the size in the refusal.
+pub fn bytes_from(text: Result<String, String>, how: &str, what: &str) -> Result<u64, String> {
+    let text = text.map_err(|e| format!("{how}: {e}"))?;
     match text.trim().parse::<u64>() {
-        Ok(line) if line > 0 => Ok(line),
-        _ => Err(format!(
-            "sysctl hw.cachelinesize gave '{text}', not a line in bytes"
-        )),
+        Ok(bytes) if bytes > 0 => Ok(bytes),
+        _ => Err(format!("{how} gave '{text}', not {what} in bytes")),
     }
 }
 
@@ -47,5 +59,16 @@ mod tests {
                 .err()
                 .is_some_and(|why| why.contains("no such control"))
         );
+    }
+
+    #[test]
+    fn a_size_is_a_whole_number_of_bytes_above_zero() {
+        assert_eq!(
+            bytes_from(Ok("34359738368\n".into()), "x", "a size"),
+            Ok(34_359_738_368)
+        );
+        assert!(bytes_from(Ok("".into()), "x", "a page").is_err());
+        assert!(bytes_from(Ok("0".into()), "x", "a size").is_err());
+        assert!(bytes_from(Err("none".into()), "x", "a size").is_err());
     }
 }

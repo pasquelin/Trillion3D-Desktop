@@ -784,7 +784,7 @@ mod tests {
             assert_eq!(engine.post_retry_us, retry, "a lot of {lot} us");
             assert_eq!(
                 test.host.service_loop().drain_retry.0,
-                retry * NS_PER_US,
+                t3dd_base::NanoDuration::from_micros(retry).0,
                 "the loop takes the delay"
             );
         }
@@ -804,7 +804,7 @@ mod tests {
         let mut test = test;
         assert_eq!(
             test.host.service_loop().drain_retry.0,
-            2_000 * NS_PER_US,
+            t3dd_base::NanoDuration::from_micros(2_000).0,
             "the loop takes it"
         );
     }

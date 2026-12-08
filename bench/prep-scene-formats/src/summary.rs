@@ -4,7 +4,7 @@
 //! the numbers next to the budget each rule names.
 
 use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
-use bench_runner::{Gap, noise_gap, noise_threshold, quantile};
+use bench_runner::{Gap, noise_gap, noise_threshold, spread};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -41,30 +41,6 @@ const RULE4_PAIRS: [(&str, &str); 5] = [
     ("ryu", "std-debug"),
     ("ryu", "std-display"),
 ];
-
-/// Median, quartiles, interquartile range, 95th percentile, extremes and count.
-pub fn stats(samples: &[f64]) -> Value {
-    if samples.is_empty() {
-        return Value::Null;
-    }
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let (q1, median, q3) = (
-        quantile(&sorted, 0.25),
-        quantile(&sorted, 0.5),
-        quantile(&sorted, 0.75),
-    );
-    json!({
-        "median": median,
-        "q1": q1,
-        "q3": q3,
-        "iqr": q3 - q1,
-        "p95": quantile(&sorted, 0.95),
-        "min": sorted[0],
-        "max": sorted[sorted.len() - 1],
-        "count": sorted.len(),
-    })
-}
 
 /// `stats` scaled by `factor` (a unit change: every field but the count).
 fn scaled(stats: &Value, factor: f64) -> Value {
@@ -180,7 +156,7 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     let mut sizes: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
     let mut entries: BTreeMap<(u64, String), Entry> = BTreeMap::new();
     for ((n, build, id), (samples, passes)) in &merged {
-        let ns = stats(samples);
+        let ns = spread(samples);
         let bytes = bytes_of(generated, *n, form_of(id)).unwrap_or(f64::NAN);
         sizes.entry(*n).or_default().push(json!({
             "build": build,
@@ -257,7 +233,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut samples: BTreeMap<String, Value> = BTreeMap::new();
     for t in raw["timings"].as_array().into_iter().flatten() {
         let id = t["id"].as_str().unwrap_or("").to_owned();
-        by_id.insert(id.clone(), stats(&samples_of(t, "samples_ns_per_pass")));
+        by_id.insert(id.clone(), spread(&samples_of(t, "samples_ns_per_pass")));
         samples.insert(id, t["samples_ns_per_pass"].clone());
     }
     let chunks = whole_numbers(&raw["chunks"]);
@@ -450,7 +426,7 @@ fn timings_per_value(raw: &Value) -> BTreeMap<String, (Value, Value)> {
     let mut out = BTreeMap::new();
     for t in raw["timings"].as_array().into_iter().flatten() {
         let values = t["values_per_pass"].as_f64().unwrap_or(1.0);
-        let ns = stats(&samples_of(t, "samples_ns_per_pass"));
+        let ns = spread(&samples_of(t, "samples_ns_per_pass"));
         out.insert(
             t["id"].as_str().unwrap_or("").to_owned(),
             (scaled(&ns, 1.0 / values), t["samples_ns_per_pass"].clone()),
@@ -484,7 +460,7 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut rows = Vec::new();
     for t in write["timings"].as_array().into_iter().flatten() {
         let id = t["id"].as_str().unwrap_or("").to_owned();
-        let ns = stats(&samples_of(t, "samples_ns_per_pass"));
+        let ns = spread(&samples_of(t, "samples_ns_per_pass"));
         let bytes = t["bytes"].as_f64().unwrap_or(f64::NAN);
         rows.push(json!({
             "case": id,
@@ -520,7 +496,7 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
     let mut rows = Vec::new();
     for t in raw["timings"].as_array().into_iter().flatten() {
-        let ms = scaled(&stats(&samples_of(t, "samples_ns")), 1e-6);
+        let ms = scaled(&spread(&samples_of(t, "samples_ns")), 1e-6);
         let id = t["id"].as_str().unwrap_or("").to_owned();
         rows.push(json!({
             "case": id,

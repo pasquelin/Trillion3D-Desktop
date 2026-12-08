@@ -471,11 +471,15 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
                 i64::from(size.height),
             )
         }
-        None => {
-            let size = window.inner_size();
-            widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
-        }
+        None => content_rect(window),
     }
+}
+
+/// The whole content of `window`, in its pixels: the rectangle a canvas the size of the window
+/// covers.
+pub(crate) fn content_rect(window: &Window) -> widgets::Rect {
+    let size = window.inner_size();
+    widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
 }
 
 #[cfg(test)]

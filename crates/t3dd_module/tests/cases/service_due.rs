@@ -28,8 +28,8 @@ use t3dd_module::{
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind,
-    NodeSpec, RunInput, Scheduler, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
+    TaskContext, TaskFault,
 };
 
 /// Fixed (structure): the delay of a due the test waits to pass, short against any wait.
@@ -40,17 +40,18 @@ const FAR: NanoDuration = NanoDuration(3_600_000_000_000);
 
 /// What a module of the tests that holds dues counts and keeps: the calls of its `serve`, the
 /// dues it has left to give, the opener and the clock of its last preparation, and the last due
-/// it gave, plus one (0: none).
-struct DueSeen {
-    served: AtomicUsize,
+/// it gave, plus one (0: none). The witness of the tests of the dues of service, here and in
+/// those of a host at rest (`service_idle`).
+pub(super) struct DueSeen {
+    pub(super) served: AtomicUsize,
     dues_left: AtomicUsize,
-    opener: KeptOpener,
-    clock: Mutex<Option<MonotonicClock>>,
-    last_due: AtomicU64,
+    pub(super) opener: KeptOpener,
+    pub(super) clock: Mutex<Option<MonotonicClock>>,
+    pub(super) last_due: AtomicU64,
 }
 
 impl DueSeen {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             served: AtomicUsize::new(0),
             dues_left: AtomicUsize::new(0),
@@ -61,7 +62,7 @@ impl DueSeen {
     }
 
     /// The calls of its `serve` so far.
-    fn served(&self) -> usize {
+    pub(super) fn served(&self) -> usize {
         self.served.load(Ordering::Relaxed)
     }
 
@@ -71,7 +72,7 @@ impl DueSeen {
     }
 
     /// The last due its `serve` gave; `None` when it gave none.
-    fn last_due(&self) -> Option<Nanos> {
+    pub(super) fn last_due(&self) -> Option<Nanos> {
         self.last_due
             .load(Ordering::Relaxed)
             .checked_sub(1)
@@ -93,11 +94,23 @@ impl DueSeen {
     }
 }
 
-/// A module whose `serve` gives, while it has some left, a due `delay` after the instant it is
-/// served, and none after.
-struct Timed {
-    seen: &'static DueSeen,
-    delay: NanoDuration,
+/// The due a module of the tests gives each time it is served.
+#[derive(Clone, Copy)]
+pub(super) enum DueRule {
+    /// While it has some left (`DueSeen::give`), `delay` after the instant it is served; none
+    /// after.
+    Counted(NanoDuration),
+    /// Always `delay` after the instant it is served.
+    After(NanoDuration),
+    /// Always the instant 0 of the clock, a due already passed.
+    Past,
+}
+
+/// A module whose `serve` gives the due its `rule` says. The module of the tests of the dues of
+/// service, here and in those of a host at rest (`service_idle`).
+pub(super) struct Timed {
+    pub(super) seen: &'static DueSeen,
+    pub(super) rule: DueRule,
 }
 
 impl ModuleDefinition for Timed {
@@ -118,7 +131,7 @@ impl ModuleDefinition for Timed {
             .unwrap_or_else(PoisonError::into_inner) = Some(clock);
         Ok(Box::new(TimedRunning {
             seen: self.seen,
-            delay: self.delay,
+            rule: self.rule,
             clock,
             due: None,
         }))
@@ -128,7 +141,7 @@ impl ModuleDefinition for Timed {
 /// The timed module prepared, then running.
 struct TimedRunning {
     seen: &'static DueSeen,
-    delay: NanoDuration,
+    rule: DueRule,
     clock: MonotonicClock,
     due: Option<Nanos>,
 }
@@ -148,14 +161,19 @@ impl RunningModule for TimedRunning {
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.seen.served.fetch_add(1, Ordering::Relaxed);
-        let left = self
-            .seen
-            .dues_left
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        self.due = left.then(|| Nanos(self.clock.now().0.saturating_add(self.delay.0)));
+        let after = |delay: NanoDuration| self.clock.now().saturating_add(delay);
+        self.due = match self.rule {
+            DueRule::Counted(delay) => self
+                .seen
+                .dues_left
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+                .then(|| after(delay)),
+            DueRule::After(delay) => Some(after(delay)),
+            DueRule::Past => Some(Nanos(0)),
+        };
         let word = self.due.map_or(0, |due| due.0.saturating_add(1));
         self.seen.last_due.store(word, Ordering::Relaxed);
     }
@@ -176,19 +194,19 @@ fn dues_said(commands: &t3dd_command::Registry) -> Outcome<Vec<DueEntry>> {
 static AGAIN_SEEN: DueSeen = DueSeen::new();
 static AGAIN: Timed = Timed {
     seen: &AGAIN_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_AGAIN: PresentModule = present("served_again", &[], &AGAIN);
 static CUT_FIRST_SEEN: DueSeen = DueSeen::new();
 static CUT_FIRST: Timed = Timed {
     seen: &CUT_FIRST_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_CUT_FIRST: PresentModule = present("cut_first", &[], &CUT_FIRST);
 static CUT_SECOND_SEEN: DueSeen = DueSeen::new();
 static CUT_SECOND: Timed = Timed {
     seen: &CUT_SECOND_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_CUT_SECOND: PresentModule = present("cut_second", &[], &CUT_SECOND);
 
@@ -261,7 +279,7 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
 static ONCE_SEEN: DueSeen = DueSeen::new();
 static ONCE: Timed = Timed {
     seen: &ONCE_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_ONCE: PresentModule = present("served_once", &[], &ONCE);
 
@@ -306,13 +324,13 @@ const PASSES_SERVING: usize = 20;
 static HELD_SEEN: DueSeen = DueSeen::new();
 static HELD: Timed = Timed {
     seen: &HELD_SEEN,
-    delay: FAR,
+    rule: DueRule::Counted(FAR),
 };
 static P_HELD: PresentModule = present("due_held", &[], &HELD);
 static SERVED_SEEN: DueSeen = DueSeen::new();
 static SERVED: Timed = Timed {
     seen: &SERVED_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_SERVED: PresentModule = present("due_served", &[], &SERVED);
 
@@ -378,19 +396,19 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
 static ENDED_SEEN: DueSeen = DueSeen::new();
 static ENDED: Timed = Timed {
     seen: &ENDED_SEEN,
-    delay: FAR,
+    rule: DueRule::Counted(FAR),
 };
 static P_ENDED: PresentModule = present("due_ended", &[], &ENDED);
 static STOPPED_SEEN: DueSeen = DueSeen::new();
 static STOPPED: Timed = Timed {
     seen: &STOPPED_SEEN,
-    delay: FAR,
+    rule: DueRule::Counted(FAR),
 };
 static P_STOPPED: PresentModule = present("due_stopped", &[], &STOPPED);
 static DROPPED_SEEN: DueSeen = DueSeen::new();
 static DROPPED: Timed = Timed {
     seen: &DROPPED_SEEN,
-    delay: FAR,
+    rule: DueRule::Counted(FAR),
 };
 static P_DROPPED: PresentModule = present("due_dropped", &[], &DROPPED);
 
@@ -467,7 +485,7 @@ fn a_due_dies_with_its_life() -> Outcome {
 static STATUS_SEEN: DueSeen = DueSeen::new();
 static STATUS: Timed = Timed {
     seen: &STATUS_SEEN,
-    delay: SHORT,
+    rule: DueRule::Counted(SHORT),
 };
 static P_STATUS: PresentModule = present("due_said", &[], &STATUS);
 
@@ -537,19 +555,8 @@ impl ExclusiveTask for IdleStep {
 }
 
 /// A graph of steps of one node that does nothing, bound on `scheduler`.
-fn idle_steps(scheduler: &Scheduler) -> Outcome<BoundGraph> {
-    let spec = GraphSpec::new(
-        IDLE_STEPS,
-        vec![NodeSpec::new(
-            IDLE_STEPS,
-            IDLE_OWNER,
-            NodeKind::Exclusive(Box::new(IdleStep)),
-        )],
-    );
-    scheduler
-        .compile_graph(spec)?
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of steps was not bound: {}", refused.node).into())
+fn idle_steps(scheduler: &Scheduler) -> BoundGraph {
+    t3dd_tasks::test_support::one_node_graph(scheduler, IDLE_STEPS, IDLE_OWNER, Box::new(IdleStep))
 }
 
 /// The facade of the tests: it asks one lot of service of the main track when asked to, lends
@@ -614,7 +621,7 @@ fn one_lot(conductor: &mut FrameConductor, scheduler: &Scheduler, lender: &mut L
 static LENT_SEEN: DueSeen = DueSeen::new();
 static LENT: Timed = Timed {
     seen: &LENT_SEEN,
-    delay: FAR,
+    rule: DueRule::Counted(FAR),
 };
 static P_LENT: PresentModule = present("due_lent", &[], &LENT);
 
@@ -674,7 +681,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         role: TrackRole::Authority,
     };
     let graphs = TrackGraphs {
-        step: idle_steps(&scheduler)?,
+        step: idle_steps(&scheduler),
         service,
         more: Vec::new(),
     };

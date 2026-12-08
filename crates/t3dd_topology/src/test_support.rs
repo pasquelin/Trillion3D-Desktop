@@ -49,5 +49,11 @@ impl CpuTopology {
 /// A machine given rather than read: one level of `cores` cores, for a test that cannot carry an
 /// error; a description refused fails the test, saying why.
 pub fn one_level_machine(cores: u16) -> CpuTopology {
-    CpuTopology::given_one_level(cores).unwrap_or_else(|error| panic!("a test topology: {error}"))
+    levels_machine(&[(ONE_LEVEL_LABEL, cores)])
+}
+
+/// A machine given rather than read: one level per `(label, cores)`, for a test that cannot
+/// carry an error; a description refused fails the test, saying why.
+pub fn levels_machine(levels: &[(&str, u16)]) -> CpuTopology {
+    CpuTopology::given_levels(levels).unwrap_or_else(|error| panic!("a test topology: {error}"))
 }

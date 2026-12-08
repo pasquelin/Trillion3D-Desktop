@@ -32,11 +32,11 @@
 //! under each bridle and E2, with the reference and the ratio given; a launch already bridled,
 //! its own).
 
-use crate::args::Args;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{clock_overhead, clock_step, summary, to_u64, two_groups};
 use crate::wake;
+use bench_runner::arguments::Args;
 use bench_runner::{Gap, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -143,7 +143,7 @@ pub struct GivenRatio {
 
 impl Settings {
     /// The probe's settings, when `--probe-count` is given.
-    pub fn read(args: &mut Args) -> Result<Option<Settings>, String> {
+    pub fn read(args: &Args) -> Result<Option<Settings>, String> {
         let Some(count) = args.optional("probe-count") else {
             return Ok(None);
         };
@@ -204,14 +204,14 @@ impl Settings {
 }
 
 /// The ratio given by `--probe-level-ratio` and `--probe-level-ratio-source`, when given.
-pub fn given_ratio(args: &mut Args) -> Result<Option<GivenRatio>, String> {
+pub fn given_ratio(args: &Args) -> Result<Option<GivenRatio>, String> {
     let Some(ratio) = args.optional("probe-level-ratio") else {
         return Ok(None);
     };
     let ratio: f64 = ratio
         .parse()
         .map_err(|_| format!("--probe-level-ratio: cannot read '{ratio}'"))?;
-    let source = args.text("probe-level-ratio-source")?;
+    let source = args.text("probe-level-ratio-source")?.to_owned();
     // The slower level over the faster one: a finite number of at least 1.
     if !ratio.is_finite() || ratio < 1.0 {
         return Err("--probe-level-ratio must be a finite number of at least 1".into());
@@ -221,7 +221,7 @@ pub fn given_ratio(args: &mut Args) -> Result<Option<GivenRatio>, String> {
 
 /// The reference given by `--probe-reference-iterations`, `--probe-reference-ns` and
 /// `--probe-reference-source`, when given.
-pub fn given(args: &mut Args) -> Result<Option<Given>, String> {
+pub fn given(args: &Args) -> Result<Option<Given>, String> {
     let Some(iterations) = args.optional("probe-reference-iterations") else {
         return Ok(None);
     };
@@ -229,7 +229,7 @@ pub fn given(args: &mut Args) -> Result<Option<Given>, String> {
         .parse()
         .map_err(|_| format!("--probe-reference-iterations: cannot read '{iterations}'"))?;
     let best_ns: f64 = args.value("probe-reference-ns")?;
-    let source = args.text("probe-reference-source")?;
+    let source = args.text("probe-reference-source")?.to_owned();
     if iterations == 0 || best_ns.is_nan() || best_ns <= 0.0 {
         return Err("the reference given needs positive iterations and duration".into());
     }
@@ -683,7 +683,7 @@ pub struct LevelStarts {
 
 /// The comparison, when `--probe-level-starts` is given (part Aprobe of the calm run only), with
 /// `--probe-level-long-calibration-ms` and `--probe-level-start-pause-ms`.
-pub fn level_starts(args: &mut Args) -> Result<Option<LevelStarts>, String> {
+pub fn level_starts(args: &Args) -> Result<Option<LevelStarts>, String> {
     let Some(starts) = args.optional("probe-level-starts") else {
         return Ok(None);
     };
@@ -1218,7 +1218,7 @@ fn play_with(
                 let level_pose_failures = level_pose_failures + long_pose_failures;
                 Played {
                     posed,
-                    class: platform::read_class(),
+                    class: bench_runner::thread_class(),
                     clock_read,
                     iterations,
                     tries,
@@ -1321,7 +1321,7 @@ fn play_with(
 /// launch already bridled), what the first phase ends with (the loop's length and the best
 /// duration) and the ratio of the levels of its threshold, with how it was read, are the
 /// unbridled reference the bench's command gives to the bridled cases.
-pub fn run(args: &mut Args) -> Result<Value, String> {
+pub fn run(args: &Args) -> Result<Value, String> {
     let Some(settings) = Settings::read(args)? else {
         return Err("--probe-count is missing".into());
     };

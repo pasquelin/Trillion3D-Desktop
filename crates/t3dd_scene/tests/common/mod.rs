@@ -15,22 +15,8 @@ pub fn golden(dir: &str) -> Result<Vec<(std::path::PathBuf, String)>, std::io::E
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(dir);
-    let mut found = Vec::new();
-    let mut directories = vec![root];
-    while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                directories.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "toml")
-            {
-                let text = std::fs::read_to_string(&path)?;
-                found.push((path, text));
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
+    t3dd_base::test_support::files_ending_in(&root, "toml")?
+        .into_iter()
+        .map(|path| std::fs::read_to_string(&path).map(|text| (path, text)))
+        .collect()
 }

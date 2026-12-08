@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use l4_common::{one_level, until, within};
-use t3dd_base::{HasErrorCode, ModuleName, Nanos};
+use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::{
     Band, DedicatedContext, DedicatedSpec, DedicatedThread, ExclusiveOutcome, ExclusiveTask,
     GraphError, GraphSpec, LaneSpec, NodeKind, NodeSpec, OrderConstraint, OwnedReport, RunInput,
@@ -49,7 +49,7 @@ fn arm(
         module: ModuleName(module),
         kind: &NEVER,
         payload: TaskPayload([0; 4]),
-        first_due: Nanos(now.0.saturating_add(FAR_AHEAD_NS)),
+        first_due: now.saturating_add(t3dd_base::NanoDuration(FAR_AHEAD_NS)),
         period: None,
         tolerance_ns: None,
     })

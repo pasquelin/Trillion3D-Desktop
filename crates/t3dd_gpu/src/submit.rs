@@ -1838,12 +1838,7 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that copies the two words of `from` into `to`.
     fn copy_tape(device: &GpuDevice, from: BufferId, to: BufferId) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2229,12 +2224,7 @@ pub(crate) mod tests {
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
         // The only tape of the image, on the copy queue, fills a buffer: a pass of an image off
         // the main queue never reads the region of the image.
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Copy,
-            region: PassRegion::image(0),
-            accesses: &[],
-        };
+        let header = PassHeader::on(1, QueueRole::Copy, PassRegion::image(0));
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2397,12 +2387,7 @@ pub(crate) mod tests {
 
     /// A tape of the queue of `role` that fills the two words of `to` with `value`.
     fn fill_tape_on(device: &GpuDevice, role: QueueRole, to: BufferId, value: u32) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: role,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::on(1, role, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2426,12 +2411,7 @@ pub(crate) mod tests {
         value: u32,
         to: BufferId,
     ) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region,
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, region);
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2605,12 +2585,7 @@ pub(crate) mod tests {
         to: BufferId,
     ) {
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::image(0),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::image(0));
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2727,12 +2702,7 @@ pub(crate) mod tests {
         let (device, _images) = opened();
         let main = main_of(&device);
         let (from, to) = (buffer(&device, 2), buffer(&device, 2));
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::image(0),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::image(0));
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2802,12 +2772,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|error| panic!("a texture: {error}"));
         // A pattern of 3 × 2 texels of four bytes, rows of twelve bytes.
         let pattern: Vec<u8> = (1..=24).collect();
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: leased.pass_region(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, leased.pass_region());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

@@ -915,9 +915,6 @@ mod tests {
 
     use super::*;
 
-    /// Fixed (test): the memory the commands of the tests may hold, far above what they take.
-    const TEST_MEMORY_BYTES: u64 = 1 << 30;
-
     /// A source of the tests, alone.
     fn source() -> Mutex<CallSource> {
         Mutex::new(CallSource::new(
@@ -979,8 +976,7 @@ mod tests {
             profile: t3dd_base::HostProfile::Headless,
             ..t3dd_command::HostFacts::for_tests()
         };
-        let settings = t3dd_command::CommandSettingsValues::with_rules(None, TEST_MEMORY_BYTES);
-        let mut builder = t3dd_command::RegistryBuilder::new(&[], &settings, facts);
+        let mut builder = t3dd_command::test_support::test_registry_builder(&[], facts);
         builder.add_set(&t3dd_command::CORE_SET)?;
         let source = CallSource::new(
             1,

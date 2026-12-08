@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use t3dd_command::HostFacts;
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::{CommandSettingsValues, MAIN_TRACK, Registry, RegistryBuilder};
+use t3dd_command::{MAIN_TRACK, Registry, RegistryBuilder};
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
@@ -89,10 +89,9 @@ impl Told {
     }
 }
 
-/// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
-fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, 1 << 30)
-}
+use t3dd_command::test_support::{
+    test_command_settings as command_settings, test_registry_builder,
+};
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
@@ -103,7 +102,7 @@ fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
 fn registry_built(
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
 ) -> Result<Arc<Registry>, Box<dyn Error>> {
-    let mut builder = RegistryBuilder::new(&[], &command_settings(), HostFacts::for_tests());
+    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))
@@ -701,16 +700,11 @@ fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
         || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
         "the journal never took every record",
     )?;
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(crate::CHANNEL),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut messages = t3dd_journal::test_support::Messages::default();
-    let read = t3dd_journal::read_after(after, &filter, &mut messages);
+    let (messages, read) = t3dd_journal::test_support::messages_after(after, Some(crate::CHANNEL));
     if read.missed > 0 {
         return Err(format!("{} records were lost before the read", read.missed).into());
     }
-    Ok(messages.0)
+    Ok(messages)
 }
 
 /// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which

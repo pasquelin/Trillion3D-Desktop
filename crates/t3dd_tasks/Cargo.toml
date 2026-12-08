@@ -79,6 +79,8 @@ t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 t3dd_tasks = { path = ".", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 

@@ -2,7 +2,9 @@
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
-//! of a module (amendment 50 point 2 (a) and (d), amendment 51), each written once.
+//! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
+//! terminal, a registry of the tests, the topics a test hears with their sorter and the result an answer
+//! carries, each written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -10,17 +12,87 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{EngineError, HostKind, HostProfile, SessionSeed, TickIndex};
+use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TickIndex};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, Envelope, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, PlayLimits, PlayerTable, Registry, ShippedOutput, Status, TrackCommands,
-    apply_global_writes, apply_surface_writes,
+    Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter, GlobalCommands, Grants,
+    HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, PlayerTable, Registry,
+    RegistryBuilder, ShippedOutput, SourceId, Status, TopicId, TrackCommands, apply_global_writes,
+    apply_surface_writes,
 };
+
+/// The source of the calls of a person at a terminal of the machine, numbered 1: every class
+/// granted, and `admin` when `admin`. The one source of the tests that call as a person.
+pub fn local_person(admin: bool) -> CallSource {
+    let grants = Grants::NONE.grant_all();
+    CallSource::new(
+        1,
+        crate::CallOrigin::Local,
+        if admin { grants.grant_admin() } else { grants },
+        (crate::AuthorKind::Person, 0),
+        true,
+    )
+}
+
+/// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits fails
+/// the test, named.
+pub fn call_now(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Box<Envelope> {
+    let name = request.name.to_owned();
+    match registry.call(source, request).ready() {
+        Some(envelope) => envelope,
+        None => panic!("{name} answers at once"),
+    }
+}
+
+/// Fixed (structure): the memory the rules of the settings of the commands of the tests read,
+/// one gibibyte.
+const TEST_MEMORY_BYTES: u64 = 1 << 30;
+
+/// The settings of the commands of the tests: the defaults of their rules on
+/// one gibibyte of memory.
+pub fn test_command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, TEST_MEMORY_BYTES)
+}
+
+/// A builder of a registry of the tests: the directory `directory`, the settings of the
+/// commands of the tests ([`test_command_settings`]), the host `host`.
+pub fn test_registry_builder(
+    directory: &'static [KnownModule],
+    host: HostFacts,
+) -> RegistryBuilder {
+    RegistryBuilder::new(directory, &test_command_settings(), host)
+}
+
+/// A registry of the tests, on the host of the tests ([`HostFacts::for_tests`]), no directory:
+/// the sets `sets` added, the states `published` published, then frozen; the refusal said when a
+/// step refuses.
+pub fn test_registry(
+    sets: &[&'static CommandSet],
+    published: Vec<Box<dyn Any + Send + Sync>>,
+) -> Result<Registry, String> {
+    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
+    for set in sets {
+        builder
+            .add_set(set)
+            .map_err(|error| format!("the set is taken: {error}"))?;
+    }
+    for state in published {
+        builder
+            .publish(state)
+            .map_err(|error| format!("the state is published: {error}"))?;
+    }
+    builder
+        .freeze()
+        .map_err(|error| format!("the registry freezes: {error}"))
+}
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
 /// the type answers.
@@ -332,9 +404,32 @@ impl CommandGate {
     }
 }
 
+/// The topics named `names` of `registry`, subscribed by `listener`, and the one sorter of its
+/// events: what a test that hears events takes before anything is emitted. Refused, said by a
+/// text, when a topic is not declared, the subscription refused or the sorter taken.
+pub fn listen(
+    registry: &Registry,
+    names: &[&str],
+    listener: SourceId,
+) -> Result<(Vec<TopicId>, EventSorter), String> {
+    let topics = names
+        .iter()
+        .map(|name| {
+            registry
+                .topic(name)
+                .ok_or_else(|| format!("no topic {name}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    registry
+        .subscribe(listener, &topics)
+        .ok_or("the subscription was refused")?;
+    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+    Ok((topics, sorter))
+}
+
 /// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not
 /// done.
-fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<T, String> {
+pub fn result_of<T: Reflect + Clone>(name: &str, envelope: &Envelope) -> Result<T, String> {
     if envelope.status != Status::Done {
         return Err(format!("{name}: {:?}", envelope.error));
     }

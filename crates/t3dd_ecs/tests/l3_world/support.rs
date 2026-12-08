@@ -4,12 +4,12 @@
 #[path = "../common/read_value.rs"]
 mod read_value;
 pub use read_value::read;
-pub use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::test_support::types_of;
+pub use t3dd_ecs::test_support::{Nothing, One, Two, type_key};
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,
-    RelationTargets, Role, Storage, Tracking, World,
+    Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, FrozenTypes, GroupKey,
+    OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Role, Storage, Tracking,
+    World,
 };
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
@@ -440,32 +440,6 @@ pub fn types_with_extra_first() -> Result<FrozenTypes, EcsError> {
 /// A world of the module `test`, with the default rules.
 pub fn test_world() -> Result<World, EcsError> {
     World::new(&test_types()?, &rules())
-}
-
-/// A bundle of one value, moved.
-pub struct One<A>(pub Option<A>);
-
-impl<A: Component> ComponentBundle for One<A> {
-    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-        visitor.component(A::DECL, BundleValue::Moved(&mut self.0));
-    }
-}
-
-/// A bundle of two values, moved.
-pub struct Two<A, B>(pub Option<A>, pub Option<B>);
-
-impl<A: Component, B: Component> ComponentBundle for Two<A, B> {
-    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-        visitor.component(A::DECL, BundleValue::Moved(&mut self.0));
-        visitor.component(B::DECL, BundleValue::Moved(&mut self.1));
-    }
-}
-
-/// A bundle of no value.
-pub struct Nothing;
-
-impl ComponentBundle for Nothing {
-    fn visit(&mut self, _visitor: &mut dyn BundleVisitor) {}
 }
 
 /// A position whose three coordinates are `value`.

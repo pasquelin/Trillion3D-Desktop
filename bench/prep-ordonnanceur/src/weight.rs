@@ -9,8 +9,8 @@
 //! turns from one repetition to the next. Then one release build of each, for its size. The
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
+use crate::failed;
 use crate::params::Params;
-use crate::{cargo_build, failed};
 use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -80,7 +80,7 @@ impl Drop for Copies {
 /// One build, timed from the start of Cargo to its end; its output kept in `log`.
 fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64, Stop> {
     let args = build_args(folder, features, release);
-    cargo_build(folder, &args, log, "a build of part F")
+    bench_runner::logged_cargo(folder, &args, log, "a build of part F")
 }
 
 /// The statistics of `values`, with the keys of the other parts' (the probe's `summary`), and

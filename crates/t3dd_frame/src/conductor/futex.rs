@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use rustix::thread::futex;
 use rustix::thread::{Nsecs, Secs, Timespec};
 use rustix::time::{ClockId, clock_gettime};
-use t3dd_base::{MonotonicClock, NS_PER_SECOND, Nanos};
+use t3dd_base::{MonotonicClock, NS_PER_SECOND, NanoDuration, Nanos};
 
 use super::waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, WaitMethod, WaitPrecision, WakeCause,
@@ -186,7 +186,7 @@ mod tests {
         let mut waiter = FutexDeadlineWaiter::new(clock, wakes);
         let handle = waiter.wake_handle();
         // A far deadline, not none: a wait that missed the wake fails at it, never hangs.
-        let far = Nanos(clock.now().0 + 10_000_000_000);
+        let far = clock.now().saturating_add(NanoDuration(10_000_000_000));
         handle.wake();
         assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
         assert!(clock.now() < far);
@@ -201,7 +201,7 @@ mod tests {
             if waiter.precision().samples > 0 {
                 break;
             }
-            let near = Nanos(clock.now().0 + 2_000_000);
+            let near = clock.now().saturating_add(NanoDuration(2_000_000));
             let mut cause = waiter.wait_until(Some(near));
             while cause == WakeCause::Woken && clock.now() < near {
                 cause = waiter.wait_until(Some(near));

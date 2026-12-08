@@ -23,9 +23,9 @@ use t3dd_settings::{
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
-    RunInput, RunOutcome, Scheduler, SchedulerConfig, VersionBase,
+    RunInput, RunOutcome, Scheduler, VersionBase,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 /// The facts of the tests, shared with the tests of integration.
 #[path = "../../tests/l2_common/facts.rs"]
@@ -37,6 +37,10 @@ pub(crate) mod facts;
 pub(crate) mod commands;
 
 /// The commands of the boundary of the tests, shared with the tests of L3b.
+#[expect(
+    dead_code,
+    reason = "the commands of the boundary of the tests, shared whole: these tests spend the budget at every boundary, and never read it spent by its value (`read_spent`)"
+)]
 #[path = "../../tests/l3b_cases/tally.rs"]
 pub(crate) mod tally;
 
@@ -84,21 +88,13 @@ pub(crate) type TestScheduler = (Scheduler, AttachedThread, PortId, Arc<Keep>);
 
 /// A scheduler whose test thread does all the work of frame.
 pub(crate) fn scheduler() -> Outcome<TestScheduler> {
-    let mut config = SchedulerConfig::default();
+    let mut config = t3dd_tasks::test_support::test_config();
     config.throttle.probe = false;
     config.frame_workers = Count::Set(0);
     config.service_workers = Count::Set(0);
     // The fewest places a scheduler takes: no worker starts, the test thread does the work.
     config.max_participants = Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-    config.stack_bytes_frame = 256 << 10;
-    config.stack_bytes_service = 256 << 10;
-    config.arena_initial_bytes = Some(64 << 10);
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 8)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
+    let topology = CpuTopology::given_one_level(8)?;
     let scheduler = Scheduler::start(&config, &topology)?;
     let me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;

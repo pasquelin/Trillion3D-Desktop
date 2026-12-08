@@ -110,17 +110,7 @@ impl Harness {
 
     /// Compiles, binds and installs `spec` in `slot`, between two lots.
     pub fn reinstall(&self, slot: GraphSlot, spec: GraphSpec) {
-        let compiled = match self.scheduler.compile_graph(spec) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("not compiled: {error}"),
-        };
-        let bound = match compiled.bind(&mut ()) {
-            Ok(bound) => bound,
-            Err(refused) => panic!("not bound: {}", refused.node),
-        };
-        if let Err(refused) = self.scheduler.install_graph(slot, bound) {
-            panic!("not installed: {}", refused.error);
-        }
+        t3dd_tasks::test_support::installed(&self.scheduler, slot, spec);
     }
 
     /// Plays one lot of `slot` with `input`: posted, waited for cooperatively, and what the

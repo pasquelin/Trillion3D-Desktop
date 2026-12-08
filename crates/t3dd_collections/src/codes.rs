@@ -13,12 +13,6 @@ mod tests {
 
     #[test]
     fn name_codes_are_distinct_and_in_their_domain() {
-        for (at, code) in ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "name", "{code}");
-            assert!(
-                ALL[..at].iter().all(|earlier| earlier != code),
-                "{code} declared twice"
-            );
-        }
+        t3dd_base::test_support::codes_are_distinct_in(ALL, "name");
     }
 }

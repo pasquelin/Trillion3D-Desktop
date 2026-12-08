@@ -57,11 +57,13 @@
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
 //! message ([`Reason`]), a load that cannot be read among them.
 
+pub mod arguments;
 mod busy_round;
 mod cache_line;
 mod clock;
 mod cpu;
 mod date;
+mod fnv;
 mod load_limit;
 mod noise;
 mod profile;
@@ -71,17 +73,23 @@ mod split_mix;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 mod thermal;
+mod thread_class;
+pub mod timing;
 mod variables;
 mod variant;
 
 pub use busy_round::busy_round;
-pub use cache_line::{CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, cache_line_by_sysctl};
+pub use cache_line::{
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
+    page_by_getconf,
+};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
 pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
+pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
@@ -92,12 +100,16 @@ pub use noise::{
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, config_args, pinned_release_stripped, release_build_args,
+    PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line, config_args,
+    named_level_config, pinned_release_stripped, release_build_args, release_build_args_with,
     released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
-pub use split_mix::SplitMix64;
+pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, order_by, shuffle_by};
+pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
+#[cfg(target_os = "macos")]
+pub use thread_class::{class_name, thread_class_raw};
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
@@ -633,18 +645,37 @@ pub struct TimedBuild {
     pub compiled: Value,
 }
 
-/// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it.
+/// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
+/// the host and at a CPU level, in its own folder, into its build folder.
 pub struct TimedProgram<'a> {
     /// The name of the bench, at the head of what the build says.
     pub bench: &'a str,
-    /// The folder of the timed program's project.
-    pub folder: PathBuf,
+    /// The folder of the timed program's project, relative to the root of the repository.
+    pub folder: &'a str,
+    /// The folder of its build, relative to the root of the repository.
+    pub build_folder: &'a str,
     /// The packages whose version, and licence, the result records.
     pub recorded_packages: &'a [&'a str],
-    /// The arguments of `cargo` that build the program at a CPU level.
-    pub build_args: fn(&CpuLevel) -> Vec<String>,
-    /// The program built, and its name.
-    pub program: (PathBuf, &'a str),
+    /// The name of the program built.
+    pub program: &'a str,
+}
+
+impl TimedProgram<'_> {
+    /// The arguments of `cargo`, run in the folder of the program, that build it for the host
+    /// and at the level of `cpu`.
+    pub fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
+        release_build_args(cpu, &back_to_root(self.folder, self.build_folder))
+    }
+
+    /// The build at the level of `cpu`, as a line that runs again from the root.
+    pub fn replay(&self, cpu: &CpuLevel) -> String {
+        replay_in(self.folder, self.build_args(cpu))
+    }
+
+    /// The program built, under the root `root`.
+    pub fn program_path(&self, root: &Path) -> PathBuf {
+        released_program(&root.join(self.build_folder), self.program)
+    }
 }
 
 impl TimedBuild {
@@ -654,9 +685,9 @@ impl TimedBuild {
     pub fn build_at_machine_level(
         &mut self,
         timed: &TimedProgram<'_>,
-        raw: &Path,
+        context: &Context,
     ) -> Result<(), Stop> {
-        let folder = &timed.folder;
+        let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
         self.toolchain = json!({
@@ -667,24 +698,17 @@ impl TimedBuild {
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let output = Command::new("cargo")
-            .args((timed.build_args)(&cpu))
-            .current_dir(folder)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = raw.join("build.log");
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        fs::write(&log, &text).map_err(failed_on(&log))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build failed; its log: {}",
-                log.display()
-            )));
-        }
-        let (program, name) = &timed.program;
-        let described =
-            output_of(name, Command::new(program).arg("--describe")).map_err(Stop::Failed)?;
+        let _seconds = logged_cargo(
+            folder,
+            &timed.build_args(&cpu),
+            &context.raw.join("build.log"),
+            "the build",
+        )?;
+        let described = output_of(
+            timed.program,
+            Command::new(timed.program_path(&context.root)).arg("--describe"),
+        )
+        .map_err(Stop::Failed)?;
         let compiled = json_of("--describe", &described)?;
         if let Err(why) = cpu.check_release_described(&compiled) {
             return Err(Stop::Failed(format!(
@@ -709,9 +733,14 @@ impl TimedBuild {
 
 /// [`build_environment_or_stop`] for a bench whose builds are Rust's only: refused when a
 /// variable changes a Rust build ([`changes_a_build`]), recorded when it situates one
-/// ([`situates_a_build`]).
-pub fn rust_build_environment_or_stop(what: &str) -> Result<Map<String, Value>, Stop> {
-    build_environment_or_stop(changes_a_build, situates_a_build, what)
+/// ([`situates_a_build`]); the refusal says the variables would change the build of the bench,
+/// at its level and with its profile, however many builds it makes.
+pub fn rust_build_environment_or_stop() -> Result<Map<String, Value>, Stop> {
+    build_environment_or_stop(
+        changes_a_build,
+        situates_a_build,
+        "the build of the bench, its level and its profile",
+    )
 }
 
 /// [`sort_environment`] on `variables` as a bench stops on it: the variables `refuses` names
@@ -786,8 +815,26 @@ pub fn wholes_setting_in(
     Ok(out)
 }
 
+/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
+/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
+pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| known.join(LIST_SEPARATOR));
+    let given: Vec<&str> = text.split(LIST_SEPARATOR).map(str::trim).collect();
+    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
+        return Err(Stop::Usage(format!(
+            "{name}: unknown '{unknown}'; known: {}",
+            known.join(", ")
+        )));
+    }
+    Ok(known
+        .iter()
+        .filter(|k| given.contains(k))
+        .map(|k| (*k).to_owned())
+        .collect())
+}
+
 /// [`whole_setting`], read from `lookup`.
-fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
+pub fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     let value = match lookup(name)? {
         None => default,
         Some(text) => whole(name, &text)?,
@@ -1598,6 +1645,13 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", target.display()))
 }
 
+/// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
+/// there: the output of a timed program, a raw result.
+pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `path` without its `.` and `..`, read as written (an absolute path).
 fn normalized(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -2116,6 +2170,58 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
 }
 
+/// Adds the samples of `other`, a later run of the same timing, to `timing`: its samples under
+/// `samples_key`, its passes per sample, and how many samples that run gave (`samples_per_run`),
+/// the lists of a timing merged over its runs.
+pub fn merge_samples(timing: &mut Value, other: &Value, samples_key: &str) -> Result<(), String> {
+    let samples = other[samples_key]
+        .as_array()
+        .ok_or_else(|| format!("a run has no {samples_key}"))?;
+    let count = samples.len();
+    for (key, values) in [
+        (samples_key, samples.clone()),
+        (
+            "passes_per_sample",
+            vec![other["passes_per_sample"].clone()],
+        ),
+        ("samples_per_run", vec![json!(count)]),
+    ] {
+        timing[key]
+            .as_array_mut()
+            .ok_or_else(|| format!("a merged timing has no list {key}"))?
+            .extend(values);
+    }
+    Ok(())
+}
+
+/// Several checks, each `Some(held)` when measured, `None` when not: false as soon as one measured
+/// does not hold, otherwise unknown as soon as one is missing, otherwise true.
+pub fn all_of(checks: &[Option<bool>]) -> Option<bool> {
+    if checks.contains(&Some(false)) {
+        Some(false)
+    } else if checks.contains(&None) {
+        None
+    } else {
+        Some(true)
+    }
+}
+
+/// `values` written in turn, `separator` between two: a list of numbers as one argument of a
+/// measured program, a part of the name of a result, a text.
+pub fn joined(values: &[u64], separator: &str) -> String {
+    values
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+/// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
+/// it is not read or not a number.
+pub fn sysctl_number(key: &str) -> Option<u64> {
+    text("sysctl", &["-n", key]).ok()?.parse().ok()
+}
+
 /// [`text`], run in `folder`.
 pub fn text_in(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, &mut command_in(folder, program, args))
@@ -2174,12 +2280,18 @@ pub fn json_of(what: &str, printed: &str) -> Result<serde_json::Value, Stop> {
 /// The name, version and licence of each of `packages` that `cargo metadata` resolves in the
 /// project at `folder`, in a set order: what a result records of what its program is built with.
 pub fn recorded_versions(folder: &Path, packages: &[&str]) -> Result<Vec<Value>, Stop> {
-    let metadata = text_in(
-        folder,
-        "cargo",
-        &["metadata", "--format-version", "1", "--locked"],
-    )
-    .map_err(Stop::Failed)?;
+    recorded_versions_with(folder, &[], packages)
+}
+
+/// The same, `cargo metadata` given `more` (a manifest, features) after its own words.
+pub fn recorded_versions_with(
+    folder: &Path,
+    more: &[&str],
+    packages: &[&str],
+) -> Result<Vec<Value>, Stop> {
+    let mut args = vec!["metadata", "--format-version", "1", "--locked"];
+    args.extend_from_slice(more);
+    let metadata = text_in(folder, "cargo", &args).map_err(Stop::Failed)?;
     let metadata = json_of("cargo metadata", &metadata)?;
     let mut versions: Vec<Value> = metadata["packages"]
         .as_array()
@@ -2190,6 +2302,30 @@ pub fn recorded_versions(folder: &Path, packages: &[&str]) -> Result<Vec<Value>,
         .collect();
     versions.sort_by_key(Value::to_string);
     Ok(versions)
+}
+
+/// Runs `cargo` with `args` in `folder` to its end, its standard input closed, and keeps what it
+/// said, output then errors, in `log`: its seconds, wall clock. A build that fails is refused,
+/// `what` failed, its log named.
+pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
+    let started = Instant::now();
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let mut text = output.stdout;
+    text.extend(output.stderr);
+    fs::write(log, &text).map_err(failed_on(log))?;
+    if !output.status.success() {
+        return Err(Stop::Failed(format!(
+            "{what} failed; its log: {}",
+            log.display()
+        )));
+    }
+    Ok(seconds)
 }
 
 /// The refusal of a failure on the file `path`, which names it.
@@ -2497,10 +2633,6 @@ pub fn bench_folder(
     Ok(own)
 }
 
-/// What a bench removes in its own folder before making its run folder (the run folders an
-/// interrupted run left): the names removed.
-pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
-
 /// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
 /// then the folders that making the bench's folder made, the bench's folder among them, while
 /// they are empty ([`Resolved::remove_made`]): never a bench's folder that was there before.
@@ -2513,19 +2645,6 @@ pub struct RunFolder {
 }
 
 impl RunFolder {
-    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
-    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
-    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
-    /// `left_runs` removed.
-    pub fn make(
-        bench: &Resolved,
-        run_name: &str,
-        who: &'static str,
-        left_runs: LeftRuns,
-    ) -> Result<(RunFolder, Vec<String>), Stop> {
-        RunFolder::make_with(bench, run_name, who, left_runs)
-    }
-
     /// Makes the bench's folder, removes there the run folders an interrupted run left, then
     /// makes the run folder of this process and marks it, the same step: the run folder is
     /// `prefix` then the number of the process, and its mark the empty file `marker` in it. A
@@ -2548,7 +2667,10 @@ impl RunFolder {
         Ok((folder, removed))
     }
 
-    /// [`RunFolder::make`], `left_runs` any step that removes the left run folders.
+    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
+    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
+    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
+    /// `left_runs` removed.
     fn make_with(
         bench: &Resolved,
         run_name: &str,
@@ -2779,6 +2901,31 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
+/// Fixed (math): the ranks of the first quartile, the median, the third quartile and the 95th
+/// percentile, as fractions of the sorted samples.
+const SPREAD_RANKS: [f64; 4] = [0.25, 0.5, 0.75, 0.95];
+
+/// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
+/// count ([`quantile`]); `null` when there is none.
+pub fn spread(samples: &[f64]) -> Value {
+    if samples.is_empty() {
+        return Value::Null;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let [q1, median, q3, p95] = SPREAD_RANKS.map(|rank| quantile(&sorted, rank));
+    json!({
+        "median": median,
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
+        "p95": p95,
+        "min": sorted[0],
+        "max": sorted[sorted.len() - 1],
+        "count": sorted.len(),
+    })
+}
+
 /// The mean of `values`. Not a number when there is none, as [`quantile`]: a result writes it
 /// `null`, never a figure of 0.
 pub fn mean(values: &[f64]) -> f64 {
@@ -2880,6 +3027,20 @@ mod tests {
     use crate::test_support::owned;
 
     #[test]
+    fn known_names_are_kept_in_their_order_or_refused() {
+        let known = ["R0", "R1", "R4"];
+        let given = |text: &'static str| move |_: &str| Ok(Some(text.to_owned()));
+        assert!(
+            matches!(known_names_in(&given("R4,R0,R4"), "X", &known), Ok(n) if n == ["R0", "R4"])
+        );
+        assert!(matches!(
+            known_names_in(&given("R5"), "X", &known),
+            Err(Stop::Usage(_))
+        ));
+        assert!(matches!(known_names_in(&|_| Ok(None), "X", &known), Ok(n) if n == known));
+    }
+
+    #[test]
     fn the_shares_of_the_runs_add_up_to_the_total() {
         assert_eq!(
             (0..3).map(|r| share_of_run(10, 3, r)).collect::<Vec<_>>(),
@@ -2914,6 +3075,21 @@ mod tests {
             timed_arguments(owned(&["timed", "--part", "x", "--params"]), &valued),
             Err("--params needs a value".to_owned())
         );
+    }
+
+    /// The list kept is the one the git of the machine names: a git that adds a variable local
+    /// to a repository fails this test until the list follows.
+    #[test]
+    fn the_git_list_holds_every_variable_git_names() {
+        let named = text("git", &["rev-parse", "--local-env-vars"]).unwrap_or_else(|error| {
+            panic!("git names its variables local to a repository: {error}")
+        });
+        for variable in named.lines().map(str::trim).filter(|name| !name.is_empty()) {
+            assert!(
+                GIT_REDIRECTING_VARIABLES.contains(&variable),
+                "{variable} missing from GIT_REDIRECTING_VARIABLES"
+            );
+        }
     }
 
     #[test]
@@ -3312,16 +3488,16 @@ mod tests {
         let run = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left));
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", none_left));
         let inside = run.as_ref().is_ok_and(|(r, _)| r.path().is_dir());
         drop(run);
         let gone = !base.join("new").exists();
         // A step that fails after the bench's folder is made: nothing made is left either.
-        let failing: LeftRuns = |_| Err(Stop::Failed("left runs".into()));
+        let failing = |_: &Path| Err(Stop::Failed("left runs".into()));
         let failed = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", failing))
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", failing))
             .is_err();
         let gone_again = !base.join("new").exists();
         let _ = fs::remove_dir_all(&base);
@@ -3342,7 +3518,7 @@ mod tests {
         for (given, kept) in [(&plain, &plain), (&link, &target)] {
             let run = resolved(given)
                 .map_err(Stop::Failed)
-                .and_then(|b| RunFolder::make(&b, "run-1", "test", none_left));
+                .and_then(|b| RunFolder::make_with(&b, "run-1", "test", none_left));
             let ran = run.is_ok();
             drop(run);
             stayed.push(ran && kept.is_dir() && !kept.join("run-1").exists());
@@ -3364,7 +3540,7 @@ mod tests {
         let failed = bench
             .as_ref()
             .map_err(|e| Stop::Failed(e.clone()))
-            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left))
+            .and_then(|b| RunFolder::make_with(b, "run-1", "test", none_left))
             .is_err();
         let folder = |run_made| RunFolder {
             run: base.join("own/run-1"),

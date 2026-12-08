@@ -2,15 +2,13 @@
 //! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
 //! at its replay, a value that does not copy.
 
-use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    World,
-};
+use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, World};
 use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
 use crate::support::{Bundle, Outcome, Position, Velocity, layout, read, type_key};
+use t3dd_ecs::test_support::Two;
 
 /// Every live entity of `census` reads its position: the layouts and the columns agree.
 fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
@@ -106,16 +104,6 @@ static SOLO_TYPES: ComponentSet = ComponentSet {
     components: &[Position::DECL, Unique::DECL],
 };
 
-/// A position and a value that does not copy.
-struct Pair(Option<Position>, Option<Unique>);
-
-impl ComponentBundle for Pair {
-    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-        visitor.component(Position::DECL, BundleValue::Moved(&mut self.0));
-        visitor.component(Unique::DECL, BundleValue::Moved(&mut self.1));
-    }
-}
-
 #[test]
 fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
     let (mut world, census, writers) = crate::apply::deferred_world_with(
@@ -127,8 +115,8 @@ fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
     let writer = writers[0];
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.create_n(&mut Pair(Some(Position::default()), Some(Unique(1))), 5);
-        deferred.create(&mut Pair(Some(Position::default()), Some(Unique(2))));
+        deferred.create_n(&mut Two(Some(Position::default()), Some(Unique(1))), 5);
+        deferred.create(&mut Two(Some(Position::default()), Some(Unique(2))));
     })?;
     let report = world.write_queued_now()?;
     // The five copies refused, counted; the single creation made; the world whole.
@@ -138,7 +126,7 @@ fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
     // And the world applies again.
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.create(&mut Pair(Some(Position::default()), Some(Unique(3))));
+        deferred.create(&mut Two(Some(Position::default()), Some(Unique(3))));
     })?;
     assert_eq!(world.write_queued_now()?.created, 1);
     whole(&world, &census)?;

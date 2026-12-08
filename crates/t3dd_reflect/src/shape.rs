@@ -84,7 +84,7 @@ enum ValueKindTag {
 /// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
 /// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
 /// compile time calls it, never a copy.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fnv(u64);
 
 impl Fnv {
@@ -98,13 +98,20 @@ impl Fnv {
         self.0
     }
 
-    const fn byte(self, byte: u8) -> Self {
+    /// The hash with `byte` mixed in.
+    pub const fn byte(self, byte: u8) -> Self {
         Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
     }
 
     /// The hash with the tag of a kind of value mixed in.
     const fn tag(self, tag: ValueKindTag) -> Self {
         self.byte(tag as u8)
+    }
+
+    /// The hash with the whole of `value` mixed in at once (a rank, a place), not byte by byte:
+    /// one step for a key read every frame.
+    pub const fn whole(self, value: u64) -> Self {
+        Self((self.0 ^ value).wrapping_mul(FNV_PRIME))
     }
 
     /// The hash with `bytes` mixed in, one by one.

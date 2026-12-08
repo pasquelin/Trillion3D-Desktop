@@ -321,9 +321,7 @@ impl ApplyState {
 
     /// The bytes it holds: every list it keeps between two applications.
     pub(crate) fn held(&self) -> u64 {
-        fn bytes<T>(list: &Vec<T>) -> usize {
-            list.capacity().saturating_mul(size_of::<T>())
-        }
+        use crate::held::room_of as bytes;
         let ops: usize = self.ops.iter().map(bytes).sum::<usize>() + bytes(&self.ops);
         let lists = [
             bytes(&self.touched),

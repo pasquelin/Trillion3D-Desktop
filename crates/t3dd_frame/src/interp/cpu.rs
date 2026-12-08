@@ -159,15 +159,12 @@ impl CpuInterpolation {
     }
 
     /// Counts again what `held` gives, when it grew: a few capacities read, the block of the
-    /// account given back and taken again at its new size only after a growth.
+    /// account resized only after a growth.
     #[inline]
     fn recount(&mut self) {
         let held = self.held();
-        if held != self.counted {
-            self.account.block_given_back(self.counted);
-            self.account.block_taken(held);
-            self.counted = held;
-        }
+        self.account.block_resized(self.counted, held);
+        self.counted = held;
     }
 
     /// The steps at most an extrapolation goes past the last state published

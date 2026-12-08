@@ -26,13 +26,13 @@
 //! before the start (`stats::clock_gaps`, interruptions left out). The allocations are those of
 //! the whole process in each frame kept. The series run in an order drawn from the seed.
 
-use crate::args::Args;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::pools;
 use crate::queues::Got;
 use crate::stats::{allocations, clock_gaps, clock_summary, summary, to_u64};
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use serde_json::{Value, json};
 use std::hint::{black_box, spin_loop};
 use std::sync::Barrier;
@@ -577,7 +577,7 @@ fn participant<F: Form>(me: usize, owner: F::Owner, common: &Common<'_, F>) -> D
         input,
     } = *common;
     let posed = platform::pose(Class::Interactive);
-    let class = platform::read_class();
+    let class = bench_runner::thread_class();
     let mut clock = clock_gaps();
     let clock_ns = clock_summary(&mut clock)["kept_mean"]
         .as_f64()
@@ -793,11 +793,11 @@ fn run_series(one: Series, shape: Shape, input: &[f32]) -> Result<Value, String>
     Ok(result)
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let load: String = args.text("load")?;
-    let queues: Vec<String> = args.list("queues")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let load = args.text("load")?;
+    let queues: Vec<String> = args.values("queues")?;
     let machine = Machine::read();
-    let asked: Vec<String> = args.list("participants")?;
+    let asked: Vec<String> = args.values("participants")?;
     let participants = machine.counts(&asked)?;
     let shape = Shape {
         frames: args.value("frames")?,
@@ -814,9 +814,9 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             return Err(format!("unknown queue '{q}'; known: {}", FORMS.join(", ")));
         }
     }
-    let loads: Vec<Load> = match load.as_str() {
+    let loads: Vec<Load> = match load {
         "C4" => {
-            let blocks: Vec<u32> = args.list("blocks")?;
+            let blocks: Vec<u32> = args.values("blocks")?;
             let most_participants = participants.iter().max().copied().unwrap_or(1);
             for &b in &blocks {
                 // Every range of every participant, its end included, holds in a `u32`.
@@ -990,12 +990,12 @@ mod tests {
             }
             all
         };
-        let parsed = Args::parse(&line(&pairs));
+        let parsed = Args::parse(line(&pairs));
         assert!(parsed.is_ok());
-        let Ok((_, mut args)) = parsed else {
+        let Ok(args) = parsed else {
             return;
         };
-        let result = run(&mut args);
+        let result = run(&args);
         assert!(result.is_ok(), "{result:?}");
         assert!(args.finish().is_ok());
         let result = result.unwrap_or_default();
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(result["participants_resolved"]["counts"], json!([1, 2]));
         // A load unknown, a queue unknown: refused.
         pairs[0] = ("load", "C6");
-        let parsed = Args::parse(&line(&pairs));
-        assert!(parsed.is_ok_and(|(_, mut a)| run(&mut a).is_err()));
+        let parsed = Args::parse(line(&pairs));
+        assert!(parsed.is_ok_and(|a| run(&a).is_err()));
     }
 }

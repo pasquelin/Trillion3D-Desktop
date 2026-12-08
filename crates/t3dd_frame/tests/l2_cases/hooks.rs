@@ -5,7 +5,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{FrameIndex, Nanos, Rate, TrackId};
+use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, LotChoice, LotKind, MAIN_OUTPUT, TrackHook};
 use t3dd_frame::pacing::{DisplayCadence, PacingMarker, PacingMarkers, PresentationClock};
@@ -70,7 +70,7 @@ fn track_hook_not_yet_is_reasked() {
         rig.cycle(start);
         assert_eq!(asked.load(Ordering::Acquire), 1);
         for _ in 0..20 {
-            rig.cycle(Nanos(start.0 + 3 * STEP_120));
+            rig.cycle(start.saturating_add(NanoDuration(3 * STEP_120)));
             std::thread::yield_now();
         }
         assert_eq!(
@@ -81,7 +81,7 @@ fn track_hook_not_yet_is_reasked() {
         assert_eq!(waiting.count_of(a), 0);
         // The other's lot ends: the hook is asked again, and the track plays, one step a lot.
         other.hold.store(false, Ordering::Release);
-        rig.settle(Nanos(start.0 + 3 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         assert!(asked.load(Ordering::Acquire) >= 2);
         assert!(!waiting.steps_of(a).is_empty());
         let lots = locked(&waiting.lots).clone();
@@ -114,13 +114,13 @@ fn hooks_cost_nothing_when_empty() {
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         for step in 0..10 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         // Without a track hook, markers or a presentation clock: nothing is asked or set, and
         // the steady state allocates nothing on the conductor.
         let allocations = allocation_counter::measure(|| {
             for step in 10..200 {
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         });
         assert_eq!(allocations.count_total, 0);
@@ -135,7 +135,7 @@ fn hooks_cost_nothing_when_empty() {
         rig.conductor
             .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));
         for step in 200..210 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let marks = locked(&marks).clone();
         let count = |marker| marks.iter().filter(|(seen, _)| *seen == marker).count();
@@ -262,7 +262,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             panic!("{}", refused.error);
         }
         // The failed lot of service paused the track: it runs again.
-        let later = Nanos(start.0 + STEP_120);
+        let later = start.saturating_add(NanoDuration(STEP_120));
         if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
             track.resume(later);
         }
@@ -315,9 +315,9 @@ fn conductor_end_hook_costs_nothing() {
         let allocations = allocation_counter::measure(|| {
             for step in 1..100 {
                 if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-                    track.resume(Nanos(start.0 + step * STEP_120));
+                    track.resume(start.saturating_add(NanoDuration(step * STEP_120)));
                 }
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         });
         assert_eq!(allocations.count_total, 0);
@@ -345,7 +345,7 @@ fn markers_of_one_image_carry_its_number() {
         rig.conductor
             .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));
         for step in 0..20 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let marks = locked(&marks).clone();
         let numbers = |marker| -> Vec<u64> {
@@ -441,7 +441,7 @@ fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
         }
         let start = rig.conductor.time();
         for step in 0..5 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(ran.load(Ordering::Acquire) >= 5, "the chosen graph played");
         assert_eq!(probe.count_of(track), 0, "not the graph of steps");
@@ -480,7 +480,7 @@ fn steps_refused_for_their_graph_never_hold_the_service_back() {
             rig.ask_service(main);
             for _ in 0..3 {
                 step += 1;
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         }
         assert!(

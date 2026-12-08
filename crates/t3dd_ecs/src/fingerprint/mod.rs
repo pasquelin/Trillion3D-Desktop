@@ -697,11 +697,11 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
+    use crate::test_support::Two;
     use crate::{
-        BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet,
-        EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, Role, StableIdentity, TypeRegistry, World,
     };
-    use t3dd_base::{GIB, KIB, StableId};
+    use t3dd_base::{KIB, StableId};
     use t3dd_collections::ContentHash;
 
     /// A place, written by an author.
@@ -733,35 +733,17 @@ mod tests {
         components: &[Place::DECL, Count::DECL],
     };
 
-    /// A place and an identity, moved.
-    struct Placed(Option<Place>, Option<StableIdentity>);
-
-    impl ComponentBundle for Placed {
-        fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-            visitor.component(Place::DECL, BundleValue::Moved(&mut self.0));
-            visitor.component(StableIdentity::DECL, BundleValue::Moved(&mut self.1));
-        }
-    }
-
     /// A small world written in the test: three placed entities with an identity, a count on
     /// the second, the first destroyed.
     fn small_world() -> Result<World, Box<dyn std::error::Error>> {
         let mut registry = TypeRegistry::new();
         registry.declare(&PIN_TYPES);
         let types = registry.freeze()?;
-        let facts = EcsFacts {
-            l1d_bytes: Some(u32::try_from(64 * KIB)?),
-            page_bytes: u32::try_from(4 * KIB)?,
-            allowed_bytes: 16 * GIB,
-            returns_to_system: true,
-            memory_budget_bytes: 8 * GIB,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
-        let mut world = World::new(&types, &EcsRules::with_rules(facts))?;
+        let rules = crate::test_support::test_rules_with_l1d(u32::try_from(64 * KIB)?);
+        let mut world = World::new(&types, &rules)?;
         let placed = |rank: u16| {
             let value = f32::from(rank);
-            Placed(
+            Two(
                 Some(Place {
                     x: value,
                     y: -value,

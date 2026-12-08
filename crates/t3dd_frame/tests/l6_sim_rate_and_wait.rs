@@ -14,13 +14,14 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, Rate};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::WaitMethod;
 use t3dd_frame::settings::{FrameSimSettings, FrameWaitHelperSettings, FrameWaitSettings};
+use t3dd_settings::test_support::common_value as value;
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactSet, FactValue, Lookup, SettingType, SettingValue,
-    SettingsBuilder, SettingsRegistry,
+    CommandLineSetting, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsBuilder,
+    SettingsRegistry,
 };
 use t3dd_tasks::Scheduler;
 
-use l2_common::{config, one_level, within};
+use l2_common::{config, within};
 
 /// The methods this target carries.
 fn carried() -> Vec<WaitMethod> {
@@ -46,7 +47,10 @@ fn wait_of(method: WaitMethod, margin_us: u32) -> FrameWaitSettings {
 #[test]
 fn waiter_made_from_its_settings() {
     within(|| {
-        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+        let scheduler = match Scheduler::start(
+            &config(1, None),
+            &t3dd_topology::test_support::one_level_machine(2),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };
@@ -97,7 +101,10 @@ fn waiter_made_from_its_settings() {
 #[test]
 fn an_unavailable_wait_method_is_refused() {
     within(|| {
-        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+        let scheduler = match Scheduler::start(
+            &config(1, None),
+            &t3dd_topology::test_support::one_level_machine(2),
+        ) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
         };
@@ -147,14 +154,6 @@ fn registry_on(os: &str, rate: Option<Rate>) -> Result<SettingsRegistry, String>
         .freeze()
         .map(|(registry, _)| registry)
         .map_err(|error| error.to_string())
-}
-
-/// The value of `name` in `registry`, for every track.
-fn value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
-    match registry.decl_index().lookup(name) {
-        Lookup::Found { key, .. } => registry.effective(key, Address::Common).cloned(),
-        _ => panic!("{name} is declared"),
-    }
 }
 
 #[test]

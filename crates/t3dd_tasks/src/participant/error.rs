@@ -372,10 +372,8 @@ mod tests {
 
     #[test]
     fn codes_are_distinct_and_in_the_domain_task() {
-        for (at, code) in codes::ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "task");
-            assert!(codes::ALL[at + 1..].iter().all(|other| other != code));
-        }
+        let every: Vec<_> = crate::commands::task_codes().collect();
+        t3dd_base::test_support::codes_are_distinct_in(&every, "task");
         assert_eq!(TaskError::QueueFull.code(), codes::QUEUE_FULL);
         assert!(
             TaskError::BlockingWithoutWorker

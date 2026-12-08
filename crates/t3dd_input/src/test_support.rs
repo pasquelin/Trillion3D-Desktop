@@ -14,11 +14,6 @@ pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// reaches it: a slow machine does not change the result.
 pub(crate) const LOOKS: usize = 100_000_000;
 
-/// A machine given rather than read: one level of `cores` cores.
-pub(crate) fn given_machine(cores: u16) -> Outcome<CpuTopology> {
-    Ok(CpuTopology::given_one_level(cores)?)
-}
-
 /// A scheduler that starts no worker, on a machine given rather than read: a trial that needs
 /// only the dedicated threads of its producers.
 pub(crate) fn threads_only_scheduler() -> Outcome<Scheduler> {
@@ -27,7 +22,10 @@ pub(crate) fn threads_only_scheduler() -> Outcome<Scheduler> {
     config.frame_workers = Count::Set(0);
     config.service_workers = Count::Set(0);
     config.max_participants = Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-    Ok(Scheduler::start(&config, &given_machine(2)?)?)
+    Ok(Scheduler::start(
+        &config,
+        &CpuTopology::given_one_level(2)?,
+    )?)
 }
 
 /// Every record a drain of `rings` at `now` hands over.

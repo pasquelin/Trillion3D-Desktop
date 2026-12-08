@@ -1625,14 +1625,9 @@ mod tests {
     const WRITE_INVOCATION: u64 = 1;
     const SAVES_SOURCE: u32 = 7;
 
-    /// A lot of the main track that came without the host loses no set: the sets changed are
-    /// taken, so that no pass piles up, and counted; the first service of the host that is lent
-    /// the registry tells the core of every set.
-    #[test]
-    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
-        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
-
-        let commands = empty_commands()?;
+    /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
+    fn keeper_service()
+    -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
@@ -1644,32 +1639,62 @@ mod tests {
         builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
         let (registry, _) = builder.freeze()?;
         let compiler = registry.profile_compiler();
-        let mut service = t3dd_settings::commands::SettingsService::new(
+        Ok(t3dd_settings::commands::SettingsService::new(
             registry,
             compiler,
             t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
-        );
+        ))
+    }
+
+    /// The host of the keeper, its module running and telling `told` of its sets.
+    fn keeper_host(
+        told: &'static SetsTold,
+    ) -> Result<crate::host::ModuleHost, Box<dyn std::error::Error>> {
         let mut host = crate::host::ModuleHost::declare(
             &[&KEEPER_PRESENT],
             &[],
             host_values(),
             t3dd_base::MonotonicClock::start(),
         )?;
-        run_as_installed(&mut host, 0, Box::new(Noting { told: &KEEPER_TOLD }));
-        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
+        run_as_installed(&mut host, 0, Box::new(Noting { told }));
+        Ok(host)
+    }
+
+    /// A pass of `service` that writes `module.thread_stop_grace_ms` to `grace_ms`, closed, then
+    /// taken by a lot of the main track that came without the host of `board`.
+    fn missed_pass(
+        service: &mut t3dd_settings::commands::SettingsService,
+        commands: &t3dd_command::Registry,
+        board: &ModuleBoard,
+        grace_ms: u64,
+    ) {
+        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
+
         service.apply(
             WRITE_INVOCATION,
             SettingsEntry::Write(t3dd_settings::WriteRequest {
                 target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
-                value: EntryValue::Value(SettingValue::Unsigned(WRITTEN_GRACE_MS)),
+                value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
                 source: Source::Session,
                 dry_run: false,
             }),
         );
-        service.close_pass(&commands);
+        service.close_pass(commands);
+        board.take_missed(Some(service));
+    }
+
+    /// A lot of the main track that came without the host loses no set: the sets changed are
+    /// taken, so that no pass piles up, and counted; the first service of the host that is lent
+    /// the registry tells the core of every set.
+    #[test]
+    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
+        let commands = empty_commands()?;
+        let mut service = keeper_service()?;
+        let mut host = keeper_host(&KEEPER_TOLD)?;
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
         let board = host.board();
-        board.take_missed(Some(&mut service));
+        missed_pass(&mut service, &commands, &board, WRITTEN_GRACE_MS);
         assert!(service.take_changed_sets().is_empty(), "no pass piles up");
         let counts = &board.counts;
         assert!(counts.settings_missed.load(Ordering::Acquire));
@@ -1699,6 +1724,45 @@ mod tests {
             t3dd_base::NanoDuration::from_millis(WRITTEN_GRACE_MS)
         );
         assert!(!counts.settings_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    static MISSED_TOLD: SetsTold = SetsTold::new();
+
+    /// The margin the second missed pass writes, in milliseconds: not the first one.
+    const SECOND_GRACE_MS: u64 = WRITTEN_GRACE_MS + 1;
+
+    /// The service that follows a lot without the host tells the module running its set whole
+    /// and allocates nothing: the fields it marks were made when the host declared the module.
+    /// Measured on the second missed pass, once a first has warmed what the service fills.
+    #[test]
+    fn a_missed_pass_allocates_no_field_bits() -> Result<(), Box<dyn std::error::Error>> {
+        let commands = empty_commands()?;
+        let mut service = keeper_service()?;
+        let mut host = keeper_host(&MISSED_TOLD)?;
+        let board = host.board();
+        let mut world = test_world()?;
+        let mut ctx = crate::contract::ServiceContext {
+            track: t3dd_base::TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let mut counts = Vec::new();
+        for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
+            missed_pass(&mut service, &commands, &board, grace_ms);
+            let counted = allocation_counter::measure(|| {
+                host.serve(
+                    &mut ctx,
+                    crate::host::ServeLent {
+                        settings: Some(&mut service),
+                        budget: None,
+                    },
+                );
+            });
+            counts.push(counted.count_total);
+        }
+        assert_eq!(counts.get(1), Some(&0), "{counts:?}");
+        assert_eq!(MISSED_TOLD.calls.load(Ordering::Acquire), 2);
+        assert!(MISSED_TOLD.every_field.load(Ordering::Acquire));
         Ok(())
     }
 

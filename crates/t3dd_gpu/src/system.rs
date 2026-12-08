@@ -345,32 +345,9 @@ mod tests {
     use crate::backend::RuntimeConstraints;
     use crate::model::identity::{ApiFamily, GpuApiLevel};
     use crate::model::path::{LinkSet, PathId, Technique};
-    use crate::reference::{
-        ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
-    };
+    use crate::reference::{ReferenceBackend, ReferenceDevice};
     use crate::settings::base::{GpuAdapterSettings, MetalApi};
-
-    /// What an adapter misses in these tests, and why.
-    const BELOW: FloorVerdict = FloorVerdict::Below {
-        missing: "gpu.family.apple7",
-        reason: "Mac with an Intel processor (family Mac2)",
-    };
-
-    /// An adapter `id` of `kind` and `floor`, of the column `column` carrying every link.
-    fn adapter(
-        id: u64,
-        kind: AdapterKind,
-        floor: FloorVerdict,
-        column: ApiFamily,
-    ) -> GpuAdapterInfo {
-        simulated_adapter(
-            AdapterId(id),
-            kind,
-            floor,
-            simulated_profile(column, ALL_LINKS),
-        )
-        .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"))
-    }
+    use crate::test_support::{BELOW, adapter};
 
     /// An adapter `id` of `kind` at the floor, of the column of Direct3D 12.
     fn plain(id: u64, kind: AdapterKind) -> GpuAdapterInfo {

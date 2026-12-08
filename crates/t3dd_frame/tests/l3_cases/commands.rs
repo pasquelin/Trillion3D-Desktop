@@ -4,18 +4,12 @@
 
 use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
-use t3dd_command::{
-    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-};
+use t3dd_command::{CallSource, CommandSet, HostFacts, Registry};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
     SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
 };
-
-/// The memory the process of the tests is allowed, from which the bound of the history of the
-/// registry of commands is derived.
-const TEST_MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
 
 /// The registry of commands of the tests: no command, the host of the tests, reading its
 /// deadlines on `clock` when given.
@@ -31,8 +25,8 @@ pub fn commands_on(
     directory: &'static [KnownModule],
     sets: &[&'static CommandSet],
 ) -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
-    let mut builder = RegistryBuilder::new(directory, &settings, HostFacts::for_tests());
+    let mut builder =
+        t3dd_command::test_support::test_registry_builder(directory, HostFacts::for_tests());
     if let Some(clock) = clock {
         builder.with_clock(clock);
     }

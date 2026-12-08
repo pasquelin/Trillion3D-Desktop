@@ -21,7 +21,7 @@ use t3dd_topology::{
 
 use super::attached::{AttachedRole, AttachedThread, attach, attach_player};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
-use super::post::{Placed, Poster, post, post_to_inbox};
+use super::post::{Placed, Poster, post, post_fixed_outside, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
@@ -1417,14 +1417,7 @@ impl Scheduler {
         payload: TaskPayload,
         band: Band,
     ) -> Result<(), TaskError> {
-        post(
-            &self.shared,
-            PooledTask::Fixed { kind, payload },
-            band,
-            TaskTraits::default(),
-            Poster::Outside,
-        )
-        .map(drop)
+        post_fixed_outside(&self.shared, kind, payload, band)
     }
 
     /// Posts a task of fixed payload in the inbox of the attached thread `to`: it runs it
@@ -1881,6 +1874,7 @@ mod tests {
     use core::num::NonZeroUsize;
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
     use t3dd_base::{ModuleName, NanoDuration};
@@ -1891,7 +1885,7 @@ mod tests {
     use crate::participant::worker::tests::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
-        TaskContext, TaskError, given_machine, lock,
+        TaskContext, TaskError, lock,
     };
     use crate::queue::Band;
     use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
@@ -1899,7 +1893,7 @@ mod tests {
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
     fn quiet(config: &SchedulerConfig) -> Scheduler {
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         match Scheduler::start_with(config, &topology, Box::new(NoThreads)) {
@@ -1925,7 +1919,7 @@ mod tests {
     #[test]
     fn control_applies_like_the_scheduler() {
         let scheduler = quiet(&alone());
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let control = scheduler.control();
@@ -2024,7 +2018,7 @@ mod tests {
     #[test]
     fn the_wake_is_calibrated_at_start_without_workers_of_the_frame() {
         let running = Arc::new(AtomicU32::new(0));
-        let Ok(topology) = crate::participant::given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(
@@ -2158,7 +2152,7 @@ mod tests {
     fn an_attached_thread_takes_the_turns_again_when_they_move() {
         let config = alone();
         let scheduler = quiet(&config);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let moved = config.spins_before_yield + 1;
@@ -2191,7 +2185,7 @@ mod tests {
     fn the_arena_of_an_attached_thread_follows_the_policy() {
         let mut config = alone();
         let scheduler = quiet(&config);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let words = &scheduler.shared.arena_words;
@@ -2336,7 +2330,7 @@ mod tests {
         let mut config = alone();
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -2455,7 +2449,9 @@ mod tests {
         // its half that may block, pass their most.
         let level =
             u16::try_from(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3).unwrap_or(u16::MAX);
-        let Ok(topology) = given_machine(&[("Performance", level), ("Efficiency", level)]) else {
+        let Ok(topology) =
+            CpuTopology::given_levels(&[("Performance", level), ("Efficiency", level)])
+        else {
             panic!("no topology");
         };
         let config = SchedulerConfig::default();
@@ -2482,7 +2478,7 @@ mod tests {
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
         for units in [5_000_u16, 8_192] {
-            let Ok(topology) = given_machine(&[("Performance", units)]) else {
+            let Ok(topology) = CpuTopology::given_one_level(units) else {
                 panic!("no topology");
             };
             let config = SchedulerConfig::default();
@@ -2513,7 +2509,7 @@ mod tests {
         use crate::commands::TaskSettings;
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
-        let Ok(topology) = given_machine(&[("Performance", 8_192)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
             panic!("no topology");
         };
         let written = 1_024;
@@ -2543,7 +2539,7 @@ mod tests {
         use crate::participant::TaskError;
         use t3dd_topology::plan_workers;
 
-        let Ok(topology) = given_machine(&[("Performance", 8_192)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
             panic!("no topology");
         };
         let written = 3_700;
@@ -2653,7 +2649,7 @@ mod tests {
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(&config, &topology, provider) {
@@ -2790,7 +2786,7 @@ mod tests {
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
         let mut config = alone();
         config.frame_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -2853,7 +2849,7 @@ mod tests {
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it_without_timekeeper() {
         let (scheduler, place) =
-            one_worker_of_service_on(alone(), Box::new(crate::threads::WithoutTimekeeper));
+            one_worker_of_service_on(alone(), Box::new(crate::test_support::WithoutTimekeeper));
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);
@@ -2963,7 +2959,7 @@ mod tests {
     fn grow_starts_no_worker_once_the_stop_is_written() {
         let mut config = alone();
         config.service_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(&alone(), &topology, Box::new(NativeThreads)) {
@@ -3001,7 +2997,7 @@ mod tests {
     fn stop_here_waits_for_a_task_under_way() {
         let mut config = alone();
         config.frame_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -3107,7 +3103,7 @@ mod tests {
     fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
         let mut config = alone();
         config.frame_workers = Count::Set(2);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
         let ended = Arc::new(AtomicU32::new(0));
@@ -3153,10 +3149,10 @@ mod tests {
             (Some(HostKind::Tool), ThreadClass::Economy),
             (Some(HostKind::Server), ThreadClass::Economy),
         ];
-        let Ok(one) = given_machine(&[("Performance", 4)]) else {
+        let Ok(one) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
         };
-        let Ok(two) = given_machine(&[("Performance", 4), ("Efficiency", 4)]) else {
+        let Ok(two) = CpuTopology::given_levels(&[("Performance", 4), ("Efficiency", 4)]) else {
             panic!("no topology");
         };
         assert_eq!(SchedulerConfig::default().service_class, None);

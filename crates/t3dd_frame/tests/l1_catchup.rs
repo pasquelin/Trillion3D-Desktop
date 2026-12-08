@@ -3,7 +3,7 @@
 //! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
-use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_MS, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, DropCause, LotPlan, SimSpeed, StepMode, TimeDropped,
@@ -11,6 +11,7 @@ use t3dd_frame::clock::{
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
+use t3dd_reflect::shape::Fnv;
 
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
@@ -63,7 +64,9 @@ fn on_time_for_a_second(clock: &mut TrackClock, hz: u32) {
 
 /// The real instant `lag_ms` after the next step was due.
 fn late_by(clock: &TrackClock, lag_ms: u64) -> Nanos {
-    Nanos(clock.due_at(clock.next_tick()).0 + lag_ms * NS_PER_MS)
+    clock
+        .due_at(clock.next_tick())
+        .saturating_add(NanoDuration(lag_ms * NS_PER_MS))
 }
 
 #[test]
@@ -173,7 +176,7 @@ fn resume_has_no_burst() {
     // Resuming a track already awake changes nothing: its steps keep their time.
     track.clock.complete_lot(&plan, plan.ticks);
     let due = track.clock.due_at(track.clock.next_tick());
-    track.resume(Nanos(later.0 + 1_000 * NS_PER_MS));
+    track.resume(later.saturating_add(NanoDuration(1_000 * NS_PER_MS)));
     assert_eq!(track.clock.due_at(track.clock.next_tick()), due);
 }
 
@@ -288,7 +291,7 @@ fn segment_index_never_grows() {
 #[derive(Clone, Debug, PartialEq)]
 struct FakeWorld {
     position_bits: u64,
-    fingerprint: u64,
+    fingerprint: Fnv,
 }
 
 impl FakeWorld {
@@ -303,7 +306,7 @@ impl FakeWorld {
             clock.end.0,
             plan.step.duration_ns,
         ] {
-            self.fingerprint = (self.fingerprint ^ word).wrapping_mul(0x0100_0000_01b3);
+            self.fingerprint = self.fingerprint.bytes(&word.to_le_bytes());
         }
     }
 }
@@ -320,14 +323,13 @@ fn time_scale_does_not_change_results() {
         let mut clock = TrackClock::new(rate, StepMode::Fixed, settings(rate, speed), Nanos(0));
         let mut world = FakeWorld {
             position_bits: 0.0_f64.to_bits(),
-            fingerprint: 0xcbf2_9ce4_8422_2325,
+            fingerprint: Fnv::start(),
         };
         // The conductor wakes at uneven instants, as a real one does.
         let mut now = 0;
-        let mut draw = 0x9e37_79b9_u64;
+        let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9);
         while clock.next_tick().0 < 1_000 {
-            draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            now += (draw >> 33) % (10 * NS_PER_MS) + 1;
+            now += draws.within(1, 10 * NS_PER_MS);
             let plan = clock.plan_lot(Nanos(now), 0);
             let ticks = plan
                 .ticks

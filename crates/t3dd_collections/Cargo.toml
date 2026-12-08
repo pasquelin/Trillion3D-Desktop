@@ -53,6 +53,8 @@ getrandom = { workspace = true }
 # the interleavings of the ring of numbered reads; and an arena, to show a table living in
 # one.
 [dev-dependencies]
+# The generator of numbers of the tests (`test_support::Draws`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 bumpalo = { workspace = true }

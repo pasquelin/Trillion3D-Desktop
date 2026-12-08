@@ -24,6 +24,8 @@ checksum = "21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4"
 name = "bench-runner"
 version = "0.0.0"
 dependencies = [
+ "objc2",
+ "objc2-foundation",
  "serde_json",
 ]
 
@@ -213,6 +215,17 @@ dependencies = [
  "libc",
  "raw-cpuid",
  "windows",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi",
 ]
 
 [[package]]
@@ -442,6 +455,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-efi"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
 name = "raw-cpuid"
 version = "11.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -637,6 +656,7 @@ dependencies = [
  "boxcar",
  "crossbeam-queue",
  "foldhash",
+ "getrandom",
  "hashbrown",
  "rtrb",
  "rustc-hash",
@@ -761,8 +781,9 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "rustix",
- "sysctl",
+ "t3dd_alloc",
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_math",
 ]
 

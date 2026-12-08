@@ -395,19 +395,7 @@ pub(crate) fn class_check(
     } else {
         t3dd_command::Effect::Observe
     };
-    if grants.grants(effect) {
-        return Ok(false);
-    }
-    if grants.confirms(effect) {
-        return Ok(true);
-    }
-    Err(failure(
-        t3dd_command::codes::PERMISSION_DENIED,
-        format!(
-            "this session is not granted the class {} this call needs",
-            effect.as_str()
-        ),
-    ))
+    crate::commands::admin_writes::class_admits(effect, grants)
 }
 
 // ----- setting.import ----------------------------------------------------------------------

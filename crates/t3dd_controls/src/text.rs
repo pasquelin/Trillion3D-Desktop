@@ -521,12 +521,6 @@ const HAN_SCRIPTS: [[u8; 4]; 4] = [*b"Hani", *b"Hira", *b"Kana", *b"Bopo"];
 /// system gave them before any family was put first: what each preference starts again from.
 type SystemFallbacks = [Vec<FamilyId>; HAN_SCRIPTS.len()];
 
-/// Fixed (format): the start of a digest FNV-1a of 64 bits.
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// Fixed (format): the prime of a digest FNV-1a of 64 bits.
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
 /// Fixed (format): the tag of the axis of optical size.
 const OPTICAL_SIZE: Tag = Tag::new(b"opsz");
 

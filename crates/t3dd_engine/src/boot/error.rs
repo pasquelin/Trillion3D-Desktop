@@ -1,11 +1,12 @@
 //! Why a host does not start: each refusal has its code of the domain `engine`, a message that says
 //! what is wrong and a hint that says what to do. The program writes it on its standard error and
-//! ends with a failure: nothing is served.
+//! ends with a failure: nothing is served. One code of the list is a warning, not a refusal:
+//! `engine.hash_seed_late`, said in the journal and the start goes on.
 
 use std::fmt::Write as _;
 
 pub use t3dd_base::EngineError;
-use t3dd_base::{ErrorMessage, MessageTemplate, error_codes};
+use t3dd_base::{MessageTemplate, error_codes};
 use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
 
@@ -33,6 +34,9 @@ error_codes! {
     pub SCHEDULER_REFUSED = "engine.scheduler_refused";
     /// Another host runs in the process: one at a time. Nothing of the process was touched.
     pub HOST_ALREADY_RUNNING = "engine.host_already_running";
+    /// A warning, not a refusal: seeded tables were made before the start put the seed of the
+    /// tables, each with a seed of its own. Said once per process, by the host that put it.
+    pub HASH_SEED_LATE = "engine.hash_seed_late";
 }
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
@@ -79,7 +83,7 @@ fn refused(
     template: &'static MessageTemplate,
     text: String,
 ) -> EngineError {
-    EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
+    EngineError::built(code, template, text, Vec::new())
 }
 
 /// An argument refused for `why`, the arguments the host takes, `taken`, listed.

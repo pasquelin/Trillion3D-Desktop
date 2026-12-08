@@ -1336,12 +1336,7 @@ mod tests {
         use crate::tape::format::BufferCopy;
         use crate::tape::recorder::PassHeader;
 
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region,
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, region);
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

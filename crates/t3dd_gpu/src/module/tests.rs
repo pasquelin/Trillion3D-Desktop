@@ -10,14 +10,12 @@ use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::test_support::CommandGate;
+use t3dd_command::test_support::{CommandGate, listen};
 use t3dd_command::{
-    CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope, HostFacts, Plan,
-    Registry, RegistryBuilder, Status,
+    CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, Status,
 };
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
-use t3dd_journal::test_support::TextSearch;
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -40,9 +38,10 @@ use crate::model::identity::{
 };
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
-    SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
+    SIMULATED_BUDGET_BYTES, simulated_profile,
 };
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
+use crate::test_support::BELOW;
 
 /// What a test gives back: a failure is said by its message.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -64,21 +63,9 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// The track of the tests.
 const TRACK: TrackId = TrackId::from_raw(0);
 
-/// What an adapter under the floor misses in these tests, and why.
-const BELOW: FloorVerdict = FloorVerdict::Below {
-    missing: "gpu.family.apple7",
-    reason: "Mac with an Intel processor (family Mac2)",
-};
-
 /// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
 fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
-    simulated_adapter(
-        AdapterId(id),
-        kind,
-        floor,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"))
+    crate::test_support::adapter(id, kind, floor, ApiFamily::Vulkan)
 }
 
 /// The reference backend over `adapters`, boxed.
@@ -156,13 +143,7 @@ fn facts_of(host: &ModuleHost) -> FactSet {
     published
 }
 
-/// Fixed (structure): the memory allowed to the process of the tests, in bytes.
-const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
-
-/// The settings of the commands of the tests.
-fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES)
-}
+use t3dd_command::test_support::test_registry_builder;
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
@@ -170,10 +151,8 @@ const STEPS_PER_SECOND: u32 = 120;
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
 fn commands() -> Outcome<Arc<Registry>> {
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(
+    let mut builder = test_registry_builder(
         DIRECTORY,
-        &settings,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -565,33 +544,13 @@ static NO_DRIVER: GpuModule = GpuModule::new(
     None,
 );
 
-/// Fixed (structure): the drains a search of the journal waits for, each one not overlapping
-/// another: the second starts after the first has ended, past any record written before the
-/// search.
-const DRAINS_BEFORE_SEARCH: u32 = 2;
-
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
 pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
-    let start = Instant::now();
-    let mut drained = 0;
-    while drained < DRAINS_BEFORE_SEARCH {
-        if start.elapsed() > WAIT_LIMIT {
-            return Err("the journal was never drained".into());
-        }
-        if t3dd_journal::drain().busy {
-            std::thread::yield_now();
-        } else {
-            drained += 1;
-        }
+    if !t3dd_journal::test_support::settle_within(WAIT_LIMIT) {
+        return Err("the journal was never drained".into());
     }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(channel),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut search = TextSearch::new(text);
-    t3dd_journal::read_after(after, &filter, &mut search);
-    Ok(search.found)
+    Ok(t3dd_journal::test_support::count_after(after, Some(channel), text).0)
 }
 
 /// Fixed (format): the channel of the journal of the host of the modules.
@@ -1300,10 +1259,8 @@ fn host_with_commands(
         host_values(MAX_DEDICATED_THREADS),
         clock,
     )?;
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(
+    let mut builder = test_registry_builder(
         DIRECTORY,
-        &settings,
         HostFacts {
             capabilities,
             ..HostFacts::for_tests()
@@ -1795,10 +1752,7 @@ mod objects_served {
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
-    use t3dd_settings::{
-        EntryValue, ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
-        Source, WriteRequest,
-    };
+    use t3dd_settings::{EntryValue, ReplyOutcome, SettingValue, SettingsBuilder, Source};
 
     use super::*;
     use crate::backend::objects::GrowthRefusal;
@@ -1880,12 +1834,11 @@ mod objects_served {
         fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
             let written = self.settings.apply(
                 WRITE_INVOCATION,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Name(Box::from(name)),
-                    value: EntryValue::Value(value),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                t3dd_settings::test_support::named_write(
+                    Source::Session,
+                    name,
+                    EntryValue::Value(value),
+                ),
             );
             if !matches!(written, ReplyOutcome::Written(Ok(_))) {
                 return Err(format!("{name}: {written:?}").into());
@@ -2499,11 +2452,9 @@ mod objects_served {
         let wait = WatchOptions::default()
             .close_wait_ms()
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-        let deadline = Instant::now() + wait;
-        while weak.strong_count() > holders && Instant::now() < deadline {
-            std::thread::sleep(END_PAUSE);
-        }
-        weak.strong_count() <= holders
+        t3dd_base::test_support::until_within(wait, END_PAUSE, &mut || {
+            weak.strong_count() <= holders
+        })
     }
 
     /// What the ends of the devices of `closed_ends_noted` and of their systems say.
@@ -2630,12 +2581,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let device = device_of(ctx.world)?;
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         // Every chunk held: a pass is refused, and the next service point grows the reservoir.
         let holders = (0..device.tape_chunks().free)
             .map(|_| device.begin_copy(&header))
@@ -2847,11 +2793,11 @@ mod objects_served {
         assert!(!woken.load(Ordering::SeqCst));
         // Reached: the watcher wakes it.
         realization.simulate_progress(main, value);
-        let deadline = Instant::now() + ASK_BOUND;
-        while !woken.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(ASK_PAUSE);
-        }
-        assert!(woken.load(Ordering::SeqCst));
+        assert!(t3dd_base::test_support::until_within(
+            ASK_BOUND,
+            ASK_PAUSE,
+            &mut || woken.load(Ordering::SeqCst)
+        ));
         sleeper.join().map_err(|_| "the sleeper ends")?;
         drop(device);
         running.stop();
@@ -3481,7 +3427,7 @@ mod objects_served {
     /// What a test hears of the two topics of the memory, subscribed before anything is
     /// emitted.
     struct Heard {
-        topics: [TopicId; 2],
+        topics: Vec<TopicId>,
         sorter: EventSorter,
         last: u64,
     }
@@ -3489,16 +3435,11 @@ mod objects_served {
     impl Heard {
         /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
         fn of(registry: &Registry) -> Outcome<Self> {
-            let topic = |name: &str| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| format!("no topic {name}"))
-            };
-            let topics = [topic(PRESSURE_CHANGED.name)?, topic(TRIMMED.name)?];
-            registry
-                .subscribe(SourceId::live(1), &topics)
-                .ok_or("the subscription was refused")?;
-            let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+            let (topics, sorter) = listen(
+                registry,
+                &[PRESSURE_CHANGED.name, TRIMMED.name],
+                SourceId::live(1),
+            )?;
             Ok(Self {
                 topics,
                 sorter,
@@ -3718,10 +3659,8 @@ mod objects_served {
     fn a_registry_without_the_topics_of_the_module_fails_its_preparation() -> Outcome {
         let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
-        let settings = command_settings();
-        let mut builder = RegistryBuilder::new(
+        let mut builder = test_registry_builder(
             DIRECTORY,
-            &settings,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -3753,10 +3692,8 @@ mod objects_served {
             host_values(MAX_DEDICATED_THREADS),
             MonotonicClock::start(),
         )?;
-        let settings = command_settings();
-        let mut builder = RegistryBuilder::new(
+        let mut builder = test_registry_builder(
             DIRECTORY,
-            &settings,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -3989,12 +3926,7 @@ mod objects_served {
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
         let buffer = device.create_buffer(&buffer_desc(16), None)?;
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let mut pass = device.begin_copy(&header)?;
         let whole = BufferRange {
             buffer: BufferRef::Buffer(buffer),

@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
-use t3dd_ecs::{AuthorityCheck, FrozenTypes};
+use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
 use t3dd_frame::step::{OwnedStepTarget, StepSystem};
-use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
+use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
 pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
@@ -125,6 +125,10 @@ enum Phase {
 struct Hosted {
     present: &'static PresentModule,
     declarations: ModuleDeclarations,
+    /// The fields of each of its sets of settings, every one marked, in the order of
+    /// `ModuleDeclarations::setting_sets`: made once at the declaration, lent to each notice
+    /// that tells a set whole (its installation, a pass missed), which allocates none.
+    every_field: Vec<FieldBits>,
     presence: ModulePresence,
     phase: Phase,
     /// What its installation registered, emptied by its stop.
@@ -334,9 +338,15 @@ impl ModuleHost {
                 .map_err(|error| step_failed("declare", module.present.name, &error))?;
             // One place per offer it declares, made here.
             let offered = vec![None; declarations.offered().len()];
+            let every_field = declarations
+                .setting_sets()
+                .iter()
+                .map(|set| FieldBits::all(set.settings.len()))
+                .collect();
             modules.push(Hosted {
                 present: module.present,
                 declarations,
+                every_field,
                 presence: ModulePresence::new_absent(),
                 phase: Phase::Off,
                 record: StartOutput::new(),
@@ -629,6 +639,21 @@ impl ModuleHost {
     pub fn declarations(&self) -> HostDeclarations<'_> {
         HostDeclarations {
             modules: self.modules.iter(),
+        }
+    }
+
+    /// Declares to `types` the types of each module present, switched on or not, in the order
+    /// of the start: its components, then its resources and events. What the facade declares
+    /// before the freeze of the types of the main world, after those of the engine; written
+    /// once, for the facade and for the hosts of the tests.
+    pub fn declare_types(&self, types: &mut TypeRegistry) {
+        for module in &self.modules {
+            for set in module.declarations.component_sets() {
+                types.declare(set);
+            }
+            for set in module.declarations.resource_sets() {
+                types.declare_resources(set);
+            }
         }
     }
 
@@ -1091,13 +1116,11 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NanoDuration};
-    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
+    use t3dd_base::{EngineError, HostKind, HostSet, NanoDuration};
 
     use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
-    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
     use crate::prepare::PrepareContext;
 
     /// The values the hosts of the tests run with.
@@ -1115,23 +1138,14 @@ mod test_kit {
 
     /// A frozen registry of the commands, without a command.
     pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        Ok(RegistryBuilder::new(&[], &settings, HostFacts::for_tests()).freeze()?)
+        Ok(t3dd_command::test_support::test_registry(&[], Vec::new())?)
     }
 
     /// An empty world, on a machine given rather than read.
     pub(super) fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
-        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
-        Ok(t3dd_ecs::World::new(&types, &rules)?)
+        Ok(t3dd_ecs::test_support::test_world(
+            t3dd_ecs::TypeRegistry::new(),
+        )?)
     }
 
     /// A module of the tests that declares what `declare` gives and is never prepared: its
@@ -1167,23 +1181,16 @@ mod test_kit {
         switched_on: bool,
     ) -> PresentModule {
         PresentModule {
-            name: ModuleName(name),
-            extra_domains: &[],
-            requires,
-            hosts: HostSet::of(&[HostKind::Game]),
-            switch_needs_admin: false,
-            needs: &[],
             initial_state: InitialState {
                 development: switched_on,
                 shipped: switched_on,
             },
-            module,
-            reloadable: false,
-            fingerprint: LoadFingerprint {
-                toolchain: [0; FINGERPRINT_PART_BYTES],
-                build_options: [0; FINGERPRINT_PART_BYTES],
-                api_catalog: [0; FINGERPRINT_PART_BYTES],
-            },
+            ..crate::test_support::present_module(
+                name,
+                requires,
+                HostSet::of(&[HostKind::Game]),
+                module,
+            )
         }
     }
 }

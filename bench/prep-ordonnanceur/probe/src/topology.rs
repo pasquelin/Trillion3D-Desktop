@@ -14,9 +14,9 @@
 //! allocations per key. The values read are published too: E2 compares them with the low power
 //! mode on. Nothing here changes the low power mode or any setting of the system: it is read.
 
-use crate::args::Args;
 use crate::platform;
 use crate::stats::{allocations, summary};
+use bench_runner::arguments::Args;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -116,7 +116,7 @@ fn time(reads: usize, warmup: usize, batch: usize, read: &mut dyn FnMut() -> boo
     })
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
+pub fn run(args: &Args) -> Result<Value, String> {
     let reads: usize = args.value("reads")?;
     let warmup: usize = args.value("warmup-reads")?;
     let batch: usize = args.value("batch-reads")?;
@@ -180,7 +180,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "sysctl_all_level_keys": time(reads, warmup, 1, &mut || Keys::open(&start_up_names).read()),
             "sysctl_perflevel0_logicalcpu": time(reads, warmup, 1, &mut || level0.read()),
             "full_reread": time(reads, warmup, 1, &mut || reread(&available)),
-            "class_read_back": time(reads, warmup, batch, &mut || black_box(platform::read_class_raw()) != i64::MIN as isize),
+            "class_read_back": time(reads, warmup, batch, &mut || black_box(bench_runner::thread_class_raw()) != i64::MIN as isize),
             "thermal_state": time(reads, warmup, batch, &mut || black_box(platform::thermal_state_raw()) >= 0),
             "low_power_mode": time(reads, warmup, batch, &mut || { black_box(platform::low_power_mode()); true }),
             "active_processor_count": time(reads, warmup, batch, &mut || black_box(platform::active_processors()) > 0),

@@ -75,11 +75,11 @@ impl MemoryAccount {
     }
 
     /// Counts a block that changed size, from `before` to `after` bytes: a frame buffer that
-    /// grew or was trimmed, an arena whose chunks changed. Nothing when the size is the
-    /// same. Never touches the count of blocks: a block counts once, from the creation of
-    /// its owner to its destruction (`block_taken`, `block_given_back`), zero bytes
-    /// included.
-    pub(crate) fn block_resized(self, before: usize, after: usize) {
+    /// grew or was trimmed, an arena whose chunks changed, a list of an owner outside this
+    /// crate. Nothing when the size is the same. Never touches the count of blocks: a block
+    /// counts once, from the creation of its owner to its destruction (`block_taken`,
+    /// `block_given_back`), zero bytes included.
+    pub fn block_resized(self, before: usize, after: usize) {
         if before == after {
             return;
         }

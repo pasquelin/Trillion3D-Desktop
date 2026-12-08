@@ -17,36 +17,20 @@ fn written(read: Result<Value, String>) -> Value {
     }
 }
 
-/// The page of the memory, from the text of `getconf PAGESIZE`, or why none.
-fn page_from_getconf(text: Result<String, String>) -> Result<u64, String> {
-    let text = text.map_err(|e| format!("getconf PAGESIZE: {e}"))?;
-    match text.trim().parse::<u64>() {
-        Ok(page) if page > 0 => Ok(page),
-        _ => Err(format!(
-            "getconf PAGESIZE gave '{text}', not a page in bytes"
-        )),
-    }
-}
-
-/// The physical memory, in bytes, from the text of a reading, or why none.
-fn memory_from(text: Result<String, String>, how: &str) -> Result<u64, String> {
-    let text = text.map_err(|e| format!("{how}: {e}"))?;
-    match text.trim().parse::<u64>() {
-        Ok(bytes) if bytes > 0 => Ok(bytes),
-        _ => Err(format!("{how} gave '{text}', not a size in bytes")),
-    }
-}
-
 /// The physical memory of this machine: `sysctl -n hw.memsize` on macOS; elsewhere the pages of
 /// the memory times their size (`getconf _PHYS_PAGES`, `getconf PAGESIZE`). How it was read.
 fn memory(page: &Result<u64, String>) -> (Result<u64, String>, &'static str) {
     if cfg!(target_os = "macos") {
         let how = "sysctl -n hw.memsize";
         let read = bench_runner::text("sysctl", &["-n", "hw.memsize"]);
-        (memory_from(read, how), how)
+        (bench_runner::bytes_from(read, how, "a size"), how)
     } else {
         let how = "getconf _PHYS_PAGES times getconf PAGESIZE";
-        let pages = memory_from(bench_runner::text("getconf", &["_PHYS_PAGES"]), how);
+        let pages = bench_runner::bytes_from(
+            bench_runner::text("getconf", &["_PHYS_PAGES"]),
+            how,
+            "a size",
+        );
         let bytes = match (pages, page) {
             (Ok(pages), Ok(page)) => pages
                 .checked_mul(*page)
@@ -153,7 +137,7 @@ fn caches_of(
 pub fn traits() -> Value {
     let on_macos = cfg!(target_os = "macos");
     let parallelism = std::thread::available_parallelism().map(usize::from);
-    let page = page_from_getconf(bench_runner::text("getconf", &["PAGESIZE"]));
+    let page = bench_runner::page_by_getconf();
     let (memory, memory_read_with) = memory(&page);
     // On macOS, the bench reads the line itself, and writes it in every cache.
     let bench_line = on_macos.then(bench_runner::cache_line_by_sysctl);
@@ -185,7 +169,7 @@ pub fn traits() -> Value {
         "cache_line_bytes": written(cache_line.map(|l| json!(l))),
         "cache_line_read_with": if on_macos { CACHE_LINE_ON_MACOS } else { CACHE_LINE_ELSEWHERE },
         "page_bytes": written(page.map(|p| json!(p))),
-        "page_read_with": "getconf PAGESIZE",
+        "page_read_with": bench_runner::PAGE_READ_WITH,
         "memory_bytes": written(memory.map(|m| json!(m))),
         "memory_read_with": memory_read_with,
     })
@@ -196,18 +180,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_is_read_or_said_unread() {
-        assert_eq!(page_from_getconf(Ok("16384\n".into())), Ok(16384));
-        assert!(page_from_getconf(Ok("".into())).is_err());
-        assert!(page_from_getconf(Err("no getconf".into())).is_err());
+    fn a_trait_is_read_or_said_unread() {
         assert_eq!(written(Err("why".into()))["read"], false);
         assert_eq!(written(Ok(json!(4)))["value"], 4);
-        assert_eq!(
-            memory_from(Ok("34359738368\n".into()), "x"),
-            Ok(34_359_738_368)
-        );
-        assert!(memory_from(Ok("0".into()), "x").is_err());
-        assert!(memory_from(Err("none".into()), "x").is_err());
     }
 
     /// A cache whose size or line `gdt-cpus` read as 0 is unread; the bench's line, where it reads

@@ -2075,12 +2075,7 @@ pub(crate) mod tests {
         let (main_last, main_each) = (buffer(&device, 1), buffer(&device, 4));
         let (copy_last, copy_each) = (buffer(&device, 1), buffer(&device, 4));
         let empty = || {
-            let header = PassHeader {
-                pass: 9,
-                queue: QueueRole::Main,
-                region: PassRegion::without(),
-                accesses: &[],
-            };
+            let header = PassHeader::main(9, PassRegion::without());
             let tape = device
                 .begin_copy(&header)
                 .and_then(crate::tape::recorder::PassRecorder::finish)
@@ -2118,12 +2113,7 @@ pub(crate) mod tests {
         last: BufferId,
         each: BufferId,
     ) -> ImageTape {
-        let header = PassHeader {
-            pass: rank + 1,
-            queue: role,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::on(rank + 1, role, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2405,12 +2395,7 @@ pub(crate) mod tests {
         device: &GpuDevice,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2892,12 +2877,7 @@ pub(crate) mod tests {
 
     /// A tape of an empty pass of copies on `role`.
     fn empty_tape(device: &GpuDevice, role: QueueRole) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: role,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::on(1, role, PassRegion::without());
         device
             .begin_copy(&header)
             .and_then(crate::tape::recorder::PassRecorder::finish)
@@ -2937,12 +2917,7 @@ pub(crate) mod tests {
             load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
             store: StoreAction::Store,
         }];
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let clear = device
             .begin_render(
                 &RenderPassDesc {
@@ -3087,12 +3062,7 @@ pub(crate) mod tests {
         pass: u32,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        let header = PassHeader {
-            pass,
-            queue: role,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::on(pass, role, PassRegion::without());
         let mut recorder = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -3569,12 +3539,7 @@ pub(crate) mod tests {
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a lease: {error}"));
         let lease = {
-            let header = PassHeader {
-                pass: 40,
-                queue: QueueRole::Main,
-                region: leased.pass_region(),
-                accesses: &[],
-            };
+            let header = PassHeader::main(40, leased.pass_region());
             let mut pass = device
                 .begin_copy(&header)
                 .unwrap_or_else(|error| panic!("a pass: {error}"));

@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_command::HostFacts;
+use t3dd_command::test_support::local_person;
 
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
@@ -26,8 +27,8 @@ use l4_holds::{family_of_thread, hold};
 use released::Released;
 use t3dd_base::{HasErrorCode, HostKind, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Grants, JobPriority,
-    JobReport, JobStep, Registry, RegistryBuilder, Status, command_set,
+    CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
+    RegistryBuilder, Status, command_set,
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobHandle, JobSpawner,
@@ -148,7 +149,10 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 fn registry(
     scheduler: &Scheduler,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    registry_of(scheduler, &CommandSettingsValues::with_rules(None, 1 << 30))
+    registry_of(
+        scheduler,
+        &t3dd_command::test_support::test_command_settings(),
+    )
 }
 
 /// A registry of the foundation and of `demo` with `settings`, run by the jobs of
@@ -166,17 +170,6 @@ fn registry_of(
     Ok(registry)
 }
 
-/// A source of calls of the tests.
-fn source() -> CallSource {
-    CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    )
-}
-
 /// Starts the job of `command`: its envelope says it is pending.
 fn start(registry: &Registry, source: &mut CallSource, command: &str) -> bool {
     registry
@@ -190,7 +183,7 @@ fn command_job_never_on_frame_worker() {
     within(|| {
         let scheduler = Scheduler::start(&workers(3, 2), &one_level(8))?;
         let registry = registry(&scheduler)?;
-        let mut source = source();
+        let mut source = local_person(false);
         let commands = ["demo.bake.run", "demo.import.run", "demo.index.run"];
         for command in commands {
             assert!(
@@ -225,7 +218,7 @@ fn registry_gone_drops_its_jobs() {
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
-        let mut source = source();
+        let mut source = local_person(false);
         assert!(start(&registry, &mut source, "demo.index.run"));
         assert_eq!(scheduler.status().jobs.in_use, 1);
         drop(source);
@@ -692,7 +685,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
     within(|| {
         let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
         let registry = registry(&scheduler)?;
-        let mut source = source();
+        let mut source = local_person(false);
         let envelope = registry
             .call(&mut source, CallRequest::json("demo.watch.run", "{}"))
             .ready()
@@ -748,10 +741,12 @@ struct GatedSteps {
 impl SteppedJob for GatedSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         if !self.inside.swap(true, Ordering::AcqRel) {
-            let since = std::time::Instant::now();
-            while !self.gate.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let gate = &self.gate;
+            let _gated = t3dd_base::test_support::until_within(
+                Duration::from_secs(10),
+                Duration::from_millis(1),
+                &mut || gate.load(Ordering::Acquire),
+            );
         }
         self.families
             .lock()
@@ -1128,7 +1123,7 @@ fn a_panicking_job_step_keeps_its_worker() {
             // A job of a command never runs on a frame worker: the worker of service alone.
             let registry = (service > 0).then(|| registry(&scheduler)).transpose()?;
             if let Some(registry) = &registry {
-                let mut source = source();
+                let mut source = local_person(false);
                 assert!(start(registry, &mut source, "demo.fall.run"));
                 assert!(
                     until(|| scheduler.status().jobs.in_use == 0),
@@ -1163,10 +1158,10 @@ fn a_panicking_command_job_answers_its_caller() {
         let mut config = workers(0, 1);
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let mut settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let mut settings = t3dd_command::test_support::test_command_settings();
         settings.job_max_running = 1;
         let registry = registry_of(&scheduler, &settings)?;
-        let mut source = source();
+        let mut source = local_person(false);
         // Each job that ended adds one line naming the command, and one only.
         for (jobs_done, round) in (1_usize..).zip(["first", "second"]) {
             let pending = registry

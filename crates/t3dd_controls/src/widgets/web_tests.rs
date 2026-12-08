@@ -8,10 +8,7 @@ use crate::canvas::Canvas;
 
 /// The pixels of `rect` on `canvas`.
 fn seen(canvas: &Canvas, rect: Rect) -> Vec<Option<crate::canvas::Pixel>> {
-    (rect.x..rect.right())
-        .flat_map(|x| (rect.y..rect.bottom()).map(move |y| (x, y)))
-        .map(|(x, y)| canvas.pixel(x, y))
-        .collect()
+    canvas.pixels_of((rect.x, rect.y, rect.w, rect.h))
 }
 
 /// Whether something else than `ground` is drawn in `rect` of `canvas`.

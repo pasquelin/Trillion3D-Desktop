@@ -473,9 +473,10 @@ mod tests {
         line: widgets::Rect,
         (from, to): (i64, i64),
     ) -> Vec<t3dd_controls::canvas::Pixel> {
-        (from..to)
-            .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
-            .filter_map(|(x, y)| canvas.pixel(x, y))
+        canvas
+            .pixels_of((from, line.y, to - from, line.h))
+            .into_iter()
+            .flatten()
             .collect()
     }
 

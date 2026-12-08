@@ -10,13 +10,13 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
     PlayerChange, PlayerTable, Registry, Status,
 };
-use t3dd_ecs::{Component, EcsRules, ReflectedValues, World, system};
+use t3dd_ecs::{Component, ReflectedValues, World, system};
 use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
@@ -30,11 +30,12 @@ use super::global::{calls_source, served_tally_rig};
 use super::service::home_service;
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
-    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, spent, tally_commands,
+    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
     tally_registry,
 };
+use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::{session_write, test_facts_with_l1d};
+use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
@@ -56,7 +57,7 @@ const SMALL_L1D_BYTES: u32 = 4 * 1024;
 fn tally_world_of(rows: u32) -> World {
     let mut world = world_of(
         &tally_registry(),
-        &EcsRules::with_rules(test_facts_with_l1d(SMALL_L1D_BYTES)),
+        &t3dd_ecs::test_support::test_rules_with_l1d(SMALL_L1D_BYTES),
     );
     if let Err(error) = world.insert_resource(Tally::default()) {
         panic!("the tally: {error}");
@@ -465,7 +466,7 @@ fn track_without_commands_skips_the_boundary() {
             Ok(graph) => graph,
             Err(error) => panic!("{error}"),
         };
-        let names: Vec<&str> = graph.spec().nodes.iter().map(|node| node.name).collect();
+        let names = node_names(&graph);
         assert!(!names.contains(&"frame.step.boundary_reads"), "{names:?}");
         // A track whose table is not opened: its steps play, its calls are refused at the gate,
         // its world is never touched.
@@ -638,16 +639,6 @@ fn open_boundary_refuses_a_track_without_commands() {
         );
         assert!(!bench.rig.home_lot(track).boundary.is_open());
     });
-}
-
-/// `read_boundary`, but a budget of `SPENT_PERMILLE` written is spent as soon as its boundary
-/// begins (`spent`).
-fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
-    let (budget, limits) = read_boundary(world, rate);
-    if budget.budget_permille != SPENT_PERMILLE {
-        return (budget, limits);
-    }
-    (spent(budget), limits)
 }
 
 #[test]
@@ -916,10 +907,10 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         let write = session_write("trial.track.weight@main", value);
         assert!(home_service(&mut rig).push(write).is_ok());
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(u64::from(round) * STEP_120)));
     }
     let quiet = u64::from(HOOK_ROUNDS);
-    let at = |step: u64| Nanos(start.0 + step * STEP_120);
+    let at = |step: u64| start.saturating_add(NanoDuration(step * STEP_120));
     for step in quiet..quiet + QUIET_WARM {
         rig.settle(at(step));
     }

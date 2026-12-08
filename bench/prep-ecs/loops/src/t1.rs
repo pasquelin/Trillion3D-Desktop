@@ -128,6 +128,15 @@ pub struct Slot {
     pub row: u32,
 }
 
+/// The archetype and the row of the live entity `h` in the table `entities`: the one reading
+/// of the worlds of T1, T1b and the segmented world.
+#[inline(always)]
+pub fn locate(entities: &[Slot], h: Handle) -> Option<(usize, usize)> {
+    let slot = entities.get(h.index as usize)?;
+    (slot.generation == h.generation && slot.archetype != DEAD)
+        .then_some((slot.archetype as usize, slot.row as usize))
+}
+
 /// The archetype of a free slot.
 pub const DEAD: u32 = u32::MAX;
 
@@ -901,9 +910,7 @@ impl World {
     /// The archetype and the row of a live entity.
     #[inline(always)]
     pub fn locate(&self, h: Handle) -> Option<(usize, usize)> {
-        let slot = self.entities.get(h.index as usize)?;
-        (slot.generation == h.generation && slot.archetype != DEAD)
-            .then_some((slot.archetype as usize, slot.row as usize))
+        locate(&self.entities, h)
     }
 
     /// Removes row `row` of `archetype` from the entity column, fixing the slot of the entity

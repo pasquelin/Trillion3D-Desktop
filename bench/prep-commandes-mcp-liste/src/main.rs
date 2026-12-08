@@ -36,7 +36,7 @@
 
 use bench_runner::{Bench, Context, Gap, Stop, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Level, Scratch, joined, list_setting, metric, numbers_setting,
+    self as common, Build, EmptyList, Level, Scratch, list_setting, metric, numbers_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -194,7 +194,7 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
         ("scratch", scratch.display().to_string()),
         ("servers", p.servers.join(",")),
         ("transports", p.transports.join(",")),
-        ("tools", joined(&p.tools)),
+        ("tools", bench_runner::joined(&p.tools, ",")),
         ("kinds", p.kinds.join(",")),
         ("requests", requests.to_string()),
         ("warmup", p.warmup.to_string()),

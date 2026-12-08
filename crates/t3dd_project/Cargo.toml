@@ -40,5 +40,11 @@ serde_json = { workspace = true }
 toml_edit = { workspace = true }
 memchr = { workspace = true }
 
+[dev-dependencies]
+# The check of the list of error codes (`test_support::codes_are_distinct_in`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The check of the settings marked admin (`test_support::all_marked_admin`).
+t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
+
 [lints]
 workspace = true

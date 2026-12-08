@@ -232,15 +232,7 @@ impl From<TaskError> for GraphError {
 
 #[cfg(test)]
 mod tests {
-    use super::{GraphError, Spaced, codes};
-
-    #[test]
-    fn codes_are_distinct_and_in_the_domain_task() {
-        for (at, code) in codes::ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "task");
-            assert!(codes::ALL[at + 1..].iter().all(|other| other != code));
-        }
-    }
+    use super::{GraphError, Spaced};
 
     /// A bound in a message is written as the docs write it.
     #[test]

@@ -17,6 +17,15 @@ use t3dd_base::RawHandle;
 
 pub use bundle::{BundleVisitor, ComponentBundle, ReflectedValues};
 
+/// Where the entry of the entity index `index` lies in a table cut in parts of `per_part`
+/// entries (at least one): its part, and its place in the part. The table of the entities and
+/// the tables of pages index their entries so.
+fn part_and_place(index: u32, per_part: u32) -> (usize, usize) {
+    let part = usize::try_from(index / per_part).unwrap_or(usize::MAX);
+    let at = usize::try_from(index % per_part).unwrap_or(usize::MAX);
+    (part, at)
+}
+
 t3dd_base::define_handle! {
     /// The handle of an entity: an index and a generation, eight bytes, `Option` included.
     /// Every read by a handle compares the generation: a handle whose entity was destroyed

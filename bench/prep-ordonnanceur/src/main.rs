@@ -35,8 +35,7 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, command_line, output_of, recorded_versions,
-    text_in,
+    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, output_of, recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -46,33 +45,10 @@ use std::time::{Duration, Instant};
 
 /// The folder of the measured program, relative to the root, and its build folder.
 const PROBE: &str = "bench/prep-ordonnanceur/probe";
-const PROBE_TO_ROOT: &str = "../../..";
 const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
 const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
 /// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
-
-/// Runs the Cargo build `args` in `folder`, its output kept in `log`; the seconds it took,
-/// from the start of Cargo to its end. `what` names the build in an error.
-fn cargo_build(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
-    let started = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = started.elapsed().as_secs_f64();
-    let mut text = output.stdout;
-    text.extend(output.stderr);
-    std::fs::write(log, &text).map_err(|e| failed(log, e))?;
-    if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "{what} failed; its log: {}",
-            log.display()
-        )));
-    }
-    Ok(seconds)
-}
 
 /// A failure on `path`.
 fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
@@ -253,24 +229,17 @@ impl PrepOrdonnanceur {
 
 /// The arguments of the build of the probe, run in its folder.
 fn probe_build_args() -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{PROBE_TO_ROOT}/{PROBE_BUILD}"),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    args
+    bench_runner::release_build_args_with(
+        &bench_runner::back_to_root(PROBE, PROBE_BUILD),
+        bench_runner::named_level_config(PROBE_CPU),
+        &PINNED_RELEASE,
+        "",
+    )
 }
 
 /// The build of the probe, as a line that runs again from the root of the repository.
 fn replay_probe_build() -> String {
-    let mut words = vec!["cargo".to_owned()];
-    words.extend(probe_build_args());
-    format!("(cd {PROBE} && {})", command_line(&words))
+    bench_runner::replay_in(PROBE, probe_build_args())
 }
 
 fn probe_program(root: &Path) -> PathBuf {
@@ -1151,9 +1120,7 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        let recorded = bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?;
+        let recorded = bench_runner::rust_build_environment_or_stop()?;
         let mut written = p.to_json();
         written["build_environment"] = json!(recorded);
         self.params = Some(p);
@@ -1170,7 +1137,7 @@ impl Bench for PrepOrdonnanceur {
             "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
         eprintln!("prep-ordonnanceur: building the probe");
-        cargo_build(
+        bench_runner::logged_cargo(
             &folder,
             &probe_build_args(),
             &context.raw.join("build-probe.log"),
@@ -1293,14 +1260,6 @@ mod tests {
                 None
             );
         }
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_probe() {
-        assert_eq!(
-            PROBE_TO_ROOT.split('/').count(),
-            Path::new(PROBE).components().count()
-        );
     }
 
     #[test]

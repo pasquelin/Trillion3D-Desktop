@@ -186,6 +186,11 @@ pub(crate) fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
         .clamp(*range.start(), *range.end())
 }
 
+/// The largest power of two at most `value`; 0 for 0: a size rounded down to a power of two.
+pub(crate) fn power_of_two_at_most(value: u64) -> u64 {
+    value.checked_ilog2().map_or(0, |power| 1_u64 << power)
+}
+
 /// W, the bytes of the worst image: `commands` commands of `TYPICAL_COMMAND_WORDS` words.
 fn worst_image_bytes(commands: u32) -> u64 {
     u64::from(commands).saturating_mul(u64::from(TYPICAL_COMMAND_WORDS * WORD_BYTES))
@@ -232,8 +237,10 @@ pub(crate) fn chunk_bytes_of(ceiling: Option<u64>, commands: u32, tapes: u32) ->
     };
     let average = worst_image_bytes(commands) / u64::from(tapes.max(1));
     let share = ceiling.min(average);
-    let power = share.checked_ilog2().map_or(0, |power| 1_u64 << power);
-    count_within(power, CHUNK_BYTES_LOWEST..=CHUNK_BYTES_HIGHEST)
+    count_within(
+        power_of_two_at_most(share),
+        CHUNK_BYTES_LOWEST..=CHUNK_BYTES_HIGHEST,
+    )
 }
 
 /// `gpu.tape.chunk_bytes` on the facts and the settings the view reads: `chunk_bytes_of` under

@@ -625,7 +625,7 @@ impl ObjectOptions {
             heap.block_bytes,
             || {
                 let share = budget / u64::from(blocks_per_budget);
-                share.checked_ilog2().map_or(0, |power| 1 << power)
+                crate::settings::tape::power_of_two_at_most(share)
             },
         )?;
         let dedicated_min_bytes = dedicated_min_rule(

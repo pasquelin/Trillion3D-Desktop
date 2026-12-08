@@ -70,16 +70,10 @@ const ASKED: u32 = SOME_STAGE | EVERY_STAGE;
 /// `u16` identifier, up to `u16::MAX`, need `u16::BITS + 1` segments.
 const SEGMENTS: usize = u16::BITS as usize + 1;
 
-/// The segment of the place `place`, and the place in it.
+/// The segment of the place `place`, and the place in it: segments of 1, 2, 4… flags.
 #[inline]
 fn segment_of(place: usize) -> (usize, usize) {
-    let counted = place.saturating_add(1);
-    let segment = counted.ilog2();
-    // `counted` is at least `2^segment`, its leading bit.
-    (
-        usize::try_from(segment).unwrap_or(usize::MAX),
-        counted - (1_usize << segment),
-    )
+    t3dd_collections::doubling_segment(place, 1)
 }
 
 /// The table of the image requests of one conductor: shared by every handle it gave, read by the

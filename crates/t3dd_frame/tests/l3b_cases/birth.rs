@@ -8,9 +8,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{Nanos, PlayerId, Rate, TrackId};
+use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
-use t3dd_ecs::{AuthorityCheck, EcsRules, WorldId};
+use t3dd_ecs::{AuthorityCheck, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
@@ -26,7 +26,7 @@ use super::tally::{
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
 };
-use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
+use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::settings::key;
 use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, service_lots, spec, within};
 
@@ -128,7 +128,7 @@ fn tally_types() -> t3dd_ecs::FrozenTypes {
 /// compiled for `compiled_for`, or for the identity reserved when it is `None`.
 fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> TrackBirth {
     let types = tally_types();
-    let rules = EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES));
+    let rules = test_rules();
     let reserved = WorldId::reserve();
     let target = StepTarget {
         world: compiled_for.unwrap_or_else(|| reserved.id()),
@@ -185,7 +185,10 @@ fn born_track_has_its_graphs_before_step_0() {
         ));
         sim.resume(start);
         for step in 0..3 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         assert!(rig.conductor.track_steps(track) > Some(0));
     });
@@ -306,7 +309,10 @@ fn service_graph_installed_between_lots() {
         let graphs = graphs_of(&mut rig, track, None);
         facade.graphs = Some((track, graphs));
         for step in 1..4 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         // Installed in the slots of the track, between two of its lots: the steps after play
         // the system the new graph holds.
@@ -336,7 +342,10 @@ fn installed_step_graphs_are_told() {
         let graphs = graphs_of(&mut rig, track, None);
         facade.graphs = Some((track, graphs));
         for step in 1..4 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         // The graph the lot carried, installed on its return, is told once.
         let told = facade.installed.iter().filter(|&&of| of == track).count();
@@ -384,7 +393,10 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
             add_served_track(&mut rig, "l3b.mode_retry", &[core(&SECOND)], false, service);
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         // The world held bound: the lot that brings the graphs of the mode is refused it.
         let _held = match rig.home_lot(track).world.storage_binding() {
@@ -393,7 +405,7 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
         };
         let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
         facade.graphs = Some((track, graphs));
-        let at = Nanos(start.0 + 3 * STEP_120);
+        let at = start.saturating_add(NanoDuration(3 * STEP_120));
         let before = service_lots(&rig, track);
         // That lot, and no other at the same instant, however many cycles go by.
         for _ in 0..4 {
@@ -401,7 +413,7 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
             assert_eq!(service_lots(&rig, track), before + 1);
         }
         // Its retry is due one step later: one lot then.
-        let later = Nanos(at.0 + STEP_120);
+        let later = at.saturating_add(NanoDuration(STEP_120));
         rig.settle_with(&mut facade, later);
         assert_eq!(service_lots(&rig, track), before + 2);
         // The facade brings the graphs of the mode again: the mode waits, its retry one step
@@ -429,7 +441,10 @@ fn authority_switch_never_loses_the_track() {
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         // The world is held bound, as the graph before holds it until the scheduler frees its
         // body: node S6 of the lot that brings the graphs of the mode refuses the mode.
@@ -439,7 +454,10 @@ fn authority_switch_never_loses_the_track() {
         };
         let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
         facade.graphs = Some((track, graphs));
-        rig.settle_with(&mut facade, Nanos(start.0 + 3 * STEP_120));
+        rig.settle_with(
+            &mut facade,
+            start.saturating_add(NanoDuration(3 * STEP_120)),
+        );
         let before = rig.conductor.track_steps(track);
         // The graphs came back with their mode, which the world still waits for; the track
         // keeps its place and plays no step.
@@ -453,7 +471,10 @@ fn authority_switch_never_loses_the_track() {
             panic!("the graphs come back with their mode");
         };
         for step in 4..6 {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
         }
         assert_eq!(rig.conductor.track_steps(track), before);
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
@@ -466,7 +487,10 @@ fn authority_switch_never_loses_the_track() {
         let started = Instant::now();
         let mut step = 6;
         while rig.conductor.track_steps(track) == before {
-            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
             step += 1;
             if facade.graphs.is_none()
                 && let Some(again) = facade.back.iter_mut().find_map(|bundle| {

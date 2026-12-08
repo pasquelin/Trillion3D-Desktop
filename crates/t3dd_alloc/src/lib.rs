@@ -36,6 +36,8 @@ pub mod rules;
 pub mod settings;
 mod status;
 pub mod system_reads;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod trim;
 mod zeroed;
 

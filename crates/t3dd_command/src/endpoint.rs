@@ -108,6 +108,19 @@ impl Grants {
         self.confirm & effect.bit() != 0
     }
 
+    /// Whether a call of the class `effect` is admitted: `Some(false)` granted, `Some(true)`
+    /// granted once a person confirms it, `None` refused. The one reading of a class against the
+    /// grants, for the gate and the commands whose class follows from their arguments.
+    pub const fn admits(self, effect: Effect) -> Option<bool> {
+        if self.grants(effect) {
+            Some(false)
+        } else if self.confirms(effect) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// Whether `admin` is granted.
     pub const fn admin(self) -> bool {
         self.granted & ADMIN_BIT != 0

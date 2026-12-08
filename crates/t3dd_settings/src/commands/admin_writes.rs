@@ -317,27 +317,23 @@ pub(crate) fn values_admitted_in_a_profile(
 }
 
 /// Whether `grants` hold the class `effect`: `Ok(false)` granted, `Ok(true)` under
-/// confirmation, refused otherwise, as the gate answers a command whose class it checks.
-fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
-    if grants.grants(effect) {
-        return Ok(false);
-    }
-    if grants.confirms(effect) {
-        return Ok(true);
-    }
-    Err(failure(
-        t3dd_command::codes::PERMISSION_DENIED,
-        format!(
-            "this session is not granted the class {} this call needs",
-            effect.as_str()
-        ),
-    ))
+/// confirmation, refused otherwise, as the gate answers a command whose class it checks; the
+/// refusal names the class.
+pub(crate) fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
+    grants.admits(effect).ok_or_else(|| {
+        failure(
+            t3dd_command::codes::PERMISSION_DENIED,
+            format!(
+                "this session is not granted the class {} this call needs",
+                effect.as_str()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
-    use t3dd_command::{CommandSettingsValues, HostFacts, RegistryBuilder};
 
     use super::*;
     use crate::SettingsBuilder;
@@ -353,16 +349,13 @@ mod tests {
             Ok((registry, _)) => registry,
             Err(error) => panic!("the settings freeze: {error}"),
         };
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let mut commands = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-        if catalogue {
-            let catalog = SettingsCatalog::freeze(&registry);
-            assert!(commands.publish(Box::new(catalog)).is_ok());
-        }
-        match commands.freeze() {
-            Ok(commands) => commands,
-            Err(error) => panic!("the commands freeze: {error}"),
-        }
+        let published: Vec<Box<dyn core::any::Any + Send + Sync>> = if catalogue {
+            vec![Box::new(SettingsCatalog::freeze(&registry))]
+        } else {
+            Vec::new()
+        };
+        t3dd_command::test_support::test_registry(&[], published)
+            .unwrap_or_else(|said| panic!("{said}"))
     }
 
     /// A caller with `admin` is answered by its class alone, the catalogue never looked up: it

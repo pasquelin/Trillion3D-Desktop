@@ -127,12 +127,7 @@ mod tests {
         let mut leased = device
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a region opened by the service point: {error}"));
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: leased.pass_region(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, leased.pass_region());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

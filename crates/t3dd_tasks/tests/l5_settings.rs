@@ -19,12 +19,11 @@ mod topology_probe;
 mod topology_workers;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
-use t3dd_collections::ContentHash;
 use t3dd_reflect::{NumericRange, Reflected};
+use t3dd_settings::test_support::{effective_value as value, file_origin, file_with_values};
 use t3dd_settings::{
-    Address, CombinationError, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
-    Lookup, ParsedSettingsFile, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
-    SettingsBuilder, SettingsRegistry, synthetic_machines,
+    CombinationError, EntryValue, FactSet, FactValue, FileLayer, Lookup, ParsedSettingsFile,
+    SettingSetDecl, SettingSetValue, SettingType, SettingValue, SettingsBuilder, SettingsRegistry,
 };
 use t3dd_tasks::{
     Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskPerfHintSettings,
@@ -38,15 +37,6 @@ use t3dd_topology::{
 /// A registry of `profile` with every set `task.*` and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
     registry_with(profile, facts, &[])
-}
-
-/// The origin of the file `path` of `layer`.
-fn origin(layer: FileLayer, path: &str) -> FileOrigin {
-    FileOrigin {
-        layer,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    }
 }
 
 /// A registry of `profile` with every set `task.*`, `facts`, and `values` in the settings file
@@ -77,37 +67,22 @@ fn registry_and_report_with(
             Err(error) => panic!("a name of platform: {error:?}"),
         };
         let mut project =
-            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
         project.platform_order = Some(vec![platform]);
-        let mut file = ParsedSettingsFile::new(origin(
-            FileLayer::Platform(platform),
-            "settings/platforms/test.toml",
-        ));
-        for (line, (name, value)) in (1..).zip(values) {
-            file.push_value(
-                builder.decl_index(),
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
+        let file = file_with_values(
+            builder.decl_index(),
+            file_origin(
+                FileLayer::Platform(platform),
+                "settings/platforms/test.toml",
+            ),
+            values,
+        );
         builder.add_source_file(project);
         builder.add_source_file(file);
     }
     match builder.freeze() {
         Ok(frozen) => frozen,
         Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The effective common value of `name`.
-fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-        panic!("{name} is declared");
-    };
-    match registry.effective(key, Address::Common) {
-        Some(value) => value.clone(),
-        None => panic!("{name} has a value"),
     }
 }
 
@@ -118,13 +93,7 @@ fn declared(registry: &SettingsRegistry, name: &str) -> bool {
 
 /// The facts of a machine of two levels, 8 and 4 cores, among the synthetic ones.
 fn reference_facts() -> FactSet {
-    match synthetic_machines()
-        .into_iter()
-        .find(|machine| machine.name == "the machine of measure")
-    {
-        Some(machine) => machine.facts,
-        None => panic!("a synthetic machine exists"),
-    }
+    t3dd_settings::test_support::synthetic_facts("the machine of measure")
 }
 
 #[test]
@@ -159,18 +128,7 @@ fn every_task_set_enters_the_registry() {
 #[test]
 fn derived_defaults_follow_the_rule_of_the_workers() {
     let measure = registry(HostProfile::Development, reference_facts());
-    let topology = match CpuTopology::from_description(&TopologyDescription::of_levels(
-        vec![
-            LevelDescription::cores("performance", 8),
-            LevelDescription::cores("efficiency", 4),
-        ],
-        0,
-        0,
-    )) {
-        Ok(topology) => topology,
-        Err(error) => panic!("{error}"),
-    };
-    let plan = plan_workers(&topology, 0, &TaskRuleSettings::default().rules());
+    let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
     assert_eq!(
         value(&measure, "task.frame_workers"),
         SettingValue::Unsigned(u64::from(plan.frame))
@@ -433,17 +391,8 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
 
 /// The machine of the test of the derived numbers: 8 fast cores and 4 slow ones.
 fn eight_and_four() -> CpuTopology {
-    match CpuTopology::from_description(&TopologyDescription::of_levels(
-        vec![
-            LevelDescription::cores("performance", 8),
-            LevelDescription::cores("efficiency", 4),
-        ],
-        0,
-        0,
-    )) {
-        Ok(topology) => topology,
-        Err(error) => panic!("{error}"),
-    }
+    CpuTopology::given_levels(&[("performance", 8), ("efficiency", 4)])
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// `task.rule.*` (amendment 26 point 4): the derived numbers of workers read them, and the

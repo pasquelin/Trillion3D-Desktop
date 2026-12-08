@@ -6,7 +6,6 @@
 //! issues a plain `fsync`.
 
 use crate::data::Rng;
-use crate::timing::draw_order;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -152,7 +151,7 @@ pub fn durable(
     let mut shuffle = Rng::new(order_seed, "order durable");
     for round in 0..warmup_rounds + samples {
         eprintln!("prep-scene-formats-work: durable round {round}");
-        draw_order(&mut order, &mut shuffle);
+        shuffle.shuffle(&mut order);
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];
             let ns = save(dir, *way, *count, &content[..*size])?;

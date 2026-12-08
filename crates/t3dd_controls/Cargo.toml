@@ -59,6 +59,9 @@ t3dd_base = { path = "../t3dd_base" }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
 [dev-dependencies]
+# The list of the Rust files of a folder, which the tests that read the crate's source walk
+# (`test_support::rust_files`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 
 [lints]

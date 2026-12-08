@@ -70,6 +70,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4"
 
 [[package]]
+name = "bench-runner"
+version = "0.0.0"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "serde_json",
+]
+
+[[package]]
 name = "bevy_ecs"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -690,14 +699,13 @@ name = "prep-ecs-loops"
 version = "0.0.0"
 dependencies = [
  "atomic_refcell",
+ "bench-runner",
  "bevy_ecs",
  "bevy_tasks",
  "gdt-cpus",
  "glam 0.34.3",
  "hecs",
  "memory-stats",
- "objc2",
- "objc2-foundation",
  "serde_json",
  "stats_alloc",
 ]

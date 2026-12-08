@@ -420,14 +420,6 @@ static FILE_TURN: Mutex<()> = Mutex::new(());
 /// this delay.
 const RECORD_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Runs one drain of this thread's own, after any other at work: it starts after every call
-/// made before, so it follows every request for the file made before.
-fn drain_once() {
-    while drain().busy {
-        std::thread::yield_now();
-    }
-}
-
 /// The file receives each record a drain moves while it is open. The other tests of this
 /// process drain too, at any moment: a drain of theirs that took its request for the file
 /// before the file was asked, and its cut after the record, would move the record while no
@@ -439,7 +431,7 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let path = std::env::temp_dir().join(format!("t3dd-journal-test-{}.log", std::process::id()));
     set_journal_file(Some(&path));
-    drain_once();
+    t3dd_journal::test_support::drain_until_idle();
     journal!(warn, "test.records.file", "into the file {}", 5_u32);
     let written = Instant::now();
     while read_channel("test.records.file").records.is_empty() {
@@ -448,11 +440,11 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
                 "the record written for the file did not reach the history in {RECORD_DEADLINE:?}"
             );
         }
-        drain_once();
+        t3dd_journal::test_support::drain_until_idle();
     }
     // Closes the file: this drain runs after the one that moved the record, which flushed it.
     set_journal_file(None);
-    drain_once();
+    t3dd_journal::test_support::drain_until_idle();
     let text = std::fs::read_to_string(&path);
     std::fs::remove_file(&path)?;
     let text = text?;

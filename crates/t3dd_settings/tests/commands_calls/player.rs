@@ -2,10 +2,9 @@
 //! `docs/design/frame.md`, amendment 7, point 7): a value posed at once, the file written once,
 //! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
 
-use t3dd_base::Nanos;
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
-use t3dd_journal::test_support::Messages;
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
@@ -44,7 +43,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
             &format!(r#"{{"name":"calls.count","value":"{value}"}}"#),
         );
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");
-        host.now = Nanos(host.now.0 + delay / 4);
+        host.now = host.now.saturating_add(NanoDuration(delay / 4));
     }
     assert_eq!(value(&mut host, "calls.count")?, "3");
     // Before the delay after the last change, nothing is written.
@@ -52,7 +51,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
     assert_eq!(host.spawned("setting.user.save"), 0);
     assert!(host.file(&player_file()?).is_none());
     // Past it, one write.
-    host.now = Nanos(host.now.0 + delay);
+    host.now = host.now.saturating_add(NanoDuration(delay));
     host.settle();
     assert_eq!(host.spawned("setting.user.save"), 1);
     let text = host.file(&player_file()?).ok_or("the player's file")?;
@@ -474,7 +473,7 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     t3dd_journal::drain();
     let before = t3dd_journal::newest_sequence();
-    host.now = Nanos(host.now.0 + delay);
+    host.now = host.now.saturating_add(NanoDuration(delay));
     host.settle();
     let [save] = *host.lent.0.user_saves() else {
         return Err("one file".into());
@@ -488,7 +487,7 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert_eq!(said_after(before, stopped), 1);
     let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    host.now = Nanos(host.now.0 + delay);
+    host.now = host.now.saturating_add(NanoDuration(delay));
     host.settle();
     // A mark written after the second stop: once it is read, all that came before it is too,
     // and the stop is still said once.
@@ -503,16 +502,11 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
 /// is emptied and read again until the count holds, a bounded number of times (an empty
 /// holds only what came before its instant).
 fn said_after(before: u64, text: &str) -> usize {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("setting"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
     let mut count = 0;
     for _ in 0..JOURNAL_TRIES {
         t3dd_journal::drain();
-        let mut said = Messages::default();
-        t3dd_journal::read_after(before, &filter, &mut said);
-        count = said.0.iter().filter(|message| *message == text).count();
+        let (said, _) = t3dd_journal::test_support::messages_after(before, Some("setting"));
+        count = said.iter().filter(|message| *message == text).count();
         if count > 0 {
             return count;
         }

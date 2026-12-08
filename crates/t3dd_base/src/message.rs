@@ -300,6 +300,17 @@ impl EngineError {
         }
     }
 
+    /// An error of `code` whose text is made off the frame, with the hint of `template` and
+    /// `details`: the one construction of such an error, for every crate.
+    pub fn built(
+        code: ErrorCode,
+        template: &'static MessageTemplate,
+        text: String,
+        details: Vec<(&'static str, BuiltDetail)>,
+    ) -> Self {
+        Self::new(code, ErrorMessage::built(template, text, details))
+    }
+
     /// The same error, about `field`.
     #[must_use]
     pub fn at_field(mut self, field: FieldPath) -> Self {

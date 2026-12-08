@@ -3,7 +3,7 @@
 
 use crate::curves::{CaseKind, Rate};
 use crate::eval::{READINGS, Reading};
-use crate::timing::Protocol;
+use bench_runner::timing::Protocol;
 use serde_json::Value;
 use std::time::Duration;
 

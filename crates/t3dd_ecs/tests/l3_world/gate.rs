@@ -4,26 +4,15 @@
 //! sources does.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use t3dd_base::test_support::rust_files;
 
 /// The one public type of `src/storage`.
 const PUBLIC_STORAGE_TYPE: &str = "BlockIndex";
 
 /// The kinds of items a declaration starts with.
 const ITEM_KINDS: [&str; 6] = ["struct", "enum", "trait", "type", "fn", "union"];
-
-/// Every Rust file under `dir`.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            rust_files(&path, out)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
 
 /// The lines of code of a file: its module of tests (`#[cfg(test)]` then `mod tests`) and its
 /// comments left out.
@@ -265,8 +254,7 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
 fn public_api_names_no_storage_type() -> Result<(), Box<dyn std::error::Error>> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let storage = source.join("storage");
-    let mut storage_files = Vec::new();
-    rust_files(&storage, &mut storage_files)?;
+    let storage_files = rust_files(&storage)?;
     assert!(!storage_files.is_empty());
     let mut hidden = Vec::new();
     for file in &storage_files {
@@ -287,8 +275,7 @@ fn public_api_names_no_storage_type() -> Result<(), Box<dyn std::error::Error>> 
     }
     hidden.retain(|name| name != PUBLIC_STORAGE_TYPE);
     assert!(hidden.iter().any(|name| name == "Stores"));
-    let mut files = Vec::new();
-    rust_files(&source, &mut files)?;
+    let files = rust_files(&source)?;
     let mut checked = 0;
     for file in files.iter().filter(|file| !file.starts_with(&storage)) {
         let text = fs::read_to_string(file)?;

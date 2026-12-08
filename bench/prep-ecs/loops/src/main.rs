@@ -38,6 +38,7 @@ mod t1;
 mod t1b;
 mod worlds;
 
+use bench_runner::timing;
 use data::{Population, Rng};
 use kernel::Case;
 use serde_json::{Value, json};
@@ -118,8 +119,7 @@ fn launch() -> Result<bool, String> {
         }
         other => return Err(format!("unknown mode {other:?}")),
     };
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))?;
+    bench_runner::write_json(&output, &result)?;
     Ok(passed)
 }
 
@@ -425,7 +425,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
     kernel.run(1, &mut timed);
     let cold = start.elapsed();
     timed.fill(Duration::ZERO);
-    let (mut done, mut batch) = (0u64, 1u64);
+    // No batch before the first: the first is one pass.
+    let (mut done, mut batch) = (0u64, 0u64);
     loop {
         let elapsed = start.elapsed();
         if elapsed >= warmup && done > 0 {
@@ -437,16 +438,7 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
         } else {
             cold.as_secs_f64()
         };
-        let room = warmup.saturating_sub(elapsed).as_secs_f64();
-        // Truncated on purpose: the whole passes that fit; `as` saturates.
-        let fits = if pace > 0.0 {
-            (room / pace) as u64
-        } else {
-            u64::MAX
-        };
-        batch = if done > 0 { batch.saturating_mul(2) } else { 1 }
-            .min(fits)
-            .max(1);
+        batch = timing::next_batch(batch, warmup.saturating_sub(elapsed), pace);
         kernel.run(batch, &mut timed);
         done += batch;
     }
@@ -456,9 +448,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
     } else {
         start.elapsed().saturating_sub(cold).as_secs_f64() / done as f64
     };
-    // Rounded up on purpose (a sample's timed part lasts at least its setting), at least one
-    // pass; `as` saturates when a pass is too short for the clock.
-    (sample.as_secs_f64() / pace).ceil().max(1.0) as u64
+    // A sample's timed part lasts at least its setting.
+    timing::passes_per_sample(sample, pace)
 }
 
 /// Measures one group: every case calibrated, then sampled in shuffled rounds. The threads a
@@ -488,9 +479,7 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
     let mut order: Vec<usize> = (0..cases.len()).collect();
     let mut shuffle = Rng::new(order_seed, &format!("order {name}"));
     for _ in 0..samples {
-        for k in (1..order.len()).rev() {
-            order.swap(k, shuffle.below(k + 1));
-        }
+        shuffle.shuffle(&mut order);
         for &k in &order {
             let mut times = vec![Duration::ZERO; metrics[k].len()];
             let kernel = &mut cases[k].kernel;

@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::settings::FrameMailboxSettings;
@@ -51,10 +51,10 @@ fn settings_mailbox_moves_allocate_nothing() {
             for _ in 0..lots {
                 step += 1;
                 rig.ask_service(main);
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
                 // The step after: the version reaches the other track's mailbox, then its lot.
                 step += 1;
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         };
         play(&mut rig, 20);
@@ -99,7 +99,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
         let (mut rig, script, main) = asleep_track();
         let start = rig.conductor.time();
         // The first lot of service gives a deadline 80 ms later; the second, none.
-        let due = Nanos(start.0 + 80 * MS);
+        let due = start.saturating_add(NanoDuration(80 * MS));
         locked(&script.dues).push_back(Some(due));
         rig.ask_service(main);
         rig.settle(start);
@@ -132,7 +132,11 @@ fn service_due_wakes_the_conductor_once() {
     within(|| {
         let (mut rig, script, main) = asleep_track();
         // The first lot of service gives a deadline 80 ms later; the second, none.
-        let due = Nanos(rig.scheduler.clock().now().0 + 80 * MS);
+        let due = rig
+            .scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(80 * MS));
         locked(&script.dues).push_back(Some(due));
         rig.ask_service(main);
         // Stopped once the second lot of service ran: a state, not a pause.
@@ -184,8 +188,8 @@ fn paused_track_takes_its_settings() {
         rig.settle(start);
         script.write("trial.track.weight@paused", 9);
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + STEP_120));
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         // A lot of no step applied the version to the paused world, and it stays paused at
         // its step 0.
         let versions = locked(&script.versions).clone();
@@ -233,7 +237,7 @@ fn full_mailbox_holds_back_the_main_service() {
         for _ in 0..10 {
             step += 1;
             rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         // Two versions fill the held track's mailbox, the third waits on the route: no lot of
         // service of the main track leaves while it waits, and it is counted.
@@ -254,7 +258,7 @@ fn full_mailbox_holds_back_the_main_service() {
         for _ in 0..10 {
             step += 1;
             rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(locked(&script.lots).len() >= 6);
         let applied: Vec<u64> = locked(&held_probe.applied)
@@ -472,7 +476,7 @@ fn sleeping_track_is_woken_by_its_settings() {
         let _ = locked(&script.settings).track_born(sleeping, "sleeping");
         let start = rig.conductor.time();
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(matches!(
             rig.conductor
                 .tracks()
@@ -485,7 +489,7 @@ fn sleeping_track_is_woken_by_its_settings() {
         script.write("trial.track.weight@sleeping", 3);
         rig.ask_service(main);
         for step in 2..5 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(rig.conductor.status().woken_by_settings, 1);
         let applied = locked(&sleeping_probe.applied).clone();
@@ -584,7 +588,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         for _ in 0..6 {
             step += 1;
             rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(locked(&script.lots).len(), 3);
         // The main track asks for its service: neither the passage of the fixed steps nor the
@@ -593,7 +597,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let (played, made) = (main_probe.count_of(main), images.images_count());
         for _ in 0..6 {
             step += 1;
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(images.images_count() > made, "images left");
         assert_eq!(
@@ -606,7 +610,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         holding.store(false, Ordering::Release);
         for _ in 0..12 {
             step += 1;
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(locked(&script.lots).len() >= 4, "the service passed");
         assert!(
@@ -944,7 +948,10 @@ fn a_service_asked_again_never_starves_the_steps() {
         // for long.
         for step in 1..=30 {
             for _ in 0..3 {
-                cycle_then_back(&mut rig, Nanos(start.0 + step * STEP_120));
+                cycle_then_back(
+                    &mut rig,
+                    start.saturating_add(NanoDuration(step * STEP_120)),
+                );
             }
         }
         script.ask_again.store(false, Ordering::Release);
@@ -979,7 +986,10 @@ fn service_due_lots_counts_each_lot_once() {
         rig.ask_service(main);
         for step in 1..=40 {
             for _ in 0..3 {
-                cycle_then_back(&mut rig, Nanos(start.0 + step * STEP_120));
+                cycle_then_back(
+                    &mut rig,
+                    start.saturating_add(NanoDuration(step * STEP_120)),
+                );
             }
         }
         assert_eq!(

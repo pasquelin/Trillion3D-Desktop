@@ -7,7 +7,6 @@ mod l5_calls;
 mod l5_common;
 mod l5_events;
 mod l5_graphs;
-mod l5_topics;
 mod poll;
 mod probe_nudge;
 
@@ -16,7 +15,8 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
+use t3dd_base::{HostKind, ModuleName, NanoDuration};
+use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
@@ -32,12 +32,11 @@ use t3dd_topology::{
     ThreadClass, TopologyDescription, TopologyFact,
 };
 
-use l5_calls::{call, call_from, result, source};
+use l5_calls::{call, result, source};
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
-use l5_topics::topics;
 
 /// The topology of `description`.
 fn given(description: TopologyDescription) -> CpuTopology {
@@ -50,7 +49,7 @@ fn given(description: TopologyDescription) -> CpuTopology {
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.
 fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command::Envelope> {
-    call_from(&mut source(true), registry, request)
+    t3dd_command::test_support::call_now(registry, &mut source(true), request)
 }
 
 /// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
@@ -623,7 +622,10 @@ fn workers_threads_lanes_and_timers_are_listed() {
             module: MODULE,
             kind: &NOTHING,
             payload: TaskPayload::default(),
-            first_due: Nanos(scheduler.clock().now().0 + 3_600_000_000_000),
+            first_due: scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(3_600_000_000_000)),
             period: None,
             tolerance_ns: None,
         }) {
@@ -666,8 +668,12 @@ fn throttle_events_follow_the_fact() {
     let mut events = ThrottleEvents::new(&registry);
     // Nobody listens: nothing is built, nothing is emitted.
     assert!(!events.observe(&registry, &reading(Some(true))));
-    let topics = topics(&registry, &["task.throttled", "task.unthrottled"]);
-    assert!(registry.subscribe(SourceId::live(3), &topics).is_some());
+    let (_topics, _sorter) = listen(
+        &registry,
+        &["task.throttled", "task.unthrottled"],
+        SourceId::live(3),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     let mut events = ThrottleEvents::new(&registry);
     assert!(
         !events.observe(&registry, &reading(Some(false))),
@@ -840,13 +846,10 @@ fn realtime_audio_refusal_is_visible() {
     within(|| {
         let scheduler = start(&quiet(), &one_level(2));
         let registry = registry(Some(&scheduler));
-        let topic = registry
-            .topic("task.thread.class_refused")
-            .unwrap_or_else(|| panic!("declared"));
-        assert!(registry.subscribe(SourceId::live(9), &[topic]).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
+        let (heard, mut sorter) =
+            listen(&registry, &["task.thread.class_refused"], SourceId::live(9))
+                .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
+        let topic = heard[0];
         let mut events = TaskEvents::new(&registry, &scheduler);
         let thread = match scheduler.spawn_dedicated(
             DedicatedSpec {
@@ -947,18 +950,16 @@ fn state_topics_follow_the_scheduler() {
         let mut config = quiet();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
-        let topics = topics(
+        let (topics, mut sorter) = listen(
             &registry,
             &[
                 "task.workers.changed",
                 "task.graph.installed",
                 "task.system_suspended",
             ],
-        );
-        assert!(registry.subscribe(SourceId::live(11), &topics).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
+            SourceId::live(11),
+        )
+        .unwrap_or_else(|error| panic!("the topics of the scheduler heard: {error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);
         assert_eq!(events.observe(&registry, &scheduler), 0, "nothing changed");
         // One worker less: `task.workers.changed`, with the numbers applied.

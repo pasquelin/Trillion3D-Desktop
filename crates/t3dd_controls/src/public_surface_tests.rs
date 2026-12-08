@@ -10,23 +10,17 @@ use std::path::{Path, PathBuf};
 /// The files of the crate that hold only tests, by the end of their name.
 const TEST_FILES: &[&str] = &["tests.rs", "test_kit.rs"];
 
-/// Every file of Rust under `folder`, the files of tests left out.
-pub(crate) fn sources(folder: &Path, into: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
+/// Every file of Rust under `folder`, sorted, the files of tests left out.
+pub(crate) fn sources(folder: &Path) -> Vec<PathBuf> {
+    let Ok(mut files) = t3dd_base::test_support::rust_files(folder) else {
         panic!("the folder {} reads", folder.display());
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            sources(&path, into);
-        } else if path.extension().is_some_and(|extension| extension == "rs")
-            && !TEST_FILES
-                .iter()
-                .any(|end| path.to_string_lossy().ends_with(end))
-        {
-            into.push(path);
-        }
-    }
+    files.retain(|path| {
+        !TEST_FILES
+            .iter()
+            .any(|end| path.to_string_lossy().ends_with(end))
+    });
+    files
 }
 
 /// Whether the parameters written between `<` and `>`, `params`, hold one that is not a
@@ -288,12 +282,7 @@ fn public_types(code: &str) -> Vec<String> {
 
 #[test]
 fn the_public_surface_holds_no_generic() {
-    let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    files.sort();
+    let files = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     assert!(files.len() > 1, "the sources are read");
     let mut codes = Vec::new();
     for file in &files {

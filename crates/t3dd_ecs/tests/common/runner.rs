@@ -27,7 +27,6 @@ use t3dd_tasks::{
     Count, ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput,
     RunOutcome, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-use t3dd_topology::CpuTopology;
 
 /// The bound of time of a lot.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -37,11 +36,6 @@ const IDLE_PAUSE: Duration = Duration::from_micros(50);
 
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
-
-/// A machine of `cores` cores of one level, given rather than read.
-fn one_level(cores: u16) -> Result<CpuTopology, Box<dyn std::error::Error>> {
-    Ok(CpuTopology::given_one_level(cores)?)
-}
 
 /// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does
 /// everything, no worker of service either), the probe off, small stacks so that 64 workers
@@ -154,7 +148,10 @@ impl Runner {
 
     /// A scheduler of `workers` workers of frame, the order of its tasks mixed by `seed`.
     pub fn mixed(workers: u32, seed: Option<u64>) -> Result<Self, Box<dyn std::error::Error>> {
-        let scheduler = Scheduler::start(&config(workers, seed), &one_level(8)?)?;
+        let scheduler = Scheduler::start(
+            &config(workers, seed),
+            &t3dd_topology::test_support::one_level_machine(8),
+        )?;
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));

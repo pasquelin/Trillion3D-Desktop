@@ -193,7 +193,6 @@ const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
 /// folder of intermediate files shared by every build (`<BUILD_FOLDER>/<SHARED_BUILD>`, where
 /// Cargo keeps the artifacts of different features apart and builds what they share once).
 const KERNELS: &str = "bench/prep-memoire/kernels";
-const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
 const SHARED_BUILD: &str = "shared";
 /// The level of CPU of every build: the measuring machine's.
@@ -1179,21 +1178,19 @@ fn situates_the_allocators_build(n: &str) -> bool {
 
 /// The arguments of the build of `variant`, run in the folder of the loads.
 fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
+    let mut args = bench_runner::release_build_args_with(
+        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
+        bench_runner::named_level_config(CPU),
+        &PINNED_RELEASE,
+        variant.feature,
+    );
+    args.extend([
         "--config".to_owned(),
-        format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\""),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    if !variant.feature.is_empty() {
-        args.extend(["--features".to_owned(), variant.feature.to_owned()]);
-    }
+        format!(
+            "build.build-dir=\"{}\"",
+            bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{SHARED_BUILD}"))
+        ),
+    ]);
     args
 }
 
@@ -1257,11 +1254,7 @@ fn described_sizes(p: &Params) -> String {
         .collect();
     sizes.sort_unstable();
     sizes.dedup();
-    sizes
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    bench_runner::joined(&sizes, ",")
 }
 
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
@@ -1634,23 +1627,12 @@ impl Bench for PrepMemoire {
             .collect();
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
-            let output = Command::new("cargo")
-                .args(build_args(variant))
-                .current_dir(&kernels)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
+            let _seconds = bench_runner::logged_cargo(
+                &kernels,
+                &build_args(variant),
+                &context.raw.join(format!("build-{}.log", variant.name)),
+                &format!("the build of {}", variant.name),
+            )?;
             let described = output_of(
                 "prep-memoire-kernels",
                 Command::new(program(root, variant)).args([
@@ -3080,17 +3062,6 @@ const Q_A3_BIS_AT_MS: u64 = 1500;
 // ...« reusable » is checked as Q-A4 (`reusable_row`, its own thresholds); and, for the delay
 // at zero, A3 and A4 are not slower beyond the noise than at the default delay.
 
-/// One `Option<bool>` of several: false if one is false, unknown if one is unknown, true else.
-fn all_of(conditions: &[Option<bool>]) -> Option<bool> {
-    if conditions.contains(&Some(false)) {
-        Some(false)
-    } else if conditions.contains(&None) {
-        None
-    } else {
-        Some(true)
-    }
-}
-
 /// The cases of A3 and A4 the cost of the delay at zero is read on, by part, target and thread
 /// count: each target of the settings (`a3_targets`, and `a3_alternate` when given), named as
 /// `Target::name` of `kernels/src/part_a.rs` names it (a test reads that file), at each thread
@@ -3217,7 +3188,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         } else {
             (Value::Null, Some(true))
         };
-        let suits = all_of(&[gives_back, reusable_ok, cost_ok]);
+        let suits = bench_runner::all_of(&[gives_back, reusable_ok, cost_ok]);
         ways.push(json!({
             "way": way,
             "returned_share_footprint_median": returned,
@@ -3663,7 +3634,10 @@ mod tests {
     #[test]
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
         let (system, m3) = (build_args(&VARIANTS[0]), build_args(&VARIANTS[1]));
-        let shared = format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\"");
+        let shared = format!(
+            "build.build-dir=\"{}\"",
+            bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{SHARED_BUILD}"))
+        );
         assert!(system.contains(&shared) && m3.contains(&shared));
         let target = |args: &[String]| {
             args.iter()
@@ -4467,14 +4441,6 @@ mod tests {
             rule["rows"][0]["verdict"]
                 .as_str()
                 .is_some_and(|v| v.starts_with("not applied"))
-        );
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_loads() {
-        assert_eq!(
-            KERNELS_TO_ROOT.split('/').count(),
-            Path::new(KERNELS).components().count()
         );
     }
 

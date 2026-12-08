@@ -7,6 +7,7 @@
 //! inputs of a size are the first ones of a larger size.
 
 use crate::kernel::Packed;
+use bench_runner::{FNV_OFFSET_BASIS, SplitMix64, fnv1a};
 use glam::{DAffine3, DMat4, DQuat, DVec3};
 
 // --- Protocol: the bounds of the draws, the ones the bench's README documents ---------------
@@ -88,42 +89,22 @@ pub fn protocol() -> serde_json::Value {
 
 // --- The generator ----------------------------------------------------------------------------
 
-/// FNV-1a, which mixes a loop's name into the seed.
-const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
-/// SplitMix64's step and mixing constants.
-const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
-const SPLITMIX_MIX: (u64, u64) = (0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB);
-/// Bits of an `f64` mantissa: a draw in `[0, 1)` keeps this many high bits.
-const UNIT_BITS: u32 = 53;
-
-/// `state` with `bytes` mixed in, one FNV-1a step per byte.
-fn fnv1a(state: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
-    bytes.into_iter().fold(state, |h, byte| {
-        (h ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-    })
-}
-
-/// SplitMix64: the generator of the inputs and of the order of the samples, nothing else.
-pub struct Rng(u64);
+/// SplitMix64 (the one of the benches): the generator of the inputs and of the order of the
+/// samples, nothing else.
+pub struct Rng(SplitMix64);
 
 impl Rng {
-    /// The stream `stream`: the seed mixed with its name (FNV-1a).
+    /// The stream `stream`: the seed mixed with its name (FNV-1a, the one of the benches).
     pub fn new(seed: u64, stream: &str) -> Self {
-        Rng(fnv1a(seed ^ FNV_OFFSET_BASIS, stream.bytes()))
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(SPLITMIX_STEP);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(SPLITMIX_MIX.0);
-        z = (z ^ (z >> 27)).wrapping_mul(SPLITMIX_MIX.1);
-        z ^ (z >> 31)
+        Rng(SplitMix64::new(fnv1a(
+            seed ^ FNV_OFFSET_BASIS,
+            stream.as_bytes(),
+        )))
     }
 
     /// Uniform in `[0, 1)`, 53 bits.
     fn unit(&mut self) -> f64 {
-        (self.next() >> (64 - UNIT_BITS)) as f64 / (1u64 << UNIT_BITS) as f64
+        self.0.unit()
     }
 
     /// Uniform in `0..count`, for `count` small against 2⁵³.
@@ -379,7 +360,7 @@ mod tests {
         let mut hash = FNV_OFFSET_BASIS;
         let mut eat = |values: &[f64]| {
             for v in values {
-                hash = fnv1a(hash, v.to_bits().to_le_bytes());
+                hash = fnv1a(hash, &v.to_bits().to_le_bytes());
             }
         };
         let mut rng = Rng::new(20_261_117, "digest");

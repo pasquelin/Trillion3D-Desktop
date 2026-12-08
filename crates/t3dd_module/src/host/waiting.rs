@@ -7,7 +7,7 @@
 //! `module.thread_stop_grace_ms` is counted once, said with its name and how long it ran on,
 //! and leaves. The host never joins a thread and never waits at node S3.
 
-use t3dd_base::{ModuleName, Nanos};
+use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_tasks::ThreadWatch;
 
 /// A thread of a module stopped that still runs.
@@ -31,7 +31,7 @@ impl Waiting {
     /// The first instant it runs past its time: what a switch-on that waits for it is looked at
     /// again by, at the latest.
     pub(crate) fn outlived_from(&self) -> Nanos {
-        Nanos(self.deadline.0.saturating_add(1))
+        self.deadline.saturating_add(NanoDuration(1))
     }
 }
 

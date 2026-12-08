@@ -312,7 +312,9 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     assert_eq!(clear.status, Status::Done, "{clear:?}");
     // Units given back wait `setting.fact_settle_ms` before they apply.
     let settle_ms = host.lent.0.registry().registry_settings().fact_settle_ms;
-    host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * NS_PER_MS + 1);
+    host.now = host.now.saturating_add(t3dd_base::NanoDuration(
+        u64::from(settle_ms) * NS_PER_MS + 1,
+    ));
     host.settle();
     assert_eq!(
         fact(&mut host, "cpu.allowed_units"),

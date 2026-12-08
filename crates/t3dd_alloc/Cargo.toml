@@ -70,7 +70,12 @@ raw-cpuid = { workspace = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the hot paths allocate nothing.
 [dev-dependencies]
+# The check of the list of error codes (`test_support::codes_are_distinct_in`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_alloc = { path = ".", features = ["test-support"] }
 
 [features]
 # The allocator that counts every allocation of the process, for the blocking test of
@@ -85,6 +90,11 @@ counting = ["dep:cap"]
 # option of a crate cannot depend on the target, so the processors where `cty` builds
 # nothing (`arm64ec`, `loongarch64`, ...) still do not build the foundation in version 2.
 mimalloc-v2 = ["mimalloc/v2", "mimalloc/extended"]
+# The aids the tests of this crate share (`test_support`: the values of the memory settings of
+# a desktop). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 [[test]]
 name = "counting_allocator"

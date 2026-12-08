@@ -140,13 +140,8 @@ impl<T> Chunk<T> {
 
     /// The bytes the chunk holds: what its memory account counts while it holds them.
     fn held(&self) -> usize {
-        let rows = self.rows.capacity().saturating_mul(size_of::<T>());
-        let switches = self
-            .meta
-            .switches
-            .capacity()
-            .saturating_mul(size_of::<u64>());
-        rows.saturating_add(switches)
+        crate::held::room_of(&self.rows)
+            .saturating_add(crate::held::room_of(&self.meta.switches))
             .saturating_add(self.meta.marks.held())
     }
 
@@ -546,13 +541,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         }
         // The table of the cells is one block of the account, counted again when it grows.
         let room = column.table_room();
-        if room != column.counted {
-            if column.counted > 0 {
-                account.block_given_back(column.counted);
-            }
-            account.block_taken(room);
-            column.counted = room;
-        }
+        crate::held::recount_block(account, column.counted, room);
+        column.counted = room;
         if let Some(chunk) = column.chunks.get_mut(slot) {
             let chunk = chunk.0.get_mut();
             let before = chunk.held();

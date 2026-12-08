@@ -12,6 +12,7 @@
 //! succeed; otherwise they return `Busy`, a defect of ordering, never a race. Each checks
 //! what it needs before it changes anything, so that it never stops half done.
 
+use crate::held::bytes_of;
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
@@ -1635,31 +1636,30 @@ impl World {
     /// creation, sized once by the count of types, stays: a creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
-        let mut given_back = capacity_bytes(self.cascade.capacity(), handle).saturating_add(
-            capacity_bytes(self.records.capacity(), size_of::<StructureRecord>()),
-        );
+        let mut given_back = bytes_of(self.cascade.capacity(), handle).saturating_add(bytes_of(
+            self.records.capacity(),
+            size_of::<StructureRecord>(),
+        ));
         self.cascade = Vec::new();
         self.records = Vec::new();
         let mut order = self.cells.identity_order.exclusive()?;
-        given_back = given_back.saturating_add(capacity_bytes(
+        given_back = given_back.saturating_add(bytes_of(
             order.capacity(),
             size_of::<(StableId, EntityHandle)>(),
         ));
         *order = Vec::new();
         let mut links = self.cells.link_order.exclusive()?;
-        given_back = given_back.saturating_add(capacity_bytes(
-            links.capacity(),
-            size_of::<(u128, ContentHash)>(),
-        ));
+        given_back =
+            given_back.saturating_add(bytes_of(links.capacity(), size_of::<(u128, ContentHash)>()));
         *links = Vec::new();
         let mut hashers = self.cells.component_hashers.exclusive()?;
-        given_back = given_back.saturating_add(capacity_bytes(
+        given_back = given_back.saturating_add(bytes_of(
             hashers.capacity(),
             size_of::<(&str, ContentHasher)>(),
         ));
         *hashers = Vec::new();
         let mut slots = self.cells.hasher_slots.exclusive()?;
-        given_back = given_back.saturating_add(capacity_bytes(slots.capacity(), size_of::<u32>()));
+        given_back = given_back.saturating_add(bytes_of(slots.capacity(), size_of::<u32>()));
         *slots = Vec::new();
         Ok(given_back)
     }
@@ -3418,11 +3418,6 @@ impl World {
             log_records_without_type,
         })
     }
-}
-
-/// The bytes of `capacity` values of `size` bytes.
-fn capacity_bytes(capacity: usize, size: usize) -> u64 {
-    u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
 }
 
 /// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made, then

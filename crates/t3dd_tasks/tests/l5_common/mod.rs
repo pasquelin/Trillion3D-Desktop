@@ -5,9 +5,9 @@
 pub mod bound;
 
 use std::sync::Arc;
-use t3dd_command::HostFacts;
 
-use t3dd_command::{CommandSettingsValues, Registry, RegistryBuilder};
+use t3dd_command::Registry;
+use t3dd_command::test_support::test_registry;
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
 use t3dd_topology::CpuTopology;
 
@@ -37,18 +37,9 @@ pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Arc<Scheduler>
 
 /// A registry with the commands `task.*`, and the scheduler published when given.
 pub fn registry(scheduler: Option<&Arc<Scheduler>>) -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&TASK_SET) {
-        panic!("the set of the domain `task` is taken: {error}");
-    }
-    if let Some(scheduler) = scheduler
-        && let Err(error) = builder.publish(Box::new(SchedulerHandle::new(scheduler)))
-    {
-        panic!("the scheduler is published: {error}");
-    }
-    match builder.freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    let published: Vec<Box<dyn core::any::Any + Send + Sync>> = scheduler
+        .map(|scheduler| Box::new(SchedulerHandle::new(scheduler)) as _)
+        .into_iter()
+        .collect();
+    test_registry(&[&TASK_SET], published).unwrap_or_else(|said| panic!("{said}"))
 }

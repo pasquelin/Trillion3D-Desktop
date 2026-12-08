@@ -38,12 +38,6 @@ const GIT_ANSWER: Shape<'static> = Shape::of("the answer of `git rev-parse`");
 /// of its content. It tells two contents apart; it protects nothing, and needs not to.
 const FINGERPRINT_ALGORITHM: &str = "fnv1a-64";
 
-/// Fixed (standard): the starting value of an FNV-1a 64-bit hash, fixed by its definition.
-const FINGERPRINT_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// Fixed (standard): the multiplier of an FNV-1a 64-bit hash, fixed by its definition.
-const FINGERPRINT_PRIME: u64 = 0x0100_0000_01b3;
-
 /// Where and when a measure ran.
 #[derive(Debug)]
 pub struct Provenance {
@@ -812,9 +806,7 @@ impl ConfigurationFile {
 
 /// The fingerprint of a content, named after its algorithm.
 pub fn fingerprint(content: &[u8]) -> String {
-    let hash = content.iter().fold(FINGERPRINT_OFFSET_BASIS, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(FINGERPRINT_PRIME)
-    });
+    let hash = bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content);
     format!("{FINGERPRINT_ALGORITHM}:{hash:016x}")
 }
 

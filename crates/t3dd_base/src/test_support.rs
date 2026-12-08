@@ -1,7 +1,10 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5):
 //! for the tests of this crate, a test returns its failure instead of unwrapping; for the tests
-//! of every crate, a generator of scattered numbers, the same on every machine.
+//! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
+//! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
+//! walk, the check of a crate's list of error codes, what a program of the system prints, a file
+//! written with its folders, and the run of a test body on a thread of its own under a bound.
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -67,4 +70,139 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
+}
+
+/// A generator of numbers for the tests, the same on every machine ([`scattered`]): the cases a
+/// test draws (lengths, shapes, mutations of a text).
+pub struct Draws(u64);
+
+impl Draws {
+    /// The generator seeded by `seed` (made odd: [`scattered`] stays at 0 from 0).
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    /// The next number.
+    pub fn number(&mut self) -> u64 {
+        scattered(&mut self.0)
+    }
+
+    /// A number below `bound` (below 1 when `bound` is 0), to index a list.
+    pub fn below(&mut self, bound: usize) -> usize {
+        let bound = u64::try_from(bound.max(1)).unwrap_or(u64::MAX);
+        usize::try_from(self.number() % bound).unwrap_or(0)
+    }
+
+    /// A number in `low..=high` (`low` when `high` is below it).
+    pub fn within(&mut self, low: u64, high: u64) -> u64 {
+        match high.saturating_sub(low).checked_add(1) {
+            Some(span) => low + self.number() % span,
+            None => self.number(),
+        }
+    }
+}
+
+/// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
+/// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
+/// said (never a time the test measures), and its pause.
+pub fn until_within(
+    limit: core::time::Duration,
+    pause: core::time::Duration,
+    done: &mut dyn FnMut() -> bool,
+) -> bool {
+    let started = std::time::Instant::now();
+    while !done() {
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(pause);
+    }
+    true
+}
+
+/// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check
+/// what the compiler does not (a name refused, a type kept out of a signature).
+pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    files_ending_in(folder, "rs")
+}
+
+/// Every file under `folder` whose extension is `extension`, sub-folders included, sorted.
+pub fn files_ending_in(
+    folder: &std::path::Path,
+    extension: &str,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ending| ending == extension) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Checks a crate's list of error codes: each is in `domain` and none is declared twice; the
+/// failure names the code.
+pub fn codes_are_distinct_in(codes: &[&crate::ErrorCode], domain: &str) {
+    for (at, code) in codes.iter().enumerate() {
+        assert_eq!(code.domain(), domain, "{code}");
+        assert!(
+            codes[..at].iter().all(|earlier| earlier != code),
+            "{code} declared twice"
+        );
+    }
+}
+
+/// What `program` run with `arguments` prints, trimmed; `None` when it cannot run or fails: a
+/// trait of the machine a test reads from the system to compare with its own reading.
+pub fn printed(program: &str, arguments: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(arguments)
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Writes `text` at `path`, its folders made; a failure of the test, said, when it cannot.
+pub fn write_file(path: &std::path::Path, text: &str) {
+    if let Some(folder) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(folder)
+    {
+        panic!("the folder of {} is made: {error}", path.display());
+    }
+    if let Err(error) = std::fs::write(path, text) {
+        panic!("{} is written: {error}", path.display());
+    }
+}
+
+/// Runs `body` on a thread of its own, and fails if it does not end within `limit`; failed on
+/// that thread, it fails with the same message. The bound of a whole test, past which a fault is
+/// said, never a time the test measures.
+pub fn within_limit<T: Send + 'static>(
+    limit: core::time::Duration,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _ = sender.send(body());
+    });
+    match receiver.recv_timeout(limit) {
+        Ok(value) => value,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("the test ended without its result"),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the test did not end within {limit:?}")
+        }
+    }
 }

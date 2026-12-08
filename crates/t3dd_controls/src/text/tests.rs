@@ -5,7 +5,7 @@
 use super::*;
 use crate::canvas::rgb;
 use crate::settings::TextValues;
-use crate::widgets::test_kit::filled_canvas;
+use crate::widgets::test_kit::{filled_canvas, keep_sheet};
 
 const WHITE: Pixel = rgb(255, 255, 255);
 const BLACK: Pixel = rgb(0, 0, 0);
@@ -24,15 +24,6 @@ fn system_text(scale: f64) -> Option<Text> {
             eprintln!("skipped: {error}");
             None
         }
-    }
-}
-/// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be
-/// looked at.
-fn keep_sheet(canvas: &Canvas, name: &str) {
-    if let Some(path) = std::env::var_os(name)
-        && let Err(error) = crate::snapshot::write(canvas, Path::new(&path))
-    {
-        panic!("{error}");
     }
 }
 

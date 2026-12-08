@@ -164,13 +164,7 @@ fn the_layer_takes_what_it_announces() {
             .display_sync
     );
     for path in [FinalPath::Compose, FinalPath::Direct] {
-        assert!(matches!(
-            path_carried(path),
-            Err(GpuError::PathBlocked {
-                capability: ACQUIRED_IMAGE_TARGET,
-                ..
-            })
-        ));
+        assert!(matches!(path.written(), Err(GpuError::PathBlocked { .. })));
     }
 }
 

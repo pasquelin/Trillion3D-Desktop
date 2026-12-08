@@ -20,8 +20,8 @@ web-target = true
 public-deps = ["t3dd_base"]
 
 [features]
-# The aids the tests of other crates share (`test_support`: two sinks of a read, the settling
-# of the history). Asked only by a `[dev-dependencies]`; what it opens is under
+# The aids the tests of other crates share (`test_support`: the settling of the history and the
+# readings of it, messages, lines, instants and counts). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
 # it (docs/regles/07-conventions-rust.md).
 test-support = []
@@ -41,6 +41,8 @@ boxcar = { workspace = true }
 # for the test that proves a write allocates nothing; explores the interleavings of the mark
 # a writer and the service exchange on a ring.
 [dev-dependencies]
+# The check of the list of error codes (`test_support::codes_are_distinct_in`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency

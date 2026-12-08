@@ -11,7 +11,7 @@
 
 use bench_runner::whole_nanos;
 use prep_commandes_echo::{Client, Config, Endpoint, Form, serve};
-use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count, write_output};
+use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -84,16 +84,16 @@ fn still_serving(endpoint: &mut Option<JoinHandle<Result<(), String>>>) -> Resul
 
 pub fn main(args: &Args) -> Result<(), String> {
     let form = args.text("form")?.to_owned();
-    let connections: usize = args.number("connections")?;
-    let seconds: u64 = args.number("seconds")?;
-    let settle: u64 = args.number("settle-seconds")?;
+    let connections: usize = args.value("connections")?;
+    let seconds: u64 = args.value("seconds")?;
+    let settle: u64 = args.value("settle-seconds")?;
     let class = args.text("endpoint-class")?.to_owned();
     let _ = CLASS.set(class.clone());
     let path = format!("{}/i{}.sock", args.text("scratch")?, std::process::id());
     let mut clients = Vec::new();
     let mut endpoint;
     if form == "t" {
-        let interval = Duration::from_micros(args.number("poll-interval-us")?);
+        let interval = Duration::from_micros(args.value("poll-interval-us")?);
         let thread = thread::Builder::new()
             .name("endpoint-t".into())
             .spawn(move || -> Result<(), String> {
@@ -109,7 +109,7 @@ pub fn main(args: &Args) -> Result<(), String> {
         let config = Config {
             form: Form::parse(&form)?,
             endpoint: Endpoint::Unix(path.clone().into()),
-            max_connections: args.number("max-connections")?,
+            max_connections: args.value("max-connections")?,
             max_frame_bytes: prep_commandes_echo::DEFAULT_MAX_FRAME_BYTES,
             read_buffer_bytes: prep_commandes_echo::DEFAULT_READ_BUFFER_BYTES,
             on_thread_start: pose_class,
@@ -171,8 +171,8 @@ pub fn main(args: &Args) -> Result<(), String> {
         .samples("voluntary_switches", &[used.voluntary_switches])
         .samples("involuntary_switches", &[used.involuntary_switches])
         .samples("threads_of_process", &[threads]);
-    write_output(
-        args.text("output")?,
+    bench_runner::write_json(
+        std::path::Path::new(args.text("output")?),
         &json!({
             "describe": prep_commandes_probe::describe(),
             "series": [series.to_json()],

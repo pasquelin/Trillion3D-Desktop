@@ -23,6 +23,7 @@ use skrifa::outline::{
     Target,
 };
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use t3dd_reflect::shape::Fnv;
 
 /// Setting default (controls.text.subpixel_steps): the positions within a pixel a glyph is
 /// rasterized at, across. Four steps of a quarter of a pixel: the spacing laid out stays, to a
@@ -452,16 +453,13 @@ impl Glyphs {
     }
 }
 
-/// A digest of the bits of coordinates of variation, for the key of a glyph: FNV-1a.
+/// A digest of the bits of coordinates of variation, for the key of a glyph: FNV-1a (the one of
+/// the engine, [`Fnv`]).
 pub(super) fn digest_coords(coords: impl Iterator<Item = i16>) -> u64 {
-    fnv(super::FNV_OFFSET, coords.flat_map(i16::to_le_bytes))
-}
-
-/// The digest FNV-1a `hash` carried on over `bytes`.
-pub(super) fn fnv(hash: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
-    bytes.into_iter().fold(hash, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(super::FNV_PRIME)
-    })
+    coords
+        .flat_map(i16::to_le_bytes)
+        .fold(Fnv::start(), Fnv::byte)
+        .value()
 }
 
 /// The bounds of an outline, in pixels of the font with y up.

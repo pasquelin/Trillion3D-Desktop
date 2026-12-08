@@ -49,6 +49,19 @@ pub trait Kernel {
     }
 }
 
+/// The check of a load whose pass ends on a sum: `last`, the sum of the last pass, has the bits of
+/// `expected` (`bits` reads them), or the error says both.
+pub fn check_exact<T: Copy + std::fmt::Debug + std::fmt::Display>(
+    last: Option<T>,
+    expected: T,
+    bits: impl Fn(T) -> u64,
+) -> Result<(), String> {
+    match last {
+        Some(sum) if bits(sum) == bits(expected) => Ok(()),
+        got => Err(format!("sum {got:?}, expected {expected}")),
+    }
+}
+
 /// Times `passes` calls of `pass` as one metric.
 pub fn timed_passes(times: &mut [Duration], passes: u64, mut pass: impl FnMut()) {
     let start = Instant::now();

@@ -14,9 +14,8 @@ use t3dd_reflect::{
 use t3dd_settings::{
     DefaultOrigin, DefaultRule, EntryValue, FieldIndex, GroupName, KindMismatch, MachineRule,
     OnlyIn, PublishTarget, PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue,
-    SettingTarget, SettingType, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
-    SettingsPublisher, SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect,
-    VersionOut, WriteRequest, Writer,
+    SettingType, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher,
+    SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect, VersionOut, Writer,
 };
 
 const FIRST: TrackId = TrackId::from_raw(0);
@@ -165,12 +164,11 @@ fn run(
 
 /// A write of the session.
 fn set(name: &str, weight: u64) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(SettingValue::Unsigned(weight)),
-        source: Source::Session,
-        dry_run: false,
-    })
+    t3dd_settings::test_support::named_write(
+        Source::Session,
+        name,
+        EntryValue::Value(SettingValue::Unsigned(weight)),
+    )
 }
 
 /// The weight a world's copies hold.

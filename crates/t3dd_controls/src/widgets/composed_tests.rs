@@ -3821,8 +3821,10 @@ fn lightest(
     xs: std::ops::Range<i64>,
 ) -> u32 {
     let top = rect.y + row * look.control;
-    xs.flat_map(|x| (top..top + look.control).map(move |y| (x, y)))
-        .filter_map(|(x, y)| canvas.pixel(x, y))
+    canvas
+        .pixels_of((xs.start, top, xs.end - xs.start, look.control))
+        .into_iter()
+        .flatten()
         .map(|[red, green, blue, _]| u32::from(red) + u32::from(green) + u32::from(blue))
         .max()
         .unwrap_or(0)

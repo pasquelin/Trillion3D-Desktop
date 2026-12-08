@@ -1110,21 +1110,16 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
     let before = t3dd_journal::newest_sequence();
     copies.journal_refused();
     t3dd_journal::test_support::settle();
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("setting"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut journal = t3dd_journal::test_support::Messages::default();
-    t3dd_journal::read_after(before, &filter, &mut journal);
+    let (journal, _) = t3dd_journal::test_support::messages_after(before, Some("setting"));
     for line in [
         format!("setting.out_of_range: {path}:1:1: lane.low"),
         format!("setting.not_per_track: {path}:2:1: pair.low"),
     ] {
         assert_eq!(
-            journal.0.iter().filter(|said| **said == line).count(),
+            journal.iter().filter(|said| **said == line).count(),
             1,
             "{line} in {:?}",
-            journal.0
+            journal
         );
     }
     assert_eq!(

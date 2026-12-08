@@ -407,21 +407,18 @@ bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
   résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
   dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
   posé dans le dossier donné pourrait mener dans le dépôt).
-- `RunFolder::make(dossier du banc, nom, banc, restes)` crée le dossier du banc, y efface ce
-  que `restes` désigne (les dossiers de lancement d'un lancement interrompu, selon la règle
-  du banc), puis y crée le dossier de lancement. Il est tenu dès le début : quelle que soit
-  l'étape qui échoue, ce qui a été créé est effacé quand il est lâché. Lâché (`Drop`), il
-  efface le dossier de lancement, puis les dossiers que la création a faits
-  (`Resolved::remove_made`), dossier du banc compris s'il en est : **jamais un dossier du
-  banc qui existait avant** (effacer la cible d'un lien de ce nom casserait le lien, et le
-  refus d'un lien cassé bloquerait les lancements suivants).
-- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` fait de même avec la règle
-  des restes écrite une fois : il efface les dossiers dont le nom commence par `préfixe` et qui
-  tiennent le fichier `marque` (jamais un dossier d'un autre nom, ni un dossier sans marque),
-  crée le dossier de lancement `<préfixe><numéro du processus>` et y écrit la marque dans la
-  même étape : aucun dossier de lancement non marqué ne peut rester. Sert : `ordonnanceur`.
-  `RunFolder::make` garde sa forme pour les bancs qui donnent leur propre règle
-  (`prep-reglages-formats`, `prep-scene-formats`).
+- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` crée le dossier du banc, y
+  efface les dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom
+  commence par `préfixe` et qui tiennent le fichier `marque` (jamais un dossier d'un autre nom,
+  ni un dossier sans marque) —, puis crée le dossier de lancement `<préfixe><numéro du
+  processus>` et y écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
+  peut rester. Il est tenu dès le début : quelle que soit l'étape qui échoue, ce qui a été créé
+  est effacé quand il est lâché. Lâché (`Drop`), il efface le dossier de lancement, puis les
+  dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en
+  est : **jamais un dossier du banc qui existait avant** (effacer la cible d'un lien de ce nom
+  casserait le lien, et le refus d'un lien cassé bloquerait les lancements suivants). Sert :
+  `ordonnanceur`, `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
+  fois ; `prep-scene-formats` effaçait avant tout dossier `run-*`, marqué ou non).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
   manquants créés : composant par composant depuis la racine, un dossier existant sous sa

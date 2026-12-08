@@ -4,7 +4,7 @@
 
 use crate::data::{self, Rng, Scene};
 use crate::events;
-use crate::timing::{self, Protocol, Timed};
+use bench_runner::timing::{self, Protocol, Timed};
 use serde_json::{Value, json};
 use std::fmt::{Debug, Display, Write as _};
 use std::str::FromStr;
@@ -32,16 +32,20 @@ fn point_if_whole(out: &mut String, from: usize) {
     }
 }
 
+/// `value` written by its standard display, with a point when it is whole: made for each type,
+/// so that the measured writing pays no call through a pointer.
+fn displayed<T: core::fmt::Display>(out: &mut String, value: T) {
+    let from = out.len();
+    let _ = write!(out, "{value}");
+    point_if_whole(out, from);
+}
+
 impl FloatText for StdDisplay {
     fn f64(&mut self, out: &mut String, value: f64) {
-        let from = out.len();
-        let _ = write!(out, "{value}");
-        point_if_whole(out, from);
+        displayed(out, value);
     }
     fn f32(&mut self, out: &mut String, value: f32) {
-        let from = out.len();
-        let _ = write!(out, "{value}");
-        point_if_whole(out, from);
+        displayed(out, value);
     }
 }
 
@@ -387,7 +391,12 @@ fn per_value<T: Kind>(
             Ok(())
         }));
     }
-    for mut timing in timing::measure(&mut cases, p, &format!("floats {}", T::NAME))? {
+    for mut timing in timing::measure(
+        crate::PROGRAM,
+        &mut cases,
+        p,
+        &format!("floats {}", T::NAME),
+    )? {
         timing["values_per_pass"] = json!(count);
         out.push(timing);
     }
@@ -457,7 +466,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
             Ok(())
         }));
     }
-    let timings = timing::measure(&mut cases, p, "whole file")?;
+    let timings = timing::measure(crate::PROGRAM, &mut cases, p, "whole file")?;
     drop(cases);
     let reference = WRITERS
         .iter()

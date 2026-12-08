@@ -30,7 +30,7 @@ use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{ModuleHost, PrepareInputs};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingValue, SettingsRegistry};
+use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::costs::PropagationMeasure;
@@ -156,9 +156,7 @@ pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> Own
             if counts.iter().any(|(held, _)| *held == key) {
                 continue;
             }
-            if let Some(SettingValue::Unsigned(count)) = registry.effective(key, Address::Common)
-                && let Ok(count) = u32::try_from(*count)
-            {
+            if let Some(count) = registry.common_count(key) {
                 counts.push((key, count));
             }
         }

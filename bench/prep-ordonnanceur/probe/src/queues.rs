@@ -30,7 +30,6 @@
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
 
-use crate::args::Args;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
@@ -38,6 +37,7 @@ use crate::stats::{
     clock_summary, summary, to_u64,
 };
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -46,12 +46,12 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let sizes: Vec<u64> = args.list("sizes")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let sizes: Vec<u64> = args.values("sizes")?;
     let frames: u64 = args.value("frames")?;
     let warmup: u64 = args.value("warmup-frames")?;
     let stealers: usize = args.value("stealers")?;
-    let producers: Vec<usize> = args.list("producers")?;
+    let producers: Vec<usize> = args.values("producers")?;
     let consumers: usize = args.value("consumers")?;
     let items: u64 = args.value("items")?;
     let capacity: usize = args.value("capacity")?;
@@ -258,7 +258,7 @@ fn worker_and_stealers(
                     let posed = platform::pose(Class::Interactive);
                     // The cost of the pair of reads around each steal, here, before the start.
                     let clock = clock_gaps();
-                    let class = platform::read_class();
+                    let class = bench_runner::thread_class();
                     // The time per steal of each packet, by outcome; at most one per packet.
                     let mut per_steal: [Vec<f64>; OUTCOMES] =
                         std::array::from_fn(|_| Vec::with_capacity(packets));
@@ -312,7 +312,7 @@ fn worker_and_stealers(
             // The cost of the pair of reads around the pushes and around the pops of a frame
             // (`end.duration_since(start)`, their form), here, before the start.
             let clock = clock_overhead();
-            let class = platform::read_class();
+            let class = bench_runner::thread_class();
             let kept = usize::try_from(frames_kept).unwrap_or(0);
             let (mut pushes, mut pops, mut allocated) = (
                 Vec::with_capacity(packets),

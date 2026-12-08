@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, command_line, machine_cpu, mean,
+    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, machine_cpu, mean,
     noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -166,7 +166,7 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::rust_build_environment_or_stop("the builds behind the bench's level and profile")
+    bench_runner::rust_build_environment_or_stop()
 }
 
 /// One release build of a measured program.
@@ -208,9 +208,7 @@ impl Build {
 
     /// The build at `level` as a line that runs again from the root.
     fn replay(&self, level: &Level) -> String {
-        let mut words = vec!["cargo".to_owned()];
-        words.extend(self.args(level));
-        command_line(&words)
+        bench_runner::cargo_line(self.args(level))
     }
 
     /// The program this build makes.
@@ -231,23 +229,12 @@ impl Build {
     pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
         let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
-        let output = Command::new("cargo")
-            .args(self.args(level))
-            .current_dir(&context.root)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = context.raw.join(format!("build-{}.log", self.name));
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build {} failed; its log: {}",
-                self.name,
-                log.display()
-            )));
-        }
+        let _seconds = bench_runner::logged_cargo(
+            &context.root,
+            &self.args(level),
+            &context.raw.join(format!("build-{}.log", self.name)),
+            &format!("the build {}", self.name),
+        )?;
         let described = output_of(
             self.program,
             Command::new(self.program_path(&context.root)).arg("describe"),
@@ -295,29 +282,13 @@ pub fn resolved_versions(
     features: &str,
     names: &[&str],
 ) -> Result<Value, Stop> {
-    let mut args = vec![
-        "metadata",
-        "--format-version",
-        "1",
-        "--locked",
-        "--manifest-path",
-        manifest,
-    ];
+    let mut more = vec!["--manifest-path", manifest];
     if !features.is_empty() {
-        args.extend(["--features", features]);
+        more.extend(["--features", features]);
     }
-    let metadata = text_in(root, "cargo", &args).map_err(Stop::Failed)?;
-    let metadata: Value =
-        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
-    let mut versions: Vec<Value> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["name"].as_str().is_some_and(|n| names.contains(&n)))
-        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-        .collect();
-    versions.sort_by_cached_key(Value::to_string);
-    Ok(json!(versions))
+    Ok(json!(bench_runner::recorded_versions_with(
+        root, &more, names
+    )?))
 }
 
 /// The setting of the folder of the temporary files (sockets, copies of projects, build
@@ -837,15 +808,6 @@ pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Str
         )));
     }
     Ok(value)
-}
-
-/// A list of numbers as one argument of a measured program.
-pub fn joined(values: &[u64]) -> String {
-    values
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// The thread classes of `ordonnanceur.md` a setting may name (`prep-commandes-probe`).

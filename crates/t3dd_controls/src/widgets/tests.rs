@@ -1264,12 +1264,7 @@ fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value
         alone
     };
     let (in_text, muted) = (alone(look.text), alone(look.muted));
-    let chevron = |canvas: &Canvas| -> Vec<Option<crate::canvas::Pixel>> {
-        (place.0..place.0 + side)
-            .flat_map(|x| (place.1..place.1 + side).map(move |y| (x, y)))
-            .map(|(x, y)| canvas.pixel(x, y))
-            .collect()
-    };
+    let chevron = |canvas: &Canvas| canvas.pixels_of((place.0, place.1, side, side));
     assert!(
         chevron(&in_text)
             .iter()

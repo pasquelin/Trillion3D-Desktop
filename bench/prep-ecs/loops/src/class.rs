@@ -1,10 +1,10 @@
 //! The class of service of the threads that compute in A7, « interactive for the user » as the
 //! demand asks: posed on each thread by `gdt-cpus` (its safe interface; the call to the system,
 //! `pthread_set_qos_class_self_np` on macOS, is that library's), then read back on the same
-//! thread by `objc2-foundation` (`NSThread::qualityOfService`, macOS only; elsewhere the class
-//! is posed and not read). A thread made by `std::thread` starts in the default class, not in
-//! that of the thread that made it (seen on the measuring machine): every thread that computes
-//! poses the class itself, at its start.
+//! thread by the one reading of the benches (`bench_runner::thread_class`, macOS only; elsewhere
+//! the class is posed and not read). A thread made by `std::thread` starts in the default
+//! class, not in that of the thread that made it (seen on the measuring machine): every thread
+//! that computes poses the class itself, at its start.
 
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,15 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const LEVEL: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
 
 /// What a read can say, in the order of a tally's counts.
-const READ: [&str; 7] = [
-    "interactive",
-    "user-initiated",
-    "default",
-    "utility",
-    "background",
-    "other",
-    "not read on this system",
-];
+const READ: [&str; 7] = bench_runner::CLASS_NAMES;
 
 /// What the threads of one form read back after posing the class.
 pub struct Tally {
@@ -73,7 +65,7 @@ impl Tally {
                 self.failed.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let read = read_here();
+        let read = bench_runner::thread_class();
         if let Some(slot) = READ
             .iter()
             .position(|&name| name == read)
@@ -114,36 +106,16 @@ impl Tally {
 /// thread, the demand asks for no class).
 pub fn calling_thread(pose: bool) -> Value {
     if pose {
-        let read_before = read_here();
+        let read_before = bench_runner::thread_class();
         let tally = Tally::new("once, at the start of the launch, before any thread is made");
         tally.pose_and_read();
         let mut summary = tally.summary();
         summary["read_before"] = json!(read_before);
-        summary["read_after"] = json!(read_here());
+        summary["read_after"] = json!(bench_runner::thread_class());
         summary
     } else {
-        json!({ "posed": "nothing", "read": read_here() })
+        json!({ "posed": "nothing", "read": bench_runner::thread_class() })
     }
-}
-
-/// The class of the calling thread, as the system reports it.
-#[cfg(target_os = "macos")]
-fn read_here() -> &'static str {
-    use objc2_foundation::{NSQualityOfService, NSThread};
-    objc2::rc::autoreleasepool(|_| match NSThread::currentThread().qualityOfService() {
-        NSQualityOfService::UserInteractive => "interactive",
-        NSQualityOfService::UserInitiated => "user-initiated",
-        NSQualityOfService::Default => "default",
-        NSQualityOfService::Utility => "utility",
-        NSQualityOfService::Background => "background",
-        _ => "other",
-    })
-}
-
-/// The class is not read outside macOS.
-#[cfg(not(target_os = "macos"))]
-fn read_here() -> &'static str {
-    "not read on this system"
 }
 
 #[cfg(test)]
@@ -159,7 +131,7 @@ mod tests {
             scope
                 .spawn(|| {
                     tally.pose_and_read();
-                    std::thread::scope(|inner| inner.spawn(read_here).join())
+                    std::thread::scope(|inner| inner.spawn(bench_runner::thread_class).join())
                 })
                 .join()
         });

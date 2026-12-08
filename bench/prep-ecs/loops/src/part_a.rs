@@ -6,7 +6,7 @@
 use crate::components::{Health, HealthSummarised, Mass, Position, Velocity, step_of_pass};
 use crate::data::{Population, Rng, rank_of};
 use crate::kernel::{
-    Case, GroupFields, IntegrationCheck, Kernel, Metric, timed_passes, timed_whole,
+    Case, GroupFields, IntegrationCheck, Kernel, Metric, check_exact, timed_passes, timed_whole,
 };
 use crate::segmented::{self, SegmentedWorld};
 use crate::t1::{self, ChunkRule, Handle, Prepared};
@@ -467,10 +467,7 @@ impl<S, F: FnMut(&mut S) -> Option<f32>> Kernel for Reads<S, F> {
     }
 
     fn check(&mut self) -> Result<(), String> {
-        match self.last {
-            Some(sum) if sum.to_bits() == self.expected.to_bits() => Ok(()),
-            got => Err(format!("sum {got:?}, expected {}", self.expected)),
-        }
+        check_exact(self.last, self.expected, |x: f32| u64::from(x.to_bits()))
     }
 }
 

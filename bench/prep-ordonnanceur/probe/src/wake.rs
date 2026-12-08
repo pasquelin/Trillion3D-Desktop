@@ -15,11 +15,11 @@
 //! that it is running, not waking itself, when it wakes the other. The cases and the bursts
 //! run in an order drawn from the seed the bench's command gives.
 
-use crate::args::Args;
 use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, summary, summary_u64, to_u64};
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use bench_runner::quantile;
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
@@ -124,12 +124,12 @@ fn wait_from(since: Instant, asleep: Duration, spin_tail: Duration) {
     }
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let primitives: Vec<String> = args.list("primitives")?;
-    let pairs: Vec<String> = args.list("pairs")?;
-    let sleeps_us: Vec<u64> = args.list("sleeps-us")?;
-    let wakes: Vec<u64> = args.list("wakes")?;
-    let warmups: Vec<u64> = args.list("warmup-wakes")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let primitives: Vec<String> = args.values("primitives")?;
+    let pairs: Vec<String> = args.values("pairs")?;
+    let sleeps_us: Vec<u64> = args.values("sleeps-us")?;
+    let wakes: Vec<u64> = args.values("wakes")?;
+    let warmups: Vec<u64> = args.values("warmup-wakes")?;
     if sleeps_us.len() != wakes.len() || warmups.len() != wakes.len() {
         return Err("--sleeps-us, --wakes and --warmup-wakes must have as many items".into());
     }
@@ -137,7 +137,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         return Err("--warmup-wakes: at least one wake of warm-up each".into());
     }
     let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
-    let burst_sizes: Vec<usize> = args.list("burst-sizes")?;
+    let burst_sizes: Vec<usize> = args.values("burst-sizes")?;
     let burst_rounds: u64 = args.value("burst-rounds")?;
     let burst_sleep = Duration::from_micros(args.value("burst-sleep-us")?);
     let burst_warmup: u64 = args.value("burst-warmup-rounds")?;
@@ -255,7 +255,7 @@ fn one_pair(
         let (slot, counted) = (&slot, &counted);
         let sleeper = scope.spawn(move || {
             let posed = platform::pose(sleeper_class);
-            let read = platform::read_class();
+            let read = bench_runner::thread_class();
             for round in 1..=total {
                 slot.sleep_until_go(round, &sleep);
                 slot.done.store(round, Ordering::Release);
@@ -263,7 +263,7 @@ fn one_pair(
             while !counted.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
-            json!({ "posed": posed, "class_read": [read, platform::read_class()] })
+            json!({ "posed": posed, "class_read": [read, bench_runner::thread_class()] })
         });
         let wake = match (primitive, parker_waker) {
             ("spin", _) => Wake::Nothing,
@@ -272,7 +272,7 @@ fn one_pair(
         };
         let waker = scope.spawn(move || {
             let posed = platform::pose(waker_class);
-            let read = platform::read_class();
+            let read = bench_runner::thread_class();
             let capacity = usize::try_from(count).unwrap_or(0);
             let (mut calls, mut latencies) =
                 (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
@@ -297,7 +297,7 @@ fn one_pair(
             counted.store(true, Ordering::Release);
             json!({
                 "posed": posed,
-                "class_read": [read, platform::read_class()],
+                "class_read": [read, bench_runner::thread_class()],
                 "call_ns": summary_u64(&calls),
                 "latency_ns": summary_u64(&latencies),
                 "allocations_per_wake": allocated as f64 / count.max(1) as f64,
@@ -336,7 +336,7 @@ fn burst(
             .map(|i| {
                 scope.spawn(move || {
                     let posed = platform::pose(Class::Interactive);
-                    let read = platform::read_class();
+                    let read = bench_runner::thread_class();
                     let all = spin_get(threads);
                     for round in 1..=total {
                         slots[i].sleep_until_go(round, &Sleep::Park);
@@ -395,7 +395,7 @@ fn burst(
                 "waker_calls_ns": summary_u64(&calls),
                 "all_running_ns": summary_u64(&all_running),
                 "allocations_per_round": allocated as f64 / rounds.max(1) as f64,
-                "waker_class_read": platform::read_class(),
+                "waker_class_read": bench_runner::thread_class(),
                 "waker_posed": posed,
             })
         });
@@ -419,7 +419,7 @@ fn burst(
 /// launch: the design calibrates once, at its start, in a fresh process; a second count in the
 /// same process would run warm, after the first. The bench's command launches one process per
 /// count of round trips of a start.
-pub fn calibrate(args: &mut Args) -> Result<Value, String> {
+pub fn calibrate(args: &Args) -> Result<Value, String> {
     let round_trips: u64 = args.value("round-trips")?;
     let spread_factor: f64 = args.value("spread-factor")?;
     let fallback_percentile: f64 = args.value("fallback-percentile")?;
@@ -553,7 +553,7 @@ pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + S
 }
 
 /// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
-pub fn burn(args: &mut Args) -> Result<Value, String> {
+pub fn burn(args: &Args) -> Result<Value, String> {
     let threads: usize = args.value("threads")?;
     let seconds: u64 = args.value("seconds")?;
     let until = Duration::from_secs(seconds);
@@ -636,8 +636,8 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        let (_, mut args) = Args::parse(&words)?;
-        let result = calibrate(&mut args)?;
+        let args = Args::parse(words)?;
+        let result = calibrate(&args)?;
         args.finish()?;
         Ok(result)
     }

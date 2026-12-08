@@ -6,11 +6,16 @@
 //! of the system, its three folders of the user given as facts, so that nothing of the person
 //! running the tests is read or written; the binary holds one test, so one host.
 
-use std::path::{Path, PathBuf};
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the facade, shared whole: this program uses the project only"
+)]
+mod common;
 
-use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
-use t3dd_engine::{HostLaunch, RunningHost, start};
+use t3dd_engine::RunningHost;
+
+use common::Project;
 use t3dd_reflect::Reflect;
 use t3dd_settings::file::PLAYER_FILE_NAME;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
@@ -38,32 +43,6 @@ static NOTE_SETS: [&SettingSetDecl; 1] = [NoteSettings::DECL];
 /// The items each list holds: more than the cap by default, fewer than the cap the project
 /// gives.
 const NOTES: usize = 1_500;
-
-/// The folder of the test, removed at its end, failed or not.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Writes `text` at `path`, its folders made.
-fn put(path: &Path, text: &str) {
-    if let Some(folder) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(folder)
-    {
-        panic!("the folder of {} is made: {error}", path.display());
-    }
-    if let Err(error) = std::fs::write(path, text) {
-        panic!("{} is written: {error}", path.display());
-    }
-}
-
-/// A path as text, quoted as JSON: a value of `--fact`.
-fn quoted(path: &Path) -> String {
-    serde_json::Value::from(path.display().to_string()).to_string()
-}
 
 /// A list of `count` notes, as JSON.
 fn notes(count: usize) -> String {
@@ -106,19 +85,15 @@ fn items_of(host: &mut RunningHost, name: &str) -> usize {
 
 #[test]
 fn the_launch_reads_a_long_list_under_a_raised_cap() {
-    let root =
-        Folder(std::env::temp_dir().join(format!("t3dd-engine-list-cap-{}", std::process::id())));
-    let project = root.0.join("project");
-    let user = root.0.join("user");
     // The project raises the cap.
-    put(
-        &project.join("settings/project.toml"),
+    let project = Project::new(Some(
         "format = \"t3dd.settings.v1\"\n[values]\n\"setting.max_list_items\" = 2048\n",
-    );
+    ));
     // The file of the player, read before the freeze, gives a long list: one file per
     // project, named by its folder, under the folder of the projects of the user.
-    put(
-        &user
+    t3dd_base::test_support::write_file(
+        &project
+            .user()
             .join(t3dd_settings::commands::DEV_USER_FOLDER)
             .join("project")
             .join(PLAYER_FILE_NAME),
@@ -128,31 +103,8 @@ fn the_launch_reads_a_long_list_under_a_raised_cap() {
         ),
     );
     // The command line, read before the freeze too, gives another.
-    let mut arguments = vec![
-        String::from("--project"),
-        project.display().to_string(),
-        String::from("--set"),
-        format!("notes.of_command_line={}", notes(NOTES)),
-    ];
-    arguments.extend(
-        [
-            ("os.user_config_dir", user),
-            ("os.user_data_dir", root.0.join("data")),
-            ("os.user_cache_dir", root.0.join("cache")),
-        ]
-        .iter()
-        .map(|(fact, folder)| format!("--fact={fact}={}", quoted(folder))),
-    );
-    let launched = start(HostLaunch {
-        kind: HostKind::Tool,
-        profile: HostProfile::Headless,
-        arguments,
-        sets: &NOTE_SETS,
-    });
-    let mut host = match launched {
-        Ok(host) => host,
-        Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-    };
+    let set = format!("notes.of_command_line={}", notes(NOTES));
+    let mut host = project.launch(&["--set", &set], &NOTE_SETS);
     assert_eq!(items_of(&mut host, "notes.of_player"), NOTES);
     assert_eq!(items_of(&mut host, "notes.of_command_line"), NOTES);
 }

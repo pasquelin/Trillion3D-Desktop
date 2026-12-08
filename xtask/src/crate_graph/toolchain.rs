@@ -203,23 +203,6 @@ mod tests {
     use super::*;
     use crate::test_support::{TemporaryDirectory, commit};
 
-    fn member(root: &Path, directory: &str, name: &str) -> Package {
-        Package {
-            name: name.to_owned(),
-            manifest: root.join(directory).join("Cargo.toml"),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
-            dependencies: Vec::new(),
-            features: Vec::new(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        }
-    }
-
     /// Whether a source of one line, or of several, turns on a feature of a nightly
     /// compiler.
     fn is_unstable_feature(text: &str) -> bool {
@@ -316,8 +299,8 @@ mod tests {
         commit(&directory)?;
         let root = directory.path();
         let members = [
-            member(root, "crates/fast", "fast"),
-            member(root, "crates/plain", "plain"),
+            Package::member_of_test(root, "crates/fast", "fast"),
+            Package::member_of_test(root, "crates/plain", "plain"),
         ];
         let mut violations = Vec::new();
         check(root, &members, &mut violations)?;

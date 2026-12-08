@@ -1830,10 +1830,11 @@ mod energy_tests {
 #[cfg(test)]
 pub(crate) mod panic_tests {
     use std::backtrace::Backtrace;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_command::BackgroundRunner;
 
-    use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
+    use crate::participant::{Count, Scheduler, SchedulerConfig};
     use crate::threads::NoThreads;
 
     /// This thread taken off the capture of stacks when it drops, even past a panic.
@@ -1864,7 +1865,7 @@ pub(crate) mod panic_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {

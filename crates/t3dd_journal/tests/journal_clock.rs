@@ -6,37 +6,11 @@
 use std::time::Duration;
 
 use t3dd_base::{HasErrorCode, MonotonicClock, Nanos};
-use t3dd_journal::{
-    JournalEntry, JournalError, JournalFilter, JournalGap, JournalSink, drain, journal, read_after,
-    set_clock,
-};
-
-/// The instants of the records of the test's channel.
-#[derive(Default)]
-struct Instants(Vec<Nanos>);
-
-impl JournalSink for Instants {
-    fn record(&mut self, entry: &JournalEntry<'_>) {
-        self.0.push(entry.instant());
-    }
-
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
+use t3dd_journal::{JournalError, journal, set_clock};
 
 fn instants() -> Vec<Nanos> {
-    for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let mut seen = Instants::default();
-    let filter = JournalFilter {
-        channel: Some("test.clock"),
-        ..JournalFilter::ALL
-    };
-    read_after(0, &filter, &mut seen);
-    seen.0
+    t3dd_journal::test_support::settle();
+    t3dd_journal::test_support::instants_after(0, Some("test.clock"))
 }
 
 #[test]

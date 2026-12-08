@@ -7,16 +7,16 @@
 //! own range); the generator, a whole number below a bound by the remainder, a number in
 //! `[0, 1)` and a shuffled order are written here once.
 
+use crate::fnv::fnv1a;
+
 /// Fixed (math): the step of the state, the fractional part of the golden ratio in 64 bits; it
 /// defines the sequence. Also what the seed of a labelled stream is mixed with.
-const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+pub const SPLIT_MIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Fixed (math): the mixing of the state, a shift then a multiplication, twice; it defines the
 /// sequence.
 const MIX: [(u32, u64); 2] = [(30, 0xBF58_476D_1CE4_E5B9), (27, 0x94D0_49BB_1331_11EB)];
 /// Fixed (math): the last shift of the mixing; it defines the sequence.
 const LAST_SHIFT: u32 = 31;
-/// Fixed (standard): the 64-bit prime of FNV-1a, which folds a label into a seed.
-const FNV_PRIME: u64 = 0x0100_0000_01B3;
 /// Fixed (standard): the bits of the significand of an `f64` (IEEE 754 binary64, 52 bits of
 /// fraction and the hidden one): a number in `[0, 1)` keeps this many top bits of a draw.
 const UNIT_BITS: u32 = 53;
@@ -32,23 +32,23 @@ impl SplitMix64 {
         Self(state)
     }
 
-    /// A stream of its own for `label`: the seed mixed with `STEP`, then with the bytes of
+    /// A stream of its own for `label`: the seed mixed with `SPLIT_MIX_STEP`, then with the bytes of
     /// the label, one FNV-1a step each.
     pub fn labelled(seed: u64, label: &str) -> Self {
-        let mut state = seed ^ STEP;
-        for byte in label.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
-        }
-        Self(state)
+        Self(fnv1a(seed ^ SPLIT_MIX_STEP, label.as_bytes()))
     }
 
     /// The next number of the sequence.
     pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(STEP);
-        let mut z = self.0;
-        for (shift, multiplier) in MIX {
-            z = (z ^ (z >> shift)).wrapping_mul(multiplier);
-        }
+        self.0 = self.0.wrapping_add(SPLIT_MIX_STEP);
+        Self::finalise(self.0)
+    }
+
+    /// The mixing of SplitMix64 applied to `z`: what turns a state into the number it gives,
+    /// also a mixing of a word of its own (a hash of the benches).
+    pub const fn finalise(mut z: u64) -> u64 {
+        z = (z ^ (z >> MIX[0].0)).wrapping_mul(MIX[0].1);
+        z = (z ^ (z >> MIX[1].0)).wrapping_mul(MIX[1].1);
         z ^ (z >> LAST_SHIFT)
     }
 
@@ -65,21 +65,32 @@ impl SplitMix64 {
         (self.next_u64() >> (u64::BITS - UNIT_BITS)) as f64 / (1u64 << UNIT_BITS) as f64
     }
 
-    /// `order` shuffled in place (Fisher and Yates, from the last place down), each place drawn
-    /// by [`SplitMix64::below`]: the one shuffle of the benches, whatever they order.
+    /// `order` shuffled in place ([`shuffle_by`]), each place drawn by [`SplitMix64::below`].
     pub fn shuffle<T>(&mut self, order: &mut [T]) {
-        for last in (1..order.len()).rev() {
-            // `last + 1` fits in a u64, and the draw is at most `last`: no loss either way.
-            let other = self.below(last as u64 + 1) as usize;
-            order.swap(last, other);
-        }
+        // `n` fits in a u64, and the draw is below it: no loss either way.
+        shuffle_by(order, |n| self.below(n as u64) as usize);
     }
 
     /// The order `0..count`, shuffled ([`SplitMix64::shuffle`]).
     pub fn order(&mut self, count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        self.shuffle(&mut order);
-        order
+        order_by(count, |n| self.below(n as u64) as usize)
+    }
+}
+
+/// The order `0..count` shuffled by [`shuffle_by`] with `below`: the one shuffled order of the
+/// benches, however a bench draws.
+pub fn order_by(count: usize, below: impl FnMut(usize) -> usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    shuffle_by(&mut order, below);
+    order
+}
+
+/// `order` shuffled in place (Fisher and Yates, from the last place down), the place a value
+/// goes to among the first `n` drawn by `below(n)`, which gives a number below `n`: the one
+/// shuffle of the benches, whatever they order and however a bench draws.
+pub fn shuffle_by<T>(order: &mut [T], mut below: impl FnMut(usize) -> usize) {
+    for last in (1..order.len()).rev() {
+        order.swap(last, below(last + 1));
     }
 }
 

@@ -179,7 +179,6 @@ fn unavailable(method: WaitMethod) -> FrameError {
 mod tests {
     use super::*;
     use crate::conductor::WakeCause;
-    use t3dd_base::Nanos;
 
     /// Fixed (test): how long after the start of the scheduler the wait is made, so that a
     /// clock started then has an origin this far from the scheduler's.
@@ -202,8 +201,7 @@ mod tests {
     /// before `FAR`, within `WOKEN_WITHIN`.
     fn woken_soon(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock) -> bool {
         let began = std::time::Instant::now();
-        let far = t3dd_base::NanoDuration::from_duration(FAR).0;
-        let deadline = Nanos(clock.now().0.saturating_add(far));
+        let deadline = clock.now().saturating_add(NanoDuration::from_duration(FAR));
         waiter.wait_until(Some(deadline)) == WakeCause::Woken && began.elapsed() < WOKEN_WITHIN
     }
 
@@ -291,7 +289,7 @@ mod tests {
                 woken_soon(&mut *next, clock),
                 "{method:?}: the wake left in the futex word was lost"
             );
-            let deadline = Nanos(clock.now().0.saturating_add(NEAR_NS));
+            let deadline = clock.now().saturating_add(NanoDuration(NEAR_NS));
             assert_eq!(
                 next.wait_until(Some(deadline)),
                 WakeCause::Deadline,
@@ -319,7 +317,7 @@ mod tests {
                 ..FrameWaitSettings::default()
             };
             let mut waiter = settings.make_waiter(&helpers, &scheduler)?;
-            let deadline = Nanos(clock.now().0 + DEADLINE_AHEAD_NS);
+            let deadline = clock.now().saturating_add(NanoDuration(DEADLINE_AHEAD_NS));
             // A spurious return is allowed: the wait is asked again until the deadline.
             while let WakeCause::Woken = waiter.wait_until(Some(deadline)) {}
             let woke = clock.now();

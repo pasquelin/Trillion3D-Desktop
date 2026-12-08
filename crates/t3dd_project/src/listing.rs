@@ -9,7 +9,7 @@ use t3dd_base::{EngineError, HostKind, MessageTemplate};
 use crate::catalog::CatalogModule;
 use crate::codes;
 use crate::create::in_new_project;
-use crate::error::{fail, text};
+use crate::error::word_among;
 use crate::game_manifest::TakenModule;
 use crate::only_in::OnlyIn;
 use crate::project::Project;
@@ -59,16 +59,12 @@ impl ListFilter {
             None,
             None,
         );
-        Self::ALL
-            .into_iter()
-            .find(|filter| filter.as_str() == written)
-            .ok_or_else(|| {
-                fail(
-                    codes::FILTER_INVALID,
-                    &TEMPLATE,
-                    vec![("filter", text(format!("\"{written}\"")))],
-                )
-            })
+        word_among(
+            &Self::ALL,
+            Self::as_str,
+            written,
+            (codes::FILTER_INVALID, &TEMPLATE, "filter"),
+        )
     }
 }
 

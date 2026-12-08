@@ -296,11 +296,7 @@ impl Pane {
             // What only shows (a tooltip) lets the pointer through to what is under it.
             let _ = window.set_cursor_hittest(false);
         }
-        let size = window.inner_size();
-        let extent = LayerExtent {
-            width: size.width.max(1),
-            height: size.height.max(1),
-        };
+        let extent = pane_extent(&window);
         let pixels = pixel_count(extent.width, extent.height);
         let layer = crate::presenter::layer(kind.opaque());
         let presenter = Presenter::new(gpu, &window, (extent, pixels), &layer, main)?;
@@ -344,8 +340,7 @@ impl Pane {
 
     /// The whole of its content, in pixels.
     pub(crate) fn bounds(&self) -> widgets::Rect {
-        let size = self.window.inner_size();
-        widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+        crate::surfaces::content_rect(&self.window)
     }
 
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
@@ -377,11 +372,7 @@ impl Pane {
     /// one already passed. Cost: the size of the window read of the system; off the image when it
     /// changed.
     pub(crate) fn follow(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
-        let size = self.window.inner_size();
-        let extent = LayerExtent {
-            width: size.width.max(1),
-            height: size.height.max(1),
-        };
+        let extent = pane_extent(&self.window);
         if extent != self.presenter.extent() {
             let screen = crate::presenter::screen_pixels(&self.window);
             self.presenter.resize(gpu, (extent, screen))?;
@@ -433,6 +424,16 @@ pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIco
         Cursor::RowResize => CursorIcon::RowResize,
         Cursor::NotAllowed => CursorIcon::NotAllowed,
         Cursor::Grab => CursorIcon::Grab,
+    }
+}
+
+/// The extent of the layer of a pane at the size of `window`, a pixel at least each way: a
+/// pane's layer is never empty, even for a window the system shrinks to nothing.
+fn pane_extent(window: &Window) -> LayerExtent {
+    let size = window.inner_size();
+    LayerExtent {
+        width: size.width.max(1),
+        height: size.height.max(1),
     }
 }
 

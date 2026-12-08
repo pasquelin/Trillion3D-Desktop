@@ -24,6 +24,9 @@ design = "docs/design/workspace.md"
 kind = "tool"
 
 [dependencies]
+# The one FNV-1a of the tooling and the benches (`fnv1a`), for the fingerprint of the sources.
+# It depends on nothing of the engine either.
+bench-runner = { path = "../../bench/shared" }
 # The Rust of the repository read as tokens, comments and the text of literals left out, and
 # each attribute read as a meta item (docs/design/workspace.md, §15.7, §15.13). The option
 # `span-locations` keeps the line of each token, so that a refusal says it (amendment 15).

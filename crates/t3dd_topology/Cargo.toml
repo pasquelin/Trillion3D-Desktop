@@ -68,6 +68,10 @@ rustix = { workspace = true, features = ["process"] }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the speed probe allocates nothing.
 [dev-dependencies]
+# The generator of numbers of the tests (`test_support::Draws`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# Its own aids of tests, for its integration tests (`CpuTopology::given_levels`).
+t3dd_topology = { path = ".", features = ["test-support"] }
 allocation-counter = { workspace = true }
 
 [lints]

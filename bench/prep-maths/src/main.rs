@@ -96,7 +96,6 @@ const SIBLING: &str = "Trillion3D-Motor";
 const PACKAGE: &str = "packages/math/rust";
 /// The folder of the loops, relative to the root, and the build folders relative to it.
 const KERNELS: &str = "bench/prep-maths/kernels";
-const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-maths-kernels";
 
 const DEFAULT_SIZES: &str = "16,1024,65536,1048576";
@@ -334,9 +333,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         loops,
         motor,
         located_by,
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
@@ -370,23 +367,12 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 
 /// The arguments of the build of `variant`, run in the folder of the loops.
 fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
-        "--config".to_owned(),
-        format!(
-            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={}\"]",
-            variant.cpu
-        ),
-    ];
-    args.extend(bench_runner::config_args(&PINNED_RELEASE));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args_with(
+        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
+        bench_runner::named_level_config(variant.cpu),
+        &PINNED_RELEASE,
+        variant.features,
+    )
 }
 
 /// The build of `variant`, as a line that runs again from the root of the repository.
@@ -495,23 +481,12 @@ impl Bench for PrepMaths {
 
         for &variant in &self.params()?.variants {
             eprintln!("prep-maths: building {}", variant.name);
-            let output = Command::new("cargo")
-                .args(build_args(variant))
-                .current_dir(&kernels)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
+            let _seconds = bench_runner::logged_cargo(
+                &kernels,
+                &build_args(variant),
+                &context.raw.join(format!("build-{}.log", variant.name)),
+                &format!("the build of {}", variant.name),
+            )?;
             let described = output_of(
                 "prep-maths-kernels",
                 Command::new(program(root, variant)).arg("--describe"),
@@ -532,12 +507,7 @@ impl Bench for PrepMaths {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let sizes = p
-            .sizes
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let sizes = bench_runner::joined(&p.sizes, ",");
         let loops = p.loops.as_ref().map(|names| names.join(","));
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
@@ -694,31 +664,10 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
             else {
                 return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
             };
-            let samples = more["samples_ns_per_element"]
-                .as_array()
-                .ok_or_else(|| format!("{}: a timing has no samples", other["id"]))?;
-            append(timing, "samples_ns_per_element", samples.iter().cloned())?;
-            append(
-                timing,
-                "passes_per_sample",
-                [more["passes_per_sample"].clone()],
-            )?;
-            append(timing, "samples_per_run", [json!(samples.len())])?;
+            bench_runner::merge_samples(timing, more, "samples_ns_per_element")
+                .map_err(|why| format!("{}: {why}", other["id"]))?;
         }
     }
-    Ok(())
-}
-
-/// Appends `values` to the list `key` of a merged `timing`.
-fn append(
-    timing: &mut Value,
-    key: &str,
-    values: impl IntoIterator<Item = Value>,
-) -> Result<(), String> {
-    timing[key]
-        .as_array_mut()
-        .ok_or_else(|| format!("a merged timing has no list {key}"))?
-        .extend(values);
     Ok(())
 }
 
@@ -1176,15 +1125,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn the_way_back_to_the_root_matches_the_folder_of_the_loops() {
-        assert_eq!(
-            KERNELS_TO_ROOT.split('/').count(),
-            Path::new(KERNELS).components().count()
-        );
-        assert!(KERNELS_TO_ROOT.split('/').all(|part| part == ".."));
     }
 
     #[test]

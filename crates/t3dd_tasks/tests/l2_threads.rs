@@ -17,9 +17,10 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::WithoutTimekeeper;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
@@ -704,7 +705,10 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
         assert!(until(|| TIMER_STARTED.load(Ordering::Acquire)));
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("waiter"), CoreOccupancy::Sleeping)?;
-        let at = t3dd_base::Nanos(scheduler.clock().now().0 + 20_000_000);
+        let at = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(20_000_000));
         scheduler.wake_service_at(at, &FIRE, TaskPayload::default());
         // Without a worker of service, the waiter is the keeper of time: it wakes at the
         // deadline, runs what is due, and the task it waits for ends.
@@ -737,34 +741,6 @@ static FIRE_HANDED: TaskKind = TaskKind {
     name: "test.fire_handed",
     run: fire_handed,
 };
-
-/// The threads of the system, but never the thread of the timekeeper: the keepers of time hand
-/// a deadline over among themselves, as where the provider refuses that thread.
-struct WithoutTimekeeper;
-
-impl ThreadProvider for WithoutTimekeeper {
-    fn spawn(
-        &self,
-        name: &str,
-        stack_bytes: usize,
-        body: Box<dyn FnOnce() + Send>,
-    ) -> Result<(), TaskError> {
-        if name == t3dd_tasks::TIMEKEEPER_THREAD {
-            return Err(TaskError::ThreadSpawnFailed {
-                reason: "the test refuses the thread of the timekeeper",
-            });
-        }
-        NativeThreads.spawn(name, stack_bytes, body)
-    }
-
-    fn max_threads(&self) -> u32 {
-        NativeThreads.max_threads()
-    }
-
-    fn caller_may_block(&self) -> bool {
-        NativeThreads.caller_may_block()
-    }
-}
 
 /// One play of the hand-over with a timer `deadline_ns` away: the thread it fired on.
 fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
@@ -803,7 +779,10 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
                 AttachedRole::Participant("waiter"),
                 CoreOccupancy::Sleeping,
             )?;
-            let at = t3dd_base::Nanos(scheduler.clock().now().0 + deadline_ns);
+            let at = scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(deadline_ns));
             scheduler.wake_service_at(at, &FIRE_HANDED, TaskPayload::default());
             me.wait_task(task)
         });
@@ -1015,7 +994,12 @@ fn a_deadline_set_again_wakes_no_second_worker_of_service() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(2);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let far = || t3dd_base::Nanos(scheduler.clock().now().0 + 60_000_000_000);
+        let far = || {
+            scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(60_000_000_000))
+        };
         // A worker of service becomes the keeper of a far deadline; the other sleeps.
         scheduler.wake_service_at(far(), &NEVER_DUE, TaskPayload::default());
         std::thread::sleep(Duration::from_millis(50));
@@ -1084,7 +1068,7 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
 /// service of the standard class: these tests watch the slow helper sleep and run, which the
 /// lowest class may keep off the cores of a loaded machine.
 fn tail_machine() -> t3dd_topology::CpuTopology {
-    levels(&[("Performance", 2), ("Efficiency", 2)])
+    t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)])
 }
 
 #[test]
@@ -1203,7 +1187,10 @@ fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
         .unwrap_or(1);
     assert!(until(|| scheduler.status().asleep[service] >= 2));
     if deadline {
-        let at = t3dd_base::Nanos(scheduler.clock().now().0 + 60_000_000_000);
+        let at = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(60_000_000_000));
         scheduler.wake_service_at(at, &NOTE_NOTHING, TaskPayload::default());
         assert!(until(|| scheduler.status().asleep[service] >= 2));
     }
@@ -1428,7 +1415,7 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
         let second_asleep = until(|| scheduler.status().asleep[service] >= 1);
         // The timer armed: the second, the only one asleep, becomes its keeper.
         let armed = Instant::now();
-        let at = t3dd_base::Nanos(scheduler.clock().now().0 + REDUCED_TIMER_NS);
+        let at = scheduler.clock().now().saturating_add(NanoDuration(REDUCED_TIMER_NS));
         scheduler.wake_service_at(at, &REDUCED_TIMER, TaskPayload::default());
         std::thread::sleep(Duration::from_millis(50));
         let keeper_asleep = until(|| scheduler.status().asleep[service] >= 1);

@@ -9,9 +9,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_base::{MonotonicClock, TrackId};
 use t3dd_command::test_support::CommandGate;
-use t3dd_command::{
-    CallRequest, CallSource, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, Status,
-};
+use t3dd_command::{CallRequest, CallSource, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
@@ -22,8 +20,7 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
-    SettingsBuilder, SettingsEntry, Source, WriteRequest,
+    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingValue, SettingsBuilder, Source,
 };
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
@@ -36,8 +33,9 @@ use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
 use crate::settings::RING_RECORDS_LEAST;
-use crate::test_support::{LOOKS, Outcome, given_machine};
+use crate::test_support::{LOOKS, Outcome};
 use t3dd_command::CommandError;
+use t3dd_topology::CpuTopology;
 
 /// The track of the tests.
 const TRACK: TrackId = TrackId::from_raw(0);
@@ -77,10 +75,8 @@ static P_INPUT: PresentModule = present("input", &[], &MODULE);
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
-    let values = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(
+    let mut builder = t3dd_command::test_support::test_registry_builder(
         DIRECTORY,
-        &values,
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
@@ -213,7 +209,7 @@ static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
@@ -276,7 +272,7 @@ fn host_with_commands(
 
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 2,
         ..InputInjectSettings::default()
@@ -382,7 +378,7 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
 
 #[test]
 fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 3,
         ..InputInjectSettings::default()
@@ -641,7 +637,7 @@ fn running_with_window_of(
     lent: &LentWindow,
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<WithWindow> {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[input, lender],
@@ -714,12 +710,7 @@ fn change(
 ) -> Outcome<u32> {
     let written = service.apply(
         WRITE_INVOCATION,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
     );
     if !matches!(written, ReplyOutcome::Written(Ok(_))) {
         return Err(format!("{name}: {written:?}").into());
@@ -943,7 +934,7 @@ static P_STAYS_OFF: PresentModule = present("input", &[], &STAYS_OFF);
 
 #[test]
 fn input_off_costs_nothing() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let threads = scheduler.thread_list().len();
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
@@ -1050,7 +1041,7 @@ static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
     let mut world = test_world(types_of(&host))?;
@@ -1231,7 +1222,7 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
 fn running_with(
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
@@ -1711,14 +1702,8 @@ struct Listener {
 impl Listener {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = names
-            .iter()
-            .map(|name| commands.topic(name).ok_or(format!("no topic {name}")))
-            .collect::<Result<Vec<_>, _>>()?;
-        commands
-            .subscribe(t3dd_command::SourceId::live(1), &topics)
-            .ok_or("the subscription was refused")?;
-        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        let (topics, sorter) =
+            t3dd_command::test_support::listen(commands, names, t3dd_command::SourceId::live(1))?;
         Ok(Self {
             topics,
             sorter,
@@ -2284,7 +2269,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
 
 #[test]
 fn window_ring_opened_only_when_taken() -> Outcome {
-    let scheduler = test_scheduler(&given_machine(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     // A host without the module `window`: the ring of the window is closed, as `input.status`
     // says; a host with `window` present and switched off: open, offered for a later life.
     for (present, window_open) in [

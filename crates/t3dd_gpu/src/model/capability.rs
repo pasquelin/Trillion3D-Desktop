@@ -247,13 +247,13 @@ mod tests {
     use t3dd_settings::KeyedSetting;
 
     use super::*;
-    use crate::model::handles::AdapterId;
     use crate::model::identity::{AdapterKind, FloorVerdict};
-    use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
+    use crate::reference::{ALL_LINKS, simulated_profile};
     use crate::settings::base::{
         BackgroundQueueChoice, GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice,
         PathSettingValues, QueueChoice, force_key,
     };
+    use crate::test_support::adapter_of;
 
     /// An adapter of `column` carrying `links`, of the generation `api`.
     fn adapter(
@@ -261,13 +261,12 @@ mod tests {
         api: GpuApiLevel,
         links: [LinkSet; Technique::COUNT],
     ) -> GpuAdapterInfo {
-        let mut adapter = simulated_adapter(
-            AdapterId(1),
+        let mut adapter = adapter_of(
+            1,
             AdapterKind::Discrete,
             FloorVerdict::Meets,
             simulated_profile(column, links),
-        )
-        .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+        );
         adapter.driver.api = api;
         adapter
     }

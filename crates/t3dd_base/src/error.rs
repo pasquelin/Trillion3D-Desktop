@@ -327,13 +327,7 @@ mod tests {
 
     #[test]
     fn base_codes_are_distinct_and_in_their_domain() {
-        for (at, code) in codes::ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "base");
-            assert!(
-                codes::ALL[at + 1..].iter().all(|other| other != code),
-                "{code} twice"
-            );
-        }
+        crate::test_support::codes_are_distinct_in(codes::ALL, "base");
         assert_eq!(codes::LIST.codes, codes::ALL);
         assert_eq!(codes::LIST.about.len(), codes::ALL.len());
         let rank = codes::ALL

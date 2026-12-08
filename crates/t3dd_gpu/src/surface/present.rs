@@ -7,7 +7,7 @@
 use t3dd_base::{FrameIndex, Nanos};
 
 use crate::backend::submit::{BatchKind, HeadCuts, NativeBatch};
-use crate::backend::surface::{CopiedOutput, FinalStep};
+use crate::backend::surface::{CopiedOutput, FinalPath, FinalStep};
 use crate::device::GpuDevice;
 use crate::handle_table::Resolved;
 use crate::model::error::GpuError;
@@ -18,10 +18,6 @@ use crate::surface::times::PresentTicket;
 use crate::surface::{GpuSurface, SurfaceImage};
 use crate::tape::format::{HandleKind, HandleWord};
 use crate::watch::image_thread;
-
-/// Fixed (format): the capability the paths that need the acquired image as a target name,
-/// refused by their name until it is written.
-pub(crate) const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
 
 impl GpuSurface {
     /// Presents `image`: on `copy`, the copy of `output` into the acquired image, ordered after
@@ -67,12 +63,7 @@ impl GpuSurface {
                 });
             }
             FinalStep::Copy { last_write } => last_write,
-            FinalStep::Compose(_) | FinalStep::Direct => {
-                return Err(GpuError::PathBlocked {
-                    capability: ACQUIRED_IMAGE_TARGET,
-                    reason: "the acquired image as a target is not written yet",
-                });
-            }
+            FinalStep::Compose(_) | FinalStep::Direct => return Err(FinalPath::not_written()),
         };
         let word = HandleWord::of(HandleKind::Texture, output.raw());
         let Resolved::Live(slot) = device.handles().resolve(word) else {
@@ -162,7 +153,6 @@ pub(crate) mod tests {
     use crate::device::GpuDevice;
     use crate::model::error::codes;
     use crate::model::handles::TextureId;
-    use crate::queue::QueueRole;
     use crate::reference::CopyStep;
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
@@ -382,12 +372,7 @@ pub(crate) mod tests {
             ])
         );
         // The step of another path: refused, the image held and given back next.
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(1, PassRegion::without());
         let tape = device
             .begin_copy(&header)
             .and_then(PassRecorder::finish)

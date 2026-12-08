@@ -129,7 +129,7 @@ impl Share {
             };
         };
         let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(budget.duration.0) * fraction);
-        let own = Nanos(now.0.saturating_add(part));
+        let own = now.saturating_add(NanoDuration(part));
         Self {
             deadline: Some(own.min(budget.end())),
             unit: Some(NanoDuration(part)),
@@ -818,7 +818,7 @@ impl ModuleHost {
         // sleeps until.
         self.wait_due = wait_until.map(|until| {
             let look = self.gap_or_step(self.wait_look);
-            until.min(Nanos(share.last.0.saturating_add(look.0)))
+            until.min(share.last.saturating_add(look))
         });
         true
     }
@@ -870,14 +870,13 @@ impl ModuleHost {
         let module = &mut self.modules[place];
         let since = *module.held_since.get_or_insert(now);
         let limit = since
-            .0
-            .saturating_add(module.stop_wait.0)
-            .saturating_add(self.grace.0);
-        Some(if now.0 > limit {
+            .saturating_add(module.stop_wait)
+            .saturating_add(self.grace);
+        Some(if now > limit {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
-            Ok(Some(Nanos(limit.saturating_add(1))))
+            Ok(Some(limit.saturating_add(NanoDuration(1))))
         })
     }
 
@@ -949,7 +948,7 @@ impl ModuleHost {
             Some(at) if at <= ended => {
                 let gap = self.gap_or_step(self.min_gap);
                 self.past_due(place, ended.saturating_since(at));
-                Some(Nanos(ended.0.saturating_add(gap.0)))
+                Some(ended.saturating_add(gap))
             }
             due => due,
         };
@@ -1030,8 +1029,11 @@ impl ModuleHost {
                 let Some(values) = registry.current(set, None) else {
                     continue;
                 };
-                let every = FieldBits::all(set.settings.len());
+                // Taken out of the module for the notice, which borrows the host, then put
+                // back: an empty one in its place, nothing allocated.
+                let every = core::mem::take(&mut self.modules[place].every_field[set_at]);
                 self.tell_set(ctx, registry, (set, &every, values), Some(place), report);
+                self.modules[place].every_field[set_at] = every;
             }
         }
     }
@@ -1103,7 +1105,7 @@ impl ModuleHost {
             .settings
             .counts
             .iter()
-            .any(|&(key, count)| count_of(registry, key) != Some(count));
+            .any(|&(key, count)| registry.common_count(key) != Some(count));
         if moved {
             self.recipe_due = true;
             self.board.wake();
@@ -1801,11 +1803,12 @@ impl ModuleHost {
                     &*copy
                 }
             };
-            let every = FieldBits::all(set.settings.len());
-            let Phase::On(running) = &mut self.modules[place].phase else {
+            let hosted = &mut self.modules[place];
+            let every = &hosted.every_field[set_at];
+            let Phase::On(running) = &mut hosted.phase else {
                 return Ok(());
             };
-            if caught(|| running.settings_changed(set, &every, values, ctx)).is_none() {
+            if caught(|| running.settings_changed(set, every, values, ctx)).is_none() {
                 self.fail_running(place, ctx, registry, "settings_changed");
                 return Err(step_failed("settings_changed", name, &panicked(name)));
             }
@@ -1951,7 +1954,7 @@ impl ModuleHost {
                             continue;
                         };
                         let known = base.settings.counts.iter().any(|(held, _)| *held == key);
-                        if !known && let Some(count) = count_of(registry, key) {
+                        if !known && let Some(count) = registry.common_count(key) {
                             base.settings.counts.push((key, count));
                         }
                     }
@@ -2554,14 +2557,6 @@ impl ModuleHost {
 /// The facts of the registry of `settings`, when it is lent.
 fn facts_of(settings: Option<&SettingsService>) -> Option<&FactSet> {
     settings.map(|service| service.registry().facts())
-}
-
-/// The count of passes of the setting `key` in `registry`, its common value.
-fn count_of(registry: &SettingsRegistry, key: t3dd_settings::SettingKey) -> Option<u32> {
-    match registry.effective(key, Address::Common) {
-        Some(SettingValue::Unsigned(count)) => u32::try_from(*count).ok(),
-        _ => None,
-    }
 }
 
 /// The first capability `output` withholds that `declared` does not give.

@@ -7,11 +7,11 @@
 //! classes under confirmation); a person, with `admin` and `approve` (the source of the host).
 
 use serde_json::{Value, json};
-use t3dd_command::HostFacts;
+use t3dd_command::test_support::listen;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
-    Envelope, EventSorter, Grants, InvocationId, Plan, Registry, RegistryBuilder, ScriptReport,
-    Status, StoragePath, StorageRoot, TopicId, codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Envelope, EventSorter,
+    Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId,
+    codes,
 };
 use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
@@ -147,16 +147,15 @@ struct Changes {
 impl Changes {
     /// Subscribed now.
     fn watch(host: &Host) -> Result<Self, Failure> {
-        let topic = host
-            .commands
-            .topic(SETTING_CHANGED.name)
-            .ok_or("setting.changed")?;
-        let listener = CallSource::interface(70);
-        host.commands
-            .subscribe(listener.id(), &[topic])
-            .ok_or("a subscription")?;
-        let sorter = host.commands.event_sorter().ok_or("the sorter")?;
-        Ok(Self { topic, sorter })
+        let (topics, sorter) = listen(
+            &host.commands,
+            &[SETTING_CHANGED.name],
+            CallSource::interface(70).id(),
+        )?;
+        Ok(Self {
+            topic: topics[0],
+            sorter,
+        })
     }
 
     /// How many times `name` changed since the subscription.
@@ -1173,16 +1172,15 @@ struct Resolutions {
 impl Resolutions {
     /// Subscribed now.
     fn watch(host: &Host) -> Result<Self, Failure> {
-        let topic = host
-            .commands
-            .topic("confirmation.resolved")
-            .ok_or("confirmation.resolved")?;
-        let listener = CallSource::interface(71);
-        host.commands
-            .subscribe(listener.id(), &[topic])
-            .ok_or("a subscription")?;
-        let sorter = host.commands.event_sorter().ok_or("the sorter")?;
-        Ok(Self { topic, sorter })
+        let (topics, sorter) = listen(
+            &host.commands,
+            &["confirmation.resolved"],
+            CallSource::interface(71).id(),
+        )?;
+        Ok(Self {
+            topic: topics[0],
+            sorter,
+        })
     }
 
     /// The outcomes said of the request `token` since the subscription.
@@ -1481,12 +1479,7 @@ fn a_marked_setting_of_the_start_is_applied() -> Outcome {
     assert!(line.errors.is_empty(), "{:?}", line.errors);
     builder.add_command_line(&line.settings);
     let (registry, _) = builder.freeze()?;
-    let value = |name: &str| match registry.decl_index().lookup(name) {
-        Lookup::Found { key, .. } => registry
-            .effective(key, t3dd_settings::Address::Common)
-            .cloned(),
-        _ => None,
-    };
+    let value = |name: &str| t3dd_settings::test_support::common_value(&registry, name);
     assert_eq!(
         value(SCOPES),
         Some(SettingValue::List(Box::new([SettingValue::Text(
@@ -1531,11 +1524,10 @@ fn describe_and_schema_say_the_admin_mark() -> Outcome {
 #[test]
 fn the_check_refuses_without_a_catalogue() -> Outcome {
     // A registry of commands with the commands `setting.*`, and no catalogue published.
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    builder.add_set(&SETTING_COMMANDS)?;
-    let commands: Registry = builder.freeze()?;
+    let commands: Registry = t3dd_command::test_support::test_registry(
+        &[&t3dd_command::CORE_SET, &SETTING_COMMANDS],
+        Vec::new(),
+    )?;
     let mut caller = agent();
     for (name, args) in [
         ("setting.set", json!({"name": COUNT, "value": "9"})),

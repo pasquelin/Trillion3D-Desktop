@@ -368,7 +368,7 @@ N ∈ {10 000, 100 000, 1 000 000, 4 000 000} pour A1 à A5.
 cache L1 de données **lu sur la machine** (`hw.perflevel0.l1dcachesize`, le niveau de cœurs
 le plus rapide ; à défaut `hw.l1dcachesize`, ou sous Linux `/sys/…/cache/index0/size` ; ou le
 réglage), la taille en octets étant la plus grande puissance de deux sous fraction × cache,
-bornée entre la page (lue : `hw.pagesize`) et 1 Mio ; et T1 sans blocs. Charges : A1 (T1 et
+bornée entre la page (lue : `getconf PAGESIZE`) et 1 Mio ; et T1 sans blocs. Charges : A1 (T1 et
 T1-B, pour Q-ECS10), A2, A3, A4. Le résultat publie le cache lu et chaque taille
 (`result.machine_facts_for_the_rules`) ; sur la machine de mesure, 128 Kio, donc 16 à
 256 Kio. Cette taille, celle de l'étiquette du cas (`0.5xL1=65536B`), est la taille **visée** :

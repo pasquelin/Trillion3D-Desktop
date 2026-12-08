@@ -67,6 +67,7 @@ socket2 = { workspace = true }
 # on a scheduler started on a machine given rather than read; the count of the allocations of
 # one thread, for the test that proves a change of the settings allocates nothing.
 [dev-dependencies]
+t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }

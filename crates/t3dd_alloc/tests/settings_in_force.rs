@@ -2,19 +2,15 @@
 //! process of its own, since what is in force is the process's.
 
 use t3dd_alloc::settings::{arena_policy_in_force, direct_buffer_policy_in_force};
+use t3dd_alloc::test_support::desktop_values;
 use t3dd_alloc::{
-    ArenaPolicy, ArenaRetention, DeviceClass, DirectBufferPolicy, DirectMinBytes, HugePages,
-    MemoryRuleFacts, MemorySettingsValues, Prefault, apply_memory_settings,
+    ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages,
+    MemorySettingsValues, Prefault, apply_memory_settings,
 };
 use t3dd_base::{GIB, MIB, NanoDuration};
 
 fn values(page_bytes: u32) -> MemorySettingsValues {
-    MemorySettingsValues::with_rules(&MemoryRuleFacts {
-        page_bytes,
-        allowed_bytes: 16 * GIB,
-        device_class: DeviceClass::Desktop,
-        os: std::env::consts::OS,
-    })
+    desktop_values(page_bytes, 16 * GIB)
 }
 
 #[test]

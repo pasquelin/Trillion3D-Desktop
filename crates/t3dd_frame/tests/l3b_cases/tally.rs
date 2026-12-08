@@ -318,6 +318,16 @@ pub fn spent(budget: BoundaryBudget) -> BoundaryBudget {
     }
 }
 
+/// `read_boundary`, but a budget of `SPENT_PERMILLE` written is spent as soon as its boundary
+/// begins (`spent`): a call after the first waits for the next boundary.
+pub fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
+    let (budget, limits) = read_boundary(world, rate);
+    if budget.budget_permille != SPENT_PERMILLE {
+        return (budget, limits);
+    }
+    (spent(budget), limits)
+}
+
 /// The budget and the bounds of the tests in the copies of `world`, the declared defaults
 /// where it has none.
 pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {

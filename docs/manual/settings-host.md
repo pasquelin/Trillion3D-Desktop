@@ -95,7 +95,11 @@ says the file, the line, the column and the admitted range, and the program retu
 A start refused writes nothing on the standard output. One host runs at a time in a program: a
 second start while one runs is refused first, before anything is read or touched
 (`engine.host_already_running`, naming the kind and profile of the host that runs); once that
-host has stopped, another starts, and the journal wakes the loop of the new one. A player's
+host has stopped, another starts, and the journal wakes the loop of the new one. The first host
+of a program draws the seed of the tables whose keys come from outside; tables of that kind made
+before it (by a tool or a test that runs before the start) keep a seed of their own, and that
+first host says how many, once per program, in the journal (`engine.hash_seed_late`, a warning:
+the start goes on). A player's
 file that is no file of settings at all (past `setting.file_max_bytes` as the project, the
 session and the command line set it, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by

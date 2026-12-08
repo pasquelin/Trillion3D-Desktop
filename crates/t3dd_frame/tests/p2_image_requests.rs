@@ -20,7 +20,7 @@ mod rest;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use t3dd_base::{NameKey, Nanos, Rate, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{
     FrameSettings, ImageReport, ImageRequest, LotKind, MAIN_OUTPUT, OutputId, OutputStage,
 };
@@ -188,13 +188,13 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         let (main, ticking) = scheduled(&mut rig, MAIN_OUTPUT, start);
         // Nothing new: neither stage draws, at its cadence or not.
         for period in 0..10 {
-            rig.settle(Nanos(start.0 + period * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
         }
         assert_eq!((shown.count(), ticking.count()), (0, 0));
         let requests = rig.conductor.image_requests();
         requests.request(window);
         requests.request(main);
-        let now = Nanos(start.0 + 10 * STEP_120);
+        let now = start.saturating_add(NanoDuration(10 * STEP_120));
         rig.settle(now);
         // One image each, asked with `redraw`, from no slot: no step was played.
         let one = [Drawn {
@@ -208,7 +208,7 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         assert_eq!(probe.count_of(track), 0);
         // And no other: the request is answered.
         for period in 11..20 {
-            rig.settle(Nanos(start.0 + period * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
         }
         assert_eq!((shown.count(), ticking.count()), (1, 1));
     });
@@ -245,7 +245,7 @@ fn image_requests_from_several_sources_give_one_image_per_stage() {
         }
         rig.settle(start);
         for period in 1..10 {
-            rig.settle(Nanos(start.0 + period * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
         }
         assert_eq!(
             (shown_a.count(), shown_b.count(), ticking.count()),
@@ -276,7 +276,7 @@ fn image_requests_from_several_sources_give_one_image_per_stage() {
                 }
             })
         };
-        let now = Nanos(start.0 + 10 * STEP_120);
+        let now = start.saturating_add(NanoDuration(10 * STEP_120));
         for round in 1..=ROUNDS {
             go.wait();
             while !sent.load(Ordering::Acquire) {
@@ -311,21 +311,21 @@ fn request_all_reaches_every_stage_once() {
         requests.request_all();
         requests.request_all();
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(counts(&stages), [(1, 1); 3]);
         // A stage added before the conductor serves the request is asked too.
         requests.request_all();
         let mut stages = stages;
         stages.push(on_demand(&mut rig, "four"));
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         assert_eq!(counts(&stages), [(2, 2), (2, 2), (2, 2), (1, 1)]);
         // A request of one stage and one of all: one image each.
         if let Some((first, _, _)) = stages.first() {
             requests.request(*first);
         }
         requests.request_all();
-        rig.settle(Nanos(start.0 + 3 * STEP_120));
-        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
+        rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         assert_eq!(counts(&stages), [(3, 3), (3, 3), (3, 3), (2, 2)]);
     });
 }
@@ -475,10 +475,10 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         let start = rig.conductor.time();
         let (window, shown, _) = on_demand(&mut rig, "window");
         for step in 0..4 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let _ = put_to_sleep(&mut rig, track, None);
-        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         let played = probe.count_of(track);
         assert!(played > 0, "the track played before it slept");
         let asleep = |rig: &Rig| {
@@ -527,7 +527,7 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         // Once through every path first, off the measure.
         requests.request_all();
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         let served = |rig: &Rig| rig.conductor.status().system_image_requests;
         let (served_before, calls_before) = (served(&rig), calls.load(Ordering::Acquire));
         let images_before = (shown.count(), ticking.count());
@@ -589,7 +589,7 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
             panic!("not installed again: {}", refused.error);
         }
         for step in 1..10 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(shown.count(), 1);
         // Once for the request, once again after the refusal, and no more.

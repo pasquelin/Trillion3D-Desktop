@@ -373,27 +373,12 @@ mod tests {
     use crate::workspace::DependencyKind;
 
     fn package(name: &str, features: &[(&str, &[&str])]) -> Package {
-        Package {
-            name: name.to_owned(),
-            manifest: format!("/w/{name}/Cargo.toml").into(),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
-            dependencies: Vec::new(),
-            features: features
-                .iter()
-                .map(|(feature, enabled)| {
-                    let enabled: Vec<String> =
-                        enabled.iter().map(|entry| (*entry).to_owned()).collect();
-                    ((*feature).to_owned(), enabled)
-                })
-                .collect(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        }
+        Package::of_test(
+            name,
+            format!("/w/{name}/Cargo.toml").into(),
+            features,
+            Vec::new(),
+        )
     }
 
     fn mark(feature: &str, platforms: &[&str], design: Option<&str>) -> PlatformFeature {

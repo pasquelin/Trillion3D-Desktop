@@ -14,7 +14,7 @@
 //! chunks, each chunk's result in its own slot, the slots read in order).
 
 use crate::data::mixed_floats;
-use crate::kernel::{Case, Kernel, Metric};
+use crate::kernel::{Case, Kernel, Metric, check_exact};
 use crate::pool::{CacheLine, Pool, Task};
 use atomic_refcell::AtomicRefCell;
 use serde_json::{Value, json};
@@ -258,10 +258,7 @@ impl Kernel for SumKernel {
     }
 
     fn check(&mut self) -> Result<(), String> {
-        match self.last {
-            Some(r) if r.to_bits() == self.expected.to_bits() => Ok(()),
-            got => Err(format!("sum {got:?}, expected {}", self.expected)),
-        }
+        check_exact(self.last, self.expected, f64::to_bits)
     }
 
     fn facts(&mut self) -> Value {
