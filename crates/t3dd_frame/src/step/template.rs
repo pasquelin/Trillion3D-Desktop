@@ -249,7 +249,7 @@ impl StepTemplate {
     ) -> Result<StepGraph, FrameError> {
         // The systems the world brings itself for its types come first, with no flag of
         // presence, then those of the modules.
-        let systems: Vec<StepSystem> = foundation_systems(target.types)
+        let systems: Vec<StepSystem> = foundation_systems()
             .iter()
             .map(|&decl| StepSystem {
                 decl,

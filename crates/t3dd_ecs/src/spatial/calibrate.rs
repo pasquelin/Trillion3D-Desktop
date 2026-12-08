@@ -68,9 +68,8 @@ pub(crate) struct Calibration {
 ///
 /// # Errors
 ///
-/// The types do not hold the module `spatial` (`UnknownType`); the world, its tree of trial or
-/// one of its steps could not be made (the error of the world, of the creation batch, `Busy`,
-/// `NoSuchRow`).
+/// The world, its tree of trial or one of its steps could not be made (the error of the world,
+/// of the creation batch, `Busy`, `NoSuchRow`).
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
@@ -341,7 +340,7 @@ impl World {
     ///
     /// # Errors
     ///
-    /// The world does not keep its hierarchy (`UnknownType`).
+    /// The table of the hierarchy borrowed elsewhere (`Busy`), never in a world out of a step.
     pub fn clear_propagation_costs(&mut self) -> Result<(), EcsError> {
         self.resource_mut::<HierarchyTable>()?.costs = None;
         Ok(())

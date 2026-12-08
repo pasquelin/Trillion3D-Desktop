@@ -148,12 +148,19 @@ enum PassWork {
     Nothing,
     /// One block: the dirty subtrees, in series.
     Series,
+    /// By depths, on the stores of the depths.
+    Depths(DepthWork),
+}
+
+/// What the blocks of a pass by depths do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DepthWork {
     /// One block: every depth, one after the other (a system compiled in one pass).
-    AllDepths,
-    /// One block per chunk of this depth (`StepWork::depth_chunks`).
-    DepthChunks(u16),
+    All,
     /// One block: this depth and the deeper ones, one after the other (the last pass).
-    DeepTail(u16),
+    Tail(u16),
+    /// One block per chunk of this depth (`StepWork::depth_chunks`).
+    Chunks(u16),
 }
 
 impl PropagationForm {
@@ -497,12 +504,19 @@ impl<'a> Stores<'a> {
 }
 
 /// What a task of the trees borrows more, once, before its first block, for its life: the
-/// layouts; and the stores of the parents and of the depths and the table of the entities for
-/// the form by depths only, the series reading the parents, the depths and the places of the
-/// rows in the table of the hierarchy.
+/// layouts.
 struct TreeStores<'a> {
-    by_depths: Option<DepthStores<'a>>,
     layouts: LayoutsGuard<'a>,
+}
+
+/// The work of the trees of a task, and what it borrowed for it, made once before its first
+/// block: the series reads the parents, the depths and the places of the rows in the table of
+/// the hierarchy; the form by depths reads them in its own stores.
+enum TreeWork<'a> {
+    /// The dirty subtrees, in series.
+    Series,
+    /// By depths, with the stores of the depths.
+    Depths(DepthWork, DepthStores<'a>),
 }
 
 /// What the form by depths reads more: the links to the parents, the depths, and the table of
@@ -516,25 +530,16 @@ struct DepthStores<'a> {
     entity_lookups: &'a core::sync::atomic::AtomicU64,
 }
 
-impl<'a> TreeStores<'a> {
-    /// The stores of the trees of `run`, those of the form by depths with them when
-    /// `by_depths`.
-    fn borrow(run: &Run<'a>, by_depths: bool) -> Result<Self, EcsError> {
+impl<'a> DepthStores<'a> {
+    /// The stores of the form by depths of `run`.
+    fn borrow(run: &Run<'a>) -> Result<Self, EcsError> {
         let stores = &run.cells.stores;
-        let by_depths = if by_depths {
-            Some(DepthStores {
-                parent: stores.borrow_store(run.keys.parent)?,
-                depth: stores.borrow_store(run.keys.depth)?,
-                entities: run.cells.entities()?,
-                #[cfg(test)]
-                entity_lookups: &run.table.counters.entity_lookups,
-            })
-        } else {
-            None
-        };
         Ok(Self {
-            by_depths,
-            layouts: stores.read_layouts()?,
+            parent: stores.borrow_store(run.keys.parent)?,
+            depth: stores.borrow_store(run.keys.depth)?,
+            entities: run.cells.entities()?,
+            #[cfg(test)]
+            entity_lookups: &run.table.counters.entity_lookups,
         })
     }
 }
@@ -708,12 +713,12 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
         None => PassWork::Nothing,
         Some(PropagationForm::DirtyTrees) if pass == 0 => PassWork::Series,
         Some(PropagationForm::DirtyTrees) => PassWork::Nothing,
-        Some(PropagationForm::Levels) if step.compiled <= 1 => PassWork::AllDepths,
+        Some(PropagationForm::Levels) if step.compiled <= 1 => PassWork::Depths(DepthWork::All),
         Some(PropagationForm::Levels) => {
             let depth = u16::try_from(pass).unwrap_or(u16::MAX);
             match pass.saturating_add(1).cmp(&passes) {
-                core::cmp::Ordering::Less => PassWork::DepthChunks(depth),
-                core::cmp::Ordering::Equal => PassWork::DeepTail(depth),
+                core::cmp::Ordering::Less => PassWork::Depths(DepthWork::Chunks(depth)),
+                core::cmp::Ordering::Equal => PassWork::Depths(DepthWork::Tail(depth)),
                 core::cmp::Ordering::Greater => PassWork::Nothing,
             }
         }
@@ -722,15 +727,15 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
     match step.work {
         PassWork::Nothing => Ok(0),
         PassWork::Series => Ok(1),
-        PassWork::AllDepths => {
+        PassWork::Depths(DepthWork::All) => {
             PropagationCounters::add(&counters.depth_passes, u64::from(passes));
             Ok(1)
         }
-        PassWork::DeepTail(_) => {
+        PassWork::Depths(DepthWork::Tail(_)) => {
             PropagationCounters::add(&counters.depth_passes, 1);
             Ok(1)
         }
-        PassWork::DepthChunks(depth) => {
+        PassWork::Depths(DepthWork::Chunks(depth)) => {
             PropagationCounters::add(&counters.depth_passes, 1);
             let layouts = run.cells.stores.read_layouts()?;
             let StepWork {
@@ -778,7 +783,7 @@ pub(crate) fn plan_trees(
     step.passes = passes_of(step.compiled, table.rules.depth_passes, step.deepest);
     step.work = match form {
         PropagationForm::DirtyTrees => PassWork::Series,
-        PropagationForm::Levels => PassWork::AllDepths,
+        PropagationForm::Levels => PassWork::Depths(DepthWork::All),
     };
     step.dirty.clear();
     mark_roots(table, &mut step.dirty);
@@ -1078,12 +1083,25 @@ pub(crate) fn run_blocks(
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
     let stores = Stores::borrow(run)?;
-    let has_trees = step.work != PassWork::Nothing && blocks.end > step.lone_blocks;
-    let by_depths = !matches!(step.work, PassWork::Nothing | PassWork::Series);
-    let trees = if has_trees {
-        Some(TreeStores::borrow(run, by_depths)?)
+    // The work of the trees and what it borrows, once: none for a task without a block of
+    // trees.
+    let work = if blocks.end > step.lone_blocks {
+        match step.work {
+            PassWork::Nothing => None,
+            PassWork::Series => Some(TreeWork::Series),
+            PassWork::Depths(work) => Some(TreeWork::Depths(work, DepthStores::borrow(run)?)),
+        }
     } else {
         None
+    };
+    let trees = match work {
+        Some(work) => Some((
+            TreeStores {
+                layouts: run.cells.stores.read_layouts()?,
+            },
+            work,
+        )),
+        None => None,
     };
     let mut parents = LastParent::default();
     for block in blocks {
@@ -1093,28 +1111,24 @@ pub(crate) fn run_blocks(
             }
             continue;
         }
-        let Some(trees) = trees.as_ref() else {
+        let Some((trees, work)) = trees.as_ref() else {
             continue;
         };
         let task = (run, step, &stores, trees);
-        // The stores of the depths are borrowed for the works by depths, and only for them,
-        // from the same work: a work by depths always finds them.
-        match (step.work, trees.by_depths.as_ref()) {
-            (PassWork::Nothing, _) => {}
-            (PassWork::Series, _) => by_dirty_subtrees(task, ran)?,
-            (PassWork::AllDepths, Some(depths)) => {
+        match work {
+            TreeWork::Series => by_dirty_subtrees(task, ran)?,
+            TreeWork::Depths(DepthWork::All, depths) => {
                 by_depths_from(task, depths, 0, &mut parents, ran)?;
             }
-            (PassWork::DeepTail(from), Some(depths)) => {
-                by_depths_from(task, depths, from, &mut parents, ran)?;
+            TreeWork::Depths(DepthWork::Tail(from), depths) => {
+                by_depths_from(task, depths, *from, &mut parents, ran)?;
             }
-            (PassWork::DepthChunks(depth), Some(depths)) => {
+            TreeWork::Depths(DepthWork::Chunks(depth), depths) => {
                 let at = as_index(block.saturating_sub(step.lone_blocks));
                 if let Some(&chunk) = step.depth_chunks.get(at) {
-                    depth_chunk(task, depths, chunk, depth, &mut parents, ran)?;
+                    depth_chunk(task, depths, chunk, *depth, &mut parents, ran)?;
                 }
             }
-            (PassWork::AllDepths | PassWork::DeepTail(_) | PassWork::DepthChunks(_), None) => {}
         }
     }
     #[cfg(test)]
@@ -1227,24 +1241,36 @@ fn row_jumped(meta: &ChunkMeta, row: usize) -> bool {
 
 /// Where the row of the node of `node` is: the place its slot holds, which the keeper follows at
 /// each move (docs/design/ecs.md amendment 27 point 12), checked against the entity the layout
-/// says is there — one read of the layout. A slot behind its row, a fault of the keeping, is
-/// read through the table of the entities instead and said in the journal: the place read is
-/// right, the slot stays as it is (a task holds the table in shared mode), until the keeper
-/// writes it at the next move of its entity.
+/// holds there — the layout looked up once. A slot behind its row, a fault of the keeping, is
+/// read through the table of the entities instead and counted (`slots_behind` in the status
+/// of the table), said once in the journal: the place read is right, the slot stays as it is
+/// (a task holds the table in shared mode), until the keeper writes it at the next move of its
+/// entity.
 fn place_of(
     run: &Run<'_>,
     trees: &TreeStores<'_>,
     node: &Slot,
 ) -> Result<(ArchetypeId, BlockIndex, usize), EcsError> {
-    let (block, offset) = trees.layouts.block_of(node.archetype, node.row)?;
-    if trees.layouts.entity_at(node.archetype, block, offset) == Ok(node.entity) {
+    if let Some((block, offset)) =
+        trees
+            .layouts
+            .block_of_entity(node.archetype, node.row, node.entity)?
+    {
         return Ok((node.archetype, block, as_index(offset)));
     }
-    t3dd_journal::journal!(
-        warn,
-        "ecs",
-        "spatial.slot_behind_its_row: the table of the hierarchy held a former place of a node; its row was found by the table of the entities"
-    );
+    if run
+        .table
+        .counters
+        .slots_behind
+        .fetch_add(1, Ordering::Relaxed)
+        == 0
+    {
+        t3dd_journal::journal!(
+            warn,
+            "ecs",
+            "spatial.slot_behind_its_row: the table of the hierarchy held a former place of a node; its row was found by the table of the entities (counted in slots_behind, said once)"
+        );
+    }
     let location = run.cells.entities()?.locate(node.entity)?;
     let (block, offset) = trees.layouts.block_of(location.archetype, location.row)?;
     Ok((location.archetype, block, as_index(offset)))

@@ -64,12 +64,10 @@ fn world(l1d: u32) -> Outcome<World> {
 
 /// The same, with the resources of the step (its clock among them) only when `step` says so.
 fn world_with(l1d: u32, step: bool) -> Outcome<World> {
-    let mut world = World::new(
+    Ok(World::new(
         &freeze(step)?,
         &t3dd_ecs::test_support::test_rules_with_l1d(l1d),
-    )?;
-    world.keep_hierarchy()?;
-    Ok(world)
+    )?)
 }
 
 /// A freeze of the placement, the display sets, the drift, and the resources of the step when

@@ -131,7 +131,7 @@ fn empty_variant_adds_no_node() {
             .iter()
             .filter(|name| name.starts_with("ecs.apply."))
             .count();
-        let foundation = t3dd_ecs::foundation_systems(world.types()).len();
+        let foundation = t3dd_ecs::foundation_systems().len();
         assert_eq!(ordinary.len(), 2 + foundation + systems.len() + points);
         // A side node is the variant's: placed beside the publication, before the closing node.
         let side = NodeSpec::new(

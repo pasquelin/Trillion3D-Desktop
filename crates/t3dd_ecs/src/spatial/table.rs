@@ -211,6 +211,9 @@ pub struct HierarchyStatus {
     pub parents_located: u64,
     /// The slots the keeper moved in the pages: a slot written at another place.
     pub slots_moved: u64,
+    /// The rows the propagation found away from the place their slot holds, a fault of the
+    /// keeping, read through the table of the entities: 0 in a world kept right.
+    pub slots_behind: u64,
     /// The rows of the world the keeper wrote: a component written, given or taken off.
     pub keeper_rows_written: u64,
     /// The links to a parent the keeper refused: a parent that is not live (and not destroyed
@@ -242,6 +245,8 @@ pub(crate) struct PropagationCounters {
     pub(crate) depth_passes: AtomicU64,
     /// The parents read and widened for children computed, in both forms.
     pub(crate) parents_located: AtomicU64,
+    /// The rows found away from the place their slot holds.
+    pub(crate) slots_behind: AtomicU64,
     /// The lookups of the table of the entities the tasks made, for the tests: by depths, one
     /// per parent named by a link; never in series, which reads the places in the slots.
     #[cfg(test)]
@@ -1329,6 +1334,7 @@ impl HierarchyTable {
             depth_passes: read(&counters.depth_passes),
             parents_located: read(&counters.parents_located),
             slots_moved: self.slots_moved,
+            slots_behind: read(&counters.slots_behind),
             keeper_rows_written: self.keeper_rows_written,
             links_refused: self.links_refused,
         }

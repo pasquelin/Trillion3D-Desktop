@@ -1361,6 +1361,23 @@ impl LayoutsGuard<'_> {
         Ok((BlockIndex(place.slot), place.offset))
     }
 
+    /// The chunk of `row` of `archetype`, and the row in the chunk, when the entity the layout
+    /// holds there is `entity`: the layout looked up once, the row read where it is; `None`
+    /// when another entity, or none, holds the row.
+    pub(crate) fn block_of_entity(
+        &self,
+        archetype: ArchetypeId,
+        row: Row,
+        entity: EntityHandle,
+    ) -> Result<Option<(BlockIndex, u32)>, EcsError> {
+        let layout = self.layout(archetype)?;
+        if layout.entity_at(row).ok() != Some(entity) {
+            return Ok(None);
+        }
+        let place = row.place(layout.shift());
+        Ok(Some((BlockIndex(place.slot), place.offset)))
+    }
+
     /// The chunks of `archetype` in the order of its rows, with their count of rows.
     pub(crate) fn chunks_in_order(
         &self,

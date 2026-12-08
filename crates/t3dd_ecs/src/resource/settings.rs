@@ -174,25 +174,24 @@ impl World {
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
     /// when the modules of the world are installed, out of a step. The rules of `ecs.spatial.*`
-    /// are taken from its copy first, when the copies hold it, as at a version that changes it.
+    /// are taken from its copy, or are its defaults when the copies do not hold it, as at a
+    /// version that changes it.
     pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        // The rules of `ecs.spatial.*` taken from its copy when the copies hold it, before they
-        // are placed: a refusal leaves the world as it was.
-        let spatial = copies
-            .get(EcsSpatialSettings::DECL)
-            .and_then(|copy| t3dd_reflect::value_as::<EcsSpatialSettings>(copy))
-            .map(SpatialRules::from_settings);
-        if let Some(rules) = spatial {
-            self.set_spatial_rules(rules)?;
-        }
-        *self
-            .cells
+        let cells: &crate::entity::world::WorldCells = &self.cells;
+        // The copies borrowed first: a refusal leaves the world as it was.
+        let mut held = cells
             .settings
             .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)? = SettingsCopies::from_published(copies, self.version);
+            .map_err(|_| EcsError::Busy)?;
+        crate::spatial::set_spatial_rules(
+            cells,
+            SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL)),
+        )?;
+        *held = SettingsCopies::from_published(copies, self.version);
+        drop(held);
         self.cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);

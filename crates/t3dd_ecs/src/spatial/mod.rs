@@ -90,7 +90,7 @@ impl World {
     /// module (the keepers of the socle, docs/design/ecs.md amendment 27 point 6): a second call
     /// does nothing. The keeper asks for the entities that changed place only while its table
     /// holds a node: a world without a tree writes none.
-    pub fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
+    pub(crate) fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
         if self.resource::<HierarchyTable>().is_ok() {
             return Ok(());
         }
@@ -113,16 +113,22 @@ impl World {
     /// them.
     pub fn apply_spatial_rules(&mut self) -> Result<SpatialRules, EcsError> {
         let rules = self.spatial_rules()?;
-        self.set_spatial_rules(rules)?;
+        set_spatial_rules(&self.cells, rules)?;
         Ok(rules)
     }
+}
 
-    /// Gives the propagation and the keeper the rules `rules`: written only when they differ.
-    pub(crate) fn set_spatial_rules(&mut self, rules: SpatialRules) -> Result<(), EcsError> {
-        let mut table = self.resource_mut::<HierarchyTable>()?;
-        if table.rules != rules {
-            table.rules = rules;
-        }
-        Ok(())
+/// Gives the propagation and the keeper of the world of `cells` the rules `rules`, through the
+/// cell of the table: written only when they differ. A rule read at the next plan, never an
+/// input of a row: the version of the table is not raised.
+pub(crate) fn set_spatial_rules(
+    cells: &crate::entity::world::WorldCells,
+    rules: SpatialRules,
+) -> Result<(), EcsError> {
+    let key = cells.types.resources().key_or_unknown::<HierarchyTable>()?;
+    let (mut table, _) = cells.write_resource::<HierarchyTable>(key)?;
+    if table.rules != rules {
+        table.rules = rules;
     }
+    Ok(())
 }

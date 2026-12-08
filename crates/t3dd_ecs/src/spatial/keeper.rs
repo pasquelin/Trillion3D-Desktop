@@ -47,7 +47,6 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
-use crate::query::SameBits;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -101,6 +100,9 @@ const LEFT: u8 = 1 << 4;
 const DIRTY: u8 = 1 << 5;
 /// Fixed (format): a mark: its slot is placed in this application.
 const PLACED: u8 = 1 << 6;
+/// Fixed (format): a mark: it entered the table in this application, its global placement the
+/// value its entity held out of any tree, never composed under a parent.
+const BORN: u8 = 1 << 7;
 
 /// One record that touches the hierarchy, with what the keeper read of the world for it.
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +138,9 @@ enum WorldWrite {
         parent: Option<EntityHandle>,
         /// Whether its row is to be marked changed though nothing of it is written.
         dirty: bool,
+        /// Whether it entered the table in this application: its global placement is written
+        /// composed under its parent.
+        born: bool,
     },
     /// An entity that left every tree: its links and its depth taken off, its global placement
     /// its own (or the neutral one) at once.
@@ -380,7 +385,7 @@ fn follow_records(
             return Ok(());
         }
     }
-    let asked = {
+    let (asked, resting) = {
         let mut table = world.resource_mut::<HierarchyTable>()?;
         let table = &mut *table;
         let mut work = mem::take(table.work.get_mut());
@@ -393,13 +398,12 @@ fn follow_records(
             .follow_all();
         }
         *table.work.get_mut() = work;
-        asked
+        (asked, table.is_empty())
     };
     *recount = true;
     // The entities that change place are asked for only while the table holds a node: from
     // here, so that the rows the writes below move are followed; a node made in this
     // application holds the place its entity had when it was gathered.
-    let resting = world.resource::<HierarchyTable>()?.is_empty();
     world.apply.moved.keeper_rests(resting);
     if write_world(world, keys, asked)? {
         // The writes move rows into archetypes and chunks the look before them did not see: a
@@ -756,6 +760,7 @@ impl Edit<'_> {
             };
         });
         self.table.set_number_of(entity, node);
+        self.mark(node, BORN);
         self.moving(node);
         self.candidate(node);
         node
@@ -1276,6 +1281,7 @@ impl Edit<'_> {
                 depth: slot.depth,
                 parent: entity_of(entry.parent),
                 dirty: self.flags(node) & DIRTY != 0,
+                born: self.flags(node) & BORN != 0,
             });
         }
         self.work.order = order;
@@ -1481,6 +1487,7 @@ fn write_one(
             depth,
             parent,
             dirty,
+            born,
         } => {
             let Some((place, holds)) = node_row(&world.cells, entity, keys, probe)? else {
                 return Ok(());
@@ -1500,11 +1507,9 @@ fn write_one(
             } else {
                 None
             };
-            // A global placement still unset: missing, or the starting value the companion of
-            // `Placement` gave it at birth (docs/design/ecs.md amendment 29 point 4).
-            let unset = !has_global
-                || read_held::<GlobalPlacement>(&world.cells, keys.global, place)?
-                    .is_none_or(|held| held.same_bits(&GlobalPlacement::default()));
+            // A global placement never composed under a parent: missing, or held by a node that
+            // entered the table in this application (docs/design/ecs.md amendment 29 point 4).
+            let unset = !has_global || born;
             let local = if unset && has_placement {
                 read_held::<Placement>(&world.cells, keys.placement, place)?
             } else {

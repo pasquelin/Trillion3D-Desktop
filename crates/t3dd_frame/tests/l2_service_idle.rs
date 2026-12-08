@@ -422,10 +422,7 @@ impl Bench {
         let mut types = tally_registry();
         types.declare(&SPATIAL_TYPES);
         types.declare_resources(&SPATIAL_RESOURCES);
-        let mut world = tally_world_of(&types);
-        if let Err(error) = world.keep_hierarchy() {
-            panic!("the hierarchy: {error}");
-        }
+        let world = tally_world_of(&types);
         Self::made(true, TALLY_READER, |_| {}, None, world)
     }
 
