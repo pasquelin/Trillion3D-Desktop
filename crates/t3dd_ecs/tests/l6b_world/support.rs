@@ -336,13 +336,17 @@ pub fn herd(_world: &mut World) -> Result<(), EcsError> {
 /// the authority.
 #[system(module = "duel", always)]
 pub fn breed(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
-    Ok(())
+    breed_one(deferred)
 }
 
 /// Creates an entity of a replicated type at each run, saying so: one of the authority.
 #[system(module = "duel", always, touches(Health))]
 pub fn breed_said(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    breed_one(deferred)
+}
+
+/// Creates one entity of a replicated type: the work of `breed` and of `breed_said`.
+fn breed_one(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
     Ok(())
 }
