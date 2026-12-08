@@ -1,7 +1,9 @@
 //! The parts of the bench, one played by a run (README.md, « Les parties »): `fire` (the round
 //! of the timers), `bound` (the wait of the conductor while tasks are posted to its inbox),
-//! `grain` (a batch of a node of fine grain), `steal` (a burst taken from a global shelf) and
-//! `retake` (a task of fixed payload posted in the own queue then taken back). Each part has its
+//! `grain` (a batch of a node of fine grain), `steal` (a burst taken from a global shelf),
+//! `retake` (a task of fixed payload posted in the own queue then taken back, by one poster or
+//! several) and `task-end` (the same, by one participant alone, for the end of a task of the
+//! reserve, amendment 34 point 34). Each part has its
 //! paths, its settings with their defaults, the units N a lot of each path is divided by, the
 //! settings that name a variant, its published result file, the change it measures and the paths
 //! that prove that change. Every setting of every part is read and checked at each run, before
@@ -75,6 +77,10 @@ const BURST_FRAME: &str = "burst-frame";
 const BURST_STOLEN: &str = "burst-stolen";
 /// The name of a path of `retake` before its posters (`timed/src/retake.rs`).
 pub const RETAKE_PREFIX: &str = "retake-";
+/// Fixed (structure): the one path of `task-end`, a chain of one participant alone (amendment
+/// 34 point 10 (2): posted « in the own queue of a participant alone »), the path of `retake`
+/// of one poster.
+pub const TASK_END_PATH: &str = "retake-1";
 
 /// Setting default (bench.ordonnanceur.fire.timers): K, the timers due at each round, 1 024: the
 /// bound of `task.max_timers`, the most a round can hold. It divides by the most what a call of
@@ -170,26 +176,30 @@ pub enum Part {
     Grain,
     /// `steal`: a burst taken from a global shelf.
     Steal,
-    /// `retake`: a task of fixed payload posted then taken back.
+    /// `retake`: a task of fixed payload posted then taken back, by one poster or several.
     Retake,
+    /// `task-end`: the same chain, by one participant alone, for the end of a task of the
+    /// reserve kept as a guard (amendment 34 point 34).
+    TaskEnd,
 }
 
 impl Part {
     /// Fixed (structure): every part, one place per variant of [`Part`]; the first is the
     /// default, which keeps the name its result had before the others were written.
-    pub const ALL: [Part; 5] = [
+    pub const ALL: [Part; 6] = [
         Part::Fire,
         Part::Bound,
         Part::Grain,
         Part::Steal,
         Part::Retake,
+        Part::TaskEnd,
     ];
 
     /// Setting default (bench.ordonnanceur.part): `fire`, the first part the bench had: a run
     /// that names no part plays it, as before the other parts were written.
     pub const DEFAULT: Part = Part::Fire;
 
-    /// Its name, in the settings, the result and the measured program (`timed/src/main.rs`).
+    /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
             Part::Fire => "fire",
@@ -197,6 +207,16 @@ impl Part {
             Part::Grain => "grain",
             Part::Steal => "steal",
             Part::Retake => "retake",
+            Part::TaskEnd => "task-end",
+        }
+    }
+
+    /// The part of the measured program that plays it (`timed/src/main.rs`): its own name, but
+    /// for `task-end`, which plays the chain of `retake` with one poster.
+    pub fn timed(self) -> &'static str {
+        match self {
+            Part::TaskEnd => Part::Retake.name(),
+            Part::Fire | Part::Bound | Part::Grain | Part::Steal | Part::Retake => self.name(),
         }
     }
 
@@ -212,7 +232,8 @@ impl Part {
             Part::Bound => "bench/resultats/P1/ordonnanceur-lies.json",
             Part::Grain => "bench/resultats/P1/ordonnanceur-grain.json",
             Part::Steal => "bench/resultats/P1/ordonnanceur-vol.json",
-            Part::Retake => "bench/resultats/P1/ordonnanceur-reprise.json",
+            Part::Retake => "bench/resultats/P1/ordonnanceur-reprise-poseurs.json",
+            Part::TaskEnd => "bench/resultats/P1/ordonnanceur-reprise.json",
         }
     }
 
@@ -236,6 +257,40 @@ impl Part {
                 "the free places of the reserve of tasks of fixed payload (audit C3, amendment \
                  43 points 1 and 2)",
             ),
+            Part::TaskEnd => Some(
+                "the end of a task of the reserve kept as a guard, one jump more on the return \
+                 of `run_pooled` (docs/design/ordonnanceur.md, amendment 34 point 34)",
+            ),
+        }
+    }
+
+    /// What issue 1 says of a part that checks a change merged for another reason costs nothing,
+    /// rather than measuring a gain: none for the others, whose issue 1 reads their gain.
+    pub fn not_slower_reading(self) -> Option<&'static str> {
+        match self {
+            Part::TaskEnd => Some(
+                "the jump more on the return of `run_pooled` costs nothing beyond the noise; the \
+                 gap tracked since the merge of tasks-fin-sans-blocage closes, and the report of \
+                 P1 gives both medians, both p99 and their interquartile ranges (amendment 34 \
+                 point 34 (c))",
+            ),
+            Part::Fire | Part::Bound | Part::Grain | Part::Steal | Part::Retake => None,
+        }
+    }
+
+    /// What follows issue 2, after « a loss (DEC-080) »: the head read again and the bench run
+    /// again; for `task-end`, the code of `run_pooled` reopened before the gate of P1.
+    pub fn after_a_loss(self) -> &'static str {
+        match self {
+            Part::TaskEnd => {
+                "`run_pooled` is reopened before the gate of P1: a lot of correction restructures \
+                 it (a form that lengthens no other path), reads its machine code again and plays \
+                 this measure again; a loss that stays goes to the maintainer, and the gate of P1 \
+                 is not passed on a loss not settled (amendment 34 point 34 (c))"
+            }
+            Part::Fire | Part::Bound | Part::Grain | Part::Steal | Part::Retake => {
+                "it is not kept as it is: the head is read again, and the bench run again"
+            }
         }
     }
 
@@ -249,6 +304,7 @@ impl Part {
             Part::Fire | Part::Bound | Part::Retake => {
                 "it stays written, not coded (amendment 43 point 3)"
             }
+            Part::TaskEnd => "its code is on develop since the merge of tasks-fin-sans-blocage",
         }
     }
 
@@ -262,17 +318,18 @@ impl Part {
                  levels of cores), where point 6 takes one read-modify-write off a batch, not two: \
                  the verdict of grain holds with the rule off",
             ),
-            Part::Fire | Part::Bound | Part::Steal | Part::Retake => None,
+            Part::Fire | Part::Bound | Part::Steal | Part::Retake | Part::TaskEnd => None,
         }
     }
 
     /// Whether the head faster on `path` proves its change pays: the bound nodes or the posts
     /// while the conductor waits; the batches of fine grain; the burst under an empty shelf (the
     /// empty case, whose gain C1 is for; faster on the full case alone does not prove it); a
-    /// chain at any count of posters.
+    /// chain at any count of posters; none for `fire` and `task-end`, which check a cost, not a
+    /// gain.
     pub fn proves(self, path: &str) -> bool {
         match self {
-            Part::Fire => false,
+            Part::Fire | Part::TaskEnd => false,
             Part::Bound => path == BOUND_NODES_PATH || path == INBOX_WAITING,
             Part::Grain => GRAIN.contains(&path),
             Part::Steal => path == BURST_FRAME || path == BURST_STOLEN,
@@ -283,7 +340,7 @@ impl Part {
     /// The paths that prove its change, as the words of the rule name them.
     pub fn proving_paths(self) -> String {
         match self {
-            Part::Fire => String::new(),
+            Part::Fire | Part::TaskEnd => String::new(),
             Part::Bound => format!("{BOUND_NODES_PATH}, {INBOX_WAITING}"),
             Part::Grain => GRAIN.join(", "),
             Part::Steal => format!("{BURST_FRAME}, {BURST_STOLEN}"),
@@ -308,7 +365,7 @@ impl Part {
                 Some((first, rest)) => rest.iter().map(|p| (p.clone(), first.clone())).collect(),
                 None => Vec::new(),
             },
-            Part::Fire | Part::Grain | Part::Steal => Vec::new(),
+            Part::Fire | Part::Grain | Part::Steal | Part::TaskEnd => Vec::new(),
         }
     }
 }
@@ -649,6 +706,24 @@ pub fn read() -> Result<AllParts, Stop> {
                 part,
             }
         }
+        // One participant alone: the posters of `retake` are not read here.
+        Part::TaskEnd => PartSettings {
+            units: vec![(TASK_END_PATH.to_owned(), retake_chain)],
+            params: json!({
+                "paths": [TASK_END_PATH],
+                "chain": retake_chain,
+            }),
+            differing: bench_runner::pair::differing(&[(
+                "chain",
+                retake_chain,
+                DEFAULT_RETAKE_CHAIN,
+            )]),
+            // Its one path.
+            all_paths: true,
+            paths: vec![TASK_END_PATH.to_owned()],
+            read_within_ns: 0,
+            part,
+        },
     };
     let defaults = json!({
         "part": Part::DEFAULT.name(),
@@ -694,6 +769,7 @@ mod tests {
         }
         assert!(include_str!("../timed/src/grain.rs").contains("\"fine-grain\""));
         assert!(include_str!("../timed/src/retake.rs").contains(&format!("\"{RETAKE_PREFIX}\"")));
+        assert_eq!(TASK_END_PATH, format!("{RETAKE_PREFIX}1"));
         assert!(FIRE.contains(&ONE_SHOT));
         assert!(BOUND.contains(&BOUND_NODES_PATH));
     }
@@ -704,7 +780,7 @@ mod tests {
         let program = include_str!("../timed/src/main.rs");
         for part in Part::ALL {
             assert!(
-                program.contains(&format!("\"{}\" =>", part.name())),
+                program.contains(&format!("\"{}\" =>", part.timed())),
                 "{part:?}"
             );
             assert!(
@@ -715,6 +791,15 @@ mod tests {
             assert_eq!(Part::named(part.name()), Some(part));
             assert_eq!(part.change().is_none(), part == Part::Fire);
         }
+        // Each part has its own result file.
+        for (rank, part) in Part::ALL.iter().enumerate() {
+            for other in &Part::ALL[rank + 1..] {
+                assert_ne!(part.published(), other.published(), "{part:?} {other:?}");
+            }
+        }
+        // `task-end` plays the chain of `retake`, under its own name.
+        assert_eq!(Part::TaskEnd.timed(), "retake");
+        assert_eq!(Part::named("task-end"), Some(Part::TaskEnd));
         assert_eq!(Part::named("tir"), None);
         // The first part is the default, and keeps the name its result had before the others.
         assert_eq!(Part::ALL[0], Part::DEFAULT);
@@ -783,6 +868,7 @@ mod tests {
         assert!(Part::Grain.proves("fine-grain"));
         assert!(Part::Retake.proves("retake-8"));
         assert!(!Part::Fire.proves("one-shot"));
+        assert!(!Part::TaskEnd.proves(TASK_END_PATH));
     }
 
     #[test]
@@ -844,5 +930,6 @@ mod tests {
             ]
         );
         assert!(Part::Fire.contrasts(&named(FIRE)).is_empty());
+        assert!(Part::TaskEnd.contrasts(&named(&[TASK_END_PATH])).is_empty());
     }
 }

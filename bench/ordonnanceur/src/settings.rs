@@ -4,7 +4,7 @@
 
 use bench_runner::pair::{self, PairSettings, Session};
 use bench_runner::{
-    ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, given_folder,
+    ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, git, given_folder,
     setting_text, text, whole_setting,
 };
 use serde_json::{Value, json};
@@ -165,6 +165,14 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     }
 
     let same_crate = head.tree == reference.tree;
+    if part.part == Part::TaskEnd && !same_crate {
+        let first_parent = git(
+            root,
+            &["rev-parse", "--verify", &format!("{}^1", head.commit)],
+        )
+        .map_err(|e| Stop::Usage(format!("{HEAD}: its first parent is not read: {e}")))?;
+        task_end_reference(&head.commit, &reference.commit, &first_parent)?;
+    }
     let mut differing = part.differing.clone();
     differing.extend(pair::differing(&[
         ("lots", lots, DEFAULT_LOTS),
@@ -173,7 +181,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     ]));
     let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
-    params["part"] = json!(part.part.name());
+    params["part"] = json!(part.part.timed());
     params["lots"] = json!(lots);
     params["warmup_lots"] = json!(warmup_lots);
     params["pump_budget_ns"] = json!(pump_budget_ns);
@@ -273,6 +281,23 @@ pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, 
     })
 }
 
+/// Refuses a measure of `task-end` whose reference `reference` is not `first_parent`, the first
+/// parent of its head `head`: the head is the commit that merged the lot into `develop`, its
+/// reference the `develop` before that merge (amendment 34 point 34 (b)). The default reference,
+/// the merge base of the head and `develop`, would be the head itself once merged: a control,
+/// not this measure.
+fn task_end_reference(head: &str, reference: &str, first_parent: &str) -> Result<(), Stop> {
+    if reference == first_parent.trim() {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "{REFERENCE} must be the first parent of {HEAD} for the part `task-end` (amendment 34 \
+         point 34 (b): the head is the merge of the lot into develop, the reference the develop \
+         before it); the first parent of {head} is {}, not {reference}",
+        first_parent.trim()
+    )))
+}
+
 /// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
 /// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
 /// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
@@ -324,6 +349,17 @@ mod tests {
         let written = cycle_provenance(false, DEFAULT_CYCLE_MHZ, &Ok("Apple M4 Pro".to_owned()));
         assert_eq!(written["default_read_on"], json!("Apple M2 Max"));
         assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
+    }
+
+    /// A measure of `task-end` takes for reference the first parent of its head, and nothing else.
+    #[test]
+    fn the_end_of_a_task_is_measured_against_the_first_parent() {
+        assert!(task_end_reference("m", "p", "p\n").is_ok());
+        let said = match task_end_reference("m", "b", "p") {
+            Err(Stop::Usage(message)) => message,
+            _ => String::new(),
+        };
+        assert!(said.contains("the first parent of m is p, not b"), "{said}");
     }
 
     /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the

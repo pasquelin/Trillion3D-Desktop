@@ -87,15 +87,23 @@ fn loss_words(part: Part, slower: &[String]) -> String {
         ),
         Some(change) => format!(
             "issue {SLOWER}: the head is slower beyond the noise on {}: {change} is a loss there \
-             (DEC-080); it is not kept as it is: the head is read again, and the bench run again",
-            slower.join(", ")
+             (DEC-080); {}",
+            slower.join(", "),
+            part.after_a_loss()
         ),
     }
 }
 
 /// The words of issue 1 for the part `part`, the head faster on `faster`: its change pays only
-/// when one of the paths that prove it (`Part::proves`) is among them.
+/// when one of the paths that prove it (`Part::proves`) is among them; a part that checks a cost
+/// rather than a gain (`Part::not_slower_reading`) says its own reading.
 fn not_slower_words(part: Part, faster: &[String]) -> String {
+    if let Some(reading) = part.not_slower_reading() {
+        return format!(
+            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
+             at p99 (in the noise, or faster): {reading}"
+        );
+    }
     let proving: Vec<&String> = faster.iter().filter(|p| part.proves(p)).collect();
     match part.change() {
         None => format!(
@@ -177,7 +185,7 @@ pub fn noise_rule() -> String {
     format!(
         "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
          clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
-         poster for `retake`); the head is first, the reference second; at p50, the \
+         poster for `retake` and `task-end`); the head is first, the reference second; at p50, the \
          median of all the values of a build with their interquartile range; at p99, the median \
          of the 99th percentiles of the executions of a build, each from its own lots, with the \
          interquartile range of those percentiles; no relative threshold (DEC-130)",
@@ -347,6 +355,47 @@ mod tests {
         let decision = decide(Part::Grain, &paths, &busy, &passed());
         assert_eq!(decision["issue"], json!(UNDECIDED));
         assert_eq!(decision["head_faster_on"], json!([]));
+    }
+
+    /// `task-end` checks a cost, not a gain: in the noise or faster, issue 1 closes the gap
+    /// tracked, never « gains nothing » nor « does not tell »; slower beyond the noise, issue 2
+    /// reopens `run_pooled` before the gate of P1 (amendment 34 point 34 (c)).
+    #[test]
+    fn the_end_of_a_task_reads_a_cost_not_a_gain() {
+        let words = |launches: Vec<Launch>| -> (Value, String) {
+            let launches = renamed(launches, crate::parts::TASK_END_PATH);
+            let paths = vec![read_path(&launches, crate::parts::TASK_END_PATH)];
+            let decision = decide(Part::TaskEnd, &paths, &launches, &passed());
+            let said = decision["words"].as_str().unwrap_or_default().to_owned();
+            (decision["issue"].clone(), said)
+        };
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let faster = run(
+            |e| lots(MIDDLE - 1.0, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        for launches in [same, faster] {
+            let (issue, said) = words(launches);
+            assert_eq!(issue, json!(NOT_SLOWER), "{said}");
+            assert!(
+                said.contains("point 34 (c)") && said.contains("closes"),
+                "{said}"
+            );
+            assert!(!said.contains("gains nothing") && !said.contains("does not tell"));
+        }
+        let slower = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let (issue, said) = words(slower);
+        assert_eq!(issue, json!(SLOWER), "{said}");
+        assert!(
+            said.contains("`run_pooled` is reopened before the gate of P1"),
+            "{said}"
+        );
     }
 
     /// The launches `launches`, their one path named `to`.
