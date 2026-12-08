@@ -780,15 +780,13 @@ impl FrameRing {
     /// A slot an image of the stage of rank `stage` read: on to the next stage (past the stages
     /// that draw only on news, `news_only`, when it changed nothing), or free after the last.
     ///
-    /// The slots that changed nothing and were held behind it pass on now, when a stage draws
-    /// only on news.
+    /// The slots that changed nothing and were held behind it stay where they are: the caller
+    /// lets them pass by one `pass_unchanged`, once every slot of the image is read, when a
+    /// stage draws only on news.
     #[inline]
     pub fn read_by(&mut self, slot: FrameSlot, stage: u16, news_only: &[bool]) {
         self.back_from_image(slot.first());
         self.wait_from(slot, stage.saturating_add(1), news_only);
-        if news_only.contains(&true) {
-            self.pass_unchanged(news_only);
-        }
     }
 
     /// A slot an image of the stage of rank `stage` took but could not leave with (the
@@ -1080,6 +1078,7 @@ mod tests {
         for slot in out.drain(..) {
             ring.read_by(slot, 0, &news_only);
         }
+        ring.pass_unchanged(&news_only);
         assert!(!ring.has_for(0), "B passes the first stage once A is read");
         assert_eq!(
             image(&mut ring, 1),

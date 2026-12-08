@@ -164,6 +164,9 @@ struct TrackEntry {
     /// that draws on demand draws until its image shows that instant (`frame.md` amendment 22
     /// point 2 (a)). Read at the publication of each slot, never compared with what it holds.
     changed_until: Option<Nanos>,
+    /// Whether an image that came back read a slot of its ring: its slots of nothing held
+    /// behind are let pass once, after the image's slots.
+    read_back: bool,
 }
 
 /// What the board of the state reads of the entry of a track, copied in one search.
@@ -1559,6 +1562,7 @@ impl FrameConductor {
             master_moved: None,
             wake_seen: None,
             changed_until: None,
+            read_back: false,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -3414,6 +3418,15 @@ impl FrameConductor {
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
                 entry.ring.read_by(slot, in_ring, &self.news_only);
+                entry.read_back = true;
+            }
+        }
+        // The slots of nothing held behind them pass on, one walk per ring the image read,
+        // only while a stage draws on news.
+        let news = self.news_only.contains(&true);
+        for entry in self.entries.iter_mut().flatten() {
+            if core::mem::take(&mut entry.read_back) && news {
+                entry.ring.pass_unchanged(&self.news_only);
             }
         }
         if input.taken.capacity() < slots_target
@@ -4675,9 +4688,9 @@ impl FrameConductor {
                 self.status.run_refused[LotKind::Image.rank()] += 1;
                 let mut input = refused.input;
                 if let Some(image) = input.as_any_mut().downcast_mut::<ImageInput>() {
-                    // The slots wait again for this stage, in their tracks' rings, each put
-                    // back first: newest first, so that they stand in their order.
-                    for slot in image.taken.drain(..).rev() {
+                    // The slots wait again for this stage, in their tracks' rings, each at its
+                    // place in the order of the steps.
+                    for slot in image.taken.drain(..) {
                         if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
                             entry.ring.give_back_unread(slot, in_ring);
                         }

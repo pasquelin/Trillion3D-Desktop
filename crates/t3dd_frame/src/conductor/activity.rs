@@ -739,10 +739,15 @@ impl OutputActivity {
         let holder_name = interned(holder)?.raw().saturating_add(1);
         let named_already = activity.places.iter().any(|place| {
             let word = place.word.load(Ordering::Acquire);
-            word & TAKEN != 0
-                && word & WRITING == 0
-                && place.module.load(Ordering::Acquire) == self.module
-                && place.holder.load(Ordering::Acquire) == holder_name
+            if word & TAKEN == 0 || word & WRITING != 0 {
+                return false;
+            }
+            let named = place.module.load(Ordering::Acquire) == self.module
+                && place.holder.load(Ordering::Acquire) == holder_name;
+            // The names read belong to the taking of `word` only if it still stands: taken, out
+            // of writing, the same epoch (its holds may have moved meanwhile).
+            let after = place.word.load(Ordering::Acquire);
+            named && after & (TAKEN | WRITING) == TAKEN && epoch_of(after) == epoch_of(word)
         });
         if named_already {
             return Err(holder_taken(stage));
