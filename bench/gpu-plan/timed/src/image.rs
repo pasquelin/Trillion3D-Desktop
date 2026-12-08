@@ -504,18 +504,19 @@ fn options_for(parts: u32) -> Result<DeviceOptions, String> {
 /// `kept`, than the kept table has parts (`gpu.kept.max_tapes`): past it, a band is kept without
 /// a part, and its reads of line 8 are not those the bench measures.
 fn room_for_the_bands(shape: Shape, bands: u32, options: &DeviceOptions) -> Result<(), String> {
-    let tapes = &options.tapes;
-    if bands > tapes.tape.tapes_per_image {
+    let (per_image, kept) = (
+        options.tapes.tape.tapes_per_image,
+        options.tapes.kept.max_tapes,
+    );
+    if bands > per_image {
         return Err(format!(
-            "{} bands, past the {} tapes of an image (gpu.tape.tapes_per_image)",
-            bands, tapes.tape.tapes_per_image
+            "{bands} bands, past the {per_image} tapes of an image (gpu.tape.tapes_per_image)"
         ));
     }
-    if shape == Shape::Kept && bands > tapes.kept.max_tapes {
+    if shape == Shape::Kept && bands > kept {
         return Err(format!(
-            "{} bands kept, past the {} parts of the kept table (gpu.kept.max_tapes): a band \
-             without its part reads no form",
-            bands, tapes.kept.max_tapes
+            "{bands} bands kept, past the {kept} parts of the kept table (gpu.kept.max_tapes): a \
+             band without its part reads no form"
         ));
     }
     Ok(())
