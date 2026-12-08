@@ -166,7 +166,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         },
     )?;
     for part in [
-        "const DECL : & 'static :: t3dd_command :: CommandDecl = { static DECL : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
+        "const DECL : & 'static :: t3dd_command :: CommandDecl = { static __T3DD_DECL : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
         "title : \"demo.step_title\"",
         "details : \"Answers the step reached;\\none step at least.\"",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
@@ -188,7 +188,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "enum StepCommand { }",
         "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ;",
         // The static in a scope of its own: its address the identity, no name to meet.
-        ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & DECL } ; }",
+        ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & __T3DD_DECL } ; }",
         "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
@@ -1398,7 +1398,7 @@ fn refused_set_says_only_its_refusals() -> Result<(), String> {
     )?;
     lacks(&rest, "# [command")?;
     lacks(&rest, "# [plan]")?;
-    lacks(&rest, "static DECL")?;
+    lacks(&rest, "static __T3DD_DECL")?;
     lacks(&rest, "static SET")?;
     Ok(())
 }
@@ -2043,11 +2043,11 @@ fn functions_apart_by_case_alone_have_declarations_apart() -> Result<(), String>
             }
         },
     )?;
-    // Each static lives in the value of its own `DECL`: no name of the module holds it.
+    // Each static lives in the value of its own `__T3DD_DECL`: no name of the module holds it.
     holds(&code, "for StepACommand")?;
     holds(&code, "for StepaCommand")?;
     lacks(&code, "__T3DD_COMMAND")?;
-    if compact(&code).matches("staticDECL:").count() != 2 {
+    if compact(&code).matches("static__T3DD_DECL:").count() != 2 {
         return Err(format!("two scoped statics expected: {code}"));
     }
     Ok(())
@@ -2145,6 +2145,7 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
                 name = "demo.sim.step",
                 effect = control,
                 phase = immediate,
+                scope = global,
                 switches_module = "name",
                 ending(
                     done = "demo.sim.stepped",
@@ -2174,6 +2175,7 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
                 name = "demo.sim.step",
                 effect = control,
                 phase = immediate,
+                scope = global,
                 ending(
                     done = "demo.sim.stepped",
                     answer = STEP_ANSWER,
@@ -2204,6 +2206,26 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
         ),
     )?;
     holds(&refusal, "the end of `demo.sim.step` is an event")?;
+    // Of the scope of a track, though played at once: the request it deposits is the host's,
+    // of no track; refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "a global control command played at once")?;
     // An end that does not say how it is answered: refused.
     let refusal = refused(
         module(),

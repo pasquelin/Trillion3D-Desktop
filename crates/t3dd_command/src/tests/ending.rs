@@ -902,6 +902,15 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
     // The call cancelled as the gate of MCP does: the wait leaves its source, the registry not
     // at hand. The service is woken for it, as for any work of node S2.
     let before = woken.load(Ordering::Acquire);
+    // A wait the registry lets go itself tells its module at once and wakes nothing: one
+    // answered at its registration, one whose source ends.
+    write(&registry, 4, DONE)?;
+    start(&registry, &mut source, (4, 0), LONG_WAIT_MS)?;
+    let mut ended_source = linked_agent(3);
+    start(&registry, &mut ended_source, (5, 0), LONG_WAIT_MS)?;
+    registry.end_source(&mut ended_source);
+    assert_eq!((ended(&registry, 4)?, ended(&registry, 5)?), (1, 1));
+    assert_eq!(woken.load(Ordering::Acquire), before);
     source.drop_wait(waiting.invocation);
     assert_eq!(woken.load(Ordering::Acquire), before + 1);
     assert!(registry.global_wake_taken());

@@ -774,8 +774,11 @@ impl Registry {
             self.confirmations.drop_source(source.id(), None);
         }
         source.subscriptions.clear();
+        // Its waits of an end gone with it: their modules are told now, no wake for them.
+        for waiting in &mut source.waits {
+            waiting.let_go();
+        }
         source.waits.clear();
-        // Its waits of an end gone with it: their modules are told now.
         self.end_owed_endings();
     }
 
@@ -1078,7 +1081,9 @@ impl Registry {
     /// reader that gives back its `last` is told a loss once. A topic whose ring let go
     /// records numbered after `after` is told a gap too: as many as its ring let go, at most
     /// the numbers between `after` and the last record let go (a reader by number cannot
-    /// know which of those were this topic's; a subscription is told the exact count).
+    /// know which of those were this topic's; a subscription is told the exact count). `more`
+    /// says whether the read stopped at `limit` records, marks of losses counted: the events it
+    /// gives may be fewer than `limit` while more wait past `last`.
     pub fn read_events(&self, topics: &[TopicId], after: u64, limit: usize) -> EventsRead {
         #[cfg(test)]
         self.events.reads_after.fetch_add(1, Ordering::Relaxed);

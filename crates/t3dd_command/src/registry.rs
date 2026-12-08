@@ -907,8 +907,10 @@ impl RegistryBuilder {
 
 impl Drop for Registry {
     /// Its folder of checkpoints, when it holds none, goes with it: inputs and outputs, at
-    /// once, on the thread that drops it, never the thread of a frame.
+    /// once, on the thread that drops it, never the thread of a frame. The modules owed the end
+    /// of a wait are told first.
     fn drop(&mut self) {
+        self.end_owed_endings();
         self.close_checkpoint_folder();
     }
 }

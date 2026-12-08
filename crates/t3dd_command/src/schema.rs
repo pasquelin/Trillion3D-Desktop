@@ -593,11 +593,16 @@ pub fn envelope_schema(result: Value) -> Value {
             "events_after": {"type": "integer"},
             "answer_follows": {"type": "boolean"},
             // The help of a `pending` whose end is an event (amendment 44 point 3): the command
-            // that reads the outcome again, and its arguments. The text cites the name of a
-            // command and a number only, but is said by the module: never trusted.
+            // that reads the outcome again, and its arguments, the number of the call as text.
+            // The registry writes the text from the name the module declares and that number;
+            // marked as every hint is, never trusted.
             "hint": {"type": "string", UNTRUSTED_MARK: true},
             "hint_command": {"type": "string"},
-            "hint_args": {"type": "object"}
+            "hint_args": {
+                "type": "object",
+                "properties": {"invocation": {"type": "string"}},
+                "required": ["invocation"]
+            }
         },
         "required": ["format", "status", "result", "error", "invocation"]
     })

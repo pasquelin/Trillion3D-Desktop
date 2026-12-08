@@ -761,14 +761,17 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
         );
     }
     if let Some(ending) = &attrs.ending
-        && (command.effect != EffectWord::Control || command.phase != PhaseWord::Immediate)
+        && (command.effect != EffectWord::Control
+            || command.phase != PhaseWord::Immediate
+            || command.scope != ScopeWord::Global)
     {
         refusals.at(
             ending.span,
             format!(
-                "the end of `{name}` is an event: a control command played at once \
-                 (`effect = control, phase = immediate`), whose answer `pending` the gate sees \
-                 and waits on"
+                "the end of `{name}` is an event: a global control command played at once \
+                 (`effect = control, phase = immediate, scope = global`), which deposits a \
+                 request its module applies later, and whose answer `pending` the gate sees and \
+                 waits on"
             ),
         );
     }
@@ -1555,7 +1558,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     quote! {
         {
             #ending
-            static DECL: #c::CommandDecl = #c::CommandDecl {
+            static __T3DD_DECL: #c::CommandDecl = #c::CommandDecl {
                 #fields
                 ..#c::CommandDecl::new(
                     #name,
@@ -1565,7 +1568,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
                     #entry,
                 )
             };
-            &DECL
+            &__T3DD_DECL
         }
     }
 }

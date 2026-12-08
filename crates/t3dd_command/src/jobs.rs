@@ -682,6 +682,10 @@ pub struct Waiting {
 struct EndingHold {
     readers: std::sync::Arc<[AtomicU32]>,
     owed: std::sync::Arc<EndingsOwed>,
+    /// Whether its end, owed as it goes, wakes the service: yes when it goes without the
+    /// registry at hand (`CallSource::drop_wait`, a source dropped without `end_source`); no
+    /// when the registry lets it go and tells its module at once (`Waiting::let_go`).
+    wakes: bool,
 }
 
 impl Waiting {
@@ -722,7 +726,18 @@ impl Waiting {
             ending: Some(EndingHold {
                 readers: std::sync::Arc::clone(&registry.events.readers),
                 owed: std::sync::Arc::clone(&registry.endings_owed),
+                wakes: true,
             }),
+        }
+    }
+}
+
+impl Waiting {
+    /// The registry lets this wait go and tells its module at once (`end_owed_endings`): its end,
+    /// owed as it goes, wakes no service.
+    pub(crate) fn let_go(&mut self) {
+        if let Some(hold) = &mut self.ending {
+            hold.wakes = false;
         }
     }
 }
@@ -741,7 +756,7 @@ impl Drop for Waiting {
                 }
             }
             if let Some(ending) = wait.decl.ending {
-                hold.owed.owe(ending, wait.ending);
+                hold.owed.owe(ending, wait.ending, hold.wakes);
             }
         }
     }
@@ -757,6 +772,9 @@ pub(crate) struct EndingsOwed {
     /// How many wait in `owed`: the registry takes its lock only then.
     count: core::sync::atomic::AtomicUsize,
     owed: std::sync::Mutex<Vec<(&'static crate::decl::EndingDecl, crate::decl::Ending)>>,
+    /// The list the registry exchanges with `owed` to tell the modules, kept with its places
+    /// from one turn to the next: told out of every lock.
+    spare: std::sync::Mutex<Vec<(&'static crate::decl::EndingDecl, crate::decl::Ending)>>,
     /// The waker of the service and its mark of the work of node S2, those of the registry.
     waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
     asked: std::sync::Arc<AtomicBool>,
@@ -779,13 +797,15 @@ impl EndingsOwed {
         Self {
             count: core::sync::atomic::AtomicUsize::new(0),
             owed: std::sync::Mutex::new(Vec::new()),
+            spare: std::sync::Mutex::new(Vec::new()),
             waker,
             asked,
         }
     }
 
-    /// The wait of `ending` ended: its module is owed the word, and the service is woken for it.
-    fn owe(&self, decl: &'static crate::decl::EndingDecl, ending: crate::decl::Ending) {
+    /// The wait of `ending` ended: its module is owed the word, and, when `wake`, the service is
+    /// woken for it (the wait went without the registry at hand).
+    fn owe(&self, decl: &'static crate::decl::EndingDecl, ending: crate::decl::Ending, wake: bool) {
         {
             let mut owed = self
                 .owed
@@ -794,7 +814,9 @@ impl EndingsOwed {
             owed.push((decl, ending));
             self.count.fetch_add(1, Ordering::Release);
         }
-        crate::registry::wake_by_mark(&self.waker, &self.asked);
+        if wake {
+            crate::registry::wake_by_mark(&self.waker, &self.asked);
+        }
     }
 
     /// Whether an end is owed: one atomic read.
@@ -3618,6 +3640,8 @@ impl Registry {
                         envelope.after_pending = wait.decl.ending.map(|decl| decl.after_pending);
                     }
                     answered.push(envelope);
+                    // Its module is told below, at the end of this service: no wake for it.
+                    waiting.let_go();
                     false
                 }
             }
@@ -3718,13 +3742,14 @@ impl Registry {
             ending_decl.answer.ended(self, &ending);
             return EndingStart::Pending(ending_decl.after_pending);
         };
-        let waiting = Waiting::ending(
+        let mut waiting = Waiting::ending(
             self,
             deadline,
             EndingWait::new((command, decl, track), ending, topics),
         );
         if ending_decl.answer.answered(self, &ending) {
             let (outcome, result) = self.answer_ending(decl, &ending, None);
+            waiting.let_go();
             drop(waiting);
             self.end_owed_endings();
             return EndingStart::Answered(outcome, result);
@@ -3786,22 +3811,37 @@ impl Registry {
     /// when one is. Called by the gate, the service of the waits, the end of a source, and at the
     /// head of each pass of node S2, never by a step of a track.
     pub(crate) fn end_owed_endings(&self) {
-        if !self.endings_owed.owes() {
+        let owing = &self.endings_owed;
+        if !owing.owes() {
             return;
         }
-        let owed = {
-            let mut owed = self
-                .endings_owed
+        let lock = |list: &'_ std::sync::Mutex<_>| {
+            core::mem::take(
+                &mut *list
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
+        // The kept list, taken out of its lock; exchanged with the owed list under that one;
+        // the modules told out of every lock; the list, emptied, kept again with its places.
+        let mut told: Vec<_> = lock(&owing.spare);
+        {
+            let mut owed = owing
                 .owed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.endings_owed
-                .count
-                .fetch_sub(owed.len(), Ordering::AcqRel);
-            core::mem::take(&mut *owed)
-        };
-        for (decl, ending) in owed {
+            owing.count.fetch_sub(owed.len(), Ordering::AcqRel);
+            core::mem::swap(&mut *owed, &mut told);
+        }
+        for (decl, ending) in told.drain(..) {
             decl.answer.ended(self, &ending);
+        }
+        let mut spare = owing
+            .spare
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if spare.capacity() < told.capacity() {
+            *spare = told;
         }
     }
 
