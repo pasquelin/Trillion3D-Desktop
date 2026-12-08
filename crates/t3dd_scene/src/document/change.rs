@@ -1017,23 +1017,13 @@ impl Document {
     /// Takes off the record `at` the blocks kept of the stable type name `name`, into
     /// `replaced`.
     pub(crate) fn drop_kept(&mut self, at: u32, name: &str, replaced: &mut Replaced) {
-        let shared = self.shares_texts(at);
-        let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
-        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.kept) else {
-            return;
-        };
-        let texts = self.texts.as_str();
-        let (end, taken) = take_entries(
-            (&mut self.kept, range),
-            texts,
-            |entry| text_in(texts, entry.type_name) == name,
+        self.drop_entries(
+            at,
+            |texts, entry: &KeptEntry| text_in(texts, entry.type_name) == name,
+            |doc| (&mut doc.kept, doc.texts.as_str(), &mut doc.waste.kept),
             (&mut replaced.kept, &mut replaced.texts),
+            |aux| &mut aux.kept,
         );
-        self.waste.kept += (range.1 - end) as usize;
-        self.dead_texts(shared, taken);
-        if let Some(aux) = self.aux.get_mut(aux_at as usize) {
-            aux.kept.1 = end;
-        }
     }
 
     /// Takes off the record `at` the unknown fields of `key` — those inside its value, or
@@ -1045,41 +1035,56 @@ impl Document {
         within: Within,
         replaced: &mut Replaced,
     ) {
-        let shared = self.shares_texts(at);
-        let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
-        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.unknown) else {
-            return;
-        };
-        let (end, taken) = take_entries(
-            (&mut self.unknown, range),
-            &self.texts,
-            |entry| entry.key == key && (within == Within::Block || !entry.path.is_empty()),
+        self.drop_entries(
+            at,
+            |_, entry: &UnknownEntry| {
+                entry.key == key && (within == Within::Block || !entry.path.is_empty())
+            },
+            |doc| (&mut doc.unknown, doc.texts.as_str(), &mut doc.waste.unknown),
             (&mut replaced.unknown, &mut replaced.texts),
+            |aux| &mut aux.unknown,
         );
-        self.waste.unknown += (range.1 - end) as usize;
-        self.dead_texts(shared, taken);
-        if let Some(aux) = self.aux.get_mut(aux_at as usize) {
-            aux.unknown.1 = end;
-        }
     }
 
     /// Takes off the record `at` the comments of the block of `key`, into `replaced`.
     fn drop_comments(&mut self, at: u32, key: ComponentKey, replaced: &mut Replaced) {
+        self.drop_entries(
+            at,
+            |_, entry: &CommentEntry| entry.key == key,
+            |doc| {
+                (
+                    &mut doc.comments,
+                    doc.texts.as_str(),
+                    &mut doc.waste.comments,
+                )
+            },
+            (&mut replaced.comments, &mut replaced.texts),
+            |aux| &mut aux.comments,
+        );
+    }
+
+    /// Takes off a list of the record `at` the entries `take` chooses (given the texts of the
+    /// document), into `out`: the list, the texts and its waste `list` gives, its range in the
+    /// record `range` gives.
+    fn drop_entries<T: WithTexts>(
+        &mut self,
+        at: u32,
+        take: impl Fn(&str, &T) -> bool,
+        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut usize),
+        out: (&mut Vec<T>, &mut String),
+        range: impl Fn(&mut ObjectAux) -> &mut (u32, u32),
+    ) {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
-        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.comments) else {
+        let Some(held) = self.aux.get_mut(aux_at as usize).map(|aux| *range(aux)) else {
             return;
         };
-        let (end, taken) = take_entries(
-            (&mut self.comments, range),
-            &self.texts,
-            |entry| entry.key == key,
-            (&mut replaced.comments, &mut replaced.texts),
-        );
-        self.waste.comments += (range.1 - end) as usize;
+        let (entries, texts, waste) = list(self);
+        let (end, taken) = take_entries((entries, held), texts, |entry| take(texts, entry), out);
+        *waste += (held.1 - end) as usize;
         self.dead_texts(shared, taken);
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
-            aux.comments.1 = end;
+            range(aux).1 = end;
         }
     }
 
