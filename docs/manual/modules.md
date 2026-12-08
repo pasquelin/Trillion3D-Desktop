@@ -132,9 +132,9 @@ other in the order they came. The command itself refuses only what does not depe
 state: a name no module has (`module.unknown`) or that the program does not hold
 (`module.absent`), a module whose switch needs the scope `admin` asked by a caller without it
 (`command.permission_denied`: call from a session that holds `admin`, or switch it at the
-launch, by its initial state; the gate refuses it before the command runs, dry run included,
-from the list the generated file writes beside the directory, `ADMIN_SWITCHED`), a host stopped
-(`module.host_stopped`), and
+launch, by its initial state; for now the command refuses it itself, because the engine does
+not give the gate the list of those modules yet — once it does, the gate refuses it before the
+command runs, dry run included), a host stopped (`module.host_stopped`), and
 every place of the reserve held (`module.switches_busy`; try again once the modules switching
 have finished). Everything else is decided by the host and comes with the answer:
 
@@ -306,8 +306,8 @@ nothing is stopped.
 
 - `module.enable` and `module.disable` answer `done` when the request is deposited, not when
   the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
-- The gate refuses a switch of a module that needs `admin` only once the host gives it the list
-  of those modules; until then the command itself refuses it, with the same code.
+- The engine does not give the gate the list of the modules whose switch needs `admin` yet:
+  the command itself refuses such a switch, with the same code, after the gate.
 - A module cannot be reopened yet: no command asks it.
 - The facts a module needs are listed by `module.list`, not checked yet: a module waits,
   blocked, only when its preparation says so (`PrepareContext::blocked`).

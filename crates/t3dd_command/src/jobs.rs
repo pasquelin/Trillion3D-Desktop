@@ -898,10 +898,6 @@ pub(crate) enum EndingStart {
     Pending(&'static str),
 }
 
-/// Fixed (structure): the events of its topics a wait of an end reads at a time when it looks
-/// for its end; it reads on until it found it or reached the level of the sorter.
-pub(crate) const ENDING_READ_PAGE: usize = 64;
-
 /// The counts of the waits of events on each topic of a registry, by rank, as a wait of events
 /// holds them.
 #[derive(Debug)]
@@ -3762,8 +3758,13 @@ impl Registry {
     /// event of its end when it came, and whether events of its topics were lost meanwhile.
     fn look_for_end(&self, wait: &mut EndingWait) -> (Option<crate::events::EventRecord>, bool) {
         let mut lost = false;
+        // The records read at a time, those of a page of `event.read`: it reads on until it
+        // found its end or reached the level of the sorter. One atomic read.
+        let page = usize::try_from(LiveSettings::get(&self.live.event_read_limit))
+            .unwrap_or(usize::MAX)
+            .max(1);
         loop {
-            let read = self.read_events(wait.topics(), wait.looked, ENDING_READ_PAGE);
+            let read = self.read_events(wait.topics(), wait.looked, page);
             lost |= !read.gaps.is_empty();
             let found = read
                 .events

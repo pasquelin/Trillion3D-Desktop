@@ -43,6 +43,8 @@ struct Place {
     overwritten: AtomicBool,
     /// How many times the module was told the wait of its request ended.
     ended: AtomicU32,
+    /// The number of the call whose request took it (`InvocationId::number`).
+    invocation: AtomicU64,
 }
 
 /// The state the module of test publishes: its ring of outcomes.
@@ -171,16 +173,42 @@ fn ender_start(
     ctx: &mut ControlCtx<'_>,
 ) -> HandlerResult {
     let args = value_as::<StartArgs>(raw).ok_or_else(crate::gate::internal)?;
+    Outcomes::of(ctx.registry())?
+        .place(args.place)
+        .ok_or_else(crate::gate::internal)?
+        .invocation
+        .store(ctx.site().invocation().number(), Ordering::Release);
     ctx.end_on_event(args.subject, args.place)
 }
 
-/// Reads an outcome again: nothing of test needs more.
+/// Reads the outcome of a request again, by the number of its call: the answer its wait would
+/// have given.
 fn ender_get_outcome(
-    _raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
-    _ctx: &mut ObserveCtx<'_>,
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    Ok(Applied::Done)
+    let invocation = value_as::<OutcomeArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .invocation;
+    let registry = ctx.registry();
+    let noted = Outcomes::of(registry)?
+        .places
+        .iter()
+        .position(|place| place.invocation.load(Ordering::Acquire) == invocation)
+        .and_then(|at| u64::try_from(at).ok())
+        .ok_or_else(|| {
+            CommandError::new(
+                codes::NOT_FOUND,
+                t3dd_base::message!("no request of test of that invocation"),
+            )
+        })?;
+    let ending = Ending {
+        invocation: InvocationId::NONE,
+        subject: 0,
+        noted,
+    };
+    RING_ANSWER.answer(registry, &ending, None, out)
 }
 
 static ENDER_START: CommandDecl = CommandDecl::new(
@@ -219,7 +247,7 @@ static ENDER_GET_OUTCOME: CommandDecl = CommandDecl::new(
     "ender.get_outcome",
     "Read the outcome of a request again.",
     desc!(OutcomeArgs),
-    desc!(crate::commands::NoResult),
+    desc!(Started),
     Entry::Observe(ender_get_outcome),
 )
 .phase(Phase::Immediate)
@@ -535,6 +563,37 @@ fn an_ending_pending_names_its_reader() -> Outcome {
         .ok_or("at once")?;
     let json: serde_json::Value = serde_json::from_str(&other.to_json(&registry))?;
     assert!(json.get("hint_command").is_none(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn the_help_of_pending_called_as_it_is_reads_the_outcome() -> Outcome {
+    let registry = ender_registry()?;
+    let mut source = linked_agent(2);
+    let answer = start(&registry, &mut source, (6, 0), 0)?;
+    assert_eq!(answer.status, Status::Pending, "{answer:?}");
+    // The module decides meanwhile.
+    write(&registry, 6, DONE)?;
+    // The help sent back as it is: its command, its arguments, the number of 64 bits as text.
+    let json: serde_json::Value = serde_json::from_str(&answer.to_json(&registry))?;
+    let command = json["hint_command"]
+        .as_str()
+        .ok_or("the command of the help")?;
+    let args = json["hint_args"].to_string();
+    assert!(
+        json["hint_args"][crate::registry::AFTER_PENDING_ARGUMENT].is_string(),
+        "{json}"
+    );
+    let read = registry
+        .call(&mut source, CallRequest::json(command, &args))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(read.status, Status::Done, "{read:?}");
+    assert_eq!(
+        read.result_as::<Started>()
+            .map(|started| started.requesters.clone()),
+        Some(vec!["first".to_owned(), "second".to_owned()])
+    );
     Ok(())
 }
 
@@ -924,10 +983,12 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
 
 #[test]
 fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
-    // Rings and queues of one page of reading: a loss on the topic of failure puts a mark in a
-    // full page.
+    // Rings and queues of one page of reading (`event.read_limit`): a loss on the topic of
+    // failure puts a mark in a full page.
+    let page = crate::settings::bounds::EVENT_RING_CAPACITY_LEAST;
     let mut values = settings();
-    values.event_ring_capacity = u32::try_from(crate::jobs::ENDING_READ_PAGE)?;
+    values.event_ring_capacity = page;
+    values.event_read_limit = page;
     let registry = ender_registry_of(&values, true)?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut source = linked_agent(2);
@@ -940,7 +1001,7 @@ fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
         .store(true, Ordering::Release);
     let failed = registry.topic("ender.failed").ok_or("the topic")?;
     // One more than a queue holds: one is lost, and its mark ends the page.
-    for _ in 0..=crate::jobs::ENDING_READ_PAGE {
+    for _ in 0..=page {
         registry.emit(failed, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
     }
     registry.sort_events(&mut sorter);

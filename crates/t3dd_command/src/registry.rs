@@ -485,8 +485,9 @@ impl RegistryBuilder {
     }
 
     /// The modules whose switch needs the scope `admin` (their manifest says
-    /// `switch-scope = "admin"`), as the generated list writes them beside the directory
-    /// (`ADMIN_SWITCHED`), given by the facade before the freeze. The gate refuses a command
+    /// `switch-scope = "admin"`), which the generated list writes beside the directory
+    /// (`ADMIN_SWITCHED`, with the lot of the facade that gives it here), given by the facade
+    /// before the freeze. The gate refuses a command
     /// that switches one of them (`CommandDecl::switches_module`) to a caller without the scope
     /// `admin`; never given, no module needs it.
     #[must_use]

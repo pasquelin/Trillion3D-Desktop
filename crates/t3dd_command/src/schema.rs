@@ -558,6 +558,8 @@ pub fn nested_schema(mut schema: Value) -> Value {
 /// schema nests without its `$schema`; the envelope carries the dialect at its root.
 pub fn envelope_schema(result: Value) -> Value {
     let result = nested_schema(result);
+    // The argument of the command that reads an outcome again, written once.
+    let invocation = crate::registry::AFTER_PENDING_ARGUMENT;
     json!({
         "$schema": SCHEMA_DIALECT,
         "type": "object",
@@ -600,8 +602,8 @@ pub fn envelope_schema(result: Value) -> Value {
             "hint_command": {"type": "string"},
             "hint_args": {
                 "type": "object",
-                "properties": {"invocation": {"type": "string"}},
-                "required": ["invocation"]
+                "properties": {invocation: {"type": "string"}},
+                "required": [invocation]
             }
         },
         "required": ["format", "status", "result", "error", "invocation"]
