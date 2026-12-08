@@ -110,11 +110,7 @@ fn conduct(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>
 fn drive(parts: StartParts, to_main: &Sender<ToMain>, orders: &Receiver<Order>) -> AwayEnd {
     let refused = |refusal| AwayEnd {
         run: Some(Err(refusal)),
-        report: ExitReport {
-            cause: ExitCause::Asked,
-            stop: None,
-            conductor: None,
-        },
+        report: ExitReport::of_run(ExitCause::Asked),
     };
     let mut engine = match start::with_conductor(parts) {
         Ok(engine) => engine,
@@ -256,11 +252,7 @@ impl AwayEnd {
     fn panicked() -> Self {
         Self {
             run: Some(Err(conductor_panicked())),
-            report: ExitReport {
-                cause: ExitCause::StoppedOnPanic,
-                stop: None,
-                conductor: None,
-            },
+            report: ExitReport::of_run(ExitCause::StoppedOnPanic),
         }
     }
 }
@@ -306,17 +298,14 @@ impl AwayEngine {
             }
             wait_for_the_end(&self.watch);
         }
-        let end = self.end.get_mut();
-        let cause = end
-            .as_ref()
-            .map_or(ExitCause::Asked, |end| end.report.cause);
-        end.as_mut()
-            .and_then(|end| end.run.take())
-            .unwrap_or(Ok(ExitReport {
-                cause,
-                stop: None,
-                conductor: None,
-            }))
+        self.end
+            .get_mut()
+            .as_mut()
+            .map_or(Ok(ExitReport::of_run(ExitCause::Asked)), |end| {
+                end.run
+                    .take()
+                    .unwrap_or(Ok(ExitReport::of_run(end.report.cause)))
+            })
     }
 
     /// Runs `run` on this thread until it leaves; then the engine stops, if it was not stopped.
@@ -365,14 +354,10 @@ impl AwayEngine {
     /// without a run, the report of the stop and the last counts of the conductor.
     pub(super) fn stop(mut self) -> ExitReport {
         self.finish();
-        self.end.get_mut().as_ref().map_or(
-            ExitReport {
-                cause: ExitCause::Asked,
-                stop: None,
-                conductor: None,
-            },
-            |end| end.report,
-        )
+        self.end
+            .get_mut()
+            .as_ref()
+            .map_or(ExitReport::of_run(ExitCause::Asked), |end| end.report)
     }
 
     /// Orders the stop of the host if its thread runs, and waits for its end.

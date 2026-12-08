@@ -5,7 +5,6 @@
 //! asks that loop to leave. The facade names no type of the module: the loop comes to it through
 //! these traits.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::EngineError;
@@ -51,7 +50,8 @@ type LeaveCell = Arc<OnceLock<Arc<dyn LoopLeave>>>;
 /// the conductor runs on a thread of its own. One loop per process passes it.
 pub struct MainThreadDoor {
     post: MainThreadPost,
-    given: AtomicBool,
+    /// What asks the loop given to leave: set by the first `give` only, which marks the door
+    /// passed.
     leave: LeaveCell,
 }
 
@@ -75,7 +75,6 @@ impl MainThreadDoor {
         let leave: LeaveCell = Arc::new(OnceLock::new());
         let door = Self {
             post,
-            given: AtomicBool::new(false),
             leave: Arc::clone(&leave),
         };
         (door, LeaveAsker(leave))
@@ -95,15 +94,15 @@ impl MainThreadDoor {
         run: Box<dyn MainThreadLoop>,
         leave: Arc<dyn LoopLeave>,
     ) -> Result<(), EngineError> {
-        if self.given.swap(true, Ordering::AcqRel) {
+        // What asks the loop to leave is kept first: the cell, set once, is the mark of the door
+        // passed.
+        if self.leave.set(leave).is_err() {
             return Err(EngineError::new(
                 codes::MAIN_THREAD_GIVEN,
                 t3dd_base::message!("a loop was given the main thread already";
                     hint = "give the main thread one loop per process: the loop of the system's events"),
             ));
         }
-        // The first give: the cell is empty, as only this call writes it.
-        let _first = self.leave.set(leave);
         if (self.post)(run) {
             Ok(())
         } else {

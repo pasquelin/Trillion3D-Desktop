@@ -159,6 +159,15 @@ impl ExitReport {
     pub fn exit_code(&self) -> ExitCode {
         self.cause.exit_code()
     }
+
+    /// What a run that ended on `cause` says: nothing of a stop.
+    pub(crate) fn of_run(cause: ExitCause) -> Self {
+        Self {
+            cause,
+            stop: None,
+            conductor: None,
+        }
+    }
 }
 
 /// What runs while the engine is not stopped.
@@ -247,11 +256,7 @@ impl LocalEngine {
                 self.cause = ask.end_of_run();
             }
         }
-        Ok(ExitReport {
-            cause: self.cause,
-            stop: None,
-            conductor: None,
-        })
+        Ok(ExitReport::of_run(self.cause))
     }
 
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
