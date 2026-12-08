@@ -41,13 +41,6 @@ impl ProjectionMap {
         self.by_id.contains_key(&id)
     }
 
-    /// The objects projected and their entities.
-    pub fn entries(&self) -> impl Iterator<Item = (StableId, EntityHandle)> + '_ {
-        self.order
-            .iter()
-            .filter_map(|id| self.by_id.get(id).map(|(entity, _)| (*id, *entity)))
-    }
-
     /// Records the entity of the object `id`; an object already projected takes the new
     /// entity.
     pub fn insert(&mut self, id: StableId, entity: EntityHandle) {
@@ -80,12 +73,6 @@ impl ProjectionMap {
     pub fn pop(&mut self) -> Option<(StableId, EntityHandle)> {
         let id = self.order.pop()?;
         self.by_id.remove(&id).map(|(entity, _)| (id, entity))
-    }
-
-    /// Forgets every object, keeping the room.
-    pub fn clear(&mut self) {
-        self.by_id.clear();
-        self.order.clear();
     }
 }
 

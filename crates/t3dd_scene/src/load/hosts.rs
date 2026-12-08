@@ -25,11 +25,6 @@ impl ModulesNotHosted {
         }
     }
 
-    /// Whether the list is empty.
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-
     /// Whether the module of the type of stable name `type_name` — its prefix before the
     /// first dot, as the registry of the types names it — is one the host does not take.
     pub fn holds_type(&self, type_name: &str) -> bool {

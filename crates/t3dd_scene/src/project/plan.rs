@@ -137,20 +137,10 @@ impl ProjectionPlan {
         self.objects.is_empty()
     }
 
-    /// The count of groups.
-    pub fn groups(&self) -> usize {
-        self.groups.len()
-    }
-
     /// The final identities planned, in the order of their rows: the order of the handles a
     /// reservation gives.
     pub fn ids(&self) -> impl ExactSizeIterator<Item = StableId> + '_ {
         self.objects.iter().map(|object| object.id)
-    }
-
-    /// The stamp of the freeze of the types the plan was made under.
-    pub fn stamp(&self) -> u64 {
-        self.stamp
     }
 
     /// Plans the projection of `resolution` (its documents in `sources`) for a world of
@@ -323,7 +313,7 @@ impl ProjectionPlan {
     }
 
     /// Empties the plan, keeping its room.
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.objects.clear();
         self.groups.clear();
         self.sections.clear();

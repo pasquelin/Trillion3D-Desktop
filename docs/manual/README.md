@@ -20,6 +20,7 @@ Each work package adds the pages for what it ships.
 | [The scheduler](scheduler.md) | look at the workers, the graphs and the speed probe from a terminal, resume a system suspended after a panic, the settings of the scheduler |
 | [Queries and changes](queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 | [Deferred changes, batches, resources and events](deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
+| [Loading a scene into a world](scene-loading.md) | what an object becomes, how a scene arrives without stopping a frame, what you see meanwhile, errors, memory, objects loaded on demand, unloading, a server without a window, the settings `scene.load.*` and `scene.play.*` |
 | [Modules](modules.md) | the contract a module implements, the handles its preparation gives it, what a stop closes, keeping a handle out of the world |
 | [Input](input.md) | choose the module, read the devices from a terminal, the events of the devices and of the rings, inject keys, touches and texts, the focus of the process, the settings that matter |
 | [The entry point of a host](link.md) | the module `link`: switch it on and off, what it costs, where it listens and who may connect, why it may refuse to start |

@@ -103,12 +103,4 @@ impl HandleReservation {
         self.reserved = 0;
         core::mem::take(&mut self.handles)
     }
-
-    /// Puts back the buffer of a filling done, for its room.
-    pub fn give_back(&mut self, mut handles: Vec<EntityHandle>) {
-        handles.clear();
-        if handles.capacity() > self.handles.capacity() {
-            self.handles = handles;
-        }
-    }
 }

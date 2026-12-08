@@ -100,6 +100,15 @@ pub struct SceneLoadSettings {
               sources = "project", writer = author)]
     pub memory_margin_fraction: f64,
 
+    /// What the reading of a text block by block weighs at its peak, the text included, in
+    /// times the size of the text: the first term of the estimated peak of a loading
+    /// (docs/design/scene.md §6; amendment 27, draft).
+    #[reflect(range(1.0..=4.0), unit = "ratio")]
+    #[setting(default = 1.04, machine = none,
+              origin = "measure: bench/resultats/P1/prep-scene-formats.json, Q-SC3 (1.04 times the file, text included, reading block by block)",
+              sources = "project", writer = author)]
+    pub read_peak_ratio: f64,
+
     /// The most errors a loading reports in detail; past it, a count.
     #[reflect(range(1..=1_000_000), unit = "count(errors)")]
     #[setting(default = 1_000, machine = none,

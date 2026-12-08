@@ -42,21 +42,6 @@ impl ProjectionSources {
     pub fn main(&self) -> Option<&Document> {
         self.documents.first()
     }
-
-    /// The document projected, to change.
-    pub fn main_mut(&mut self) -> Option<&mut Document> {
-        self.documents.first_mut()
-    }
-
-    /// The count of documents.
-    pub fn len(&self) -> usize {
-        self.documents.len()
-    }
-
-    /// Whether it holds no document.
-    pub fn is_empty(&self) -> bool {
-        self.documents.is_empty()
-    }
 }
 
 impl CompositionSources for ProjectionSources {
