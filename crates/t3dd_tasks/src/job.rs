@@ -327,6 +327,9 @@ struct JobPlace {
     /// Sent to the service family until its end: a job in steps for its overruns, a job of a
     /// command past `task.waited_job_budget_ms` on the waited workers.
     demoted: AtomicBool,
+    /// Sent back to the service past `task.waited_job_budget_ms`: counted once, whether its
+    /// overruns sent it there too or not.
+    sent_back: AtomicBool,
     /// The time the steps of its job spent on the waited workers, in nanoseconds.
     waited_spent_ns: AtomicU64,
     /// When its token was last posted on the shelf of the waited steps, in nanoseconds of the
@@ -353,6 +356,7 @@ impl JobPlace {
             stage: AtomicRefCell::new(None),
             overruns: AtomicU32::new(0),
             demoted: AtomicBool::new(false),
+            sent_back: AtomicBool::new(false),
             waited_spent_ns: AtomicU64::new(0),
             waited_posted_at: AtomicU64::new(0),
             priority: AtomicU8::new(priority_code(JobPriority::Normal)),
@@ -1086,6 +1090,7 @@ fn claim(
     held.command_job.store(0, Ordering::Relaxed);
     held.overruns.store(0, Ordering::Relaxed);
     held.demoted.store(false, Ordering::Relaxed);
+    held.sent_back.store(false, Ordering::Relaxed);
     held.waited_spent_ns.store(0, Ordering::Relaxed);
     held.waited_posted_at.store(0, Ordering::Relaxed);
     held.priority
@@ -1113,10 +1118,10 @@ pub(crate) fn drop_left(shared: &Shared) {
 /// (§3.13): the job put back, a barrier, then the stop read. Of the two barriers one comes
 /// first: the walk finds the job, or the step reads the stop and lets the job go itself. Out of
 /// line, so that a task that is no step pays nothing for it in the participant's loop.
-#[inline(never)]
 ///
 /// `past_budget`: the name of the job and the time it spent on the waited workers past its
 /// budget — sent back to the service before its post, only when it goes on.
+#[inline(never)]
 fn goes_on_unless_stopped(
     shared: &Shared,
     held: &JobPlace,
@@ -1239,7 +1244,9 @@ fn count_waited_step(shared: &Shared, held: &JobPlace, spent: NanoDuration) -> O
 /// The job `name` of `held`, which goes on, passed its budget on the waited workers with
 /// `spent_ns`: its next steps go back to the service until its end, counted and said once.
 fn send_back_to_service(shared: &Shared, held: &JobPlace, name: &'static str, spent_ns: u64) {
-    if !held.demoted.swap(true, Ordering::Relaxed) {
+    // Its own mark: a job its overruns sent to the service at the same step is counted here too.
+    held.demoted.store(true, Ordering::Relaxed);
+    if !held.sent_back.swap(true, Ordering::Relaxed) {
         shared.jobs.waited_demotions.fetch_add(1, Ordering::Relaxed);
         demoted_from_the_waited_workers(name, spent_ns);
     }

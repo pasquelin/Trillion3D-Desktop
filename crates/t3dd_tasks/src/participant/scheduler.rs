@@ -327,7 +327,8 @@ impl SchedulerControl {
 
     /// Asks `count` workers occupied by `occupant` to leave, from the last place: each finishes
     /// its task, leaves its queues to the thieves, and leaves at its next rest.
-    fn shrink(&self, occupant: Occupant, count: u32) {
+    /// How many it asked: a worker that decided to leave on its own meanwhile is not asked.
+    fn shrink(&self, occupant: Occupant, count: u32) -> u32 {
         let shared = &self.shared;
         let mut asked = 0;
         for place in (0..shared.worker_places).rev() {
@@ -340,6 +341,7 @@ impl SchedulerControl {
                 asked += 1;
             }
         }
+        asked
     }
 
     /// Starts `count` more waited workers (amendment 42 point 5 (b)), in free places, after the
@@ -390,6 +392,14 @@ impl SchedulerControl {
         let tunables = &shared.tunables;
         let wanted = resolved.counts.waited;
         let have = shared.occupants_staying(Occupant::WaitedWorker);
+        #[cfg(test)]
+        super::hold_at_point(
+            &shared.waited_test.hold_in_apply,
+            &shared.waited_test.held_in_apply,
+        );
+        // The count applied moves by differences only, never by a value written: a worker that
+        // refuses its class between the count of `have` and here lowers it by its own, and stays
+        // lowered (`waited_class_refused`).
         if wanted > have {
             if !super::creator_reaches(tunables.waited_class()) {
                 if have == 0 {
@@ -397,10 +407,12 @@ impl SchedulerControl {
                 }
                 return;
             }
-            // The count applied and the reason written before any worker is made: a worker
-            // born that refuses its class lowers a count already there, and writes its reason
-            // after this one (`waited_class_refused`); nothing written after its birth undoes it.
-            tunables.wanted_waited.store(wanted, Ordering::Release);
+            // The count and the reason before any worker is made: a worker born that refuses
+            // its class lowers a count already raised, and writes its reason after this one when
+            // it is the last (`waited_class_refused`); nothing written after its birth undoes it.
+            tunables
+                .wanted_waited
+                .fetch_add(wanted - have, Ordering::AcqRel);
             shared.set_waited_absence(WaitedAbsence::None);
             if let Err((started, error)) = self.grow_waited(wanted - have) {
                 t3dd_journal::journal!(
@@ -422,8 +434,13 @@ impl SchedulerControl {
             }
         } else {
             if wanted < have {
-                self.shrink(Occupant::WaitedWorker, have - wanted);
-                tunables.wanted_waited.store(wanted, Ordering::Release);
+                let asked = self.shrink(Occupant::WaitedWorker, have - wanted);
+                // Those asked only: one that refused meanwhile lowered the count itself.
+                let _lowered = tunables.wanted_waited.try_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |applied| Some(applied.saturating_sub(asked)),
+                );
             }
             if wanted == 0 {
                 shared.set_waited_absence(resolved.waited_absence);
@@ -558,7 +575,7 @@ impl SchedulerControl {
                 }
             } else {
                 if wanted < have {
-                    self.shrink(Occupant::of_family(family), have - wanted);
+                    let _asked = self.shrink(Occupant::of_family(family), have - wanted);
                 }
                 wanted
             };

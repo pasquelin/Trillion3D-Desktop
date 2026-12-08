@@ -59,11 +59,13 @@ fn tasks_of_every_band_run_on_the_workers() {
                 "band {at}"
             );
         }
+        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside: the
+        // count applied and the threads alive, read until they agree — a waited worker counted
+        // before its thread is made, or gone before its count is lowered, reads apart a moment.
+        assert!(until(
+            || scheduler.status().live_workers == 4 + scheduler.worker_counts().waited
+        ));
         let status = scheduler.status();
-        // The waited workers of the default (`ordonnanceur.md` amendment 42) live beside, read
-        // now.
-        let now = scheduler.worker_counts();
-        assert_eq!(status.live_workers, 4 + now.waited);
         assert!(status.counters.iter().sum::<u64>() > 0);
         // At most the workers of service are left, those at rest, which leave on their own.
         // The waited workers rest as those of service do (`ordonnanceur.md` amendment 42).

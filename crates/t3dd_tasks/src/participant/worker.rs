@@ -561,10 +561,9 @@ fn waited_class_holds(
 /// writes why none runs.
 #[cold]
 fn waited_class_refused(shared: &Shared, place: usize) {
-    let state = &shared.slots[place].state;
-    // Asked, then decided: a growth that keeps a waited worker asked to leave finds it decided.
-    let was_staying = state.ask_to_leave();
-    state.decide_to_leave();
+    // One exchange to `LEAVING`: a growth that keeps the workers asked to leave can no longer
+    // keep it. A worker a reduction asked to leave already left the count applied then.
+    let was_staying = shared.slots[place].state.leave_at_once() == super::STAYING;
     if was_staying {
         let before = shared.tunables.wanted_waited.try_update(
             Ordering::AcqRel,
@@ -3802,6 +3801,43 @@ mod waited_tests {
         assert!(until(|| ended(&scheduler, holder)));
         held_waited.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, first)));
+        Ok(())
+    }
+
+    /// A waited worker refuses its class between the count of those staying and the change of
+    /// the count applied by an application that grows them from one to two: the count applied
+    /// says the one born, never the one gone (amendment 46 point 12).
+    #[test]
+    fn a_refusal_while_an_application_counts_stays_counted() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let hooks = &shared.waited_test;
+        // The class the system would read back: `idle`, that of the workers of service.
+        hooks.read_back.store(
+            crate::participant::class_index(ThreadClass::Idle) + 1,
+            Ordering::Release,
+        );
+        hooks.hold_in_apply.store(true, Ordering::Release);
+        config.waited_workers = 2;
+        config.waited_class = ThreadClass::Economy;
+        let control = scheduler.control();
+        let given = topology.clone();
+        let applying = std::thread::spawn(move || control.apply(&config, &given).map(drop));
+        assert!(until(|| hooks.held_in_apply.load(Ordering::Acquire)));
+        // The change of class wakes the waited worker, which refuses it and leaves, while the
+        // application holds the count of those staying it read (one).
+        assert!(until(|| (0..shared.worker_places)
+            .all(
+                |place| shared.slots[place].occupant() != Occupant::WaitedWorker
+            )));
+        hooks.read_back.store(0, Ordering::Release);
+        hooks.hold_in_apply.store(false, Ordering::Release);
+        let applied = applying.join();
+        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
+        assert!(waited_free_reaches(&scheduler, 1));
+        assert_eq!(shared.occupants_staying(Occupant::WaitedWorker), 1);
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        assert_eq!(absent(&scheduler), "");
         Ok(())
     }
 }

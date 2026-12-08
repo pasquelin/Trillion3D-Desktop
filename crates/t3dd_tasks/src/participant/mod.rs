@@ -351,6 +351,18 @@ pub(crate) fn decide_to_leave_in<A: Atomics>(word: &A::U32) -> bool {
     }
 }
 
+/// The worker of `word` leaves at once, staying or asked to leave: one exchange to `LEAVING`,
+/// which a growth that keeps the workers asked to leave (`keep_in`) can no longer undo. The
+/// departure it held before: `STAYING`, `ASKED_TO_LEAVE`, or `LEAVING` when it was decided
+/// already.
+pub(crate) fn leave_at_once_in<A: Atomics>(word: &A::U32) -> u32 {
+    match change_word::<A>(word, Ordering::AcqRel, |now| {
+        (departure_of(now) != LEAVING).then_some((now & !DEPARTURE_BITS) | LEAVING)
+    }) {
+        Ok(held) | Err(held) => departure_of(held),
+    }
+}
+
 /// Asks the participant of `word` to play the priming tasks published since it last played: a
 /// sequentially consistent write, made even when the bit is posed already, so that the
 /// participant that takes the request off reads the number published before it.
@@ -387,6 +399,11 @@ impl SlotState {
     /// The worker decides to leave, if it is still asked to: whether it leaves.
     pub(crate) fn decide_to_leave(&self) -> bool {
         decide_to_leave_in::<Hardware>(&self.departure)
+    }
+
+    /// The worker leaves at once (`leave_at_once_in`): the departure it held before.
+    pub(crate) fn leave_at_once(&self) -> u32 {
+        leave_at_once_in::<Hardware>(&self.departure)
     }
 
     /// The band of the task it runs, its mark `running` read with `order`: none when it runs
@@ -995,6 +1012,11 @@ pub(crate) struct WaitedTestHooks {
     /// The class a waited worker reads back in place of the system's, by its place in
     /// `ThreadClass::ALL` plus one; 0: the system's (test (p)).
     pub(crate) read_back: AtomicU8,
+    /// An application of the waited workers is held between its count of those staying and its
+    /// change of the count applied while this is set (the test of a refusal in that window).
+    pub(crate) hold_in_apply: AtomicBool,
+    /// An application is held there now.
+    pub(crate) held_in_apply: AtomicBool,
 }
 
 std::thread_local! {
