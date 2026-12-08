@@ -502,9 +502,12 @@ impl WindowState {
     /// What `window.display.reread` answers: the reads so far, and what the last one found.
     pub(crate) fn display_reread(&self) -> DisplayReread {
         let counts = &self.client.shared.counts;
+        // The count first, then what was found: that read, or a later one (the loop writes in
+        // the other order).
+        let reads = counts.display_reads.load(Ordering::Acquire);
         let last = counts.last_read();
         DisplayReread {
-            reads: counts.display_reads.load(Ordering::Relaxed),
+            reads,
             added: last.added,
             removed: last.removed,
             changed: last.changed,
@@ -530,11 +533,13 @@ impl WindowState {
 
     /// The checks of `window.set` that read the window and the displays, its command and its
     /// plan alike: a display named that the list has; a focus the system gives, judged here only
-    /// when the table says the window as it was asked (created, no request of it waiting),
-    /// otherwise left to the loop. The values of before: none for a window not created yet.
+    /// when the table says the window as it was asked (created, and `pending`, read before the
+    /// view, says no request of it waiting), otherwise left to the loop. The values of before:
+    /// none for a window not created yet.
     pub(crate) fn checked_set(
         &self,
         view: &WindowView,
+        pending: bool,
         changes: &[WindowChange],
     ) -> Result<SetValues, CommandError> {
         for change in changes {
@@ -545,7 +550,7 @@ impl WindowState {
         if !view.created {
             return Ok(SetValues::default());
         }
-        if !self.client.shared.board.has_pending(view.id) {
+        if !pending {
             focus_given(view, changes)?;
         }
         Ok(SetValues::of(changes, Some(view)))
@@ -896,6 +901,7 @@ mod tests {
             state
                 .checked_set(
                     &asked,
+                    state.client.shared.board.has_pending(id),
                     &[WindowChange::Size([800, 600]), WindowChange::Focus]
                 )
                 .ok(),
@@ -910,12 +916,22 @@ mod tests {
         let Ok(open) = state.client.window(id) else {
             panic!("the window is read");
         };
-        assert!(state.checked_set(&open, &[WindowChange::Focus]).is_ok());
+        let pending = state.client.shared.board.has_pending(id);
+        assert!(pending);
+        assert!(
+            state
+                .checked_set(&open, pending, &[WindowChange::Focus])
+                .is_ok()
+        );
         // Settled, hidden: refused here.
         state.client.shared.board.done_pending(id);
         assert_eq!(
             state
-                .checked_set(&open, &[WindowChange::Focus])
+                .checked_set(
+                    &open,
+                    state.client.shared.board.has_pending(id),
+                    &[WindowChange::Focus]
+                )
                 .map(drop)
                 .map_err(|error| error.0.code),
             Err(crate::codes::FOCUS_REFUSED)

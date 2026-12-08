@@ -628,19 +628,24 @@ impl PumpCore {
     /// list changed, the facts `display.*` and the events of the displays published.
     fn reread_displays(&mut self, out: &mut dyn NativeWindows) {
         self.displays_dirty = false;
-        self.shared
-            .counts
-            .display_reads
-            .fetch_add(1, Ordering::Relaxed);
         let changes = self.displays.reread(out.displays(), &self.shared.displays);
+        // What the read found, then its count: a reader of the count, then of what was found,
+        // reads this read or a later one, never an earlier.
         self.shared
             .counts
             .note_last_read(changes.added, changes.removed, changes.changed);
+        self.shared
+            .counts
+            .display_reads
+            .fetch_add(1, Ordering::Release);
         if changes.any() {
             self.publish_displays(changes);
         }
-        for slot in 0..self.table.len() {
-            self.note_display_of(slot, out);
+        // Nothing changed and no display: no window has one to note, nothing to look at.
+        if changes.any() || !self.displays.kept().is_empty() {
+            for slot in 0..self.table.len() {
+                self.note_display_of(slot, out);
+            }
         }
         self.shared
             .link

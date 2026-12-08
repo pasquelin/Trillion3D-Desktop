@@ -260,6 +260,16 @@ impl WindowBoard {
         None
     }
 
+    /// Whether `slot` holds a window asked or open: its state only, no description read.
+    pub(crate) fn holds_window(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|cell| {
+            matches!(
+                SlotState::of(cell.state.load(Ordering::Acquire)),
+                SlotState::Asked | SlotState::Open
+            )
+        })
+    }
+
     /// The counter of the requests waiting for the slot of `id`, by its index.
     fn pending_of(&self, id: WindowId) -> Option<&AtomicU32> {
         let at = usize::try_from(id.raw().index()).ok()?;
@@ -530,10 +540,10 @@ struct TableSlot {
     id: Option<WindowId>,
     /// What the commands read of it, as last written.
     described: Described,
-    /// The bounds of the display the system gave it when the displays were last read; `None`
-    /// when none of the list: on no display, a state of its own, left only when a display of the
-    /// list holds its centre. Its centre only says when to read the displays again; the display
-    /// is the one the system gives.
+    /// The bounds of the display of the list that held its centre when the displays were last
+    /// read; `None` when it was out of every display, a state of its own, left only when a
+    /// display of the list holds its centre again. It only says when to read the displays again;
+    /// the display published is the one the system gives (`Described::on_display`).
     holding: Option<DisplayBounds>,
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,

@@ -270,9 +270,12 @@ mod set {
         *result = ctx.with_module_state::<WindowState, _>(|state| {
             state.serving()?;
             let id = window_of(&args.id)?;
+            // The requests waiting read before the view: a request applied between the two reads
+            // leaves the view newer than what was waiting, never older.
+            let pending = state.client.shared.board.has_pending(id);
             let view = state.client.window(id).map_err(refused)?;
             let changes = args.changes(state)?;
-            let before = state.checked_set(&view, &changes)?;
+            let before = state.checked_set(&view, pending, &changes)?;
             state
                 .client
                 .request_changes(id, &changes)
@@ -292,9 +295,10 @@ mod set {
         let changes = ctx.with_module_state::<WindowState, _>(|state| {
             state.serving()?;
             let id = window_of(&args.id)?;
+            let pending = state.client.shared.board.has_pending(id);
             let view = state.client.window(id).map_err(refused)?;
             let changes = args.changes(state)?;
-            state.checked_set(&view, &changes)?;
+            state.checked_set(&view, pending, &changes)?;
             Ok::<Vec<WindowChange>, CommandError>(changes)
         })??;
         Ok(Plan {

@@ -11,7 +11,7 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_base::define_handle;
 use t3dd_collections::BoundedQueue;
@@ -211,12 +211,12 @@ impl PumpCounts {
         let field = |count: u32| u64::from(count).min(LAST_READ_MOST);
         let word =
             (field(added) << LAST_READ_ADDED) | (field(removed) << LAST_READ_BITS) | field(changed);
-        self.last_read.store(word, Ordering::Relaxed);
+        self.last_read.store(word, Ordering::Release);
     }
 
     /// What the last read of the displays found: added, removed, changed.
     pub(crate) fn last_read(&self) -> LastRead {
-        let word = self.last_read.load(Ordering::Relaxed);
+        let word = self.last_read.load(Ordering::Acquire);
         let field =
             |shift: u32| u32::try_from((word >> shift) & LAST_READ_MOST).unwrap_or(u32::MAX);
         LastRead {
@@ -270,8 +270,15 @@ pub(crate) struct LoopLink {
     pub(crate) next: BoundedQueue<Box<LifeState>>,
     /// What the loop knows of the displays (`DisplaysSeen`).
     displays_seen: AtomicU8,
-    /// A start blocked for want of a display, waiting for one: one place.
-    display_waiter: BoundedQueue<DisplayWaiter>,
+    /// A start blocked for want of a display, waiting for one, with its number: one place, a
+    /// newer wait replacing an older one. A lock taken only by a preparation, by the drop of its
+    /// guard, and by the loop when a read finds a display while one waits: never on a frame.
+    display_wait: Mutex<Option<(u64, DisplayWaiter)>>,
+    /// The number of the last wait given.
+    display_wait_number: AtomicU64,
+    /// Whether a start waits for a display: what the loop reads at each passage, without the
+    /// lock.
+    display_waiting: AtomicBool,
     /// The class the loop posed on the main thread, its place in `ThreadClass::ALL` plus one; 0
     /// before it attached it.
     main_class: AtomicU8,
@@ -289,7 +296,9 @@ impl LoopLink {
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
             displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
-            display_waiter: BoundedQueue::new(NonZeroUsize::MIN),
+            display_wait: Mutex::new(None),
+            display_wait_number: AtomicU64::new(0),
+            display_waiting: AtomicBool::new(false),
             main_class: AtomicU8::new(0),
             main_class_read: AtomicU8::new(0),
         }
@@ -309,35 +318,65 @@ impl LoopLink {
             DisplaysSeen::None
         };
         self.displays_seen.store(seen as u8, Ordering::Release);
-        if any && let Some(waiter) = self.display_waiter.pop() {
-            waiter();
+        if any && self.display_waiting.load(Ordering::Acquire) {
+            let waiter = self.take_display_wait(None);
+            // Called out of the lock.
+            if let Some(waiter) = waiter {
+                waiter();
+            }
         }
     }
 
-    /// Forgets the start that waited for a display: the module was switched off, or its life
-    /// ended; the loop stops reading the displays at each passage for it.
-    pub(crate) fn forget_display_waiter(&self) {
-        drop(self.display_waiter.pop());
+    /// Takes the wait for a display, the one numbered `number` only when one is given: none when
+    /// another waits, or none at all.
+    fn take_display_wait(&self, number: Option<u64>) -> Option<DisplayWaiter> {
+        let mut wait = self
+            .display_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let ours = wait
+            .as_ref()
+            .is_some_and(|(kept, _)| number.is_none_or(|number| *kept == number));
+        if !ours {
+            return None;
+        }
+        self.display_waiting.store(false, Ordering::Release);
+        wait.take().map(|(_, waiter)| waiter)
+    }
+
+    /// Forgets the wait for a display numbered `number`: the module was switched off, or its
+    /// life ended. A newer wait stays: an older guard dropped late never forgets it.
+    pub(crate) fn forget_display_waiter(&self, number: u64) {
+        drop(self.take_display_wait(Some(number)));
     }
 
     /// Whether a start waits for a display: the loop reads the displays at each passage then.
     pub(crate) fn awaits_display(&self) -> bool {
-        !self.display_waiter.is_empty()
+        self.display_waiting.load(Ordering::Acquire)
     }
 
-    /// Keeps `waiter` for a start blocked for want of a display: whether the start stays blocked.
-    /// A display seen meanwhile gives the start at once, the waiter dropped.
-    pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> bool {
-        drop(self.display_waiter.pop());
-        if self.display_waiter.push(waiter).is_err() {
-            return false;
+    /// Keeps `waiter` for a start blocked for want of a display, an older wait replaced: the
+    /// number of the wait while the start stays blocked; none when a display was seen meanwhile,
+    /// the start given at once.
+    pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> Option<u64> {
+        let number = self
+            .display_wait_number
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        {
+            let mut wait = self
+                .display_wait
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *wait = Some((number, waiter));
+            self.display_waiting.store(true, Ordering::Release);
         }
         self.wake();
         if self.displays_seen() == DisplaysSeen::None {
-            return true;
+            return Some(number);
         }
-        drop(self.display_waiter.pop());
-        false
+        drop(self.take_display_wait(Some(number)));
+        None
     }
 
     /// Notes the class the loop posed on the main thread, and what reading it back gave.
@@ -764,15 +803,18 @@ impl WindowClient {
     ) -> Option<usize> {
         out.clear();
         for slot in from..self.shared.board.len() {
+            // Full: the next slot that holds a window is where to go on, its state only read.
+            if out.len() == most {
+                if self.shared.board.holds_window(slot) {
+                    return Some(slot);
+                }
+                continue;
+            }
             if let BoardRead::Read(view) = self
                 .shared
                 .board
                 .view_slot(slot, self.shared.displays.read_retries())
             {
-                // Full: the slot of this window is where to go on; past the last one, nothing.
-                if out.len() == most {
-                    return Some(slot);
-                }
                 out.push(view);
             }
         }

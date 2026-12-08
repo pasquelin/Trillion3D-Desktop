@@ -1178,6 +1178,7 @@ mod tests {
                 .wait_for_display(Box::new(move || {
                     told.store(true, Ordering::SeqCst);
                 }))
+                .is_some()
         );
         driven.turn();
         assert!(!started.load(Ordering::SeqCst));
@@ -1215,6 +1216,23 @@ mod tests {
         let next = driven.client.windows_from(2, 2, &mut views);
         assert_eq!(views.len(), 1);
         assert_eq!(next, None);
+    }
+
+    #[test]
+    fn an_older_guard_dropped_late_leaves_the_newer_wait_for_a_display() {
+        let link = crate::client::LoopLink::new();
+        link.note_displays(false);
+        let Some(older) = link.wait_for_display(Box::new(|| {})) else {
+            panic!("the first start waits");
+        };
+        let Some(newer) = link.wait_for_display(Box::new(|| {})) else {
+            panic!("the next start waits");
+        };
+        // The guard of the older start, dropped after the newer one waits: the wait stays.
+        link.forget_display_waiter(older);
+        assert!(link.awaits_display());
+        link.forget_display_waiter(newer);
+        assert!(!link.awaits_display());
     }
 
     #[test]

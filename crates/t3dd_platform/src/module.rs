@@ -207,14 +207,14 @@ impl WindowModule {
         // forgets the wait when the module is switched off meanwhile, or its life ends.
         if link.displays_seen() == DisplaysSeen::None {
             let requester = context.opener().service_requester();
-            if link.wait_for_display(Box::new(move || requester.request())) {
+            if let Some(number) = link.wait_for_display(Box::new(move || requester.request())) {
                 return Err(context.blocked(
                     DISPLAY_CAPABILITY,
                     t3dd_base::message!(
                         "no display is connected: the module starts when one appears";
                         hint = "connect a display"
                     ),
-                    Some(Box::new(DisplayWait(Arc::clone(&link)))),
+                    Some(Box::new(DisplayWait(Arc::clone(&link), number))),
                 ));
             }
         }
@@ -342,11 +342,11 @@ fn not_in_world(error: &EcsError) -> EngineError {
 /// The wait of a start blocked for want of a display, kept by the host for the blocked life:
 /// dropped (the module switched off, the life ended, or the preparation running again), the loop
 /// forgets the wait.
-struct DisplayWait(Arc<LoopLink>);
+struct DisplayWait(Arc<LoopLink>, u64);
 
 impl Drop for DisplayWait {
     fn drop(&mut self) {
-        self.0.forget_display_waiter();
+        self.0.forget_display_waiter(self.1);
     }
 }
 
