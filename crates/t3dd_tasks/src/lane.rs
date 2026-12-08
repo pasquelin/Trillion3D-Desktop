@@ -337,9 +337,6 @@ pub(crate) trait LaneOps {
     fn note_stopped(&self, stopped: bool);
     /// Drops the head stopped of a lane that closes, counted among the dropped.
     fn drop_head(&self);
-    /// A drain unwound by a panic gave its place back, `left` places left: the case of a lane
-    /// closed whose last drain this was is freed, as at the return of a drain.
-    fn left_unwound(&self, left: u32);
 }
 
 impl<A: Atomics> LaneWords<'_, A> {
@@ -448,11 +445,18 @@ impl<A: Atomics, O: LaneOps> DrainHold<'_, '_, A, O> {
     #[inline]
     fn leave(mut self) -> DrainEnd {
         self.given = true;
-        if self.holding {
-            self.words.pulling.store(false, Ordering::SeqCst);
-        }
-        DrainEnd::Left(leave_place(self.words, self.ops))
+        DrainEnd::Left(give_back(self.words, self.ops, self.holding))
     }
+}
+
+/// The flag let go when the drain holds it, then its place given back and the lane looked at
+/// again (`leave_place`): the places left.
+#[inline]
+fn give_back<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O, holding: bool) -> u32 {
+    if holding {
+        words.pulling.store(false, Ordering::SeqCst);
+    }
+    leave_place(words, ops)
 }
 
 impl<A: Atomics, O: LaneOps> Drop for DrainHold<'_, '_, A, O> {
@@ -466,18 +470,14 @@ impl<A: Atomics, O: LaneOps> Drop for DrainHold<'_, '_, A, O> {
 
 /// A drain was unwound by a panic — of the element, or of the code of the drain: in this order,
 /// the flag let go if it holds it (never one another drain holds), its place given back and the
-/// lane looked at again (`leave_place`: the lane goes on at the next drain), then the case of a
-/// lane closed freed by its last drain. Given values, not the guard, so that the guard is never
-/// stored for it. Atomic operations, a barrier and at most the post of a token: nothing in it can
-/// panic.
+/// lane looked at again (`leave_place`: the lane goes on at the next drain). The case of a lane
+/// closed is freed after, by `run_drain`, once the borrow of its queue fell (`CaseRelease`).
+/// Given values, not the guard, so that the guard is never stored for it. Atomic operations, a
+/// barrier and at most the post of a token: nothing in it can panic.
 #[cold]
 #[inline(never)]
 fn drain_unwound<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O, holding: bool) {
-    if holding {
-        words.pulling.store(false, Ordering::SeqCst);
-    }
-    let left = leave_place(words, ops);
-    ops.left_unwound(left);
+    give_back(words, ops, holding);
 }
 
 /// The drain of a lane (amendment 21 point 10), its place taken: it pulls the head under the
@@ -745,12 +745,6 @@ impl LaneOps for EngineLane<'_> {
         }
         self.case.dropped.fetch_add(dropped, Ordering::Relaxed);
     }
-
-    fn left_unwound(&self, left: u32) {
-        if left == 0 && self.case.phase() == CLOSING {
-            free_case(self.case, self.generation);
-        }
-    }
 }
 
 /// The call of an element of a lane: unwound by a panic, it counts the element lost and marks
@@ -834,6 +828,40 @@ fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u6
     post_background(shared, listed, token, start, true);
 }
 
+/// The case of a drain unwound by a panic: freed as the drain falls, after the borrow of its
+/// queue fell — dropped after it — when the lane closed and no place is left, the rule of
+/// `close_case`; one winner. On the return the drain frees the case itself: the guard is marked
+/// `returned` and falls without a read (amendment 48 point 2 (b) (3)).
+struct CaseRelease<'a> {
+    case: &'a LaneCase,
+    /// Whether the drain returned.
+    returned: bool,
+}
+
+impl Drop for CaseRelease<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            case_unwound(self.case);
+        }
+    }
+}
+
+/// A drain of `case` was unwound by a panic, its place given back and the borrow of its queue
+/// fallen: the case of a lane closed whose last place it was is freed — the generation read in
+/// the word of the case, and the places of that generation. Given the case, not the guard.
+/// Atomic reads and an exchange: nothing in it can panic.
+#[cold]
+#[inline(never)]
+fn case_unwound(case: &LaneCase) {
+    let now = case.word.load(Ordering::Acquire);
+    let generation = now >> PHASE_BITS;
+    let places = case.active.load(Ordering::SeqCst);
+    if now & PHASE_MASK == CLOSING && of_lane(places, generation) && places_of(places) == 0 {
+        free_case(case, generation);
+    }
+}
+
 /// Frees `case` once closed and its last drain gone: one winner.
 fn free_case(case: &LaneCase, generation: u64) {
     let _ = case.word.compare_exchange(
@@ -875,6 +903,11 @@ pub(crate) fn run_drain(
         node: None,
         job: None,
     };
+    // Declared before the borrow of the queue, so that it falls after it.
+    let mut release = CaseRelease {
+        case,
+        returned: false,
+    };
     let queue = case.queue.try_borrow().ok();
     let lane = EngineLane {
         shared,
@@ -885,7 +918,9 @@ pub(crate) fn run_drain(
         ctx: Some(&ctx),
     };
     let words = case.words(&table.waiting, full);
-    if let DrainEnd::Left(0) = drain(&words, &lane)
+    let end = drain(&words, &lane);
+    release.returned = true;
+    if let DrainEnd::Left(0) = end
         && case.phase() == CLOSING
     {
         drop(queue);
@@ -1326,8 +1361,6 @@ mod tests {
                 self.dropped.fetch_add(1, Ordering::SeqCst);
             }
         }
-
-        fn left_unwound(&self, _left: u32) {}
     }
 
     /// What a run that closes does for the lanes (`runs_closed`), in the orders of the engine:
@@ -1661,32 +1694,23 @@ mod capacity_tests {
 mod panic_tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use core::time::Duration;
     use std::sync::{Arc, Mutex, PoisonError};
 
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
 
     use super::{Lane, LaneCase, LaneSpec};
+    use crate::participant::until;
     use crate::test_support::{exclusive_node, installed, start_without_workers};
     use crate::{
         AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, GraphSpec, NoThreads, RunTicket,
         Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
     };
 
-    /// The bound of time of a test of the lanes: past it, a wait fails instead of hanging.
-    const LIMIT: Duration = Duration::from_secs(60);
-    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
-    const POLL: Duration = Duration::from_millis(1);
     /// The cores of the machine the tests give.
     const CORES: u16 = 4;
     /// The elements the queue of a lane of the tests holds.
     const CAPACITY: u32 = 8;
-
-    /// Until `done`, at most `LIMIT`: whether it came.
-    fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(LIMIT, POLL, &mut done)
-    }
 
     /// Tests only: the code of the drain panics here, the flag held, once, when a test posed the
     /// fault on `case`.
