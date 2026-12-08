@@ -12,8 +12,9 @@
 //! **The cursor held by the engine** (`presentation.md` amendment 22): where the system refuses
 //! to lock the cursor, it is confined, hidden and put back at the centre after each move; where
 //! it refuses to confine it (macOS), the engine keeps it inside the window, putting it back on
-//! the inner edge after each move out. Either only while the window has the focus: a window
-//! without it never takes the cursor of the person.
+//! the inner edge after each move out, and at its last position inside when the system tells
+//! that it left the window, the moves outside never told. Either only while the window has the
+//! focus: a window without it never takes the cursor of the person.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,6 +50,75 @@ const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
 /// as is for a button it does not name under Wayland: such a button is its position past it.
 const EVDEV_FIRST_BUTTON: u16 = 0x110;
 
+/// Fixed (format): the first button of X11 winit does not name (1 to 3, 8 and 9 named; 4 to 7
+/// the wheel). It takes the position past the five buttons winit names, as on the other systems.
+const X11_FIRST_UNNAMED_BUTTON: u16 = 10;
+
+/// Fixed (format): the positions of the buttons winit names, 0 the first.
+#[repr(u8)]
+enum NamedButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// Fixed (format): the count of the buttons winit names; the others are numbered past them.
+const NAMED_BUTTONS: u16 = NamedButton::Forward as u16 + 1;
+
+/// How the system under winit numbers a button winit does not name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ButtonNumbers {
+    /// By its position (macOS, Windows, the others).
+    Position,
+    /// By its code of evdev (Wayland).
+    Evdev,
+    /// By its number of X11.
+    X11,
+}
+
+impl ButtonNumbers {
+    /// The numbering of the loop `event_loop`.
+    fn of(event_loop: &EventLoop<()>) -> Self {
+        match wayland_session(event_loop) {
+            None => Self::Position,
+            Some(true) => Self::Evdev,
+            Some(false) => Self::X11,
+        }
+    }
+}
+
+/// Whether the loop `event_loop` runs on Wayland rather than X11, read once, on the systems that
+/// have both.
+#[cfg(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+))]
+fn wayland_session(event_loop: &EventLoop<()>) -> Option<bool> {
+    use winit::platform::wayland::EventLoopExtWayland as _;
+    Some(event_loop.is_wayland())
+}
+
+/// None of X11 nor Wayland on the other systems.
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+)))]
+fn wayland_session(_event_loop: &EventLoop<()>) -> Option<bool> {
+    None
+}
+
 /// What wakes the loop of winit: its proxy, which posts an event of ours.
 struct ProxyWaker(EventLoopProxy<()>);
 
@@ -78,6 +148,7 @@ pub struct WaitProbe {
 pub struct WinitBackend {
     event_loop: EventLoop<()>,
     waker: Arc<ProxyWaker>,
+    buttons: ButtonNumbers,
     #[cfg(any(test, feature = "conformance"))]
     probe: Arc<WaitProbe>,
 }
@@ -105,9 +176,11 @@ impl WinitBackend {
     pub fn new() -> Result<Self, WindowError> {
         let event_loop = EventLoop::new().map_err(|error| system_refused(&error))?;
         let waker = Arc::new(ProxyWaker(event_loop.create_proxy()));
+        let buttons = ButtonNumbers::of(&event_loop);
         Ok(Self {
             event_loop,
             waker,
+            buttons,
             #[cfg(any(test, feature = "conformance"))]
             probe: Arc::default(),
         })
@@ -138,6 +211,7 @@ impl WindowBackend for WinitBackend {
         let mut app = App {
             host,
             windows: HashMap::new(),
+            buttons: self.buttons,
             posed: None,
             #[cfg(any(test, feature = "conformance"))]
             probe: Arc::clone(&self.probe),
@@ -166,12 +240,15 @@ enum Held {
     Confined,
 }
 
-/// One window of winit: the main thread's hold, whether it has the focus, and how the engine
-/// holds its cursor.
+/// One window of winit: the main thread's hold, whether it has the focus, how the engine holds
+/// its cursor, its inner size as last told, and the last position of the cursor seen inside it
+/// while the engine holds it.
 struct Entry {
     window: Arc<Window>,
     focused: bool,
     held: Held,
+    size: PhysicalSize<u32>,
+    last_inside: Option<PhysicalPosition<f64>>,
 }
 
 /// The windows of winit, by their identity.
@@ -181,6 +258,7 @@ type Windows = HashMap<winit::window::WindowId, Entry>;
 struct App<'a> {
     host: &'a mut dyn PumpHost,
     windows: Windows,
+    buttons: ButtonNumbers,
     /// The time of the turn last posed as `WaitUntil`; `None` for `Wait`.
     posed: Option<Nanos>,
     #[cfg(any(test, feature = "conformance"))]
@@ -274,7 +352,7 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::MouseInput { state, button, .. } => {
                 self.hand(&PlatformEvent::MouseButton {
                     window,
-                    button: button_of(button),
+                    button: button_of(button, self.buttons),
                     down: state == ElementState::Pressed,
                 });
             }
@@ -307,11 +385,27 @@ impl ApplicationHandler for App<'_> {
                 pressure: touch.force.map(|force| force.normalized() as f32),
             }),
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(entry) = self.windows.get(&id)
+                if let Some(entry) = self.windows.get_mut(&id)
                     && entry.focused
                     && entry.held != Held::BySystem
                 {
-                    hold_cursor(&entry.window, entry.held, position);
+                    if holds(entry.size, position) {
+                        entry.last_inside = Some(position);
+                    }
+                    if let Some(target) = held_target(entry.held, entry.size, position) {
+                        // A system that refuses to move the cursor keeps it as it is.
+                        let _refused = entry.window.set_cursor_position(target);
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                // Under macOS the moves outside the window are never told: the cursor that left
+                // is put back where it was last seen inside.
+                if let Some(entry) = self.windows.get(&id)
+                    && entry.focused
+                    && let Some(target) = left_target(entry.held, entry.size, entry.last_inside)
+                {
+                    let _refused = entry.window.set_cursor_position(target);
                 }
             }
             WindowEvent::Focused(focused) => {
@@ -320,10 +414,17 @@ impl ApplicationHandler for App<'_> {
                 }
                 self.hand(&PlatformEvent::Focus { window, focused });
             }
-            WindowEvent::Resized(size) => self.hand(&PlatformEvent::Resized {
-                window,
-                size_px: [size.width, size.height],
-            }),
+            WindowEvent::Resized(size) => {
+                let minimized = self.windows.get_mut(&id).and_then(|entry| {
+                    entry.size = size;
+                    entry.window.is_minimized()
+                });
+                self.hand(&PlatformEvent::Resized {
+                    window,
+                    size_px: [size.width, size.height],
+                    minimized,
+                });
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.hand(&PlatformEvent::ScaleChanged {
                     window,
@@ -335,7 +436,15 @@ impl ApplicationHandler for App<'_> {
                 position_px: [position.x, position.y],
             }),
             WindowEvent::Occluded(occluded) => {
-                self.hand(&PlatformEvent::Occluded { window, occluded });
+                let minimized = self
+                    .windows
+                    .get(&id)
+                    .and_then(|entry| entry.window.is_minimized());
+                self.hand(&PlatformEvent::Occluded {
+                    window,
+                    occluded,
+                    minimized,
+                });
             }
             WindowEvent::CloseRequested => self.hand(&PlatformEvent::CloseRequested { window }),
             _ => {}
@@ -397,36 +506,77 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
-/// Holds the cursor the engine holds over `window`, at its new position `at`, in whole pixels: no
-/// motion is written, the game reading the raw motion of the device.
-fn hold_cursor(window: &Window, held: Held, at: PhysicalPosition<f64>) {
-    let size = window.inner_size();
+/// Whether the position `at` lies within the inner area of `size`.
+fn holds(size: PhysicalSize<u32>, at: PhysicalPosition<f64>) -> bool {
+    (0.0..f64::from(size.width)).contains(&at.x) && (0.0..f64::from(size.height)).contains(&at.y)
+}
+
+/// The centre of the inner area of `size`.
+fn centre(size: PhysicalSize<u32>) -> PhysicalPosition<u32> {
+    PhysicalPosition::new(size.width >> 1, size.height >> 1)
+}
+
+/// The whole pixel of the inner area of `size` nearest to `at`.
+fn inside(size: PhysicalSize<u32>, at: PhysicalPosition<f64>) -> PhysicalPosition<u32> {
+    // The cast takes a position on the side, within it, to its whole pixel.
+    let within = |at: f64, side: u32| (at.max(0.0) as u32).min(side.saturating_sub(1));
+    PhysicalPosition::new(within(at.x, size.width), within(at.y, size.height))
+}
+
+/// Where the engine puts the cursor it holds over a window of `size`, at its new position `at`,
+/// in whole pixels; `None` when it stays where it is. No motion is written: the game reads the
+/// raw motion of the device.
+fn held_target(
+    held: Held,
+    size: PhysicalSize<u32>,
+    at: PhysicalPosition<f64>,
+) -> Option<PhysicalPosition<u32>> {
     let target = match held {
-        Held::BySystem => return,
-        Held::Recentred => PhysicalPosition::new(size.width >> 1, size.height >> 1),
-        Held::Confined => {
-            // The cast takes a position on the side, within it, to its whole pixel.
-            let inside = |at: f64, side: u32| (at.max(0.0) as u32).min(side.saturating_sub(1));
-            PhysicalPosition::new(inside(at.x, size.width), inside(at.y, size.height))
-        }
+        Held::BySystem => return None,
+        Held::Recentred => centre(size),
+        Held::Confined => inside(size, at),
     };
-    if (f64::from(target.x), f64::from(target.y)) != (at.x.trunc(), at.y.trunc()) {
-        // A system that refuses to move the cursor keeps it as it is: nothing more to do.
-        let _refused = window.set_cursor_position(target);
+    // The pixel of `at` is the one its floor names: a position just left of the edge is out.
+    let pixel = (at.x.floor(), at.y.floor());
+    (pixel != (f64::from(target.x), f64::from(target.y))).then_some(target)
+}
+
+/// Where the engine puts the cursor it holds when the system tells that it left a window of
+/// `size`: at the centre for a cursor recentred; for one confined, at its last position seen
+/// inside, `last`, or at the centre when none was seen.
+fn left_target(
+    held: Held,
+    size: PhysicalSize<u32>,
+    last: Option<PhysicalPosition<f64>>,
+) -> Option<PhysicalPosition<u32>> {
+    match held {
+        Held::BySystem => None,
+        Held::Recentred => Some(centre(size)),
+        Held::Confined => Some(last.map_or_else(|| centre(size), |at| inside(size, at))),
     }
 }
 
-/// The button of the mouse by its position. Fixed (format): the buttons winit names, 0 the first;
-/// past them, its number, a code of evdev brought back to its position.
-fn button_of(button: MouseButton) -> u8 {
+/// The button of the mouse by its position: the buttons winit names first (`NamedButton`); past
+/// them, its number as the system under winit gives it, brought back to its position: a code of
+/// evdev under Wayland, a number of X11 past the wheel under X11, as is elsewhere.
+fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
     match button {
-        MouseButton::Left => 0,
-        MouseButton::Right => 1,
-        MouseButton::Middle => 2,
-        MouseButton::Back => 3,
-        MouseButton::Forward => 4,
+        MouseButton::Left => NamedButton::Left as u8,
+        MouseButton::Right => NamedButton::Right as u8,
+        MouseButton::Middle => NamedButton::Middle as u8,
+        MouseButton::Back => NamedButton::Back as u8,
+        MouseButton::Forward => NamedButton::Forward as u8,
         MouseButton::Other(n) => {
-            u8::try_from(n.checked_sub(EVDEV_FIRST_BUTTON).unwrap_or(n)).unwrap_or(u8::MAX)
+            let position = match numbers {
+                ButtonNumbers::Position => Some(n),
+                ButtonNumbers::Evdev => n.checked_sub(EVDEV_FIRST_BUTTON),
+                ButtonNumbers::X11 => n
+                    .checked_sub(X11_FIRST_UNNAMED_BUTTON)
+                    .map(|past| past + NAMED_BUTTONS),
+            };
+            position
+                .and_then(|position| u8::try_from(position).ok())
+                .unwrap_or(u8::MAX)
         }
     }
 }
@@ -502,6 +652,8 @@ impl NativeWindows for Natives<'_> {
                 window: Arc::new(window),
                 focused: false,
                 held: Held::BySystem,
+                size,
+                last_inside: None,
             },
         );
         Ok(created)
@@ -517,7 +669,8 @@ impl NativeWindows for Natives<'_> {
             _ => None,
         };
         let Some(entry) = self.windows.get_mut(&key) else {
-            return Ok(());
+            // A window winit no longer holds: nothing applied, nothing written as applied.
+            return Err(system_refused(&"the window is no longer open"));
         };
         let window = &entry.window;
         match change {
@@ -530,7 +683,10 @@ impl NativeWindows for Natives<'_> {
                 window.set_outer_position(PhysicalPosition::new(*x, *y));
             }
             WindowChange::Mode(_) => window.set_fullscreen(fullscreen),
-            WindowChange::Cursor(mode) => entry.held = set_cursor(window, *mode),
+            WindowChange::Cursor(mode) => {
+                entry.held = set_cursor(window, *mode)?;
+                entry.last_inside = None;
+            }
             WindowChange::Ime(on) => window.set_ime_allowed(*on),
             WindowChange::Decorations(on) => window.set_decorations(*on),
             WindowChange::Visible(on) => window.set_visible(*on),
@@ -558,7 +714,12 @@ impl NativeWindows for Natives<'_> {
 /// Applies the cursor `mode` to `window`: how the engine holds the cursor the system does not. A
 /// lock the system refuses is a confinement by the system, hidden and recentred; a confinement
 /// the system refuses (macOS) is held by the engine, on the inner edge.
-fn set_cursor(window: &Window, mode: CursorMode) -> Held {
+///
+/// # Errors
+///
+/// `window.system_refused`: the system refused to free the cursor; the mode in force stays, which
+/// `window.get` goes on saying.
+fn set_cursor(window: &Window, mode: CursorMode) -> Result<Held, WindowError> {
     let grab = |plan: &CursorPlan| {
         window
             .set_cursor_grab(match plan.grab {
@@ -576,13 +737,23 @@ fn set_cursor(window: &Window, mode: CursorMode) -> Held {
         // the cursor inside too.
         grabbed = grab(&plan);
     }
+    if !grabbed && plan.grab == CursorGrab::Free {
+        return Err(system_refused(&"the cursor could not be freed"));
+    }
     window.set_cursor_visible(plan.visible);
+    Ok(held_of(&plan, grabbed))
+}
+
+/// How the engine holds the cursor of the plan `plan`, applied or refused by the system
+/// (`grabbed`): put back at the centre when the plan says so; confined by the engine only for a
+/// confinement the system refused; by the system otherwise, a cursor freed comprised.
+fn held_of(plan: &CursorPlan, grabbed: bool) -> Held {
     if plan.recenter {
         Held::Recentred
-    } else if grabbed {
-        Held::BySystem
-    } else {
+    } else if plan.grab == CursorGrab::Confined && !grabbed {
         Held::Confined
+    } else {
+        Held::BySystem
     }
 }
 
@@ -611,21 +782,71 @@ impl DisplaySource for Natives<'_> {
     }
 }
 
-/// The identity of a display: the system's, where winit gives it; elsewhere its name, which
-/// stays the same when the display moves on the desktop.
+/// The identity of a display: the system's, where winit gives it, so that two displays of one
+/// model stay two; its name elsewhere, which stays the same when the display moves on the
+/// desktop.
 fn key_of(monitor: &MonitorHandle) -> DisplayKey {
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::MonitorHandleExtMacOS as _;
-        DisplayKey(u64::from(monitor.native_id()))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        use core::hash::{Hash as _, Hasher as _};
-        let mut hasher = std::hash::DefaultHasher::new();
-        monitor.name().hash(&mut hasher);
-        DisplayKey(hasher.finish())
-    }
+    key_from(system_identity(monitor), monitor.name().as_deref())
+}
+
+/// The key of a display of identity `system` given by the system, or of name `name` without one.
+fn key_from(system: Option<u64>, name: Option<&str>) -> DisplayKey {
+    DisplayKey(system.unwrap_or_else(|| hash_of(&name)))
+}
+
+/// A hash of `value`, the same from one run to the next.
+fn hash_of(value: &impl core::hash::Hash) -> u64 {
+    use core::hash::Hasher as _;
+    let mut hasher = std::hash::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The identity of `monitor` the system gives (macOS).
+#[cfg(target_os = "macos")]
+fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
+    use winit::platform::macos::MonitorHandleExtMacOS as _;
+    Some(u64::from(monitor.native_id()))
+}
+
+/// The identity of `monitor` the system gives (Windows: the name of its adapter's output).
+#[cfg(target_os = "windows")]
+fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
+    use winit::platform::windows::MonitorHandleExtWindows as _;
+    Some(hash_of(&monitor.native_id()))
+}
+
+/// The identity of `monitor` the system gives (X11 or Wayland: the same call reads either).
+#[cfg(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+))]
+fn system_identity(monitor: &MonitorHandle) -> Option<u64> {
+    use winit::platform::x11::MonitorHandleExtX11 as _;
+    Some(u64::from(monitor.native_id()))
+}
+
+/// No identity given by the system: the name says the display.
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(
+        unix,
+        not(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "redox"
+        ))
+    )
+)))]
+fn system_identity(_monitor: &MonitorHandle) -> Option<u64> {
+    None
 }
 
 /// What is read of `monitor` through winit: its cadence from its millihertz, as a fraction;
@@ -649,187 +870,351 @@ fn info_of(monitor: &MonitorHandle) -> DisplayInfo {
     }
 }
 
-/// Writes the table of the usages once, as the lookup of a key and, for the tests, as a list.
+/// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
+/// position, the code of its records; a key without a usage there is not written. One key per
+/// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
+/// Each variant is named as the key of winit it is the usage of; `usages!` names them again, and
+/// the compiler holds the two lists equal: a name of the list missing here does not build, and a
+/// variant missing from the list is never made, which the refused warnings say.
+#[repr(u16)]
+enum Usage {
+    KeyA = 0x04,
+    KeyB = 0x05,
+    KeyC = 0x06,
+    KeyD = 0x07,
+    KeyE = 0x08,
+    KeyF = 0x09,
+    KeyG = 0x0A,
+    KeyH = 0x0B,
+    KeyI = 0x0C,
+    KeyJ = 0x0D,
+    KeyK = 0x0E,
+    KeyL = 0x0F,
+    KeyM = 0x10,
+    KeyN = 0x11,
+    KeyO = 0x12,
+    KeyP = 0x13,
+    KeyQ = 0x14,
+    KeyR = 0x15,
+    KeyS = 0x16,
+    KeyT = 0x17,
+    KeyU = 0x18,
+    KeyV = 0x19,
+    KeyW = 0x1A,
+    KeyX = 0x1B,
+    KeyY = 0x1C,
+    KeyZ = 0x1D,
+    Digit1 = 0x1E,
+    Digit2 = 0x1F,
+    Digit3 = 0x20,
+    Digit4 = 0x21,
+    Digit5 = 0x22,
+    Digit6 = 0x23,
+    Digit7 = 0x24,
+    Digit8 = 0x25,
+    Digit9 = 0x26,
+    Digit0 = 0x27,
+    Enter = 0x28,
+    Escape = 0x29,
+    Backspace = 0x2A,
+    Tab = 0x2B,
+    Space = 0x2C,
+    Minus = 0x2D,
+    Equal = 0x2E,
+    BracketLeft = 0x2F,
+    BracketRight = 0x30,
+    Backslash = 0x31,
+    Semicolon = 0x33,
+    Quote = 0x34,
+    Backquote = 0x35,
+    Comma = 0x36,
+    Period = 0x37,
+    Slash = 0x38,
+    CapsLock = 0x39,
+    F1 = 0x3A,
+    F2 = 0x3B,
+    F3 = 0x3C,
+    F4 = 0x3D,
+    F5 = 0x3E,
+    F6 = 0x3F,
+    F7 = 0x40,
+    F8 = 0x41,
+    F9 = 0x42,
+    F10 = 0x43,
+    F11 = 0x44,
+    F12 = 0x45,
+    PrintScreen = 0x46,
+    ScrollLock = 0x47,
+    Pause = 0x48,
+    Insert = 0x49,
+    Home = 0x4A,
+    PageUp = 0x4B,
+    Delete = 0x4C,
+    End = 0x4D,
+    PageDown = 0x4E,
+    ArrowRight = 0x4F,
+    ArrowLeft = 0x50,
+    ArrowDown = 0x51,
+    ArrowUp = 0x52,
+    NumLock = 0x53,
+    NumpadDivide = 0x54,
+    NumpadMultiply = 0x55,
+    NumpadSubtract = 0x56,
+    NumpadAdd = 0x57,
+    NumpadEnter = 0x58,
+    Numpad1 = 0x59,
+    Numpad2 = 0x5A,
+    Numpad3 = 0x5B,
+    Numpad4 = 0x5C,
+    Numpad5 = 0x5D,
+    Numpad6 = 0x5E,
+    Numpad7 = 0x5F,
+    Numpad8 = 0x60,
+    Numpad9 = 0x61,
+    Numpad0 = 0x62,
+    NumpadDecimal = 0x63,
+    IntlBackslash = 0x64,
+    ContextMenu = 0x65,
+    Power = 0x66,
+    NumpadEqual = 0x67,
+    F13 = 0x68,
+    F14 = 0x69,
+    F15 = 0x6A,
+    F16 = 0x6B,
+    F17 = 0x6C,
+    F18 = 0x6D,
+    F19 = 0x6E,
+    F20 = 0x6F,
+    F21 = 0x70,
+    F22 = 0x71,
+    F23 = 0x72,
+    F24 = 0x73,
+    Help = 0x75,
+    Select = 0x77,
+    Again = 0x79,
+    Undo = 0x7A,
+    Cut = 0x7B,
+    Copy = 0x7C,
+    Paste = 0x7D,
+    Find = 0x7E,
+    AudioVolumeMute = 0x7F,
+    AudioVolumeUp = 0x80,
+    AudioVolumeDown = 0x81,
+    NumpadComma = 0x85,
+    IntlRo = 0x87,
+    KanaMode = 0x88,
+    IntlYen = 0x89,
+    Convert = 0x8A,
+    NonConvert = 0x8B,
+    Lang1 = 0x90,
+    Lang2 = 0x91,
+    Lang3 = 0x92,
+    Lang4 = 0x93,
+    Lang5 = 0x94,
+    NumpadParenLeft = 0xB6,
+    NumpadParenRight = 0xB7,
+    NumpadBackspace = 0xBB,
+    NumpadHash = 0xCC,
+    NumpadMemoryStore = 0xD0,
+    NumpadMemoryRecall = 0xD1,
+    NumpadMemoryClear = 0xD2,
+    NumpadMemoryAdd = 0xD3,
+    NumpadMemorySubtract = 0xD4,
+    NumpadClear = 0xD8,
+    NumpadClearEntry = 0xD9,
+    ControlLeft = 0xE0,
+    ShiftLeft = 0xE1,
+    AltLeft = 0xE2,
+    SuperLeft = 0xE3,
+    ControlRight = 0xE4,
+    ShiftRight = 0xE5,
+    AltRight = 0xE6,
+    SuperRight = 0xE7,
+}
+
+/// Writes the lookup of the usages once, one jump at a key, and, for the tests, its list.
 macro_rules! usages {
-    ($($key:ident => $usage:literal,)*) => {
+    ($($key:ident,)*) => {
         /// The usage of a key on the page of the keyboard of HID: one jump, at a key only.
         const fn usage_of(key: KeyCode) -> Option<u16> {
             match key {
-                $(KeyCode::$key => Some($usage),)*
+                $(KeyCode::$key => Some(Usage::$key as u16),)*
                 _ => None,
             }
         }
 
         /// The table of `usage_of`, as a list the tests walk.
         #[cfg(test)]
-        const USAGES: &[(KeyCode, u16)] = &[$((KeyCode::$key, $usage),)*];
+        const USAGES: &[(KeyCode, u16)] = &[$((KeyCode::$key, Usage::$key as u16),)*];
     };
 }
 
-// Fixed (format): the usage of each key on the page of the keyboard of HID (0x07), its physical
-// position, the code of its records; a key without a usage there is not written. One key per
-// usage: the star of the keypad of some keyboards is its multiplication, which the table names.
 usages! {
-    KeyA => 0x04,
-    KeyB => 0x05,
-    KeyC => 0x06,
-    KeyD => 0x07,
-    KeyE => 0x08,
-    KeyF => 0x09,
-    KeyG => 0x0A,
-    KeyH => 0x0B,
-    KeyI => 0x0C,
-    KeyJ => 0x0D,
-    KeyK => 0x0E,
-    KeyL => 0x0F,
-    KeyM => 0x10,
-    KeyN => 0x11,
-    KeyO => 0x12,
-    KeyP => 0x13,
-    KeyQ => 0x14,
-    KeyR => 0x15,
-    KeyS => 0x16,
-    KeyT => 0x17,
-    KeyU => 0x18,
-    KeyV => 0x19,
-    KeyW => 0x1A,
-    KeyX => 0x1B,
-    KeyY => 0x1C,
-    KeyZ => 0x1D,
-    Digit1 => 0x1E,
-    Digit2 => 0x1F,
-    Digit3 => 0x20,
-    Digit4 => 0x21,
-    Digit5 => 0x22,
-    Digit6 => 0x23,
-    Digit7 => 0x24,
-    Digit8 => 0x25,
-    Digit9 => 0x26,
-    Digit0 => 0x27,
-    Enter => 0x28,
-    Escape => 0x29,
-    Backspace => 0x2A,
-    Tab => 0x2B,
-    Space => 0x2C,
-    Minus => 0x2D,
-    Equal => 0x2E,
-    BracketLeft => 0x2F,
-    BracketRight => 0x30,
-    Backslash => 0x31,
-    Semicolon => 0x33,
-    Quote => 0x34,
-    Backquote => 0x35,
-    Comma => 0x36,
-    Period => 0x37,
-    Slash => 0x38,
-    CapsLock => 0x39,
-    F1 => 0x3A,
-    F2 => 0x3B,
-    F3 => 0x3C,
-    F4 => 0x3D,
-    F5 => 0x3E,
-    F6 => 0x3F,
-    F7 => 0x40,
-    F8 => 0x41,
-    F9 => 0x42,
-    F10 => 0x43,
-    F11 => 0x44,
-    F12 => 0x45,
-    PrintScreen => 0x46,
-    ScrollLock => 0x47,
-    Pause => 0x48,
-    Insert => 0x49,
-    Home => 0x4A,
-    PageUp => 0x4B,
-    Delete => 0x4C,
-    End => 0x4D,
-    PageDown => 0x4E,
-    ArrowRight => 0x4F,
-    ArrowLeft => 0x50,
-    ArrowDown => 0x51,
-    ArrowUp => 0x52,
-    NumLock => 0x53,
-    NumpadDivide => 0x54,
-    NumpadMultiply => 0x55,
-    NumpadSubtract => 0x56,
-    NumpadAdd => 0x57,
-    NumpadEnter => 0x58,
-    Numpad1 => 0x59,
-    Numpad2 => 0x5A,
-    Numpad3 => 0x5B,
-    Numpad4 => 0x5C,
-    Numpad5 => 0x5D,
-    Numpad6 => 0x5E,
-    Numpad7 => 0x5F,
-    Numpad8 => 0x60,
-    Numpad9 => 0x61,
-    Numpad0 => 0x62,
-    NumpadDecimal => 0x63,
-    IntlBackslash => 0x64,
-    ContextMenu => 0x65,
-    Power => 0x66,
-    NumpadEqual => 0x67,
-    F13 => 0x68,
-    F14 => 0x69,
-    F15 => 0x6A,
-    F16 => 0x6B,
-    F17 => 0x6C,
-    F18 => 0x6D,
-    F19 => 0x6E,
-    F20 => 0x6F,
-    F21 => 0x70,
-    F22 => 0x71,
-    F23 => 0x72,
-    F24 => 0x73,
-    Help => 0x75,
-    Select => 0x77,
-    Again => 0x79,
-    Undo => 0x7A,
-    Cut => 0x7B,
-    Copy => 0x7C,
-    Paste => 0x7D,
-    Find => 0x7E,
-    AudioVolumeMute => 0x7F,
-    AudioVolumeUp => 0x80,
-    AudioVolumeDown => 0x81,
-    NumpadComma => 0x85,
-    IntlRo => 0x87,
-    KanaMode => 0x88,
-    IntlYen => 0x89,
-    Convert => 0x8A,
-    NonConvert => 0x8B,
-    Lang1 => 0x90,
-    Lang2 => 0x91,
-    Lang3 => 0x92,
-    Lang4 => 0x93,
-    Lang5 => 0x94,
-    NumpadParenLeft => 0xB6,
-    NumpadParenRight => 0xB7,
-    NumpadBackspace => 0xBB,
-    NumpadHash => 0xCC,
-    NumpadMemoryStore => 0xD0,
-    NumpadMemoryRecall => 0xD1,
-    NumpadMemoryClear => 0xD2,
-    NumpadMemoryAdd => 0xD3,
-    NumpadMemorySubtract => 0xD4,
-    NumpadClear => 0xD8,
-    NumpadClearEntry => 0xD9,
-    ControlLeft => 0xE0,
-    ShiftLeft => 0xE1,
-    AltLeft => 0xE2,
-    SuperLeft => 0xE3,
-    ControlRight => 0xE4,
-    ShiftRight => 0xE5,
-    AltRight => 0xE6,
-    SuperRight => 0xE7,
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Digit0,
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Space,
+    Minus,
+    Equal,
+    BracketLeft,
+    BracketRight,
+    Backslash,
+    Semicolon,
+    Quote,
+    Backquote,
+    Comma,
+    Period,
+    Slash,
+    CapsLock,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    PrintScreen,
+    ScrollLock,
+    Pause,
+    Insert,
+    Home,
+    PageUp,
+    Delete,
+    End,
+    PageDown,
+    ArrowRight,
+    ArrowLeft,
+    ArrowDown,
+    ArrowUp,
+    NumLock,
+    NumpadDivide,
+    NumpadMultiply,
+    NumpadSubtract,
+    NumpadAdd,
+    NumpadEnter,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    Numpad0,
+    NumpadDecimal,
+    IntlBackslash,
+    ContextMenu,
+    Power,
+    NumpadEqual,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    Help,
+    Select,
+    Again,
+    Undo,
+    Cut,
+    Copy,
+    Paste,
+    Find,
+    AudioVolumeMute,
+    AudioVolumeUp,
+    AudioVolumeDown,
+    NumpadComma,
+    IntlRo,
+    KanaMode,
+    IntlYen,
+    Convert,
+    NonConvert,
+    Lang1,
+    Lang2,
+    Lang3,
+    Lang4,
+    Lang5,
+    NumpadParenLeft,
+    NumpadParenRight,
+    NumpadBackspace,
+    NumpadHash,
+    NumpadMemoryStore,
+    NumpadMemoryRecall,
+    NumpadMemoryClear,
+    NumpadMemoryAdd,
+    NumpadMemorySubtract,
+    NumpadClear,
+    NumpadClearEntry,
+    ControlLeft,
+    ShiftLeft,
+    AltLeft,
+    SuperLeft,
+    ControlRight,
+    ShiftRight,
+    AltRight,
+    SuperRight,
 }
 
 #[cfg(test)]
 mod tests {
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
     use winit::event::MouseButton;
     use winit::keyboard::KeyCode;
 
-    use super::{USAGES, button_of, usage_of};
+    use super::{
+        ButtonNumbers, Held, USAGES, button_of, held_of, held_target, key_from, left_target,
+        usage_of,
+    };
+    use crate::cursor::{CursorMode, cursor_plan};
 
     #[test]
     fn every_key_of_the_table_takes_a_distinct_usage_within_the_board() {
@@ -853,11 +1238,85 @@ mod tests {
 
     #[test]
     fn a_button_winit_does_not_name_is_its_position() {
-        assert_eq!(button_of(MouseButton::Left), 0);
-        assert_eq!(button_of(MouseButton::Forward), 4);
-        // Under Wayland, a code of evdev: the first side button past the five named.
-        assert_eq!(button_of(MouseButton::Other(0x115)), 5);
-        // Elsewhere, the number winit gives.
-        assert_eq!(button_of(MouseButton::Other(7)), 7);
+        for numbers in [
+            ButtonNumbers::Position,
+            ButtonNumbers::Evdev,
+            ButtonNumbers::X11,
+        ] {
+            assert_eq!(button_of(MouseButton::Left, numbers), 0);
+            assert_eq!(button_of(MouseButton::Forward, numbers), 4);
+        }
+        // Under Wayland, a code of evdev brought back to its position.
+        assert_eq!(
+            button_of(MouseButton::Other(0x115), ButtonNumbers::Evdev),
+            5
+        );
+        // Under X11, the first button past the wheel and the two side buttons is the sixth.
+        assert_eq!(button_of(MouseButton::Other(10), ButtonNumbers::X11), 5);
+        // Elsewhere, the number winit gives, never taken for a code of evdev.
+        assert_eq!(button_of(MouseButton::Other(5), ButtonNumbers::Position), 5);
+        assert_eq!(
+            button_of(MouseButton::Other(0x115), ButtonNumbers::Position),
+            u8::MAX
+        );
+    }
+
+    #[test]
+    fn a_cursor_freed_is_held_by_the_system_and_a_refused_confinement_by_the_engine() {
+        let free = cursor_plan(CursorMode::Visible, true);
+        assert_eq!(held_of(&free, false), Held::BySystem);
+        assert_eq!(held_of(&free, true), Held::BySystem);
+        let confined = cursor_plan(CursorMode::Confined, true);
+        assert_eq!(held_of(&confined, true), Held::BySystem);
+        assert_eq!(held_of(&confined, false), Held::Confined);
+        let recentred = cursor_plan(CursorMode::Locked, false);
+        assert_eq!(held_of(&recentred, false), Held::Recentred);
+    }
+
+    #[test]
+    fn a_cursor_just_past_the_edge_is_put_back_inside() {
+        let size = PhysicalSize::new(100, 50);
+        // Half a pixel left of the window: out, put back on its first column.
+        assert_eq!(
+            held_target(Held::Confined, size, PhysicalPosition::new(-0.5, 10.0)),
+            Some(PhysicalPosition::new(0, 10))
+        );
+        // Inside: left where it is.
+        assert_eq!(
+            held_target(Held::Confined, size, PhysicalPosition::new(10.5, 10.0)),
+            None
+        );
+        assert_eq!(
+            held_target(Held::BySystem, size, PhysicalPosition::new(-5.0, 10.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_confined_cursor_that_left_the_window_comes_back_where_it_was_inside() {
+        let size = PhysicalSize::new(100, 50);
+        let last = Some(PhysicalPosition::new(98.0, 20.0));
+        assert_eq!(
+            left_target(Held::Confined, size, last),
+            Some(PhysicalPosition::new(98, 20))
+        );
+        assert_eq!(
+            left_target(Held::Confined, size, None),
+            Some(PhysicalPosition::new(50, 25))
+        );
+        assert_eq!(
+            left_target(Held::Recentred, size, last),
+            Some(PhysicalPosition::new(50, 25))
+        );
+        assert_eq!(left_target(Held::BySystem, size, last), None);
+    }
+
+    #[test]
+    fn two_displays_of_one_model_keep_two_keys() {
+        let model = Some("one model");
+        assert_ne!(key_from(Some(1), model), key_from(Some(2), model));
+        // Without an identity of the system, the name says the display.
+        assert_eq!(key_from(None, model), key_from(None, model));
+        assert_ne!(key_from(None, model), key_from(None, Some("another")));
     }
 }

@@ -104,6 +104,9 @@ pub enum PlatformEvent<'a> {
         window: NativeWindowId,
         /// The size, in pixels.
         size_px: [u32; PAIR],
+        /// Whether it is minimised, where the system says it; `None` elsewhere, where a size of
+        /// nothing says it.
+        minimized: Option<bool>,
     },
     /// The scale of a window changed (it moved to another display, or the display's changed).
     ScaleChanged {
@@ -125,6 +128,8 @@ pub enum PlatformEvent<'a> {
         window: NativeWindowId,
         /// Whether it is hidden now.
         occluded: bool,
+        /// Whether it is minimised, where the system says it.
+        minimized: Option<bool>,
     },
     /// The player asked to close a window.
     CloseRequested {

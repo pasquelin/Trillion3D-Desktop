@@ -23,7 +23,8 @@ The module is written; some of what this page describes waits for other parts of
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
   boundaries of the systems, later. A refresh rate the system does not give is left empty, never
-  assumed. The fact `platform.a11y.screen_reader` comes with them.
+  assumed. The fact `platform.a11y.screen_reader` comes later too, with the boundaries of the
+  systems.
 - **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
   says what the system did.
 
@@ -43,7 +44,10 @@ name too (`window.system`).
 A module that had the main thread keeps its loop for the life of the engine. Switched off
 (`module.disable window`), it closes its windows and its loop waits without a window; switched on
 again (`module.enable window`), or started again by a setting that reloads it, it hands its new
-table and settings to that same loop, which takes them at its next turn.
+table and settings to that same loop, which takes them at its next turn. A start that does not
+end (the module switched off again before it ran) gives its table back to the loop at once: the
+next start takes it again. A setting changed between a start and the turn where the loop takes
+it is kept.
 
 If the loop leaves on a fault, or cannot start, every command that would make or change a window
 answers `window.loop_failed`, and `window.status` says `loop_failed`: start the engine again.
@@ -69,7 +73,9 @@ t3dd call window.status
   `locked`), the method of input, the frame, and shows, hides, minimises, maximises, brings to the
   front, or asks the attention of the player. Every change of one call is checked before any is
   sent, then all go to the loop together and are applied at the same turn; the answer says how
-  many (`asked`). The system may adjust or refuse a change: `window.get` says what it did.
+  many (`asked`). A call without a change checks the window and asks nothing of the loop. The
+  system may adjust or refuse a change: `window.get` says what it did — a cursor mode the system
+  refused leaves the mode in force.
 - `window.destroy` answers the window as it was — its title, size, mode and display, frame and
   input of text —, from which `window.create` makes an equal one.
 - An identifier that does not read as one, or a display named for the mode `windowed`, is a bad
@@ -82,7 +88,15 @@ t3dd call window.status
 The cursor is always the system's. `locked` holds it in place: where the system cannot lock it,
 it is confined, hidden and put back at the centre after each move. `confined` keeps it inside the
 window: where the system cannot confine it (macOS), the engine puts it back on the inner edge after
-each move out. The engine holds the cursor only while the window has the focus.
+each move out, and, when the system says it left the window without telling the moves outside, at
+the last place it was seen inside. The engine holds the cursor only while the window has the
+focus.
+
+A window is minimised when the system says so; where the system does not say it, a window of no
+size is taken as minimised.
+
+The buttons of the mouse past the five the library names (left, right, middle, back, forward) are
+numbered from 5, in the order the system gives them, on every system.
 
 ## The focus and the keys
 
@@ -94,7 +108,8 @@ never written: a key held for another application never reaches the game. The ch
 control a system puts in a text (a backspace, a return) are not text: the keys say them.
 
 The wheel is written in lines. A scroll the system gives in pixels (a touchpad, a precise wheel)
-is turned into lines by `window.scroll.pixels_per_line`.
+is turned into lines by `window.scroll.pixels_per_line`, a count of pixels at the scale of one:
+on a display at the scale of two, a line is twice as many pixels of the system.
 
 ## Closing
 
@@ -107,10 +122,12 @@ happens: the host decides.
 
 At rest the loop sleeps in the system: no timer, no wake, no read of the clock. A request wakes it
 once per batch. An event of the input allocates nothing and takes no lock. The displays are read
-again only when a window leaves the display it was on (its centre against the list kept, no call to
-the system), when its scale changes, when it shows again after being hidden, on a notice of the
-system where there is one, and at `window.display.reread`; a move or a resize within one display
-reads nothing.
+again only when a window changes display (its centre against the list kept, no call to the
+system), when its scale changes, when it shows again after being hidden, on a notice of the system
+where there is one, and at `window.display.reread`; a move or a resize within one display, or out
+of every display, reads nothing. A display keeps its identity as long as the system gives it one
+(macOS, Windows, X11, Wayland): two displays of the same model stay two; elsewhere its name says
+it.
 
 ## Settings that matter
 
@@ -122,7 +139,7 @@ reads nothing.
 | `window.pump_class` | the class of the main thread, posed when the loop attaches it |
 | `window.initial_mode`, `window.initial_size_permille`, `window.ime_default`, `window.decorations_default` | what a new window takes when its command does not say |
 | `window.close_policy` | what closing a window does: `stop` or `notify` |
-| `window.scroll.pixels_per_line` | the pixels of a line of the wheel, for a scroll the system gives in pixels |
+| `window.scroll.pixels_per_line` | the pixels of a line of the wheel at the scale of one, for a scroll the system gives in pixels |
 | `window.display.max`, `window.display.read_retries` | the displays listed, and the reads of the lists without a lock |
 
 ## The tests that open a window

@@ -461,6 +461,10 @@ impl WindowClient {
         changes: &[WindowChange],
     ) -> Result<(), WindowError> {
         self.live(id)?;
+        // Nothing to change: the window checked, nothing posted, the loop not woken.
+        if changes.is_empty() {
+            return Ok(());
+        }
         self.shared.post(Request::Change {
             id,
             changes: changes.into(),

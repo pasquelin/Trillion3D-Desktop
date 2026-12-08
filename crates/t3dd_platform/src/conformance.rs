@@ -98,6 +98,8 @@ pub struct ReferenceNatives {
     displays: Vec<DisplayInfo>,
     /// The scale every window is given.
     pub scale: f64,
+    /// Whether the system refuses every change asked of a window.
+    pub refuses_changes: bool,
 }
 
 impl ReferenceNatives {
@@ -108,6 +110,7 @@ impl ReferenceNatives {
             log,
             displays,
             scale: 1.0,
+            refuses_changes: false,
         }
     }
 }
@@ -126,6 +129,12 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
+        if self.refuses_changes {
+            return Err(WindowError::new(
+                crate::codes::SYSTEM_REFUSED,
+                t3dd_base::message!("the reference system refuses every change"),
+            ));
+        }
         self.log.write(NativeOp::Changed(id, change.clone()));
         Ok(())
     }
@@ -346,10 +355,13 @@ mod tests {
     use crate::backend::{
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
+    use crate::client::PumpShared;
     use crate::client::{WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
+    use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey, HdrCaps};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
+        apply_settings,
     };
     use crate::settings::ClosePolicy;
     use crate::window::compact;
@@ -491,6 +503,7 @@ mod tests {
         /// The loop on `displays`, its `count` windows created at the scale `scale`.
         fn on(count: usize, displays: Vec<DisplayInfo>, scale: f64) -> Self {
             let client = client();
+            apply_settings(&client.shared, &settings());
             let (rings, producers) = rings();
             let clock = MonotonicClock::start();
             let core = PumpCore::new(life(&client, producers), clock);
@@ -645,6 +658,7 @@ mod tests {
                 driven.event(&PlatformEvent::Resized {
                     window,
                     size_px: [800, 600],
+                    minimized: None,
                 });
                 driven.focus(0, false);
                 driven.focus(0, true);
@@ -798,6 +812,7 @@ mod tests {
         driven.event(&PlatformEvent::Resized {
             window,
             size_px: [0, 0],
+            minimized: None,
         });
         assert!(
             driven
@@ -808,6 +823,7 @@ mod tests {
         driven.event(&PlatformEvent::Resized {
             window,
             size_px: [640, 480],
+            minimized: None,
         });
         assert!(
             driven
@@ -830,6 +846,7 @@ mod tests {
         driven.event(&PlatformEvent::Resized {
             window,
             size_px: [800, 600],
+            minimized: None,
         });
         driven.turn();
         assert_eq!(driven.display_reads(), before);
@@ -894,12 +911,184 @@ mod tests {
     #[test]
     fn a_window_destroyed_frees_its_slot_and_its_focus() {
         let mut driven = Driven::new(1);
+        let window = compact(driven.ids[0]);
         driven.focus(0, true);
+        driven.key(0, 0x04, true, false);
+        drained(&mut driven.rings);
         assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
         driven.turn();
         let mut views = Vec::new();
         driven.client.windows(&mut views);
         assert!(views.is_empty());
+        // The focus released: no window holds it, and the key held is released, for the window.
+        assert!(!driven.core.table.any_focused());
+        assert_eq!(
+            fronts(&drained(&mut driven.rings)),
+            vec![(0x04, false, true, window)]
+        );
+    }
+
+    #[test]
+    fn a_wheel_in_pixels_counts_its_lines_at_the_scale_of_the_window() {
+        // The setting counts the pixels of a line at the scale of one: at the scale of two, a line
+        // is twice as many pixels of the system.
+        let mut driven = Driven::on(1, vec![display()], 2.0);
+        driven.focus(0, true);
+        drained(&mut driven.rings);
+        driven.event(&PlatformEvent::Wheel {
+            window: Driven::native(0),
+            delta: [0.0, 48.0],
+            unit: WheelUnit::Pixels,
+        });
+        let wheels: Vec<_> = drained(&mut driven.rings)
+            .iter()
+            .filter(|record| record.kind == InputKind::Wheel)
+            .filter_map(InputRecord::motion_delta)
+            .collect();
+        assert_eq!(wheels, vec![[0.0, 1.5]]);
+    }
+
+    #[test]
+    fn a_window_minimised_is_what_the_system_says_whatever_its_size() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        let minimized = |driven: &Driven| {
+            driven
+                .client
+                .window(driven.ids[0])
+                .is_ok_and(|view| view.minimized)
+        };
+        // The system says minimised, the size kept.
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [640, 480],
+            minimized: Some(true),
+        });
+        assert!(minimized(&driven));
+        // The system says it given back, the size nothing.
+        driven.event(&PlatformEvent::Resized {
+            window,
+            size_px: [0, 0],
+            minimized: Some(false),
+        });
+        assert!(!minimized(&driven));
+        // Told with the occlusion too.
+        driven.event(&PlatformEvent::Occluded {
+            window,
+            occluded: true,
+            minimized: Some(true),
+        });
+        assert!(minimized(&driven));
+    }
+
+    #[test]
+    fn a_window_that_goes_on_moving_off_every_display_reads_them_once() {
+        let mut driven = Driven::on(1, vec![display()], 1.0);
+        let window = Driven::native(0);
+        let before = driven.display_reads();
+        let to = |driven: &mut Driven, position_px: [i32; 2]| {
+            driven.event(&PlatformEvent::Moved {
+                window,
+                position_px,
+            });
+            driven.turn();
+        };
+        // Out of its display: read once.
+        to(&mut driven, [3_000, 200]);
+        assert_eq!(driven.display_reads(), before + 1);
+        // On no display, moving on: nothing read.
+        for x in [3_100, 3_200, 3_300] {
+            to(&mut driven, [x, 200]);
+        }
+        assert_eq!(driven.display_reads(), before + 1);
+        // Back on a display of the list: read again.
+        to(&mut driven, [300, 200]);
+        assert_eq!(driven.display_reads(), before + 2);
+    }
+
+    #[test]
+    fn a_life_taken_late_keeps_the_settings_changed_since_its_preparation() {
+        let mut driven = Driven::new(0);
+        let link = Arc::clone(&driven.client.shared.link);
+        let next = WindowClient {
+            shared: Arc::new(PumpShared::new(settings().sizes(), link)),
+        };
+        // Prepared at the settings of the tests, then changed before the loop takes it.
+        apply_settings(&next.shared, &settings());
+        next.shared.set_pixels_per_line(8.0);
+        driven
+            .client
+            .shared
+            .link
+            .hand_next(Box::new(life(&next, PumpProducers::none())));
+        let Ok(id) = next.request_create(&spec()) else {
+            panic!("a window is asked of the next life");
+        };
+        driven.turn();
+        assert!(next.window(id).is_ok_and(|view| view.created));
+        assert_eq!(next.shared.pixels_per_line(), 8.0);
+    }
+
+    #[test]
+    fn a_change_without_a_field_posts_nothing() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        assert!(driven.client.request_changes(id, &[]).is_ok());
+        assert_eq!(driven.client.shared.requests.len(), 0);
+        // A window gone is refused all the same.
+        assert!(driven.client.request_destroy(id).is_ok());
+        driven.turn();
+        assert_eq!(
+            driven
+                .client
+                .request_changes(id, &[])
+                .map_err(|error| error.code()),
+            Err(crate::codes::STALE_HANDLE)
+        );
+    }
+
+    #[test]
+    fn a_cursor_the_system_refuses_leaves_the_mode_in_force() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        driven.natives.refuses_changes = true;
+        assert!(
+            driven
+                .client
+                .request_changes(id, &[WindowChange::Cursor(CursorMode::Locked)])
+                .is_ok()
+        );
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.cursor == CursorMode::Visible)
+        );
+        driven.natives.refuses_changes = false;
+        assert!(
+            driven
+                .client
+                .request_changes(id, &[WindowChange::Cursor(CursorMode::Locked)])
+                .is_ok()
+        );
+        driven.turn();
+        assert!(
+            driven
+                .client
+                .window(id)
+                .is_ok_and(|view| view.cursor == CursorMode::Locked)
+        );
+    }
+
+    #[test]
+    fn a_title_read_takes_its_length_not_its_bound() {
+        let driven = Driven::new(1);
+        let Ok(view) = driven.client.window(driven.ids[0]) else {
+            panic!("the window is read");
+        };
+        assert_eq!(view.title, "test");
+        assert!(view.title.capacity() < settings().title_max_bytes.get());
     }
 
     /// A realisation whose loop leaves on a fault at once.

@@ -145,6 +145,9 @@ impl WindowPump {
     /// table with `client`, telling through `outlets`, at `settings`: made on the main thread, the
     /// realisation's own loop made already (winit needs that thread).
     ///
+    /// The settings applied to the board of `client` here; the module applies those of each of
+    /// its lives as it prepares it.
+    ///
     /// # Errors
     ///
     /// None today: a realisation that cannot run refuses in its own constructor.
@@ -157,19 +160,32 @@ impl WindowPump {
         settings: &WindowSettings,
         clock: MonotonicClock,
     ) -> Result<WindowPump, WindowError> {
-        Ok(Self {
+        apply_settings(&client.shared, settings);
+        Ok(Self::of_life(
+            attached,
+            backend,
+            LifeState {
+                client: client.clone(),
+                producers,
+                outlets,
+                settings: *settings,
+            },
+            clock,
+        ))
+    }
+
+    /// The loop of the life `life`, whose settings its preparation applied already.
+    pub(crate) fn of_life(
+        attached: Option<AttachedThread>,
+        backend: Box<dyn WindowBackend>,
+        life: LifeState,
+        clock: MonotonicClock,
+    ) -> Self {
+        Self {
             _attached: attached,
             backend,
-            core: PumpCore::new(
-                LifeState {
-                    client: client.clone(),
-                    producers,
-                    outlets,
-                    settings: *settings,
-                },
-                clock,
-            ),
-        })
+            core: PumpCore::new(life, clock),
+        }
     }
 
     /// Puts the writer of the tests in place of the line of the hook of the main thread (16.17
@@ -247,7 +263,9 @@ pub(crate) struct PumpCore {
 }
 
 impl PumpCore {
-    /// The loop of the life `life`, on the clock of the engine `clock`.
+    /// The loop of the life `life`, on the clock of the engine `clock`. Its settings are on its
+    /// board already: applied by its preparation, then by their changes, never brought back
+    /// here.
     pub(crate) fn new(life: LifeState, clock: MonotonicClock) -> Self {
         let LifeState {
             client,
@@ -256,7 +274,6 @@ impl PumpCore {
             settings,
         } = life;
         let shared = client.shared;
-        apply_settings(&shared, &settings);
         Self {
             table: WindowTable::new(settings.max),
             displays: DisplayKeeper::new(settings.display_max),
@@ -416,14 +433,18 @@ impl PumpCore {
                 delta,
                 unit,
             } => {
-                let window = self.compact_of(window);
+                let found = self.table.find(window);
                 let lines = match unit {
                     WheelUnit::Lines => delta,
                     WheelUnit::Pixels => {
-                        let per_line = f64::from(self.shared.pixels_per_line());
+                        // The setting counts pixels at the scale of one; the system gives them
+                        // at the scale of the window, kept by the table.
+                        let scale = found.map_or(1.0, |(slot, _)| self.table.scale_of(slot));
+                        let per_line = f64::from(self.shared.pixels_per_line()) * scale;
                         delta.map(|pixels| pixels / per_line)
                     }
                 };
+                let window = found.map_or(t3dd_input::NO_WINDOW, |(_, id)| compact(id));
                 self.translator
                     .motion(self.producers.ring(), window, InputKind::Wheel, lines, at);
             }
@@ -451,10 +472,16 @@ impl PumpCore {
                 );
             }
             PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
-            PlatformEvent::Resized { window, size_px } => {
+            PlatformEvent::Resized {
+                window,
+                size_px,
+                minimized,
+            } => {
                 if let Some((slot, id)) = self.describe(window, |described| {
                     described.size_px = size_px;
-                    set_flag(&mut described.flags, flag::MINIMIZED, size_px == [0, 0]);
+                    // The state the system gives; a size of nothing where it gives none.
+                    let minimized = minimized.unwrap_or(size_px == [0, 0]);
+                    set_flag(&mut described.flags, flag::MINIMIZED, minimized);
                 }) {
                     self.tell(facts::Topic::Resized, id, facts::pair(size_px));
                     self.note_place(slot);
@@ -479,9 +506,16 @@ impl PumpCore {
                     self.note_place(slot);
                 }
             }
-            PlatformEvent::Occluded { window, occluded } => {
+            PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized,
+            } => {
                 if let Some((_, id)) = self.describe(window, |described| {
                     set_flag(&mut described.flags, flag::OCCLUDED, occluded);
+                    if let Some(minimized) = minimized {
+                        set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    }
                 }) {
                     self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
                 }
@@ -505,10 +539,11 @@ impl PumpCore {
         }
     }
 
-    /// The displays are read again only when the window of `slot` left the display it was on,
-    /// by the list kept: a move or a resize within one display reads nothing of the system.
+    /// The displays are read again only when the window of `slot` changed display, by the list
+    /// kept: a move or a resize within one display, or out of every display, reads nothing of
+    /// the system.
     fn note_place(&mut self, slot: usize) {
-        if self.table.left_its_display(slot) {
+        if self.table.changed_display(slot, self.displays.kept()) {
             self.displays_dirty = true;
         }
     }
@@ -540,9 +575,14 @@ impl PumpCore {
     fn requests(&mut self, out: &mut dyn NativeWindows) {
         self.take_next_life(out);
         self.start();
-        // Lowered before the queue is read, sequentially consistent with the raise of a client:
-        // a request pushed while the queue is read wakes the loop again.
-        self.shared.wake_posted.store(false, Ordering::SeqCst);
+        // Lowered before the queue is read, by an exchange, never a plain store, so that no
+        // request is left without a wake. A client pushes, then raises the flag by an exchange.
+        // If its raise comes after this lowering, it reads the flag down and wakes the loop
+        // again. If it comes before, this exchange reads it (an exchange reads the last value
+        // written) and acquires what the client wrote before, its request comprised, which the
+        // reads of the queue below then see. No fence: on the machines of the engine an exchange
+        // costs what a sequentially consistent store costs.
+        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
         let mut applied = false;
         while let Some(request) = self.shared.requests.pop() {
             applied = true;
@@ -796,7 +836,7 @@ impl PumpCore {
 }
 
 /// Applies the settings of a life the loop reads on the board it shares with the commands.
-fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
+pub(crate) fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
     shared.displays.set_read_retries(settings.read_retries);
     shared.apply_base(settings.close_policy, settings.initial_size_permille);
     shared.set_pixels_per_line(settings.pixels_per_line);

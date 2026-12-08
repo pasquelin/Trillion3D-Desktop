@@ -350,18 +350,21 @@ impl WindowBoard {
         if state == SlotState::Free {
             return BoardRead::Stale;
         }
-        let Some(id) = self.id_of(slot) else {
-            return BoardRead::Stale;
-        };
-        let mut title = Vec::with_capacity(cell.title.len());
+        let mut title = Vec::new();
         for _ in 0..tries.max(1) {
             let before = cell.seq.load(Ordering::Acquire);
             if before & 1 != 0 {
                 core::hint::spin_loop();
                 continue;
             }
+            let Some(id) = self.id_of(slot) else {
+                return BoardRead::Stale;
+            };
             title.clear();
-            let length = usize::try_from(cell.title_len.load(Ordering::Relaxed)).unwrap_or(0);
+            let length = usize::try_from(cell.title_len.load(Ordering::Relaxed))
+                .unwrap_or(0)
+                .min(cell.title.len());
+            title.reserve(length);
             title.extend(
                 cell.title
                     .iter()
@@ -377,7 +380,11 @@ impl WindowBoard {
             let cursor = CursorMode::of_number(cell.cursor.load(Ordering::Relaxed));
             let holders = cell.holders.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
-            if cell.seq.load(Ordering::Relaxed) != before {
+            // The description and the generation both read again: a slot freed and taken again
+            // between the two reads is the window of another handle.
+            if cell.seq.load(Ordering::Relaxed) != before
+                || cell.generation.load(Ordering::Relaxed) != id.raw().generation().get()
+            {
                 continue;
             }
             let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(display));
@@ -458,7 +465,7 @@ struct TableSlot {
     /// What the commands read of it, as last written.
     described: Described,
     /// The bounds of the display it was on when the displays were last read; `None` when none
-    /// held its centre.
+    /// held its centre: on no display, a state of its own, left only for a display of the list.
     on_display: Option<DisplayBounds>,
     /// The time of the turn asked for it, on the clock of the engine.
     turn_at: Option<Nanos>,
@@ -531,19 +538,28 @@ impl WindowTable {
         self.slots.get_mut(slot).map(|slot| &mut slot.described)
     }
 
-    /// Whether the window of `slot` left the display it was on when the displays were last read:
-    /// its centre against the bounds kept, no call to the system. A window on no display known
-    /// has left it.
-    pub(crate) fn left_its_display(&self, slot: usize) -> bool {
+    /// Whether the window of `slot` changed display since the displays were last read: its
+    /// centre against the bounds kept, no call to the system. On a display, it changed when it
+    /// left it; on none, when one of `displays`, the list kept, holds it again. A window that
+    /// goes on moving out of every display changes nothing.
+    pub(crate) fn changed_display(&self, slot: usize, displays: &[DisplayInfo]) -> bool {
         self.slots.get(slot).is_some_and(|kept| {
+            let centre = centre_of(kept.described.position_px, kept.described.size_px);
             kept.id.is_some()
-                && kept.on_display.is_none_or(|bounds| {
-                    !bounds.holds(centre_of(
-                        kept.described.position_px,
-                        kept.described.size_px,
-                    ))
-                })
+                && match kept.on_display {
+                    Some(bounds) => !bounds.holds(centre),
+                    None => displays
+                        .iter()
+                        .any(|display| DisplayBounds::of(display).holds(centre)),
+                }
         })
+    }
+
+    /// The scale of the window of `slot`, as the system last gave it.
+    pub(crate) fn scale_of(&self, slot: usize) -> f64 {
+        self.slots
+            .get(slot)
+            .map_or(1.0, |kept| kept.described.scale)
     }
 
     /// Notes for every window the display that holds its centre in `displays`, the list just
