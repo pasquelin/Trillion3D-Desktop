@@ -52,19 +52,33 @@ impl SystemPressure {
     /// The level of the flags of an event of the source, the strongest when several are set
     /// (events coalesce while the handler runs); `None` when none of the three is set.
     fn of_flags(flags: usize) -> Option<Self> {
-        let set = |flag: dispatch_source_memorypressure_flags_t| {
-            usize::try_from(flag.0).is_ok_and(|bit| flags & bit != 0)
-        };
-        if set(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL) {
-            Some(Self::Critical)
-        } else if set(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN) {
-            Some(Self::Warning)
-        } else if set(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL) {
-            Some(Self::Normal)
-        } else {
-            None
-        }
+        LEVEL_FLAGS
+            .into_iter()
+            .find(|&(flag, _)| bit_of(flag).is_some_and(|bit| flags & bit != 0))
+            .map(|(_, level)| level)
     }
+}
+
+/// The flag of each level in the events of the source, strongest first.
+const LEVEL_FLAGS: [(dispatch_source_memorypressure_flags_t, SystemPressure); 3] = [
+    (
+        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL,
+        SystemPressure::Critical,
+    ),
+    (
+        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN,
+        SystemPressure::Warning,
+    ),
+    (
+        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL,
+        SystemPressure::Normal,
+    ),
+];
+
+/// The bit of a flag in the system's word; `None` when it does not fit (it always does on
+/// these systems).
+fn bit_of(flag: dispatch_source_memorypressure_flags_t) -> Option<usize> {
+    usize::try_from(flag.0).ok()
 }
 
 /// The last level the system posted, `NOTHING_POSTED` before the first. Relaxed everywhere: a
@@ -105,15 +119,11 @@ pub fn deliver_for_test(level: SystemPressure) {
 /// The source of the memory pressure events, inactive, its handler set; `None` when the mask
 /// of the three levels does not fit the system's word (it always does on these systems).
 fn create() -> Option<DispatchRetained<DispatchSource>> {
-    let mask = [
-        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL,
-        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN,
-        dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL,
-    ]
-    .into_iter()
-    .try_fold(0_usize, |mask, flag| {
-        usize::try_from(flag.0).ok().map(|bit| mask | bit)
-    })?;
+    let mask = LEVEL_FLAGS
+        .into_iter()
+        .try_fold(0_usize, |mask, (flag, _)| {
+            bit_of(flag).map(|bit| mask | bit)
+        })?;
     let kind: dispatch_source_type_t = (&raw const _dispatch_source_type_memorypressure).cast_mut();
     // SAFETY: `dispatch_source_create`'s preconditions, as its documentation writes them:
     // (1) the type is one of the system's source types: the address of the system's own
@@ -147,8 +157,7 @@ mod tests {
 
     #[test]
     fn the_strongest_flag_of_an_event_is_its_level() {
-        let bit =
-            |flag: dispatch_source_memorypressure_flags_t| usize::try_from(flag.0).unwrap_or(0);
+        let bit = |flag| bit_of(flag).unwrap_or(0);
         let normal = bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_NORMAL);
         let warn = bit(dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN);
         let critical =

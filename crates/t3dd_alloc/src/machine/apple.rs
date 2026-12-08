@@ -70,14 +70,18 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
 /// Reads the kernel's pressure level: once the system's signal is armed, the level it last
 /// posted, one atomic load; else the kernel key at each reading.
 pub(crate) struct PressureProbe {
-    /// The key, found once with its type: each reading of it then goes by name.
-    key: Option<Ctl>,
-    /// Whether the system's signal is armed: the key is then read once, at creation, and
-    /// each change of level comes from the signal.
-    signal_armed: bool,
-    /// The level the key gave when the signal was armed: in force until the signal posts
-    /// its first change.
-    at_arming: PressureReading,
+    /// Where each reading takes the level.
+    source: LevelSource,
+}
+
+/// Where a reading of the pressure takes the level.
+enum LevelSource {
+    /// The system's signal is armed: each change of level comes from it; until its first,
+    /// the level the key gave at arming is in force.
+    Signal { at_arming: PressureReading },
+    /// The signal could not be armed: the key, found once with its type, read by name at
+    /// each reading.
+    Key(Option<Ctl>),
 }
 
 impl PressureProbe {
@@ -85,13 +89,14 @@ impl PressureProbe {
     /// the frame): armed first, so that a change between the two is not lost.
     pub(crate) fn new() -> Self {
         let key = Ctl::new_with_type(PRESSURE_KEY, CtlType::Int, PRESSURE_FORMAT).ok();
-        let signal_armed = t3dd_apple_pressure_signal::arm();
-        let at_arming = read_key(key.as_ref());
-        Self {
-            key,
-            signal_armed,
-            at_arming,
-        }
+        let source = if t3dd_apple_pressure_signal::arm() {
+            LevelSource::Signal {
+                at_arming: read_key(key.as_ref()),
+            }
+        } else {
+            LevelSource::Key(key)
+        };
+        Self { source }
     }
 
     /// The pressure and the allowed memory now. With the signal armed, allocates nothing and
@@ -112,17 +117,19 @@ impl PressureProbe {
 
     /// The kernel's level: the signal's last, or the key's.
     fn pressure(&self) -> PressureReading {
-        if !self.signal_armed {
-            return read_key(self.key.as_ref());
+        match &self.source {
+            LevelSource::Key(key) => read_key(key.as_ref()),
+            LevelSource::Signal { at_arming } => {
+                t3dd_apple_pressure_signal::latest().map_or(*at_arming, |posted| PressureReading {
+                    level: match posted {
+                        SystemPressure::Normal => MemoryPressure::Normal,
+                        SystemPressure::Warning => MemoryPressure::Warning,
+                        SystemPressure::Critical => MemoryPressure::Critical,
+                    },
+                    source: PressureSource::KernelLevel,
+                })
+            }
         }
-        t3dd_apple_pressure_signal::latest().map_or(self.at_arming, |posted| PressureReading {
-            level: match posted {
-                SystemPressure::Normal => MemoryPressure::Normal,
-                SystemPressure::Warning => MemoryPressure::Warning,
-                SystemPressure::Critical => MemoryPressure::Critical,
-            },
-            source: PressureSource::KernelLevel,
-        })
     }
 }
 
