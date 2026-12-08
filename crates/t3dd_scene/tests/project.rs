@@ -1638,12 +1638,7 @@ static RELEASED: AtomicBool = AtomicBool::new(false);
 /// cancellation the test sends meanwhile comes between two stages of the same step.
 fn hold_the_reading(_: &mut BlockValue<'_>) -> Result<(), MigrationError> {
     HELD.store(true, Ordering::Release);
-    for _ in 0..PASSAGES_MOST {
-        if RELEASED.load(Ordering::Acquire) {
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
+    wait_until(|| RELEASED.load(Ordering::Acquire));
     Ok(())
 }
 
