@@ -3164,8 +3164,9 @@ mod waited_tests {
     /// cores for as long as the machine is busy (macOS: the quality of service `background`,
     /// throttled), and every test here waits, at most `LIMIT`, for a worker of service to
     /// start, to sleep, or to run a step. `economy` is the next class up, taken by the workers
-    /// of service by default where `idle` is not (`service_class_of_host`); every class from
-    /// `prompt` down needs no privilege of the system (amendment 47).
+    /// of service by default on a machine with slower levels, where `idle` is not
+    /// (`service_class_of_host`); every class from `prompt` down needs no privilege of the
+    /// system (amendment 47).
     const SERVICE_CLASS: ThreadClass = ThreadClass::Economy;
 
     /// A scheduler of `service` workers of service at `SERVICE_CLASS`, no worker of frame, one
@@ -3331,8 +3332,9 @@ mod waited_tests {
         Ok(())
     }
 
-    /// A class refused by the system and not read back is refused; one read back above that of
-    /// the workers of service, or not readable and not refused, holds.
+    /// A class refused by the system and not read back is refused; one read back, exact or taken
+    /// otherwise, holds only above that of the workers of service; one not readable and not
+    /// refused holds.
     #[test]
     fn a_waited_class_refused_and_not_read_back_is_refused() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
@@ -3352,6 +3354,19 @@ mod waited_tests {
         assert!(!super::waited_class_holds(
             shared,
             (ReadBack::Exact(SERVICE_CLASS), false)
+        ));
+        assert!(!super::waited_class_holds(
+            shared,
+            (ReadBack::Exact(ThreadClass::Idle), false)
+        ));
+        // Taken otherwise than asked: the class the system took decides, above or not.
+        assert!(super::waited_class_holds(
+            shared,
+            (ReadBack::Differs(ThreadClass::Standard), true)
+        ));
+        assert!(!super::waited_class_holds(
+            shared,
+            (ReadBack::Differs(SERVICE_CLASS), true)
         ));
         Ok(())
     }
