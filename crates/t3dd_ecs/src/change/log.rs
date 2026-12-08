@@ -85,6 +85,15 @@ fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LogReaderId(pub &'static str);
 
+/// A place in the log: the record of rank `rank` among those of the version `version`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct LogPosition {
+    /// The version.
+    pub(crate) version: WorldVersion,
+    /// The rank among the records of that version.
+    pub(crate) rank: u32,
+}
+
 /// What a read of the log found besides its records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LogRead {
@@ -540,21 +549,31 @@ impl StructureLog {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> LogRead {
-        self.read_since_while(since, &mut |version, record| {
-            f(version, record);
-            true
-        })
+        self.read_from_while(
+            LogPosition {
+                version: WorldVersion(since.0.saturating_add(1)),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
     }
 
-    /// `read_since`, which stops at the first record `f` answers `false` to: a reader that has
-    /// what it wants (a page of `world.change.list`) reads no record more.
-    pub(crate) fn read_since_while(
+    /// Calls `f` with each record from `at` on — the record of rank `at.rank` among those of
+    /// the version `at.version`, then every later one — in the order of the log, with its
+    /// version, until `f` answers `false`: a reader that has what it wants (a page of
+    /// `world.change.list`) reads no record more, and the next page starts at the position of
+    /// the record it stopped at, found by the same searches by halves, the records of the pages
+    /// before never read again. Says the gap when versions from `at.version` are lost.
+    pub(crate) fn read_from_while(
         &self,
-        since: WorldVersion,
+        at: LogPosition,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
     ) -> LogRead {
         let mut read = LogRead::default();
-        let first_wanted = since.0.saturating_add(1);
+        let first_wanted = at.version.0;
         if first_wanted < self.lost_until {
             read.gap = Some(VersionRange {
                 start: WorldVersion(first_wanted),
@@ -574,19 +593,38 @@ impl StructureLog {
             .map(|segment| segment.len)
             .sum();
         let mut first = self.records.len().saturating_sub(after);
-        // Only the first segment read may hold records at or before `since`.
-        let from = self
-            .segments
-            .get(start)
-            .map_or(first, |segment| self.first_after(segment, first, since.0));
+        // Only the first segment read may hold records before the position: the first record of
+        // its version, then `at.rank` further when they all are of that version (the records of
+        // one version are side by side), else the first record of a later version.
+        let from = self.segments.get(start).map_or(first, |segment| {
+            let of_version = match first_wanted.checked_sub(1) {
+                Some(since) => self.first_after(segment, first, since),
+                None => first,
+            };
+            let rank = usize::try_from(at.rank).unwrap_or(usize::MAX);
+            let end = first.saturating_add(segment.len);
+            let jumped = of_version.saturating_add(rank);
+            let within = rank == 0
+                || (jumped <= end
+                    && self
+                        .records
+                        .get(jumped - 1)
+                        .is_some_and(|record| segment.version_of(record) == first_wanted));
+            if within {
+                jumped
+            } else {
+                self.first_after(segment, first, first_wanted)
+            }
+        });
         for segment in self.segments.range(start..) {
             let end = first.saturating_add(segment.len);
             for record in self.records.range(first.max(from)..end) {
                 // Counted for the test of the cost of `read_since`.
                 #[cfg(test)]
                 self.reads.fetch_add(1, Ordering::Relaxed);
+                let go_on = f(WorldVersion(segment.version_of(record)), record);
                 read.records += 1;
-                if !f(WorldVersion(segment.version_of(record)), record) {
+                if !go_on {
                     return read;
                 }
             }

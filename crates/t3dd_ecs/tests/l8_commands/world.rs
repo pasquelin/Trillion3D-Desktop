@@ -8,6 +8,7 @@ use t3dd_ecs::commands::{
 };
 use t3dd_ecs::{Component, ReflectedValues};
 
+use t3dd_ecs::commands::ChangeRow;
 use t3dd_ecs::component_set;
 use t3dd_reflect::Reflect;
 
@@ -89,11 +90,16 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
         "world.change.list",
         &format!(r#"{{"after":"{after}","limit":1}}"#),
     )?;
-    assert_eq!((one.records.len(), one.next), (1, Some(1)));
+    let cursor = one.next.ok_or("a next page")?;
+    assert_eq!(one.records.len(), 1);
+    assert_eq!(cursor.rank, 1, "the second record of the version");
     // The next page, from the cursor, at the same version: nothing lost, nothing twice.
     let two: ChangeListResult = bench.call(
         "world.change.list",
-        &format!(r#"{{"after":"{after}","limit":1,"cursor":"1"}}"#),
+        &format!(
+            r#"{{"after":"{after}","limit":1,"cursor":{{"version":"{}","rank":{}}}}}"#,
+            cursor.version, cursor.rank
+        ),
     )?;
     assert_eq!(two.records.len(), 1);
     assert_eq!(two.records[0].kind, "add");
@@ -231,7 +237,7 @@ fn a_pair_of_a_link_is_never_cut() -> Outcome {
         "the target kept with its link"
     );
     assert_eq!(relate.records[1].entity, text(target));
-    // A page of two that ends on the link: its target comes with it.
+    // A page of three that ends on the link: its target comes with it, a fourth line.
     let pages: ChangeListResult = bench.call(
         "world.change.list",
         &format!(r#"{{"after":"{after}","limit":3}}"#),
@@ -276,5 +282,126 @@ fn a_fingerprint_read_again_allocates_no_room() -> Outcome {
     })
     .count_total;
     assert_eq!(allocations, 0, "the room of the world is kept");
+    Ok(())
+}
+
+/// Every record after `after` of the kinds `kinds`, page after page of `limit`, each page
+/// resumed at the cursor of the one before.
+fn by_pages(bench: &mut Bench, after: u64, kinds: &str, limit: u32) -> Outcome<Vec<ChangeRow>> {
+    let mut rows = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let page: ChangeListResult = bench.call(
+            "world.change.list",
+            &format!(r#"{{"after":"{after}","kinds":{kinds},"limit":{limit}{cursor}}}"#),
+        )?;
+        rows.extend(page.records);
+        match page.next {
+            Some(next) => {
+                cursor = format!(
+                    r#","cursor":{{"version":"{}","rank":{}}}"#,
+                    next.version, next.rank
+                );
+            }
+            None => return Ok(rows),
+        }
+    }
+}
+
+#[test]
+fn a_long_log_read_page_by_page_loses_nothing() -> Outcome {
+    let mut bench = Bench::new()?;
+    let step = crate::track::next(&bench.world);
+    crate::track::track_step(&mut bench.world, step)?;
+    let after = bench.world.version().0 - 1;
+    // Many records at one version, then at the next ones.
+    for round in 0..3_u32 {
+        for at in 0..200_u32 {
+            let entity = bench
+                .world
+                .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))?;
+            if at % 3 == 0 {
+                bench.world.insert_now(entity, Visible)?;
+            }
+        }
+        if round < 2 {
+            let step = crate::track::next(&bench.world);
+            crate::track::track_step(&mut bench.world, step)?;
+        }
+    }
+    let whole = by_pages(&mut bench, after, "[]", 10_000)?;
+    assert_eq!(whole.len(), 3 * (200 + 67));
+    for limit in [1, 7, 64, 199] {
+        assert_eq!(
+            by_pages(&mut bench, after, "[]", limit)?,
+            whole,
+            "pages of {limit}"
+        );
+    }
+    let added = by_pages(&mut bench, after, r#"["add"]"#, 11)?;
+    assert_eq!(added.len(), 3 * 67);
+    Ok(())
+}
+
+#[test]
+fn link_targets_asked_are_kept() -> Outcome {
+    let mut bench = Bench::new()?;
+    let step = crate::track::next(&bench.world);
+    crate::track::track_step(&mut bench.world, step)?;
+    let after = bench.world.version().0 - 1;
+    let [source, target] = [1_u32, 2].map(|at| {
+        bench
+            .world
+            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))
+    });
+    let (source, target) = (source?, target?);
+    let follows = bench
+        .world
+        .types()
+        .key_of::<crate::support::Follows>()
+        .ok_or("declared")?;
+    bench
+        .world
+        .relate_now(follows, source, target, &crate::support::Follows)?;
+    let targets: ChangeListResult = bench.call(
+        "world.change.list",
+        &format!(r#"{{"after":"{after}","kinds":["link_target"],"limit":10}}"#),
+    )?;
+    let kinds: Vec<&str> = targets
+        .records
+        .iter()
+        .map(|row| row.kind.as_str())
+        .collect();
+    assert_eq!(kinds, vec!["link_target"]);
+    assert_eq!(targets.records[0].entity, text(target));
+    Ok(())
+}
+
+/// `game.health`, now a switch: the same shape, another declaration.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "game.health")]
+#[component(toggle, tracking = "rows")]
+struct SwitchedHealth(u32);
+
+/// The game whose health became a switch.
+static SWITCHED: t3dd_ecs::ComponentSet = component_set!(
+    game: SwitchedHealth,
+    Visible,
+    crate::support::Follows,
+    crate::support::Knows,
+    crate::support::Tethered
+);
+
+#[test]
+fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome {
+    let mut changed = t3dd_ecs::TypeRegistry::new();
+    changed.declare(&t3dd_ecs::spatial::SPATIAL_TYPES);
+    changed.declare(&SWITCHED);
+    changed.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
+    let mut bench = Bench::publishing(changed)?;
+    let stamp = bench.world.types().stamp();
+    let code = bench.refusal("world.types.reload", "{}")?;
+    assert_eq!(code, "ecs.rekey_refused", "never `rekeyed: false`");
+    assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
     Ok(())
 }

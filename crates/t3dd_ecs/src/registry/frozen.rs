@@ -148,47 +148,6 @@ impl TypeRegistry {
         types + others
     }
 
-    /// Whether these declarations give `frozen` again: the same types, resources and events,
-    /// by their stable names, of the same shapes and versions. A reload that changes nothing
-    /// then gives no new key (`world.types.reload`), without a freeze.
-    pub(crate) fn same_as(&self, frozen: &FrozenTypes) -> bool {
-        let mut declared: Vec<(&str, u64, u32)> = self
-            .sets
-            .iter()
-            .flat_map(|set| set.components.iter().map(|decl| decl.desc))
-            .chain(self.resource_sets.iter().flat_map(|set| {
-                set.resources
-                    .iter()
-                    .map(|decl| decl.desc)
-                    .chain(set.events.iter().map(|decl| decl.desc))
-            }))
-            .map(|desc| (desc.stable_name, desc.shape_hash, desc.version))
-            .collect();
-        let resources = frozen.resources();
-        let events = frozen.events();
-        let mut held: Vec<(&str, u64, u32)> = frozen
-            .entries
-            .iter()
-            .map(|entry| entry.decl.desc)
-            .chain(
-                resources
-                    .keys()
-                    .filter_map(|key| resources.decl(key))
-                    .map(|decl| decl.desc),
-            )
-            .chain(
-                events
-                    .keys()
-                    .filter_map(|key| events.decl(key))
-                    .map(|decl| decl.desc),
-            )
-            .map(|desc| (desc.stable_name, desc.shape_hash, desc.version))
-            .collect();
-        declared.sort_unstable();
-        held.sort_unstable();
-        declared == held
-    }
-
     /// The resources and the events, frozen: each stable name in its module, keys in the
     /// order of the declarations.
     fn freeze_resources(&self) -> Result<(FrozenResources, FrozenEvents), EcsError> {

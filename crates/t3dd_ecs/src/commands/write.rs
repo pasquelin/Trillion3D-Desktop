@@ -11,7 +11,7 @@ use crate::commands::forms::{
     RelationResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult, TypesReloadResult,
 };
 use crate::commands::observe::{
-    chain_place, destroyed_and_detached, link_state, pair_of, parent_move, payload_of,
+    chain_place, destruction, link_state, pair_of, parent_move, payload_of,
 };
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::entity::EntityHandle;
@@ -20,52 +20,102 @@ use crate::identity::WorldSeed;
 use crate::registry::frozen::TypeRegistry;
 use crate::spatial::{ChildPlace, GlobalPlacement, Placement};
 
-/// `entity.destroy`: every entity checked and every detached child given its place in the world
-/// first, then the children detached, then the entities destroyed leaves first, each before
-/// its parent. The result counts them and lists at most `limit` of each.
+/// `entity.destroy`: everything decided and checked first (`destruction`), then the children
+/// detached, each given its place in the world, then the entities destroyed, deepest first. The
+/// result counts what went, those a link took with them included, and lists at most `limit` of
+/// each.
 pub(crate) fn entity_destroy(
     world: &mut World,
     args: &EntityDestroyArgs,
     limit: usize,
 ) -> Result<EntityDestroyResult, CommandError> {
-    let (destroyed, detached) = destroyed_and_detached(&world.cells, args)?;
-    let tolerance = world.spatial_rules().map_err(refused)?.shear_tolerance;
-    let mut places = Vec::with_capacity(detached.len());
-    for &child in &detached {
-        places.push(local_keeping_place(&world.cells, child, None, tolerance)?);
+    let decided = destruction(&world.cells, args)?;
+    let mut places = Vec::with_capacity(decided.detached.len());
+    if !decided.detached.is_empty() {
+        let tolerance = world.spatial_rules().map_err(refused)?.shear_tolerance;
+        for &(child, parent) in &decided.detached {
+            places.push(match world.cells.placement_of(child).map_err(refused)? {
+                Some(local) => {
+                    let global = match parent {
+                        Some(frame) => frame.then_local(&local),
+                        None => GlobalPlacement::of_root(&local),
+                    };
+                    Some(placement_keeping(global, None, tolerance).0)
+                }
+                None => None,
+            });
+        }
     }
-    for (&child, place) in detached.iter().zip(places) {
+    for (&(child, _), place) in decided.detached.iter().zip(places) {
         world
             .set_parent_now(child, None, ChildPlace::Last)
             .map_err(refused)?;
-        if let Some((local, _)) = place {
+        if let Some(local) = place {
             world.insert_now(child, local).map_err(refused)?;
         }
     }
+    let live = |world: &World| -> Result<u32, CommandError> {
+        Ok(world.cells.entities().map_err(refused)?.live())
+    };
+    let before = live(world)?;
     let mut gone = Vec::new();
-    let mut count = 0_u64;
-    for &entity in destroyed.iter().rev() {
+    for &entity in &decided.destroyed {
         // An entity a cascade of links took already is gone with it.
         if world.contains(entity) {
             world.destroy_now(entity).map_err(refused)?;
-            count += 1;
             if gone.len() < limit {
                 gone.push(entity_text(entity));
             }
         }
     }
-    let more = u64::try_from(gone.len()).unwrap_or(u64::MAX) < count || detached.len() > limit;
+    let count = u64::from(before.saturating_sub(live(world)?));
+    let detached_count = u64::try_from(decided.detached.len()).unwrap_or(u64::MAX);
     Ok(EntityDestroyResult {
         destroyed_count: count,
+        more: u64::try_from(gone.len()).unwrap_or(u64::MAX) < count
+            || decided.detached.len() > limit,
         destroyed: gone,
-        detached_count: u64::try_from(detached.len()).unwrap_or(u64::MAX),
-        detached: detached
+        detached_count,
+        detached: decided
+            .detached
             .iter()
             .take(limit)
-            .map(|&child| entity_text(child))
+            .map(|&(child, _)| entity_text(child))
             .collect(),
-        more,
     })
+}
+
+/// The placement local to the parent of frame `frame` (its place in the world and the inverse
+/// of its linear part; the world for none) that puts a child at `global` in the world, and
+/// whether only near (the parent shears it: the nearest rotation and scale).
+fn placement_keeping(
+    global: GlobalPlacement,
+    frame: Option<(GlobalPlacement, Affine)>,
+    tolerance: f64,
+) -> (Placement, bool) {
+    let (linear, position) = match frame {
+        Some((frame, inverse)) => {
+            let [x, y, z] = global.position.relative_to(frame.position).to_array();
+            let [x, y, z] = inverse
+                .transform_vector(Vec3A::new(x, y, z))
+                .store()
+                .to_array();
+            (
+                inverse.linear().mul_mat3(global.linear),
+                WorldPosition::from_array([f64::from(x), f64::from(y), f64::from(z)]),
+            )
+        }
+        None => (global.linear, global.position),
+    };
+    let parts = linear.to_scale_rotation(tolerance);
+    (
+        Placement {
+            position,
+            rotation: parts.rotation,
+            scale: parts.scale,
+        },
+        parts.sheared,
+    )
 }
 
 /// The placement local to the parent of frame `frame` (its place in the world and the inverse
@@ -85,29 +135,7 @@ fn local_keeping_place(
     let Some(global) = chain_place(cells, child)? else {
         return Ok(None);
     };
-    let (linear, position) = match frame {
-        Some((frame, inverse)) => {
-            let [x, y, z] = global.position.relative_to(frame.position).to_array();
-            let [x, y, z] = inverse
-                .transform_vector(Vec3A::new(x, y, z))
-                .store()
-                .to_array();
-            (
-                inverse.linear().mul_mat3(global.linear),
-                WorldPosition::from_array([f64::from(x), f64::from(y), f64::from(z)]),
-            )
-        }
-        None => (global.linear, global.position),
-    };
-    let parts = linear.to_scale_rotation(tolerance);
-    Ok(Some((
-        Placement {
-            position,
-            rotation: parts.rotation,
-            scale: parts.scale,
-        },
-        parts.sheared,
-    )))
+    Ok(Some(placement_keeping(global, frame, tolerance)))
 }
 
 /// `entity.set_parent`: decided and checked first; a child at its own place already changes
@@ -229,13 +257,21 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
     })
 }
 
-/// `world.types.reload`: declarations that give the world's types again, of the same shapes,
-/// change nothing and renumber nothing.
+/// `world.types.reload`: a freeze of the declarations that gives every type of the world its
+/// key again, with the same declaration, changes nothing and renumbers nothing.
 pub(crate) fn types_reload(
     world: &mut World,
     declared: &TypeRegistry,
 ) -> Result<TypesReloadResult, CommandError> {
-    if declared.same_as(world.types()) {
+    let frozen = declared.freeze().map_err(refused)?;
+    // A freeze in which every type keeps its key, none added, none forgotten, and no
+    // declaration refused: nothing to renumber. Any other goes to `rekey`, which renumbers or
+    // refuses (a declaration changed at the same shape: `DeclarationChanged`).
+    if world
+        .types()
+        .key_map_to(&frozen)
+        .is_ok_and(|map| map.is_identity())
+    {
         return Ok(TypesReloadResult {
             rekeyed: false,
             types: u32::try_from(world.types().len()).unwrap_or(u32::MAX),
@@ -243,7 +279,6 @@ pub(crate) fn types_reload(
             log_records: 0,
         });
     }
-    let frozen = declared.freeze().map_err(refused)?;
     let report = world.rekey(&frozen).map_err(refused)?;
     Ok(TypesReloadResult {
         rekeyed: true,

@@ -22,8 +22,8 @@ mod write;
 
 pub use declared::SET;
 pub use forms::{
-    ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeListArgs, ChangeListResult,
-    ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,
+    ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeCursor, ChangeListArgs,
+    ChangeListResult, ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,
     ComponentListResult, ComponentRow, EntityDestroyArgs, EntityDestroyResult, EntityListArgs,
     EntityListResult, EntitySearchArgs, EntitySearchResult, FieldRow, FingerprintArgs,
     FingerprintResult, FingerprintRow, RandomSetArgs, RandomSetResult, RelationArgs,

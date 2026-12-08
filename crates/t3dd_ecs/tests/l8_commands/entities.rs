@@ -489,3 +489,49 @@ fn the_hierarchy_is_changed_by_set_parent_only() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn destroy_goes_deepest_first_and_counts_a_cascade() -> Outcome {
+    let mut bench = Bench::new()?;
+    let root = bench.spawn(at(0.0, 0.0, 1.0), None)?;
+    let child = bench.spawn(at(1.0, 0.0, 1.0), Some(root))?;
+    let leaf = bench.spawn(at(1.0, 0.0, 1.0), Some(child))?;
+    // Named the root first: the leaf, deeper, goes first.
+    let plan = bench.plan(
+        "entity.destroy",
+        &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(leaf)),
+    )?;
+    assert_eq!(plan.changes[0], format!("destroy {}", text(leaf)));
+    let done: EntityDestroyResult = bench.call(
+        "entity.destroy",
+        &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(leaf)),
+    )?;
+    assert_eq!(done.destroyed, vec![text(leaf), text(root)]);
+    assert_eq!(done.detached, vec![text(child)]);
+    // A source tethered to a target goes with it, and is counted.
+    let target = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+    let source = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    let tethered = bench
+        .world
+        .types()
+        .key_of::<crate::support::Tethered>()
+        .ok_or("declared")?;
+    bench
+        .world
+        .relate_now(tethered, source, target, &crate::support::Tethered)?;
+    let cascade: EntityDestroyResult = bench.call(
+        "entity.destroy",
+        &format!(r#"{{"entities":["{}"]}}"#, text(target)),
+    )?;
+    assert_eq!(cascade.destroyed_count, 2);
+    assert!(!bench.world.contains(source));
+    assert!(
+        cascade.more,
+        "the source the cascade took is counted, not listed"
+    );
+    Ok(())
+}

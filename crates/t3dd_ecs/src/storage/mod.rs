@@ -380,6 +380,16 @@ impl Stores {
         self.cell(key)?.exclusive()
     }
 
+    /// Whether the store of `key`, when it has one, could be taken in exclusive mode now:
+    /// `Busy` when it is borrowed. Taken and given back at once: what a command checks before
+    /// its first write, so that a refusal leaves the world as it was.
+    pub(crate) fn writable(&self, key: ComponentKey) -> Result<(), EcsError> {
+        if self.has_store(key) {
+            drop(self.store_mut(key)?);
+        }
+        Ok(())
+    }
+
     /// The layouts, shared, without waiting.
     fn layouts(&self) -> Result<AtomicRef<'_, Vec<ArchetypeLayout>>, EcsError> {
         self.layouts.shared()

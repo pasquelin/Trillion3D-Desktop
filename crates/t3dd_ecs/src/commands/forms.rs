@@ -512,8 +512,20 @@ pub struct ChangeListArgs {
     /// `link_target`) is never cut: a page may end one record past it.
     #[reflect(range(0..=PAGE_MAX), unit = "count(records)")]
     pub limit: u32,
-    /// The records the filter keeps after `after` already read: the `next` of the page before.
-    pub cursor: Option<u64>,
+    /// Where the page starts: the `next` of the page before, which `after` then no longer
+    /// bounds; the first record after `after` when absent.
+    pub cursor: Option<ChangeCursor>,
+}
+
+/// A place in the structure log: the record of rank `rank` among those of `version`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.change_cursor", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeCursor {
+    /// The version of the world.
+    pub version: u64,
+    /// The rank among the records of that version.
+    pub rank: u32,
 }
 
 /// One record of the structure log.
@@ -542,9 +554,9 @@ pub struct ChangeRow {
 pub struct ChangeListResult {
     /// The records, in the order they were made.
     pub records: Vec<ChangeRow>,
-    /// The cursor of the next page, with the same `after`; none on the last. The records a page
-    /// skips are counted from `after`: a version is never cut in two pages that miss a record.
-    pub next: Option<u64>,
+    /// Where the next page starts, in the log: the cursor of the next call; none on the last. A
+    /// version cut between two pages loses no record and gives none twice.
+    pub next: Option<ChangeCursor>,
     /// The first version lost to the log, when versions after `after` are no longer kept: the
     /// whole world is then to be read again.
     pub gap_start: Option<u64>,

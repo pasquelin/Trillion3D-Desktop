@@ -13,7 +13,13 @@ fn component_list_and_describe() -> Outcome {
     let names: Vec<&str> = game.types.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["game.follows", "game.health", "game.knows", "game.visible"]
+        vec![
+            "game.follows",
+            "game.health",
+            "game.knows",
+            "game.tethered",
+            "game.visible"
+        ]
     );
     let visible = game
         .types

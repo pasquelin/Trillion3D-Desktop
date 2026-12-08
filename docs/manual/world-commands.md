@@ -45,11 +45,12 @@ t3dd call entity.relation.list '{"entity":"4v1","side":"target","limit":50}'
 t3dd call world.change.list '{"after":"1200","kinds":["create","destroy"],"limit":100}'
 ```
 
-`world.change.list` pages by a cursor counted in records from `after`: keep the same
-`after` and give the `next` of a page as its `cursor`. Many records may share one version;
-the cursor never loses one between two pages. A record of a link (`relate`, `unrelate`) is
-always followed by its `link_target`, which names the target: a filter on `kinds` keeps it
-with its link, and a page never ends between the two.
+`world.change.list` pages by a place in the log: the `next` of a page, a version and a rank
+among the records of that version, is the `cursor` of the next call. Many records may share
+one version; the cursor never loses one between two pages, and a page never reads the pages
+before it again. A record of a link (`relate`, `unrelate`) is always followed by its
+`link_target`, which names the target: a filter on `kinds` keeps it with its link, and a page
+never ends between the two; `kinds: ["link_target"]` keeps the targets alone.
 
 When `world.change.list` answers `gap_start` and `gap_end`, the log no longer keeps the
 records of those versions: read the world again (`entity.list`) rather than trust the records
@@ -72,13 +73,13 @@ that two machines whose handles differ compare equal.
 
 | Command | What it does | What puts it back |
 |---------|--------------|-------------------|
-| `entity.destroy` | destroys entities with their links, each tree from its leaves; with `recursive`, their whole trees; otherwise their children are detached and keep their place in the world; the result counts the entities destroyed and detached and lists a page of each (`more` when the lists are shorter than the counts) | nothing: a destroyed entity does not come back with its handle; change the scene document to keep a step of undo |
+| `entity.destroy` | destroys entities with their links, the deepest first, each before its parent; with `recursive`, their whole trees; otherwise their children are detached and keep their place in the world; the result counts the entities destroyed (those a link destroys with its target included) and detached and lists a page of each (`more` when the lists are shorter than the counts) | nothing: a destroyed entity does not come back with its handle; change the scene document to keep a step of undo |
 | `entity.set_parent` | gives an entity a parent at `position` among its children (the last when absent), or none; with `keep_global`, it keeps its place in the world | the same command with `parent_before` and `position_before` from its result |
 | `entity.relation.add` | links a source to a target; for a type of one target, the pair to the old target is replaced | `entity.relation.remove`, then `entity.relation.add` with `replaced_target` from its result |
 | `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
-| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that are those of the world already (same names, same shapes) change nothing (`rekeyed: false`) | nothing to put back: the world is the same, under new keys |
+| `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that give every type its key again with the same declaration change nothing (`rekeyed: false`); a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
 
 Every one of them takes `dry_run`: the answer is then the plan of what the call would do, and
 nothing changes; the plan refuses what the call would refuse. A call checks everything before

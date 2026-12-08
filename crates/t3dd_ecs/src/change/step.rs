@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
-use crate::change::log::{LogRead, LogReaderId};
+use crate::change::log::{LogPosition, LogRead, LogReaderId};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -951,26 +951,32 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        self.log_since_while(since, &mut |version, record| {
-            f(version, record);
-            true
-        })
+        self.log_from_while(
+            LogPosition {
+                version: WorldVersion(since.0.saturating_add(1)),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
     }
 
-    /// `log_since`, which stops at the first record `f` answers `false` to (a page of
-    /// `world.change.list` read whole).
-    pub(crate) fn log_since_while(
+    /// The structure log from `at` (`StructureLog::read_from_while`), which stops at the first
+    /// record `f` answers `false` to: a page of `world.change.list`, resumed at its position.
+    pub(crate) fn log_from_while(
         &self,
-        since: WorldVersion,
+        at: LogPosition,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
     ) -> Result<LogRead, EcsError> {
-        let mut read = self.log.shared()?.read_since_while(since, f);
+        let mut read = self.log.shared()?.read_from_while(at, f);
         // Records that could not be written while the log was read elsewhere are a gap too.
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
-        if since.0.saturating_add(1) < unwritten {
+        if at.version.0 < unwritten {
             let end = read.gap.map_or(unwritten, |gap| gap.end.0.max(unwritten));
             read.gap = Some(VersionRange {
-                start: WorldVersion(since.0.saturating_add(1)),
+                start: at.version,
                 end: WorldVersion(end),
             });
         }

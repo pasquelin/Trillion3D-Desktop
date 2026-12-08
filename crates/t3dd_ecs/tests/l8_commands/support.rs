@@ -56,8 +56,15 @@ impl RelationOrder for Knows {
     }
 }
 
+/// What an entity is tethered to: one target, the source destroyed with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "game.tethered")]
+#[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
+pub struct Tethered;
+
 /// The types of the game of the tests.
-pub static GAME: t3dd_ecs::ComponentSet = component_set!(game: Health, Visible, Follows, Knows);
+pub static GAME: t3dd_ecs::ComponentSet =
+    component_set!(game: Health, Visible, Follows, Knows, Tethered);
 
 /// The types the tests declare, in this order: the module `spatial`, then the game.
 pub fn declared() -> TypeRegistry {
