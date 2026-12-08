@@ -30,7 +30,7 @@ use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch}
 use crate::diff::tree::{
     COMPARED_SIDES, EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk,
 };
-use crate::document::walk::each_handle_at;
+use crate::document::walk::{each_handle_at, unexpected_refusal};
 use crate::format::syntax::tree::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds};
 
@@ -294,7 +294,6 @@ impl ProjectionDiff {
             )
             .ok()?;
         }
-        let marks = (self.document.mark(), self.world.mark());
         // A value the writer refuses leaves its tree as it was. The world side resolves each
         // reference once, while it is written, an entity without identity by a stand-in, which
         // `used` reports.
@@ -313,10 +312,11 @@ impl ProjectionDiff {
         // (`ComponentWriter::write_component` refuses any other kind, the whole component then
         // said `Unwritable` above): the first piece of a path is one of its own fields.
         if stand_in.used.get() {
-            let mark = self.unidentified.len();
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
-            let walked = each_handle_at(
+            // Read above with fresh verdicts, which refuse exactly what this walk refuses:
+            // never refused here.
+            unexpected_refusal(each_handle_at(
                 &*held,
                 (&mut ReferenceJudgments::new(), &mut self.path),
                 &mut |handle, path| {
@@ -329,14 +329,7 @@ impl ProjectionDiff {
                         unidentified.push((desc.stable_name, field.name));
                     }
                 },
-            );
-            // Read above to its depth: never refused; were it, nothing of the component kept.
-            if walked.is_err() {
-                self.unidentified.truncate(mark);
-                self.document.rewind(marks.0);
-                self.world.rewind(marks.1);
-                return None;
-            }
+            ));
         }
         Some(())
     }

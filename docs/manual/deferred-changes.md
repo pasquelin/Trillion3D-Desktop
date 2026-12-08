@@ -119,7 +119,9 @@ frozen: for each type, the parts of it that can hold a reference. A part that ca
 of numbers, a structure of numbers) is never looked at, whatever its length. A value whose
 reference lies deeper than a path to a field can name (31 bytes of ranks: a field, an item
 of a list or a variant and its field take one byte each, two past rank 127; an optional value
-takes none) is refused whole and counted in `refused` and in
+takes none), or whose walk would enter more values nested one in another than the bound
+admits (31 × (1 + `ecs.deferred.reference_depth`), 527 at the default: the bound of the
+stack of a walk), is refused whole and counted in `refused` and in
 `world.status().values_refused`, its pending handle given back, with a `world.value_refused`
 warning in the journal: no change by a path (`set_ref`, a save, the replication) could ever
 name that reference. The count is one per record: a `create_n` whose model is refused

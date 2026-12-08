@@ -3,7 +3,7 @@
 
 use t3dd_reflect::{ReflectError, Reflected};
 
-use super::reference_table::{STACK_LOWEST, TABLE_WALKED, TABLES_MADE};
+use super::reference_table::{DESCRIPTIONS_WALKED, STACK_LOWEST, TABLE_WALKED, TABLES_MADE};
 use super::values::{deepest_frames, map_entity_references};
 use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
@@ -575,6 +575,135 @@ fn table_world() -> Result<(World, crate::WriterId), EcsError> {
     Ok((world, writer))
 }
 
+/// The entities that hold a `T` in `world`.
+fn holders_of<T: Component + Reflected>(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
+    let mut state = crate::query::QueryState::<&T>::new(world.types())?;
+    let since = world.version();
+    let mut found = Vec::new();
+    world
+        .query(&mut state, since)?
+        .for_each_chunk(|view| found.extend_from_slice(view.entities()))?;
+    Ok(found)
+}
+
+/// One application of a step of the plan: eight twigs that name an entity created in the
+/// same block, and a knot refused for its depth (its handle given back, a line in the
+/// journal); the application alone measured, its allocations counted. The entities made are
+/// destroyed after it, so that each round finds the world as the one before left it.
+fn applied_round(
+    world: &mut World,
+    writer: crate::WriterId,
+    deep: &Knot,
+) -> Result<(crate::ApplyReport, u64), EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        let made = deferred.create(&mut ReflectedValues(&[(
+            Numbers::DECL,
+            &Numbers::default(),
+        )]));
+        let pending = crate::deferred::lanes::pending_handle_of(made.rank());
+        for _ in 0..8 {
+            deferred.create(&mut ReflectedValues(&[(
+                Twig::DECL,
+                &twig(0, Some(pending)),
+            )]));
+        }
+        deferred.create(&mut ReflectedValues(&[(Knot::DECL, deep)]));
+    })?;
+    let mut applied = Err(EcsError::Busy);
+    let allocations =
+        allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    let report = applied?;
+    for entity in holders_of::<Twig>(world)?
+        .into_iter()
+        .chain(holders_of::<Numbers>(world)?)
+    {
+        world.destroy_now(entity)?;
+    }
+    Ok((report, allocations))
+}
+
+/// The application of a step whose values hold references allocates nothing once warm: the
+/// plan replaces their pending entities through the table, refuses a record for its depth,
+/// gives its handle back and says it in the journal, without an allocation.
+#[test]
+fn an_application_with_references_allocates_nothing_once_warm() -> Result<(), EcsError> {
+    let (mut world, writer) = table_world()?;
+    // The round `table_world` began, closed.
+    world.write_queued_now()?;
+    let deep = knot(15, knot_targets(0, EntityHandle::DANGLING));
+    for _ in 0..40 {
+        applied_round(&mut world, writer, &deep)?;
+    }
+    let (report, allocations) = applied_round(&mut world, writer, &deep)?;
+    assert_eq!((report.created, report.refused), (9, 1));
+    assert_eq!(allocations, 0);
+    Ok(())
+}
+
+/// A batch of `rows` rows of `T`, each naming the row after it (the last the first) when
+/// `named` gives the value of a row from the handle of the row it names.
+fn named_batch<T: Component + Reflected>(
+    world: &World,
+    rows: u32,
+    named: &dyn Fn(EntityHandle) -> T,
+) -> Result<CreationBatch, EcsError> {
+    let types = world.types().clone();
+    let key = key::<T>(&types)?;
+    let mut batch = CreationBatch::new(&types);
+    let section = batch.section(&[key])?;
+    for row in 0..rows {
+        let next = batch.local_reference(section, (row + 1) % rows)?;
+        batch.column(section, key)?.push_reflected(&named(next))?;
+    }
+    batch.group(&[(section, 0, rows)])?;
+    Ok(batch)
+}
+
+/// The allocations of the application of `batch`, of rows of `T`; the entities made are
+/// destroyed after it, so that each application finds the stores as the one before left them.
+fn batch_allocations<T: Component + Reflected>(
+    world: &mut World,
+    mut batch: CreationBatch,
+) -> Result<u64, EcsError> {
+    let mut applied = Err(EcsError::Busy);
+    let allocations = allocation_counter::measure(|| {
+        applied = world.apply_creation_batch(&mut batch, BatchOrigin::World);
+    })
+    .count_total;
+    applied?;
+    for entity in holders_of::<T>(world)? {
+        world.destroy_now(entity)?;
+    }
+    Ok(allocations)
+}
+
+/// The replacement of the local references of a batch (`resolve_row`) allocates nothing: a
+/// batch of rows that name each other allocates no more to apply than the same rows that name
+/// nobody.
+#[test]
+fn the_references_of_a_batch_are_replaced_without_an_allocation() -> Result<(), EcsError> {
+    const ROWS: u32 = 64;
+    let (mut world, _) = table_world()?;
+    // The same rows, naming each other or not: the same type, the same archetype, the same
+    // stores, every row walked; only the references written differ. The stores and the tables
+    // of the world still grow, now and then, over the first applications: the fewest
+    // allocations of each kind over the last rounds are compared.
+    let (mut with_references, mut without) = (u64::MAX, u64::MAX);
+    for round in 0..12 {
+        let named = named_batch(&world, ROWS, &|next| twig(0, Some(next)))?;
+        let named = batch_allocations::<Twig>(&mut world, named)?;
+        let unnamed = named_batch(&world, ROWS, &|_| twig(0, None))?;
+        let unnamed = batch_allocations::<Twig>(&mut world, unnamed)?;
+        if round >= 8 {
+            with_references = with_references.min(named);
+            without = without.min(unnamed);
+        }
+    }
+    assert_eq!(with_references, without);
+    Ok(())
+}
+
 /// The values of `T` in `world`.
 fn all_of<T: Component + Reflected + Clone>(world: &mut World) -> Result<Vec<T>, EcsError> {
     let mut state = crate::query::QueryState::<&T>::new(world.types())?;
@@ -658,6 +787,59 @@ fn a_reference_to_a_creation_refused_after_it_is_stale() -> Result<(), EcsError>
         .ok_or(EcsError::NoSuchRow)?;
     assert_ne!(named, EntityHandle::DANGLING);
     assert!(world.cells.entities()?.locate(named).is_err(), "stale");
+    Ok(())
+}
+
+/// A creation of many from a model refused for its depth counts once, as one record: one in
+/// `refused`, one in `values_refused`, every handle of it given back.
+#[test]
+fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
+    let (mut world, writer) = table_world()?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create_n(
+            &mut ReflectedValues(&[(Knot::DECL, &knot(15, knot_targets(0, handle(1))))]),
+            5,
+        );
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (0, 1));
+    assert_eq!(world.status()?.values_refused, 1);
+    assert_eq!(world.cells.entities()?.reserved(), 0);
+    Ok(())
+}
+
+/// The descriptions the types of a freeze reach, by address, each once, the references left
+/// out: what `Reached::of` walks.
+fn distinct_descriptions(types: &FrozenTypes) -> u64 {
+    let mut seen = std::collections::HashSet::new();
+    let mut ahead: Vec<&'static t3dd_reflect::TypeDesc> = types
+        .keys()
+        .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
+        .collect();
+    while let Some(desc) = ahead.pop() {
+        if super::values::is_reference(desc) || !seen.insert(core::ptr::from_ref(desc).addr()) {
+            continue;
+        }
+        ahead.extend(super::values::fields_of(desc).map(t3dd_reflect::FieldDesc::type_desc));
+    }
+    u64::try_from(seen.len()).unwrap_or(u64::MAX)
+}
+
+static SHARED_TYPES: ComponentSet = ComponentSet {
+    module: "table",
+    components: &[Plain::DECL, Pointed::DECL],
+};
+
+/// One walk serves every type of a freeze (docs/design/ecs.md amendment 25 points 27 and 29
+/// (a)): each description is walked once, the common part two types hold among them, never
+/// once per type that holds it.
+#[test]
+fn a_shared_description_is_walked_once() -> Result<(), EcsError> {
+    DESCRIPTIONS_WALKED.take();
+    let types = types_of(&[&SHARED_TYPES])?;
+    let walked = DESCRIPTIONS_WALKED.take();
+    // The common part reached by both types is counted once among the distinct ones.
+    assert_eq!(walked, distinct_descriptions(&types));
     Ok(())
 }
 

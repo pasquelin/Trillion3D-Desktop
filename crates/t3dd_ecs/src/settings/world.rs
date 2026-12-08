@@ -502,7 +502,7 @@ pub struct EcsDeferredSettings {
     /// whatever the depth.
     #[reflect(range(REFERENCE_DEPTH_LEAST..=REFERENCE_DEPTH_MOST), unit = "count(levels)")]
     #[setting(default = REFERENCE_DEPTH_DEFAULT, machine = none,
-              origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more",
+              origin = "reasoning: the descriptions of the components nest a few levels; past 16, the cost is one walk of the values more; a walk of the references refuses a value past 31 × (1 + this depth) values nested, 527 at 16",
               writer = author,
               takes_effect = build(reason = "the walks of the references read the depth compiled in, never a setting of a world"))]
     pub reference_depth: u64,

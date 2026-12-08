@@ -315,6 +315,8 @@ impl CreationBatch {
         key: ComponentKey,
     ) -> Result<(&mut dyn DetachedColumn, &ReferenceTable), EcsError> {
         self.filling()?;
+        // Not `section_mut`: it borrows the whole batch, and the table is read from its types
+        // beside the column; the two fields are taken apart here.
         let Self {
             types, sections, ..
         } = self;

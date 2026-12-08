@@ -118,6 +118,8 @@ impl Reached {
             if is_reference(desc) || ranks.contains_key(&address(desc)) {
                 continue;
             }
+            #[cfg(test)]
+            DESCRIPTIONS_WALKED.set(DESCRIPTIONS_WALKED.get().saturating_add(1));
             ranks.insert(address(desc), rank_of(met.len()));
             met.push(desc);
             ahead.extend(fields_of(desc).map(FieldDesc::type_desc));
@@ -169,17 +171,24 @@ impl Reached {
     /// of a path to it: with `FIELD_PATH_BYTES`, a reference no path can ever name
     /// (docs/design/ecs.md amendment 42 point (g)). The shortest ways from `top`, by the order
     /// of their bytes (a heap), each description settled once, the answer given at the first
-    /// reference past `bound`; `ways`, the room of the walk, kept from one type to the next.
+    /// reference past `bound`; `ways`, the room of the walk, kept from one type to the next,
+    /// only the ranks a walk touched set back for the next.
     fn names_past(&self, top: &'static TypeDesc, bound: usize, ways: &mut Ways) -> bool {
         let Some(root) = self.rank(top) else {
             return false;
         };
-        let (best, ahead) = ways;
-        best.clear();
+        let (best, ahead, touched) = ways;
+        for &rank in touched.iter() {
+            if let Some(slot) = best.get_mut(at(rank)) {
+                *slot = usize::MAX;
+            }
+        }
+        touched.clear();
         best.resize(self.met.len(), usize::MAX);
         ahead.clear();
         if let Some(slot) = best.get_mut(at(root)) {
             *slot = 0;
+            touched.push(root);
         }
         ahead.push(core::cmp::Reverse((0_usize, root)));
         while let Some(core::cmp::Reverse((bytes, rank))) = ahead.pop() {
@@ -201,6 +210,9 @@ impl Reached {
                     && let Some(known) = best.get_mut(at(next))
                     && far < *known
                 {
+                    if *known == usize::MAX {
+                        touched.push(next);
+                    }
                     *known = far;
                     ahead.push(core::cmp::Reverse((far, next)));
                 }
@@ -211,10 +223,11 @@ impl Reached {
 }
 
 /// The room of a walk of the shortest ways (`Reached::names_past`): the fewest bytes known to
-/// each description met, by rank, and the ways ahead, fewest bytes first.
+/// each description met, by rank; the ways ahead, fewest bytes first; the ranks given bytes.
 type Ways = (
     Vec<usize>,
     std::collections::BinaryHeap<core::cmp::Reverse<(usize, u32)>>,
+    Vec<u32>,
 );
 
 /// The parts of `desc`, each with the fewest bytes a path to it takes from a value of `desc`:
@@ -282,9 +295,9 @@ impl ReferenceTable {
         for &top in tops.iter().flatten() {
             if reached.holds(top) && reached.names_past(top, FIELD_PATH_BYTES, &mut ways) {
                 t3dd_journal::journal!(
-                    warn,
+                    error,
                     "ecs",
-                    "reflect.path_too_long: the type {} holds a reference to an entity farther than a path to a field can name",
+                    "reflect.path_too_long: the type {} holds a reference to an entity farther than a path to a field can name (31 bytes of ranks, a field one byte, two past rank 127); the types are not frozen: bring the reference within 31 bytes of a path from the component, fewer structures nested above it",
                     top.stable_name
                 );
                 return Err(EcsError::Reflect(ReflectError::PathTooLong));
@@ -538,6 +551,9 @@ impl ReferenceTable {
 
 #[cfg(test)]
 std::thread_local! {
+    /// The descriptions `Reached::of` walked on this thread, each once.
+    pub(super) static DESCRIPTIONS_WALKED: core::cell::Cell<u64> =
+        const { core::cell::Cell::new(0) };
     /// The tables made on this thread (`ReferenceTable::of`).
     pub(super) static TABLES_MADE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The values the walks of the table entered on this thread.

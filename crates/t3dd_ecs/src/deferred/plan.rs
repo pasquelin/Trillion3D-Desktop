@@ -1198,11 +1198,13 @@ impl Planner<'_> {
             Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
                 // A range out of the lane is refused by the plan of the record.
                 let named = item_range(cx.items, items, count).unwrap_or(&[]);
-                let mut refused = false;
+                // The first value refused refuses the record: the others need no walk.
                 for item in named {
-                    refused |= self.resolve_value(cx, item.key, item.index)?;
+                    if self.resolve_value(cx, item.key, item.index)? {
+                        return Ok(true);
+                    }
                 }
-                Ok(refused)
+                Ok(false)
             }
             Op::Insert { key, index, .. }
             | Op::Relate { key, index, .. }

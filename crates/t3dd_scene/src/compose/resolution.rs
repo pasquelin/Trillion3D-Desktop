@@ -19,7 +19,7 @@ use crate::compose::overrides::{
     NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
 };
 use crate::document::values::{Level, ValueReader};
-use crate::document::walk::{each_handle_at, renumber as renumber_references};
+use crate::document::walk::{each_handle_at, renumber as renumber_references, renumber_held};
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::scalars::{push_ascii, write_key};
 use crate::format::syntax::{SourceTree, TableKind};
@@ -220,8 +220,7 @@ struct IdentityMarks {
 pub(crate) enum Compaction {
     /// The values used kept, the others gone.
     Kept,
-    /// A row out of its column, or a value whose reference lies deeper than a path can name
-    /// (never one a text gives: its reader writes by paths): the values are forgotten.
+    /// A row out of its column: the values are forgotten.
     RowAstray,
     /// Columns of another freeze: the values and their columns are forgotten.
     OtherFreeze,
@@ -462,16 +461,14 @@ impl Resolution {
                     numbers: &mut *numbers,
                 };
                 let old = &*value_refs;
-                let renumbered = renumber_references(value, holds, &mut |handle| {
+                // A value decoded from a text, written by paths: never refused for its depth.
+                renumber_held(value, holds, &mut |handle| {
                     (handle.generation() == VALUE_REFERENCE)
                         .then(|| old.get(handle.index() as usize).copied())
                         .flatten()
                         .and_then(|id| numbered.handle_of(id))
                         .unwrap_or(handle)
                 });
-                if renumbered.is_err() {
-                    return Compaction::RowAstray;
-                }
             }
         }
         decoded.retain_renumbered();
