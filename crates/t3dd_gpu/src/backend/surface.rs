@@ -435,6 +435,9 @@ pub struct SurfaceCounters {
     pub replaced_images: u64,
     /// Times replaced in the full history.
     pub overwritten_times: u64,
+    /// Times lost before the realization took them: zero where the realization reads them all
+    /// itself.
+    pub lost_times: u64,
     /// Times said estimated.
     pub estimated_times: u64,
     /// Presents of an occluded window (DXGI).

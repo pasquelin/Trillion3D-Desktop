@@ -390,7 +390,7 @@ impl ReferenceSurface {
     /// Reads the times the submissions wrote into its history, the oldest slid out once full.
     fn read_times(&mut self) {
         let lost = self.chain.times_lost.swap(0, Ordering::Relaxed);
-        self.counters.overwritten_times += lost;
+        self.counters.lost_times += lost;
         while let Some(time) = self.chain.times.pop() {
             if push_presented_time(&mut self.history, self.history_images, time) {
                 self.counters.overwritten_times += 1;

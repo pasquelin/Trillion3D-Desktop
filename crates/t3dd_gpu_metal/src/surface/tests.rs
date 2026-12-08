@@ -126,6 +126,42 @@ fn a_time_finds_the_image_it_was_presented_for() {
     assert_eq!(take_pending(&mut pending, 9), Some(FrameIndex(9)));
 }
 
+/// `the_layer_counts_times_its_history_drops` (`docs/design/gpu.md` amendment 34 line 2 (d)): the
+/// realization keeps the only history; a full window that receives one time more counts the time it
+/// drops in `overwritten_times`, once per time dropped, and a time of no presentation of its own
+/// enters nothing. Fault posed: the count left to the boundary (never written here), it stays at
+/// 0, seen failing.
+#[test]
+fn the_layer_counts_times_its_history_drops() {
+    /// Fixed (test): the window of the history.
+    const WINDOW: usize = 2;
+    let gap = ClockGap { origin: 0.0 };
+    let mut book = PresentedBook::new(WINDOW, WINDOW + 2);
+    let time = |drawable_id, seconds| bridge::PresentedTime {
+        drawable_id,
+        seconds,
+        kind: bridge::PresentedKind::Shown,
+    };
+    for drawable in 0..WINDOW {
+        note_pending(&mut book.pending, drawable, FrameIndex(drawable as u64));
+        book.enter(gap, time(drawable, 1.0));
+    }
+    assert_eq!(book.overwritten, 0, "the window not full yet");
+    note_pending(&mut book.pending, WINDOW, FrameIndex(WINDOW as u64));
+    book.enter(gap, time(WINDOW, 2.0));
+    assert_eq!(book.overwritten, 1, "the full window dropped its oldest");
+    book.enter(gap, time(WINDOW + 1, 3.0));
+    assert_eq!(
+        book.overwritten, 1,
+        "a time of no presentation enters nothing"
+    );
+    let window = presented_window(&book.history, book.history_images);
+    assert_eq!(
+        window.iter().map(|time| time.frame).collect::<Vec<_>>(),
+        [FrameIndex(1), FrameIndex(2)]
+    );
+}
+
 /// The layer is described by what it announces: a format or a space it is not announced with,
 /// a mode it does not have, refused by `gpu.invalid_description`; `Immediate`, under macOS, its
 /// synchronisation with the display off. `compose` and `direct` are refused by their name.

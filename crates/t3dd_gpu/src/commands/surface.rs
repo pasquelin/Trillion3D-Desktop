@@ -177,6 +177,8 @@ mod set {
         pub(crate) replaced_images: u64,
         /// Times replaced in the full history.
         pub(crate) overwritten_times: u64,
+        /// Times lost before the realization took them.
+        pub(crate) lost_times: u64,
         /// Times said estimated.
         pub(crate) estimated_times: u64,
         /// Presents of an occluded window.
@@ -262,6 +264,7 @@ mod set {
             delegate_off_main: counters.delegate_off_main,
             replaced_images: counters.replaced_images,
             overwritten_times: counters.overwritten_times,
+            lost_times: counters.lost_times,
             estimated_times: counters.estimated_times,
             occluded: counters.occluded,
             fresh_images: counters.fresh_images,
