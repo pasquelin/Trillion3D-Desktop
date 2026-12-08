@@ -397,7 +397,17 @@ sur un résultat qui existe. Le résultat versé, effacer `bench/resultats/brut/
 
 ## Durée
 
-DURÉE_À_ÉCRIRE
+Estimée, pas mesurée. Les deux builds (`release`, LTO entière, chacun dans sa copie) ont pris
+environ 2 min 30 s ensemble pendant la passe courte d'essai, sur une machine chargée (charge des
+autres programmes vers 550 %, compilations en cours) et sous `nice -n 19` : sur une machine au
+calme, sans doute moins. Puis la pause de `bench/shared` (60 s), l'attente d'une machine calme
+(au plus 10 min par défaut), et les 20 lancements : chacun joue, pour chacune des deux formes,
+1 + 550 × 16 = 8 801 images, de l'ordre de 50 µs chacune sur la réalisation de référence (lu
+sur une passe hors mesure, machine chargée), soit de l'ordre d'une seconde par lancement, plus
+l'ouverture de deux appareils et de deux ordonnanceurs et la lecture des conditions de la machine
+autour de chacun. **En tout, de l'ordre de 4 minutes par lancement de la commande sur une machine
+au calme, jusqu'à 15 minutes si elle doit attendre le calme ; une séance après le code joue la
+commande deux fois (le contrôle, puis la mesure) : de l'ordre de 8 minutes, jusqu'à 30.**
 
 ## Pièges connus
 

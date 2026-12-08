@@ -87,7 +87,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    /// Every shape, in the order a launch plays them.
+    /// Fixed (structure): every shape, in the order a launch plays them.
     pub const ALL: [Shape; 2] = [Shape::Plain, Shape::Kept];
 
     /// Its name, as the settings and the result write it.
@@ -634,8 +634,8 @@ fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
 impl Played {
     /// The two paths of the shape as the command reads them: `<shape>-plan` and `<shape>-parts`.
     /// `readings_per_unit` is the readings of the clock one image's value sums: one for a plan,
-    /// the calls of the parts for the parts.
-    fn written(&self) -> Vec<Value> {
+    /// the calls of the parts for the parts. A lot holds `images` images.
+    fn written(&self, images: u64) -> Vec<Value> {
         let refused = self
             .refused
             .as_ref()
@@ -643,7 +643,7 @@ impl Played {
         let path = |stage: &str, values: &[f64], readings: u64| {
             json!({
                 "path": format!("{}-{stage}", self.shape.name()),
-                "units_per_lot": Value::Null,
+                "units_per_lot": images,
                 "values": values,
                 "readings_per_unit": readings,
                 "participants_seen": self.participants,
@@ -668,10 +668,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let mut paths = Vec::new();
     for &shape in &setup.shapes {
         let played = play(shape, &setup, &topology)?;
-        for mut path in played.written() {
-            path["units_per_lot"] = json!(setup.images);
-            paths.push(path);
-        }
+        paths.extend(played.written(setup.images));
     }
     let step = bench_runner::clock_step_ns(setup.clock_step_changes)
         .ok_or("the step of the clock was not read: no change asked")?;
