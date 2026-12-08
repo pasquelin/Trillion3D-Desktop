@@ -27,11 +27,12 @@ path = "src/lib.rs"
 # that submits (`SubmitTask`), the options of a device. Without option: each measured program asks
 # its own (the reference backend, the conformance suite), which Cargo adds for its build.
 t3dd_gpu = { path = "../../crates/t3dd_gpu" }
-# The scheduler the graph runs on, the topology of the machine it starts from, the line and the
-# page that topology is read with.
+# The scheduler the graph runs on, and the topology of the machine it starts from.
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 t3dd_topology = { path = "../../crates/t3dd_topology" }
-t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+# What every measured program of the scheduler shares (`bench/timed-tasks`): the topology read,
+# the base settings of a scheduler, the busy threads checked, one run of a graph.
+timed-tasks = { path = "../timed-tasks" }
 # The name of the module of the nodes.
 t3dd_base = { path = "../../crates/t3dd_base" }
 # The count of the thread of a measured program, the one the command checks too

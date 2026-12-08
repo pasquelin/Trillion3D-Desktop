@@ -17,8 +17,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    AttachedThread, Band, Count, GraphSlot, GraphSpec, NodeSpec, RunOutcome, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskPayload, ThrottleConfig, VersionBase,
+    GraphSlot, GraphSpec, NodeSpec, Scheduler, SchedulerConfig, TaskContext, TaskPayload,
 };
 use t3dd_topology::CpuTopology;
 
@@ -211,53 +210,14 @@ pub fn per_unit(took: Duration, units: u64) -> f64 {
     took.as_nanos() as f64 / units as f64
 }
 
-/// The base settings of a scheduler of the bench: `frame` workers of frame, none of service, the
-/// probe off. The rest at the declared defaults of the crate built.
-pub fn config(frame: u32) -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
-    SchedulerConfig {
-        frame_workers: Count::Set(frame),
-        service_workers: Count::Set(0),
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        ..defaults
-    }
-}
-
-/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
-/// the engine reads: the line read, else the alignment the engine is compiled with.
-pub fn machine() -> Result<CpuTopology, String> {
-    let memory =
-        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
-    let line = memory
-        .cache_line_bytes
-        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    t3dd_topology::read_topology(
-        line,
-        memory.page_bytes,
-        SchedulerConfig::default().same_level_ratio,
-    )
-    .map_err(|e| format!("the topology of the machine: {e}"))
-}
-
-/// The units of the machine `topology` lets the process run on.
-pub fn units(topology: &CpuTopology) -> u32 {
-    topology.permitted_units().len()
-}
+/// The base settings of a scheduler, the topology of the machine read on it, one run of a graph:
+/// those every measured program of the scheduler shares (`bench/timed-tasks`).
+pub use timed_tasks::{config, machine, run_once};
 
 /// Refuses `threads` busy threads past the units of the machine: a thread of the bench that waits
-/// for a core measures the system, not the scheduler (DEC-148: the units read, never assumed).
+/// for a core measures the system, not the scheduler (`timed_tasks::fits`).
 pub fn fits(threads: u64, topology: &CpuTopology, what: &str) -> Result<(), String> {
-    let units = u64::from(units(topology));
-    if threads > units {
-        return Err(format!(
-            "{what}: {threads} busy threads on a machine of {units} units; lower the workers or the \
-             posters"
-        ));
-    }
-    Ok(())
+    timed_tasks::fits(threads, topology, what, "the workers or the posters")
 }
 
 /// Starts the scheduler of a path with `config` on `topology`, and checks it: as many workers of
@@ -339,22 +299,6 @@ pub fn install(scheduler: &Scheduler, nodes: Vec<NodeSpec>) -> Result<GraphSlot,
         .install_graph(slot, bound)
         .map_err(|refused| format!("installing the graph of the bench: {}", refused.error))?;
     Ok(slot)
-}
-
-/// Runs the graph of `slot` once, in the band of a frame, and waits for its end, from the
-/// conductor: a run that does not end done stops the path.
-pub fn run_once(conductor: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
-    let ticket = conductor
-        .run_graph(slot, Band::Frame, VersionBase(0))
-        .map_err(|e| format!("a run of the bench: {e}"))?;
-    loop {
-        match conductor.wait(ticket) {
-            Ok(RunWait::Finished(RunOutcome::Done)) => return Ok(()),
-            Ok(RunWait::Finished(other)) => return Err(format!("a run ended so: {other:?}")),
-            Ok(RunWait::NotYet) => {}
-            Err(e) => return Err(format!("the wait of the conductor: {e}")),
-        }
-    }
 }
 
 /// The changes of the clock its step is read over, read from `params` with the other settings of

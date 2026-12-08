@@ -16,7 +16,9 @@ use t3dd_topology::CpuTopology;
 
 use bench_runner::pair::PROGRAM_THREADS;
 
-use crate::{Clocks, NO_SERVICE_WORKER, Reading, config, install, run_once};
+use timed_tasks::{NO_SERVICE_WORKER, fits, run_once};
+
+use crate::{Clocks, Reading, config, install};
 
 /// The names a program gives its graph: the module of its nodes, the graph, the role of its
 /// thread attached.
@@ -68,17 +70,10 @@ fn last_submitted(device: &GpuDevice) -> TimelinePoint {
 
 /// Refuses more busy threads — `parts` and the thread of the program
 /// (`bench_runner::pair::PROGRAM_THREADS`, the one count the command checks too) — than the units
-/// of `topology` (DEC-148: the units read, never assumed): a thread that waits for a core
-/// measures the system. `shape` names the shape in the refusal.
+/// of `topology` (`timed_tasks::fits`). `shape` names the shape in the refusal.
 fn threads_fit(parts: u32, topology: &CpuTopology, shape: &str) -> Result<(), String> {
-    let units = u64::from(topology.permitted_units().len());
     let busy = u64::from(parts).saturating_add(PROGRAM_THREADS);
-    if busy > units {
-        return Err(format!(
-            "{shape}: {busy} busy threads on a machine of {units} units; lower the parts"
-        ));
-    }
-    Ok(())
+    fits(busy, topology, shape, "the parts")
 }
 
 /// A scheduler that stops when dropped.

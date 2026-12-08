@@ -16,6 +16,9 @@
 mod graph;
 
 pub use graph::{Bands, GraphNames, ImageGraph, push};
+/// The topology of the machine, read on it: that of every measured program of the scheduler
+/// (`bench/timed-tasks`).
+pub use timed_tasks::machine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -26,17 +29,12 @@ use std::time::Instant;
 use t3dd_base::ModuleName;
 use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, SubmitTask};
 use t3dd_tasks::{
-    AttachedThread, Band, Choice, Count, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot,
-    GraphSpec, NodeKind, NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskFault, ThrottleConfig, VersionBase, WorkPlan,
+    Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec,
+    PlanInput, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
 };
-use t3dd_topology::CpuTopology;
 
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
 pub const ONE_PER_IMAGE: u64 = 1;
-/// Fixed (structure): no worker of service: the graph of an image runs on the workers of frame,
-/// and nothing of the module serves between two images on the scheduler.
-pub(crate) const NO_SERVICE_WORKER: u32 = 0;
 
 /// What the wrapped nodes read of one image: written by the thread that plans, by the
 /// participants that run the parts and by the thread that submits, read by the thread of the
@@ -161,35 +159,13 @@ impl ExclusiveTask for TimedSubmit {
     }
 }
 
-/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
-/// the engine reads: the line read, else the alignment the engine is compiled with.
-pub fn machine() -> Result<CpuTopology, String> {
-    let memory =
-        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
-    let line = memory
-        .cache_line_bytes
-        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    t3dd_topology::read_topology(
-        line,
-        memory.page_bytes,
-        SchedulerConfig::default().same_level_ratio,
-    )
-    .map_err(|e| format!("the topology of the machine: {e}"))
-}
-
-/// The scheduler of a shape: `parts` workers of frame, no worker of service, the probe off; the
-/// rest at the declared defaults of `t3dd_tasks`.
+/// The scheduler of a shape: that of a bench (`timed_tasks::config`: `parts` workers of frame,
+/// no worker of service, the probe off), and the service never helping the frame, as no worker of
+/// service runs.
 pub(crate) fn config(parts: u32) -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
     SchedulerConfig {
-        frame_workers: Count::Set(parts),
-        service_workers: Count::Set(NO_SERVICE_WORKER),
         service_helps_frame: Choice::Off,
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        ..defaults
+        ..timed_tasks::config(parts)
     }
 }
 
@@ -213,22 +189,6 @@ pub fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
         return Some("no call of the parts".to_owned());
     }
     None
-}
-
-/// Runs the graph of `slot` once, in the band of a frame, to its end: a run that does not end
-/// done stops the shape.
-pub(crate) fn run_once(me: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
-    let ticket = me
-        .run_graph(slot, Band::Frame, VersionBase(0))
-        .map_err(|e| format!("a run of the image: {e}"))?;
-    loop {
-        match me.wait(ticket) {
-            Ok(RunWait::Finished(RunOutcome::Done)) => return Ok(()),
-            Ok(RunWait::Finished(other)) => return Err(format!("an image ended so: {other:?}")),
-            Ok(RunWait::NotYet) => {}
-            Err(e) => return Err(format!("the wait of an image: {e}")),
-        }
-    }
 }
 
 /// Compiles, binds and installs the graph `graph` of an image of `device`, its two nodes of the
@@ -330,8 +290,11 @@ mod tests {
     fn the_scheduler_of_a_shape_runs_its_parts_alone() {
         let parts = 3;
         let config = config(parts);
-        assert_eq!(config.frame_workers, Count::Set(parts));
-        assert_eq!(config.service_workers, Count::Set(NO_SERVICE_WORKER));
+        assert_eq!(config.frame_workers, t3dd_tasks::Count::Set(parts));
+        assert_eq!(
+            config.service_workers,
+            t3dd_tasks::Count::Set(timed_tasks::NO_SERVICE_WORKER)
+        );
         assert_eq!(config.service_helps_frame, Choice::Off);
         assert!(!config.throttle.probe);
     }
