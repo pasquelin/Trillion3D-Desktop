@@ -134,10 +134,6 @@ impl Path {
         }
     }
 
-    fn named(name: &str) -> Option<Path> {
-        Path::ALL.iter().copied().find(|path| path.name() == name)
-    }
-
     /// The band of the shelf the burst is posted on.
     fn band(self) -> Band {
         match self {
@@ -354,7 +350,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
 
 /// The part: the paths named in `params`, in the order of [`Path::ALL`].
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
-    let paths = common::paths_of(params, Path::ALL, Path::named)?;
+    let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let steal = Steal {
         workers: common::narrow(params, "workers")?,
         tasks: common::narrow(params, "tasks")?,
@@ -415,8 +411,11 @@ mod tests {
     #[test]
     fn a_path_is_read_by_its_name() {
         for &path in Path::ALL {
-            assert_eq!(Path::named(path.name()), Some(path));
+            assert_eq!(
+                common::named(Path::ALL, Path::name, path.name()),
+                Some(path)
+            );
         }
-        assert_eq!(Path::named("burst"), None);
+        assert_eq!(common::named(Path::ALL, Path::name, "burst"), None);
     }
 }

@@ -64,11 +64,8 @@ fn within<T: Number>(
     value: T,
     range: RangeInclusive<T>,
 ) -> Result<(), TaskError> {
-    if range.contains(&value) {
-        return Ok(());
-    }
     // The name is read from the declaration at the refusal only.
-    Err(out_of_range(name_of(setting), value, range))
+    within_by(value, range, || name_of(setting))
 }
 
 /// `value` within `range`, the range of the setting named `setting`.
@@ -77,10 +74,19 @@ fn within_named<T: Number>(
     value: T,
     range: RangeInclusive<T>,
 ) -> Result<(), TaskError> {
+    within_by(value, range, || setting)
+}
+
+/// `value` within `range`; refused out of it, the setting named by `name` at the refusal only.
+fn within_by<T: Number>(
+    value: T,
+    range: RangeInclusive<T>,
+    name: impl FnOnce() -> &'static str,
+) -> Result<(), TaskError> {
     if range.contains(&value) {
         return Ok(());
     }
-    Err(out_of_range(setting, value, range))
+    Err(out_of_range(name(), value, range))
 }
 
 /// The refusal of `value`, out of `range`, the range of the setting named `setting`.

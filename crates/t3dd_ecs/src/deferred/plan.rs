@@ -1470,18 +1470,13 @@ impl Planner<'_> {
 
     /// The stable identity of the entity at `location`, read in its store (replayed at once).
     fn identity_at(&mut self, location: Location) -> Result<Option<t3dd_base::StableId>, EcsError> {
-        let Some(key) = self.inline.stable else {
-            return Ok(None);
-        };
-        if !self.graph.get(location.archetype)?.has(key) {
-            return Ok(None);
-        }
-        let mut found = None;
-        self.change
-            .read(key, location.archetype, location.row, &mut |value| {
-                found = value_as::<StableIdentity>(value).map(|identity| identity.0);
-            })?;
-        Ok(found)
+        let graph = &self.graph;
+        let change = &mut self.change;
+        crate::entity::world::identity_read(
+            self.inline.stable,
+            |key| Ok(graph.get(location.archetype)?.has(key)),
+            |key, found| change.read(key, location.archetype, location.row, found),
+        )
     }
 
     /// Plans one record.
