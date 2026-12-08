@@ -343,6 +343,18 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
+    /// The lots of steps of a track after which a stage that may skip, and took none of its
+    /// slots meanwhile (a window reduced, a view hidden), closes its run of publications: the
+    /// track owes it nothing more, stops carrying what it lost, and gives it a complete
+    /// publication when it takes a slot again. Also the most lots of steps that carry what
+    /// stages that may skip lost: past them it is let go, and a stage still behind owes it
+    /// again at its next slot (`frame.md` amendment 38 point 2 (f)).
+    #[reflect(range(1..=1_000_000), unit = "count(lots)")]
+    #[setting(default = 240, machine = none,
+              origin = "reasoning: two seconds of lots at the default 120 steps a second, two images of a stage that draws once a second: a stage that draws pays what it is owed well before; one that took nothing for that long is hidden",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub owed_lots_max: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
@@ -537,7 +549,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
     /// share a trim keeps at the next trim.
@@ -575,7 +587,7 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 11,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(

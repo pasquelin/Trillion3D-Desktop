@@ -187,10 +187,12 @@ struct TrackEntry {
     /// The first step of the first lot of steps that carried `owed` since its last loss: a slot
     /// that holds a step from it on publishes it again.
     owed_from: Option<TickIndex>,
-    /// By stage, for a stage that may skip: the version through which its run of publications
-    /// holds, the `through` of the last slot it took that went on from it; none before its
-    /// first. One place per stage, made when the stage or the track is added.
-    read: Vec<Option<PublishCursor>>,
+    /// The lots of steps that carried `owed` since it was last empty: past
+    /// `frame.output.owed_lots_max`, it is let go (amendment 38 point 2 (f)).
+    owed_lots: u32,
+    /// By stage, for a stage that may skip: where its run of publications holds, and when it
+    /// last took a slot. One place per stage, made when the stage or the track is added.
+    read: Vec<StageRun>,
     /// The version the last slot back from a lot of steps published through: where the graph of
     /// steps installed next goes on publishing from.
     through: Option<PublishCursor>,
@@ -1630,7 +1632,8 @@ impl FrameConductor {
             owed: None,
             owed_from: None,
             through: None,
-            read: vec![None; self.stages.len()],
+            read: vec![StageRun::default(); self.stages.len()],
+            owed_lots: 0,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1890,7 +1893,11 @@ impl FrameConductor {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
             };
-            entry.read.resize(stages, None);
+            let run = StageRun {
+                held: None,
+                taken_at: entry.lots[LotKind::Step.rank()],
+            };
+            entry.read.resize(stages, run);
             entry.resume = Some(PublishCursor::NEVER);
             if matches!(track.state, TrackState::Asleep { .. }) {
                 self.rest.wake(track, now);
@@ -4400,12 +4407,11 @@ impl FrameConductor {
                         );
                         // What it published is lost to the stage it waited for and those after
                         // it: from where that stage's run holds, this lot publishes it again.
-                        let stage = self.ring_stages.get(usize::from(in_ring));
-                        let held = stage
-                            .and_then(|&stage| entry.read.get(usize::from(stage)))
-                            .copied()
-                            .flatten();
-                        owe(entry, held);
+                        // A stage that took nothing for long is hidden: its run closes, and it
+                        // costs nothing more.
+                        if let Some(&stage) = self.ring_stages.get(usize::from(in_ring)) {
+                            lost_by(entry, usize::from(stage), self.settings.owed_lots_max);
+                        }
                         slot
                     }),
             };
@@ -4459,8 +4465,13 @@ impl FrameConductor {
             entry.resume_sent = Some(resume);
         }
         if let Some(owed) = entry.owed {
-            lot.resume = Some(PublishCursor::merge(lot.resume, owed));
-            entry.owed_from.get_or_insert(plan.first);
+            if entry.owed_lots >= self.settings.owed_lots_max {
+                let_go(entry, self.settings.owed_lots_max);
+            } else {
+                lot.resume = Some(PublishCursor::merge(lot.resume, owed));
+                entry.owed_from.get_or_insert(plan.first);
+                entry.owed_lots = entry.owed_lots.saturating_add(1);
+            }
         }
         core::mem::swap(&mut lot.queue, &mut sim.queue);
         let over_half = lot.returns.over_half();
@@ -5021,8 +5032,62 @@ fn owe(entry: &mut TrackEntry, held: Option<PublishCursor>) {
         return;
     }
     let lost = held.unwrap_or(PublishCursor::NEVER);
+    if entry.owed.is_none() {
+        entry.owed_lots = 0;
+    }
     entry.owed = Some(PublishCursor::merge(entry.owed, lost));
     entry.owed_from = None;
+}
+
+/// What a stage that may skip holds of the run of publications of a track: where its run holds
+/// (the `through` of the last slot it took that went on from it; none before its first, or once
+/// it closed), and the count of the lots of steps of the track when it last took a slot.
+#[derive(Clone, Copy, Default, Debug)]
+struct StageRun {
+    held: Option<PublishCursor>,
+    taken_at: u64,
+}
+
+/// Whether the stage of `run` took none of the slots of `entry` for `max` lots of steps: hidden.
+#[inline]
+fn quiet(entry: &TrackEntry, run: StageRun, max: u32) -> bool {
+    entry.lots[LotKind::Step.rank()].saturating_sub(run.taken_at) >= u64::from(max)
+}
+
+/// The slot of `entry` that `stage` waited for was taken back by a lot of steps: the stage, and
+/// those after it, lose it. A stage hidden (`quiet`) closes its run instead, and costs nothing
+/// more: it receives a complete publication when it takes a slot again (amendment 38 point 2
+/// (f)).
+#[cold]
+#[inline(never)]
+fn lost_by(entry: &mut TrackEntry, stage: usize, max: u32) {
+    let Some(&run) = entry.read.get(stage) else {
+        return;
+    };
+    if quiet(entry, run, max) {
+        if let Some(run) = entry.read.get_mut(stage) {
+            run.held = None;
+        }
+    } else {
+        owe(entry, run.held);
+    }
+}
+
+/// `entry` carried what it owes for `max` lots of steps: it lets it go. Each stage hidden for as
+/// long closes its run; a stage still behind owes it again at its next slot (amendment 38 point
+/// 2 (f)).
+#[cold]
+#[inline(never)]
+fn let_go(entry: &mut TrackEntry, max: u32) {
+    entry.owed = None;
+    entry.owed_from = None;
+    entry.owed_lots = 0;
+    let lots = entry.lots[LotKind::Step.rank()];
+    for run in &mut entry.read {
+        if lots.saturating_sub(run.taken_at) >= u64::from(max) {
+            run.held = None;
+        }
+    }
 }
 
 /// `newest`, the slot of its track the image of `stage`, a stage that may skip, took, after
@@ -5038,17 +5103,20 @@ fn follow_run(entry: &mut TrackEntry, stage: usize, newest: &FrameSlot, older: u
     if entry.through.is_none() {
         return;
     }
-    let Some(&held) = entry.read.get(stage) else {
+    let lots = entry.lots[LotKind::Step.rank()];
+    let Some(run) = entry.read.get_mut(stage) else {
         return;
     };
+    run.taken_at = lots;
+    let held = run.held;
     let publication = newest.publication();
     let goes_on = match publication.after() {
         Some(after) => after.no_later_than(held.unwrap_or(PublishCursor::NEVER)),
         None => older == 0 && held.is_some(),
     };
     if goes_on {
-        if let (Some(through), Some(place)) = (publication.through(), entry.read.get_mut(stage)) {
-            *place = Some(through);
+        if let (Some(through), Some(run)) = (publication.through(), entry.read.get_mut(stage)) {
+            run.held = Some(through);
         }
     } else {
         owe(entry, held);
@@ -5060,6 +5128,7 @@ fn follow_run(entry: &mut TrackEntry, stage: usize, newest: &FrameSlot, older: u
     {
         entry.owed = None;
         entry.owed_from = None;
+        entry.owed_lots = 0;
     }
 }
 

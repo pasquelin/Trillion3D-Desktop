@@ -364,9 +364,10 @@ impl SlotPublication {
 
     /// Closes the step under way in the lanes: where its segments end, the end of its values
     /// in each channel, whether it is a complete publication, and whether it changed anything
-    /// an image shows: a segment of its own in either family of lanes (`before`, where the step
-    /// before ended), a value in a channel, or a set of settings of the render copied at its
-    /// extraction (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
+    /// an image shows: a complete publication, even without a record (amendment 38 point 8), a
+    /// segment of its own in either family of lanes (`before`, where the step before ended), a
+    /// value in a channel, or a set of settings of the render copied at its extraction
+    /// (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
     /// (`FrameSlot::close_tick`).
     #[inline]
     pub(crate) fn close_step(&mut self, before: SegmentEnds) -> StepClose {
@@ -375,10 +376,14 @@ impl SlotPublication {
             transforms: self.transforms.used(),
             sets: self.sets.used(),
         };
-        let changed = ends != before || wrote_channels || self.settings.take_copied_in_step();
+        // A complete publication changes what an image shows even without a record: its
+        // consumers replace their whole state of the track by it, an empty world included.
+        let complete = core::mem::take(&mut self.complete);
+        let copied = self.settings.take_copied_in_step();
+        let changed = complete || ends != before || wrote_channels || copied;
         StepClose {
             ends,
-            complete: core::mem::take(&mut self.complete),
+            complete,
             changed,
         }
     }

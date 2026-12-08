@@ -148,7 +148,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 17] {
+fn every_line() -> [(SettingRef, Outside, bool); 18] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -261,6 +261,13 @@ fn every_line() -> [(SettingRef, Outside, bool); 17] {
                     &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
                     above,
                 )
+            },
+            true,
+        ),
+        (
+            FrameOutputSettings::OWED_LOTS_MAX,
+            |s, above| {
+                s.owed_lots_max = outside_u32(&FrameOutputSettings::OWED_LOTS_MAX_RANGE, above)
             },
             true,
         ),
@@ -461,6 +468,7 @@ fn phase_master_chooses_the_master_stage() {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {
                     phase_master: named,
+                    ..FrameOutputSettings::default()
                 },
                 ..FrameConductorSettings::default()
             };

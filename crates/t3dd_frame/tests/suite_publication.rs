@@ -33,11 +33,11 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, ComponentSet, EcsError, Query, ReflectedValues, ResourceRead, TypeRegistry, World,
-    component_set, system,
+    Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, ResourceRead,
+    TypeRegistry, World, component_set, system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
-use t3dd_frame::conductor::{FrameSettings, OutputId, TrackGraphs};
+use t3dd_frame::conductor::{FrameSettings, OutputId, OutputRedraw, TrackGraphs};
 use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
@@ -94,12 +94,14 @@ const FIRST_HOP: u64 = 6;
 const STILL: u32 = 64;
 
 /// What a view holds of the track: the first coordinate of each entity, by its index, as its
-/// publications gave it, how many complete publications it applied, and its images.
+/// publications gave it, how many complete publications it applied, its images, and the records
+/// of each step it applied.
 #[derive(Default)]
 struct ViewState {
     rows: BTreeMap<u32, f64>,
     completes: u32,
     images: u32,
+    records: BTreeMap<u64, usize>,
 }
 
 /// A view: the stage that draws it, the flag that stalls it, and its state.
@@ -124,12 +126,30 @@ impl View {
     fn images(&self) -> u32 {
         locked(&self.state).images
     }
+
+    /// The records of each step it applied, by step.
+    fn records(&self) -> BTreeMap<u64, usize> {
+        locked(&self.state).records.clone()
+    }
 }
 
-/// Adds a view `name` at `hz` images a second, that shows every step or may skip, from `start`:
-/// each image applies the steps of its slots in order, as a consumer does, a complete step
-/// replacing the whole state first.
+/// Adds a view `name` at `hz` images a second, that shows every step or may skip, from `start`,
+/// under the rule of transition: as `add_view_drawn` does.
 fn add_view(rig: &mut Rig, name: &str, hz: u32, every_step: bool, start: Nanos) -> View {
+    add_view_drawn(rig, name, hz, every_step, OutputRedraw::WhileAwake, start)
+}
+
+/// Adds a view `name` at `hz` images a second, that shows every step or may skip, drawn by
+/// `rule`, from `start`: each image applies the steps of its slots in order, as a consumer does,
+/// a complete step replacing the whole state first.
+fn add_view_drawn(
+    rig: &mut Rig,
+    name: &str,
+    hz: u32,
+    every_step: bool,
+    rule: OutputRedraw,
+    start: Nanos,
+) -> View {
     let state = Arc::new(Mutex::new(ViewState::default()));
     let held = Arc::clone(&state);
     let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
@@ -143,10 +163,13 @@ fn add_view(rig: &mut Rig, name: &str, hz: u32, every_step: bool, start: Nanos) 
                     state.rows.clear();
                     state.completes += 1;
                 }
+                let mut records = 0;
                 for record in step.transforms.iter().flat_map(|lane| lane.iter()) {
                     let [x, _, _] = record.position().to_array();
                     state.rows.insert(record.instance, x);
+                    records += 1;
                 }
+                state.records.insert(step.clock.tick.0, records);
             }
         }
         Ok(ExclusiveOutcome::Finish)
@@ -154,6 +177,7 @@ fn add_view(rig: &mut Rig, name: &str, hz: u32, every_step: bool, start: Nanos) 
     let slot = rig.install(graph);
     let mut stage = TestStage::new(slot, hz, start);
     stage.every_step = every_step;
+    stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
     let output = rig.add_stage(key(name), stage);
     View {
@@ -165,9 +189,9 @@ fn add_view(rig: &mut Rig, name: &str, hz: u32, every_step: bool, start: Nanos) 
 
 /// A world that publishes: `STILL` entities that never move, then `hops` entities that jump
 /// once each, one per step from `FIRST_HOP`. Each entity starts at its rank on the first axis.
-/// Gives the world and what it holds once every jump is played: the first coordinate of each
-/// entity, by its index.
-fn scene(hops: u32) -> (World, BTreeMap<u32, f64>) {
+/// Gives the world, what it holds once every jump is played (the first coordinate of each
+/// entity, by its index), and its entities.
+fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
@@ -183,6 +207,7 @@ fn scene(hops: u32) -> (World, BTreeMap<u32, f64>) {
     let copies = TrialSettings::of(&sets).track_born(TrackId::from_raw(0), "suite_world");
     assert!(world.install_settings(copies).is_ok());
     let mut truth = BTreeMap::new();
+    let mut entities = Vec::new();
     for rank in 0..STILL + hops {
         let x = f64::from(rank);
         let placed = Placement {
@@ -210,8 +235,9 @@ fn scene(hops: u32) -> (World, BTreeMap<u32, f64>) {
         };
         let moved = if rank < STILL { x } else { x + HOP_METRES };
         truth.insert(entity.raw().index(), moved);
+        entities.push(entity);
     }
-    (world, truth)
+    (world, truth, entities)
 }
 
 /// The systems of the scene.
@@ -247,7 +273,7 @@ fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
 #[test]
 fn a_stage_added_late_receives_the_still_rows() {
     within(|| {
-        let (world, truth) = scene(0);
+        let (world, truth, _) = scene(0);
         let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
         let first = add_view(&mut rig, "suite_first", 120, true, start);
         play(&mut rig, start, 0, 30);
@@ -270,7 +296,7 @@ fn a_stage_added_late_receives_the_still_rows() {
 fn a_skipping_stage_gets_what_it_skipped() {
     within(|| {
         let hops = 48;
-        let (world, truth) = scene(hops);
+        let (world, truth, _) = scene(hops);
         // Room for every slot an image of the stage that skips leaves waiting: its older ones
         // are skipped by its images, never taken back by a lot.
         let settings = FrameSettings {
@@ -299,7 +325,7 @@ fn a_skipping_stage_gets_what_it_skipped() {
 fn a_taken_back_slot_is_published_again() {
     within(|| {
         let hops = 24;
-        let (world, truth) = scene(hops);
+        let (world, truth, _) = scene(hops);
         let settings = FrameSettings {
             pipeline_slots: 2,
             ..FrameSettings::default()
@@ -336,7 +362,7 @@ fn a_taken_back_slot_is_published_again() {
 fn a_new_step_graph_publishes_no_complete_state() {
     within(|| {
         let hops = 40;
-        let (world, truth) = scene(hops);
+        let (world, truth, _) = scene(hops);
         let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems());
         let view = add_view(&mut rig, "suite_view", 120, true, start);
         let swap_at = FIRST_HOP + u64::from(hops) / 2;
@@ -399,7 +425,7 @@ fn breaker(_world: &mut World) -> Result<(), EcsError> {
 #[test]
 fn a_resume_lost_to_a_fault_is_sent_again() {
     within(|| {
-        let (world, truth) = scene(0);
+        let (world, truth, _) = scene(0);
         let systems = [core(&HOP), core(&BREAKER)];
         let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems);
         let _first = add_view(&mut rig, "suite_first", 120, true, start);
@@ -437,7 +463,7 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
 #[test]
 fn an_asleep_track_wakes_for_a_new_stage() {
     within(|| {
-        let (world, truth) = scene(0);
+        let (world, truth, _) = scene(0);
         // No system: the scene never changes, the track falls asleep.
         let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &[]);
         let first = add_view(&mut rig, "suite_first", 120, true, start);
@@ -537,6 +563,80 @@ fn an_ordinary_lot_carries_no_resume() {
         assert!(
             seen.resumes.load(Ordering::Acquire) > 0,
             "a lot carried the resume"
+        );
+    });
+}
+
+#[test]
+fn a_hidden_stage_makes_nothing_published_again() {
+    within(|| {
+        let hops = 160;
+        let (world, truth, _) = scene(hops);
+        // Two slots a track, and a short patience: the slots of the hidden stage are taken back
+        // at each lot.
+        let max = 8_u32;
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            owed_lots_max: max,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
+        play(&mut rig, start, 0, FIRST_HOP);
+        // Hidden while every jump is played: one jump a step.
+        hidden.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, FIRST_HOP, end + 4);
+        assert!(rig.conductor.steps_skipped(hidden.output).unwrap_or(0) > 0);
+        // Past the patience, each step publishes its own jump alone: nothing again for the
+        // hidden stage.
+        let settled = FIRST_HOP + 4 * u64::from(max);
+        let records = master.records();
+        let again: Vec<(u64, usize)> = records
+            .range(settled..end)
+            .filter(|&(_, &records)| records > 1)
+            .map(|(&tick, &records)| (tick, records))
+            .collect();
+        assert!(records.range(settled..end).count() > 100);
+        assert_eq!(again, [], "steps that published again for the hidden stage");
+        // Back, it holds the whole scene: a complete publication, one image later.
+        hidden.stalled.store(false, Ordering::Release);
+        play(&mut rig, start, end + 4, end + 8);
+        assert_eq!(hidden.rows(), truth, "the stage back holds the whole scene");
+        assert_eq!(hidden.completes(), 2);
+        assert_eq!(master.rows(), truth);
+    });
+}
+
+#[test]
+fn a_world_emptied_empties_an_on_demand_stage() {
+    within(|| {
+        let (world, truth, entities) = scene(0);
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let on_demand = add_view_drawn(
+            &mut rig,
+            "suite_on_demand",
+            120,
+            true,
+            OutputRedraw::OnDemand,
+            start,
+        );
+        play(&mut rig, start, 0, 10);
+        assert_eq!(on_demand.rows(), truth);
+        // Every row destroyed, then a stage added: its run opens by a complete publication
+        // without a row, which the stage on demand draws and applies.
+        let lot = rig.home_lot(track);
+        for entity in entities {
+            assert!(lot.world.destroy_now(entity).is_ok());
+        }
+        let _late = add_view(&mut rig, "suite_late", 120, true, start);
+        play(&mut rig, start, 10, 20);
+        assert_eq!(on_demand.completes(), 2, "the empty complete step is drawn");
+        assert_eq!(
+            on_demand.rows(),
+            BTreeMap::new(),
+            "the emptied world empties the view"
         );
     });
 }

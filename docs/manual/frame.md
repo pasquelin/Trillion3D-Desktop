@@ -208,6 +208,12 @@ them:
   that changed in that window, each once, never the whole scene.
 - **The same goes for a display whose waiting steps were taken back** because the simulation
   needed their room: the steps that take them back publish their changes again.
+- **A hidden display** (a window reduced, a view nobody shows) that takes nothing of a track for
+  `frame.output.owed_lots_max` lots of steps (240 by default, two seconds at 120 steps a second)
+  costs nothing more: nothing is published again for it. When it shows again, it receives the
+  whole scene, one image later, as a display just added.
+- **A world emptied of all its entities** empties every display at its next complete
+  publication, a display that draws only on news included.
 - **A change of the systems of a track** (a module turned on or off, a system added, a change
   of the mode of authority) goes on from the last step published: no display receives the whole
   scene again.
