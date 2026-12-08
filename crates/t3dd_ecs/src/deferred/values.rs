@@ -1283,9 +1283,13 @@ mod tests {
     }
 
     /// Verdicts kept from one value to the next (the rows of a column): the second value of the
-    /// same type is read without a judgment, and gives the same references.
+    /// same type is judged no more than the first, and gives the same references. When the
+    /// build gives the verdicts room for every description the walk of a `Mixed` asks for (its
+    /// seven fields, and the item of its list of optional aims), it is read without a
+    /// judgment; with less room, the verdicts that do not fit are judged again, never more.
     #[test]
     fn kept_judgments_judge_a_second_value_of_a_type_no_more() {
+        const ASKED: usize = 8;
         let first = mixed(1, 8);
         let second = mixed(11, 8);
         let mut judgments = ReferenceJudgments::new();
@@ -1305,7 +1309,13 @@ mod tests {
         let (_, judged_first) = read(&first, &mut judgments);
         let (found, judged_second) = read(&second, &mut judgments);
         assert!(judged_first > 0, "the first value judged");
-        assert_eq!(judged_second, 0, "the verdicts kept");
+        assert!(
+            judged_second <= judged_first,
+            "{judged_second} judgments after {judged_first}"
+        );
+        if JUDGED_ROOM >= ASKED {
+            assert_eq!(judged_second, 0, "the verdicts kept");
+        }
         assert_eq!(found, vec![11, 12, 13, 14, 15, 16]);
     }
 
