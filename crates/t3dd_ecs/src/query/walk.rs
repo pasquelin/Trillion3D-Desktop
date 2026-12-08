@@ -54,7 +54,8 @@ pub struct QueryRun {
     /// boundary out of a step.
     pub version: WorldVersion,
     /// The version of the last run, at or before `version`: a row changed after it passes
-    /// `RowsChanged`.
+    /// `RowsChanged`. At 0 (a first run, which never read), the filters of changes keep every
+    /// row: everything is new to it, the rows born at version 0 too.
     pub since: WorldVersion,
     /// The chunks of the task, by their rank in the order of the query.
     pub blocks: Range<u32>,
@@ -78,6 +79,9 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     own: [Option<TypedStore<'w>>; OWN_STORES_MAX],
     version: u64,
     since: u64,
+    /// Whether the filters of changes test the rows: false for a first run (`since` 0), which
+    /// keeps every row; decided once at the opening, never per chunk nor per row.
+    changes: bool,
     blocks: Range<u32>,
     /// The types written whose rows changed, one bit each by rank.
     changed: u64,
@@ -318,6 +322,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             own,
             version: run.version.0,
             since: run.since.0,
+            changes: run.since.0 != 0,
             blocks: run.blocks,
             changed: 0,
             rows: None,
@@ -350,7 +355,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Each row the query keeps where a type it reads changed after `since`: the types,
-    /// columns and chunks that did not change are skipped without reading their rows. For a
+    /// columns and chunks that did not change are skipped without reading their rows; at a
+    /// `since` of 0 (a reader that never read), every row the query keeps. For a
     /// query that reads a keyed type, the call is refused before any walk
     /// (`ecs.query_refused`): the change of a value kept by entity is not seen in the marks of
     /// the chunks, and a change is never lost in silence. A query that reads it as
@@ -369,7 +375,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
         self.walk_rows(
             Walk {
-                data_since: Some(since.0),
+                // A reader that never read sees every row: no test of changes at all.
+                data_since: (since.0 != 0).then_some(since.0),
                 ..Walk::default()
             },
             f,
@@ -578,8 +585,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Whether a row may pass the walk at all, from the versions of the types alone (one read
-    /// each): each group of tests of changes has a type that changed after the last run, and
-    /// so has a type read when the walk keeps changed rows only.
+    /// each): each group of tests of changes has a type that changed after the last run (every
+    /// group, for a first run), and so has a type read when the walk keeps changed rows only.
     fn types_moved(&self, walk: Walk) -> bool {
         let stores = &self.cells.stores;
         let after = |key, since| {
@@ -590,7 +597,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let data = &self.state.data;
         self.state.changes_may_pass(
             walk.data_since,
-            |test| after(test.key, self.since),
+            |test| !self.changes || after(test.key, self.since),
             |at, since| data.get(at).is_some_and(|wanted| after(wanted.key, since)),
         )
     }
@@ -641,6 +648,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             own,
             version,
             since,
+            changes,
             blocks,
             changed,
             ..
@@ -654,6 +662,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             own,
             version: *version,
             since: *since,
+            changes: *changes,
             walk,
         };
         // The archetypes wholly before the range are passed over by halves in the ranks of the
@@ -753,6 +762,9 @@ struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     own: &'a [Option<TypedStore<'w>>; OWN_STORES_MAX],
     version: u64,
     since: u64,
+    /// Whether the groups of tests of changes are read: false for a first run, where they keep
+    /// every row.
+    changes: bool,
     walk: Walk,
 }
 
@@ -788,11 +800,15 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     }
 
     /// Whether the archetype can hold a row the walk keeps: each group of tests of changes has
-    /// a column that changed, and so has a type read when the walk keeps changed rows only.
+    /// a column that changed (every group, for a first run), and so has a type read when the
+    /// walk keeps changed rows only.
     fn archetype_kept(&self, archetype: ArchetypeId) -> bool {
         self.state.changes_may_pass(
             self.walk.data_since,
-            |test| Self::column_changed(self.store_of(test.source), archetype, self.since),
+            |test| {
+                !self.changes
+                    || Self::column_changed(self.store_of(test.source), archetype, self.since)
+            },
             |at, since| Self::column_changed(self.stores.get(at), archetype, since),
         )
     }
@@ -884,8 +900,16 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
         self.state
             .groups
             .iter()
-            .filter(move |group: &&TestGroup| group.data_only == (pass == Pass::Data))
+            .filter(move |group: &&TestGroup| {
+                group.data_only == (pass == Pass::Data) && self.reads(group)
+            })
             .map(|group| self.state.tests_of(group))
+    }
+
+    /// Whether the walk reads the group: a group of tests of changes keeps every row of a
+    /// first run, and is not read then.
+    fn reads(&self, group: &TestGroup) -> bool {
+        self.changes || !group.changes_only
     }
 
     /// What the groups of tests `pass` reads keep of a chunk of `len` rows, from the marks of
@@ -942,7 +966,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     ) -> u64 {
         let rows = word_rows(word, len);
         let mut bits = rows;
-        for group in &self.state.groups {
+        for group in self.state.groups.iter().filter(|group| self.reads(group)) {
             let mut any = 0_u64;
             for test in self.state.tests_of(group) {
                 let Some(meta) = Self::meta(test.source, chunks, metas) else {
