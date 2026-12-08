@@ -359,18 +359,22 @@ impl LoopLink {
     /// number of the wait while the start stays blocked; none when a display was seen meanwhile,
     /// the start given at once.
     pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> Option<u64> {
-        let number = self
-            .display_wait_number
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        {
+        let (number, replaced) = {
             let mut wait = self
                 .display_wait
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            *wait = Some((number, waiter));
+            // The number drawn under the lock: the wait kept is always the one of the last number.
+            let number = self
+                .display_wait_number
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1);
+            let replaced = wait.replace((number, waiter));
             self.display_waiting.store(true, Ordering::Release);
-        }
+            (number, replaced)
+        };
+        // The wait replaced dropped once the lock is given back.
+        drop(replaced);
         self.wake();
         if self.displays_seen() == DisplaysSeen::None {
             return Some(number);
@@ -793,8 +797,10 @@ impl WindowClient {
         self.windows_from(0, usize::MAX, out);
     }
 
-    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: the
-    /// slot of the next window readable when `most` stopped the reading, none when none remains.
+    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: when
+    /// `most` stopped the reading, the next slot that held a window, its state only read (the
+    /// window may be gone when that slot is read, and a next page be empty); none when no slot
+    /// held one.
     pub fn windows_from(
         &self,
         from: usize,

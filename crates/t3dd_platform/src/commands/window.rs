@@ -397,7 +397,8 @@ pub(crate) fn focus_given(view: &WindowView, changes: &[WindowChange]) -> Result
 #[reflect(name = "window.display_reread_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DisplayReread {
-    /// The reads of the displays the loop made before this call: the one asked is the next.
+    /// The reads of the displays the loop finished before this call; the one asked comes after
+    /// them, not always as the next (a read of the loop may come in between).
     pub reads: u64,
     /// The displays the last read found added.
     pub added: u32,
@@ -903,14 +904,14 @@ mod tests {
             panic!("a window is asked");
         };
         // Asked, not created: the table says it hidden; the loop judges, nothing of before.
-        let Ok(asked) = state.client.window(id) else {
+        let Ok((asked, pending)) = state.view_for_set(id) else {
             panic!("the window is read");
         };
         assert_eq!(
             state
                 .checked_set(
                     &asked,
-                    state.client.shared.board.has_pending(id),
+                    pending,
                     &[WindowChange::Size([800, 600]), WindowChange::Focus]
                 )
                 .ok(),
@@ -922,10 +923,9 @@ mod tests {
             crate::window::SlotState::Asked,
             crate::window::SlotState::Open
         ));
-        let Ok(open) = state.client.window(id) else {
+        let Ok((open, pending)) = state.view_for_set(id) else {
             panic!("the window is read");
         };
-        let pending = state.client.shared.board.has_pending(id);
         assert!(pending);
         assert!(
             state
@@ -934,13 +934,12 @@ mod tests {
         );
         // Settled, hidden: refused here.
         state.client.shared.board.done_pending(id);
+        let Ok((open, pending)) = state.view_for_set(id) else {
+            panic!("the window is read");
+        };
         assert_eq!(
             state
-                .checked_set(
-                    &open,
-                    state.client.shared.board.has_pending(id),
-                    &[WindowChange::Focus]
-                )
+                .checked_set(&open, pending, &[WindowChange::Focus])
                 .map(drop)
                 .map_err(|error| error.0.code),
             Err(crate::codes::FOCUS_REFUSED)
