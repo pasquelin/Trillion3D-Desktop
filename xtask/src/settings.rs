@@ -555,7 +555,7 @@ pub struct BenchSettings {
 #[settings(domain = "dev.conformity", group = none)]
 pub struct ConformitySettings {
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than batches of files.
+    /// holds the machine. Never more threads than the cores read, nor than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = CONFORMITY_THREADS_DEFAULT, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",

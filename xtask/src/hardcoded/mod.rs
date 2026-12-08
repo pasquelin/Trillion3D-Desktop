@@ -66,7 +66,10 @@ const PACKAGE_MANIFEST: &str = "Cargo.toml";
 /// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches and its
 /// examples, and the folder of builds that Cargo makes by default: none is the code of the
 /// engine (reglages.md §3.15), so a package named by a path is read without them.
-const PACKAGE_FOLDERS_LEFT_OUT: &[&str] = &["tests", "benches", "examples", "target"];
+const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [CRATE_ROOT_FOLDERS, &[BUILDS_FOLDER]];
+
+/// Fixed (standard): the folder of builds that Cargo makes by default, beside a manifest.
+const BUILDS_FOLDER: &str = "target";
 
 /// The folder of the programs of a package, in its `src`, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
@@ -457,15 +460,7 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The file `file` as a report names it: relative to `root`, its parts separated by `/`.
 fn shown(root: &Path, file: &Path) -> String {
-    joined(file.strip_prefix(root).unwrap_or(file))
-}
-
-/// The parts of `path` separated by `/`, whatever the separator of the system.
-pub(crate) fn joined(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    crate::math_api::joined(file.strip_prefix(root).unwrap_or(file))
 }
 
 /// What one thread of [`in_parallel`] gives: each item it read, by its place in the items, or
@@ -656,7 +651,11 @@ fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
     crate::math_api::rust_files_except(folder, &|directory, path| {
         path.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name))
+            .is_some_and(|name| {
+                PACKAGE_FOLDERS_LEFT_OUT
+                    .iter()
+                    .any(|folders| folders.contains(&name))
+            })
             && directory.join(PACKAGE_MANIFEST).is_file()
     })
 }

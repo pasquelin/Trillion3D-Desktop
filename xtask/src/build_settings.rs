@@ -34,9 +34,9 @@ use crate::error::{Error, Result};
 use crate::features::features_argument;
 use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, path_attribute};
 use crate::hardcoded::{
-    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, in_parallel, joined, module_file,
+    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, in_parallel, module_file,
 };
-use crate::math_api::SOURCE_FOLDER;
+use crate::math_api::{SOURCE_FOLDER, joined, with_rust_text};
 use crate::process::{self, say};
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
@@ -52,18 +52,34 @@ const TEST_LINE_OPENING: &str = "test ";
 /// What ends the line the test harness writes for a test that failed.
 const FAILED_TEST_END: &str = " ... FAILED";
 
-/// Fixed (format): the paths of the macro that compiles a file in place, `include!("…")`, as
-/// the standard library gives it.
-const INCLUDE_MACROS: &[&[&str]] = &[&["include"], &["std", "include"], &["core", "include"]];
+/// Fixed (format): the macro that compiles a file in place, `include!("…")`.
+const INCLUDE_MACRO: &str = "include";
 
-/// Fixed (format): what opens an outer attribute, before its name.
-const ATTRIBUTE_OPENING: &str = "#[";
+/// Fixed (format): the macro that joins texts at compile time, `concat!(…)`.
+const CONCAT_MACRO: &str = "concat";
+
+/// Fixed (format): the macro that reads a variable of the build at compile time, `env!("…")`.
+const ENV_MACRO: &str = "env";
+
+/// Fixed (format): the crates of the standard library that give these macros, written
+/// `std::include!` or `core::include!` as well as `include!`.
+const STANDARD_CRATES: &[&str] = &["std", "core"];
+
+/// Fixed (standard): the variable of the build that names the folder where a build script
+/// writes the code it makes, which Cargo sets.
+const BUILD_OUTPUT_VARIABLE: &str = "OUT_DIR";
+
+/// Fixed (format): what marks an attribute, before its bracket.
+const ATTRIBUTE_MARK: &str = "#";
+
+/// Fixed (format): what opens an outer attribute, after its mark.
+const ATTRIBUTE_BRACKET: &str = "[";
 
 /// Fixed (format): what opens a raw name, `r#path`.
 const RAW_NAME_OPENING: &str = "r#";
 
-/// Fixed (format): the call of the macro that compiles a file in place, as its text starts.
-const INCLUDE_CALL: &str = "include!";
+/// Fixed (format): what follows the name of a macro where it is called.
+const MACRO_CALL: &str = "!";
 
 /// A crate that reads numeric build settings, and the variables of the build that give them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,18 +257,16 @@ fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
         files: Vec::new(),
         refused: None,
     };
-    let parsed = syn::parse_file(text).map(|parsed| named.visit_file(&parsed));
-    // The tree is let go; so is what `proc-macro2` keeps on this thread for its positions, as
-    // `math_api::with_rust_file` does.
-    proc_macro2::extra::invalidate_current_thread_spans();
-    if parsed.is_err() {
+    if with_rust_text(text, |parsed| named.visit_file(parsed)).is_err() {
         return Ok(Vec::new());
     }
     match named.refused {
         Some(refused) => Err(Error::Failed {
             message: format!(
                 "`{}` calls `include!` with `{refused}`, not a literal path: the check of the \
-                 build settings cannot say which file it compiles",
+                 build settings cannot say which file it compiles. Write the path as a literal \
+                 (`include!(\"file.rs\")`); code the build script writes is named \
+                 `include!(concat!(env!(\"OUT_DIR\"), \"/file.rs\"))`, which the check passes over",
                 file.display()
             ),
         }),
@@ -260,15 +274,69 @@ fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-/// Whether `text` may name a file of code: an attribute in it opens on `path` or `cfg_attr`,
-/// written raw (`r#…`) or not, or it calls `include!`. Cheap, so that only such a file is parsed.
+/// Whether `text` may name a file of code: an outer attribute in it opens on `path` or
+/// `cfg_attr`, written raw (`r#…`) or not, or it calls `include!`; spaces between the mark, the
+/// bracket and the name, or between the name of the macro and its `!`, are seen. Cheap, so that
+/// only such a file is parsed.
 fn may_name_a_file(text: &str) -> bool {
-    text.contains(INCLUDE_CALL)
-        || text.match_indices(ATTRIBUTE_OPENING).any(|(at, opening)| {
-            let rest = text[at + opening.len()..].trim_start();
+    let after = |at: usize, word: &str| text[at + word.len()..].trim_start();
+    text.match_indices(INCLUDE_MACRO)
+        .any(|(at, word)| after(at, word).starts_with(MACRO_CALL))
+        || text.match_indices(ATTRIBUTE_MARK).any(|(at, mark)| {
+            let Some(rest) = after(at, mark).strip_prefix(ATTRIBUTE_BRACKET) else {
+                return false;
+            };
+            let rest = rest.trim_start();
             let rest = rest.strip_prefix(RAW_NAME_OPENING).unwrap_or(rest);
             rest.starts_with(PATH_ATTRIBUTE) || rest.starts_with(CONDITIONAL_ATTRIBUTE)
         })
+}
+
+/// Whether `path` names the macro `name` of the standard library: `name`, `std::name` or
+/// `core::name`, each part compared without `r#`.
+fn standard_macro(path: &syn::Path, name: &str) -> bool {
+    let mut parts = path.segments.iter().map(|segment| segment.ident.unraw());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(only), None, None) => only == name,
+        (Some(library), Some(last), None) => {
+            STANDARD_CRATES.iter().any(|held| library == held) && last == name
+        }
+        _ => false,
+    }
+}
+
+/// The literal text the body of `called` gives, followed by the comma a macro admits after it.
+fn literal_text(called: &syn::Macro) -> Option<String> {
+    let literal = |input: syn::parse::ParseStream<'_>| {
+        let text: syn::LitStr = input.parse()?;
+        let _: Option<syn::Token![,]> = input.parse()?;
+        Ok(text)
+    };
+    called
+        .parse_body_with(literal)
+        .ok()
+        .map(|text| text.value())
+}
+
+/// Whether the `include!` `called` names code the build script writes in its folder of output:
+/// `include!(concat!(env!("OUT_DIR"), …))`. That code is made by the build, never a file of the
+/// repository, so it declares no build setting of a crate: the check passes it over.
+fn made_by_the_build(called: &syn::Macro) -> bool {
+    type Arguments = syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>;
+    let first_macro = |of: &syn::Macro| -> Option<syn::Macro> {
+        let arguments = of.parse_body_with(Arguments::parse_terminated).ok()?;
+        match arguments.into_iter().next()? {
+            syn::Expr::Macro(inner) => Some(inner.mac),
+            _ => None,
+        }
+    };
+    first_macro(called).is_some_and(|joined| {
+        standard_macro(&joined.path, CONCAT_MACRO)
+            && first_macro(&joined).is_some_and(|variable| {
+                standard_macro(&variable.path, ENV_MACRO)
+                    && literal_text(&variable).as_deref() == Some(BUILD_OUTPUT_VARIABLE)
+            })
+    })
 }
 
 /// The files the code of one file names as code: the target of each `#[path]` on a module and of
@@ -280,7 +348,8 @@ struct NamedFiles<'a> {
     within: Vec<String>,
     /// The files named.
     files: Vec<PathBuf>,
-    /// What the first `include!` that is not a literal path gives, as written.
+    /// What the first `include!` that is neither a literal path nor code made by the build
+    /// gives, as written.
     refused: Option<String>,
 }
 
@@ -302,28 +371,17 @@ impl<'ast> Visit<'ast> for NamedFiles<'_> {
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        let segments = &called.path.segments;
-        let is_include = INCLUDE_MACROS.iter().any(|named| {
-            named.len() == segments.len()
-                && named
-                    .iter()
-                    .zip(segments)
-                    .all(|(name, segment)| segment.ident.unraw() == name)
-        });
-        if is_include {
-            // A literal path, and the comma the macro admits after it.
-            let literal = |input: syn::parse::ParseStream<'_>| {
-                let path: syn::LitStr = input.parse()?;
-                let _: Option<syn::Token![,]> = input.parse()?;
-                Ok(path)
-            };
-            match called.parse_body_with(literal) {
-                Ok(path) => {
+        if standard_macro(&called.path, INCLUDE_MACRO) {
+            match literal_text(called) {
+                Some(path) => {
                     if let Some(folder) = self.file.parent() {
-                        self.files.push(folder.join(path.value()));
+                        self.files.push(folder.join(path));
                     }
                 }
-                Err(_) => {
+                // Code the build script writes: no file of the repository (see
+                // `made_by_the_build`).
+                None if made_by_the_build(called) => {}
+                None => {
                     self.refused
                         .get_or_insert_with(|| called.tokens.to_string());
                 }
@@ -740,7 +798,9 @@ mod tests {
             "#[path = \"a.rs\"] mod a;",
             "#[ r#path = \"a.rs\"] mod a;",
             "#[r#cfg_attr(unix, path = \"a.rs\")] mod a;",
+            "# [path = \"a.rs\"] mod a;",
             "include!(\"a.rs\");",
+            "include ! (\"a.rs\");",
         ] {
             assert!(may_name_a_file(named), "{named}");
         }
@@ -748,6 +808,7 @@ mod tests {
             "#[derive(Debug)] struct A;",
             "let path = 1;",
             "include_str!(\"a\");",
+            "#![path_inner] fn a() {}",
         ] {
             assert!(!may_name_a_file(plain), "{plain}");
         }
@@ -788,30 +849,66 @@ mod tests {
         Ok(())
     }
 
-    /// An `include!` of anything but a literal path is refused, its file and what it gives
-    /// named: the check could not say which file it compiles.
+    /// An `include!` of anything but a literal path is refused, its file, what it gives and
+    /// what to write instead named: the check could not say which file it compiles.
     #[test]
     fn an_include_of_no_literal_path_is_refused() -> Result<()> {
         let directory = crate::test_support::TemporaryDirectory::create("borrowed-refused")?;
         let root = directory.path();
         let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
+        let listed = [declared(
+            "crates/owner/src/a.rs",
+            "owner.a.a",
+            "T3DD_OWNER_A_A",
+        )];
+        for refused_call in [
+            "include!(concat!(\"a\", \".rs\"));\n",
+            "include!(concat!(env!(\"HOME\"), \"/a.rs\"));\n",
+            "include!(made_here!());\n",
+        ] {
+            directory.write("crates/borrower/src/lib.rs", refused_call)?;
+            let refused =
+                borrowed_files(root, &members, &listed, 0).map_err(|error| error.to_string());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|message| message.contains("lib.rs")
+                        && message.contains("not a literal path")
+                        && message.contains("Write the path as a literal")
+                        && message.contains("OUT_DIR")),
+                "{refused_call}: {refused:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The code a build script writes, `include!(concat!(env!("OUT_DIR"), …))`, written with or
+    /// without the paths of the standard library, is no file of the repository: passed over,
+    /// never refused, beside a literal `include!` that is read.
+    #[test]
+    fn the_code_the_build_writes_is_passed_over() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-made")?;
+        let root = directory.path();
+        let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
+        directory.write("crates/owner/src/a.rs", "pub const A: u32 = 1;\n")?;
         directory.write(
             "crates/borrower/src/lib.rs",
-            "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\
+             std::include!(std::concat!(core::env!(\"OUT_DIR\"), \"/other.rs\",),);\n\
+             include!(\"../../owner/src/a.rs\");\n",
         )?;
         let listed = [declared(
             "crates/owner/src/a.rs",
             "owner.a.a",
             "T3DD_OWNER_A_A",
         )];
-        let refused = borrowed_files(root, &members, &listed, 0).map_err(|error| error.to_string());
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|message| message.contains("lib.rs")
-                    && message.contains("concat !")
-                    && message.contains("not a literal path")),
-            "{refused:?}"
+        let found = borrowed_files(root, &members, &listed, 0)?;
+        assert_eq!(
+            found,
+            [BorrowedFile {
+                package: "borrower".to_owned(),
+                file: "crates/owner/src/a.rs".to_owned(),
+            }]
         );
         Ok(())
     }
