@@ -553,7 +553,7 @@ impl SettingsService {
             };
             if let Some(held) = self.users.get_mut(at) {
                 if refused {
-                    held.due = Nanos(now.0.saturating_add(delay));
+                    held.due = now.saturating_add(t3dd_base::NanoDuration(delay));
                 } else {
                     held.writing = true;
                     started = started.saturating_add(1);
@@ -571,7 +571,9 @@ impl SettingsService {
     /// The values of `profile` changed (`None`: the file of the user): its file is due
     /// `setting.user_save_delay_ms` from now, the delay starting again at each change.
     pub fn mark_user_changed(&mut self, profile: Option<UserProfileId>) {
-        let due = Nanos(self.now.0.saturating_add(self.save_delay()));
+        let due = self
+            .now
+            .saturating_add(t3dd_base::NanoDuration(self.save_delay()));
         match self.users.iter_mut().find(|save| save.profile == profile) {
             Some(save) => {
                 save.generation += 1;
@@ -610,7 +612,7 @@ impl SettingsService {
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
             if !written {
-                save.due = Nanos(self.now.0.saturating_add(delay));
+                save.due = self.now.saturating_add(t3dd_base::NanoDuration(delay));
             }
         }
     }
@@ -705,7 +707,9 @@ impl SettingsService {
     /// is let go. A change made before or during the work stays due, never later than
     /// `setting.user_save_delay_ms` from now.
     pub fn release_user_file(&mut self, profile: Option<UserProfileId>) {
-        let by = Nanos(self.now.0.saturating_add(self.save_delay()));
+        let by = self
+            .now
+            .saturating_add(t3dd_base::NanoDuration(self.save_delay()));
         self.let_go_user_file(profile, Some(by));
     }
 

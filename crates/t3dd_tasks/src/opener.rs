@@ -261,7 +261,7 @@ mod tests {
             module: ModuleName("test"),
             kind: &NEVER,
             payload: TaskPayload([0; 4]),
-            first_due: Nanos(now.0.saturating_add(FAR_AHEAD_NS)),
+            first_due: now.saturating_add(t3dd_base::NanoDuration(FAR_AHEAD_NS)),
             period,
             tolerance_ns: None,
         }

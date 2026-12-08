@@ -3139,7 +3139,7 @@ impl SettingsRegistry {
                 self.waiting_facts.push(WaitingFact {
                     name,
                     value,
-                    due: t3dd_base::Nanos(now.0.saturating_add(settle)),
+                    due: now.saturating_add(t3dd_base::NanoDuration(settle)),
                 });
                 outcome.waiting += 1;
             } else {

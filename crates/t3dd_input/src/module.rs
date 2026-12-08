@@ -421,9 +421,7 @@ impl OverflowReport {
             if overflowed <= told.count {
                 continue;
             }
-            let end = told
-                .at
-                .map(|at| Nanos(at.0.saturating_add(self.interval.0)));
+            let end = told.at.map(|at| at.saturating_add(self.interval));
             if let Some(end) = end
                 && now < end
             {

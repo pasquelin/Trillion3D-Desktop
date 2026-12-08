@@ -948,7 +948,7 @@ impl Throttle {
                 return;
             }
             let deadline = Nanos(level.deadline.load(Ordering::Acquire));
-            let latest = Nanos(deadline.0.saturating_add(window));
+            let latest = deadline.saturating_add(t3dd_base::NanoDuration(window));
             let now = shared.clock.now();
             let until = if running == CLOSING {
                 // Being read by a closer of before the start: it wakes this thread once read.

@@ -589,7 +589,7 @@ pub(crate) mod tests {
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
     };
-    use t3dd_base::{FrameIndex, HasErrorCode, NS_PER_MS, NanoDuration, Nanos};
+    use t3dd_base::{FrameIndex, HasErrorCode, NS_PER_MS, NanoDuration};
     use t3dd_collections::intern;
     use t3dd_tasks::{Band, TaskTraits};
 
@@ -800,7 +800,7 @@ pub(crate) mod tests {
         let mut surface = surface(&device);
         let target = output(&device, 4);
         let before = device.clock.now();
-        let aimed = Nanos(before.0.saturating_add(3_600_000_000_000));
+        let aimed = before.saturating_add(t3dd_base::NanoDuration(3_600_000_000_000));
         let image = acquired(&mut surface, &device);
         let ticket = surface
             .present(&device, FrameIndex(7), target, image, COPIED, Some(aimed))
