@@ -71,24 +71,23 @@ impl LoadReport {
         not_hosted: &ModulesNotHosted,
         max_detailed: u32,
     ) {
-        let report = self;
-        report.objects = report.objects.saturating_add(read.objects);
-        report.components = report.components.saturating_add(read.components);
-        report.kept = report.kept.saturating_add(read.kept);
+        self.objects = self.objects.saturating_add(read.objects);
+        self.components = self.components.saturating_add(read.components);
+        self.kept = self.kept.saturating_add(read.kept);
         let remarks = &read.remarks;
         for remark in remarks.list() {
             let subject = remarks.subject(remark);
             if remark.code == format_codes::MODULE_MISSING && not_hosted.holds_type(subject) {
-                report.skipped_for_host = report.skipped_for_host.saturating_add(1);
+                self.skipped_for_host = self.skipped_for_host.saturating_add(1);
                 continue;
             }
             if is_error(remark.code) {
-                report.errors = report.errors.saturating_add(1);
+                self.errors = self.errors.saturating_add(1);
             } else {
-                report.warnings = report.warnings.saturating_add(1);
+                self.warnings = self.warnings.saturating_add(1);
             }
-            if report.detailed.len() < max_detailed as usize {
-                report.detailed.push(LoadIssue {
+            if self.detailed.len() < max_detailed as usize {
+                self.detailed.push(LoadIssue {
                     code: remark.code,
                     spot: remark.spot,
                     subject: subject.to_owned(),

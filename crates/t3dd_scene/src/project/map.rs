@@ -159,19 +159,15 @@ impl ProjectionMap {
         } else if let Some(parent) = entry.parent {
             match self.by_id.get_mut(&parent) {
                 Some(found) if found.first_child == Some(id) => found.first_child = entry.next,
-                Some(_) => {}
-                None => {
-                    if self.orphans.get(&parent) == Some(&id) {
-                        match entry.next {
-                            Some(next) => {
-                                self.orphans.insert(parent, next);
-                            }
-                            None => {
-                                self.orphans.remove(&parent);
-                            }
-                        }
+                None if self.orphans.get(&parent) == Some(&id) => match entry.next {
+                    Some(next) => {
+                        self.orphans.insert(parent, next);
                     }
-                }
+                    None => {
+                        self.orphans.remove(&parent);
+                    }
+                },
+                Some(_) | None => {}
             }
         }
         if let Some(next) = entry.next.and_then(|at| self.by_id.get_mut(&at)) {

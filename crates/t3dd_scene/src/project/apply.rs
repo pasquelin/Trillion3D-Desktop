@@ -1045,30 +1045,32 @@ fn install(
 /// whole projection, `made` moved in as its map.
 fn install_slices(
     world: &mut World,
-    (mut prepared, mut made, mut stage): (Box<PreparedProjection>, ProjectionMap, InstallStage),
+    (mut prepared, mut made, stage): (Box<PreparedProjection>, ProjectionMap, InstallStage),
     mut finished: ProjectionFinished,
     node: &mut Node<'_>,
 ) -> Result<Next, ProjectionError> {
-    while let InstallStage::Filtering { next } = stage {
-        let Some(at) = next.checked_sub(1) else {
-            stage = InstallStage::Adding { next: 0 };
-            break;
-        };
-        if let Some((id, entity, _)) = made.entry_at(at)
-            && !world.contains(entity)
-        {
-            made.remove(id);
+    let mut next = match stage {
+        InstallStage::Adding { next } => next,
+        InstallStage::Filtering { mut next } => {
+            while let Some(at) = next.checked_sub(1) {
+                if let Some((id, entity, _)) = made.entry_at(at)
+                    && !world.contains(entity)
+                {
+                    made.remove(id);
+                }
+                next = at;
+                if node.passage.spent() {
+                    return Ok(Next::Stop(Some(UnderWay::Installing {
+                        prepared,
+                        made,
+                        stage: InstallStage::Filtering { next },
+                        finished,
+                    })));
+                }
+            }
+            0
         }
-        stage = InstallStage::Filtering { next: at };
-        if node.passage.spent() {
-            return Ok(Next::Stop(Some(UnderWay::Installing {
-                prepared,
-                made,
-                stage,
-                finished,
-            })));
-        }
-    }
+    };
     if prepared.roots.is_empty() {
         finished.entities = t3dd_base::noise::saturated_u32(made.len());
         let PreparedProjection {
@@ -1095,9 +1097,6 @@ fn install_slices(
     // The versions the job read are let go first: the map is then held once, and changes in
     // place.
     prepared.projected = None;
-    let InstallStage::Adding { mut next } = stage else {
-        return Err(ProjectionError::WrongTrack);
-    };
     {
         let mut state = world.resource_mut::<SceneWorld>()?;
         let projected = state
