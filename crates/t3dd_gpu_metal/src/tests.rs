@@ -248,13 +248,7 @@ fn render_pass(device: &GpuDevice, role: QueueRole, colors: &[ColorAttachment]) 
         suspends: false,
     };
     device
-        .begin_render(
-            &pass,
-            &PassHeader {
-                queue: role,
-                ..PassHeader::main(1, PassRegion::without())
-            },
-        )
+        .begin_render(&pass, &PassHeader::on(1, role, PassRegion::without()))
         .and_then(|recorder| recorder.finish())
         .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
 }
@@ -266,10 +260,7 @@ fn copy_pass(
     record: impl FnOnce(&mut PassRecorder<'_>),
 ) -> CommandTape {
     let mut pass = device
-        .begin_copy(&PassHeader {
-            queue: role,
-            ..PassHeader::main(2, PassRegion::without())
-        })
+        .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
         .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
     record(&mut pass);
     pass.finish()
@@ -1944,10 +1935,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
         });
         let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
         let mut pass = device
-            .begin_copy(&PassHeader {
-                queue: role,
-                ..PassHeader::main(2, PassRegion::without())
-            })
+            .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
         pass.copy_buffer(&t3dd_gpu::BufferCopy {
             from: BufferRange {

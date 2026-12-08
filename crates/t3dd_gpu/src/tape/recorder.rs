@@ -75,9 +75,14 @@ impl PassHeader<'_> {
     /// The pass `pass` on the main queue, its uploads in `region`, declaring no resource: the
     /// header of a pass that needs no barrier of its own.
     pub const fn main(pass: u32, region: PassRegion) -> Self {
+        Self::on(pass, QueueRole::Main, region)
+    }
+
+    /// The pass `pass` on the queue `queue`, its uploads in `region`, declaring no resource.
+    pub const fn on(pass: u32, queue: QueueRole, region: PassRegion) -> Self {
         Self {
             pass,
-            queue: QueueRole::Main,
+            queue,
             region,
             accesses: &[],
         }

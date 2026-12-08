@@ -2224,12 +2224,7 @@ pub(crate) mod tests {
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
         // The only tape of the image, on the copy queue, fills a buffer: a pass of an image off
         // the main queue never reads the region of the image.
-        let header = PassHeader {
-            pass: 1,
-            queue: QueueRole::Copy,
-            region: PassRegion::image(0),
-            accesses: &[],
-        };
+        let header = PassHeader::on(1, QueueRole::Copy, PassRegion::image(0));
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -2392,12 +2387,7 @@ pub(crate) mod tests {
 
     /// A tape of the queue of `role` that fills the two words of `to` with `value`.
     fn fill_tape_on(device: &GpuDevice, role: QueueRole, to: BufferId, value: u32) -> CommandTape {
-        let header = PassHeader {
-            pass: 1,
-            queue: role,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::on(1, role, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

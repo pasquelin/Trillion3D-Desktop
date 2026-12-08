@@ -521,12 +521,7 @@ impl<'d> Stage<'d> {
 
     /// The header of a pass of the suite on `role`.
     const fn header(role: QueueRole) -> PassHeader<'static> {
-        PassHeader {
-            pass: PASS,
-            queue: role,
-            region: PassRegion::image(UPLOAD_REGION),
-            accesses: &[],
-        }
+        PassHeader::on(PASS, role, PassRegion::image(UPLOAD_REGION))
     }
 
     /// The tape of a pass of copies on `role`, what `record` writes.

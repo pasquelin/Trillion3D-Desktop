@@ -155,12 +155,7 @@ fn render_on(
         resumes: false,
         suspends: false,
     };
-    let header = PassHeader {
-        pass: 9,
-        queue: role,
-        region: PassRegion::without(),
-        accesses: &[],
-    };
+    let header = PassHeader::on(9, role, PassRegion::without());
     let mut recorder = device
         .begin_render(&pass, &header)
         .unwrap_or_else(|error| panic!("a render pass: {error}"));

@@ -213,12 +213,7 @@ fn a_read_waits_for_every_queue() {
     let buffer = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
     let reference = reference(&device);
     reference.hold_queue(copy, true);
-    let header = PassHeader {
-        pass: 1,
-        queue: QueueRole::Copy,
-        region: PassRegion::without(),
-        accesses: &[],
-    };
+    let header = PassHeader::on(1, QueueRole::Copy, PassRegion::without());
     let mut pass = device
         .begin_copy(&header)
         .unwrap_or_else(|error| panic!("a pass: {error}"));
