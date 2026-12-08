@@ -735,7 +735,12 @@ départ divisent cette résolution par N, pas le seul pas de l'horloge. N = K.
 
 Pour `burst-stolen`, `task.local_queue_slots` prend la puissance de deux au-dessus de K (K au
 plus 65 536, la borne de ce réglage, refusé au-delà avant tout build), pour que rien ne déborde
-sur une étagère ; il faut deux workers au moins.
+sur une étagère ; il faut deux workers au moins, refusé sinon avant tout build. Ce n'est pas le
+fil du programme qui pose, mais le worker de la première porte, depuis elle ; il reste tenu, et
+W − 1 workers seulement prennent la rafale, par des vols : **sa valeur par tâche ne se compare
+pas à celle de `burst-frame`** (ni à `burst-urgent`) ; elle se lit tête contre référence, chemin
+par chemin. Si une porte n'est pas prise à temps, le worker qui pose la rend sans poser : le
+chemin s'arrête sans attendre.
 
 **Réglages du moteur de la partie** : `task.global_queue_slots` et `task.fixed_task_slots` à
 K + W, au moins le bas de leur borne : les étagères et la réserve tiennent la rafale et les
@@ -786,7 +791,7 @@ Les P × N tâches sont comptées par elles-mêmes ; un lot où il en manque est
 **Ce que le contraste compte, en plus de la file des places libres** : « coûte » ne désigne pas
 la file globale en propre. (a) Un poseur dont la file est vide vole celle des autres (le tour des
 voleurs) : le résultat écrit, par poseur, les maillons qu'il a joués d'une autre chaîne que la
-sienne (`table.foreign_links`). (b) Chaque pose et chaque prise écrit le masque de la bande, que
+sienne, sur les seuls lots gardés (`table.foreign_links`). (b) Chaque pose et chaque prise écrit le masque de la bande, que
 tous les participants partagent (`insert_owned`, `remove_owned`). (c) Les poseurs ne sont pas
 épinglés et peuvent tomber sur des cœurs de niveaux différents : sur une machine d'un seul
 niveau, `table.posters_on_one_level` le dit ; sinon le niveau de chaque poseur n'est pas lu (le

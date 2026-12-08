@@ -12,12 +12,14 @@
 //! - `burst-frame`: the K tasks on the shelf of the band `Frame`: each take first looks at the
 //!   shelf `Urgent`, empty, then takes from `Frame`. The empty case and the full case together.
 //! - `burst-stolen`: the K tasks in the own queue of one worker, posted by it from inside a gate,
-//!   every global shelf empty; the other workers steal them, while that worker stays held. Each
-//!   thief looks at the empty shelves `Urgent` and `Frame` before the thieves' turn: the main case
-//!   of C1, the empty case alone, paid on the way to a steal.
+//!   every global shelf empty; the W − 1 other workers steal them, while that worker stays held.
+//!   Each thief looks at the empty shelves `Urgent` and `Frame` before the thieves' turn: the main
+//!   case of C1, the empty case alone, paid on the way to a steal. One worker fewer takes the
+//!   burst, and by steals: its value per task does not compare with that of `burst-frame`.
 //!
 //! A lot: the workers each held in a task of the bench (a gate) until every worker holds one;
-//! the K tasks posted on the shelf from the thread of the program, which does not take part; the
+//! the K tasks posted — on the shelf from the thread of the program, which does not take part,
+//! or, for `burst-stolen`, by the worker of the first gate in its own queue; the
 //! gates opened, timed from there until the K tasks are counted, by a sweep of the counters once
 //! every `sweep_ns` (`burst_end`). The posts are outside the time:
 //! a single poster would set the pace of the burst. Its value is its time divided by N = K.
@@ -50,6 +52,20 @@ static FILL_REFUSED: AtomicU64 = AtomicU64::new(0);
 /// The lots whose filler may leave its gate: it stays held while the others steal its queue.
 static FILLER_FREE: AtomicU64 = AtomicU64::new(0);
 
+/// Spins until `workers` gates are held (`gates_in`) — whether they were — or until the filler of
+/// lot `lot` is freed (`free` past `lot`): the path gave the lot up, and never waits for it.
+fn every_gate_held(gates_in: &AtomicU64, free: &AtomicU64, lot: u64, workers: u64) -> bool {
+    loop {
+        if gates_in.load(Ordering::Acquire) >= workers {
+            return true;
+        }
+        if free.load(Ordering::Acquire) > lot {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// A gate of the lot the first word of its payload names: it holds its worker until the gates
 /// of that lot open. For `burst-stolen` (the second word, K, not zero), the first worker to enter
 /// is the filler: once every gate is held (the third word, the workers), it posts the K tasks in
@@ -58,8 +74,10 @@ fn gate(ctx: &TaskContext<'_>, payload: TaskPayload) {
     let [lot, fill, workers, _] = payload.0;
     let rank = GATES_IN.fetch_add(1, Ordering::AcqRel);
     if fill > 0 && rank == 0 {
-        while GATES_IN.load(Ordering::Acquire) < workers {
-            core::hint::spin_loop();
+        // A lot given up (a gate not taken in time, the path over) frees the filler: it gives
+        // its gate back without posting, so that the stop never waits for it.
+        if !every_gate_held(&GATES_IN, &FILLER_FREE, lot, workers) {
+            return;
         }
         for _ in 0..fill {
             if ctx
@@ -380,6 +398,18 @@ mod tests {
             assert_eq!(played.refused, None, "{}", path.name());
             assert_eq!(played.values.len(), 3, "{}", path.name());
         }
+    }
+
+    /// The filler of a lot given up never waits for gates that will not come: freed, it gives its
+    /// gate back without posting; every gate held, it posts.
+    #[test]
+    fn a_filler_freed_never_waits_for_the_gates() {
+        let (gates_in, free) = (AtomicU64::new(1), AtomicU64::new(0));
+        free.store(ALL_OPEN, Ordering::Release);
+        assert!(!every_gate_held(&gates_in, &free, 3, 4));
+        free.store(0, Ordering::Release);
+        gates_in.store(4, Ordering::Release);
+        assert!(every_gate_held(&gates_in, &free, 3, 4));
     }
 
     #[test]

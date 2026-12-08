@@ -128,12 +128,13 @@ struct PosterLots {
     times: Vec<Duration>,
     /// For poster 0, what each lot counted.
     counts: Vec<u64>,
-    /// The links it ran of another poster's chain, over the path.
+    /// The links it ran of another poster's chain, over the lots kept.
     foreign: u64,
 }
 
 /// A barrier of `parties` threads that spins, its wait bounded by `limit`: the k-th wait of each
-/// thread ends once k × `parties` arrivals were counted.
+/// thread ends once k × `parties` arrivals were counted, or as soon as a poster stopped
+/// (`STOPPED`), which will not come.
 struct SpinBarrier {
     arrived: AtomicU64,
     parties: u64,
@@ -142,11 +143,14 @@ struct SpinBarrier {
 
 impl SpinBarrier {
     /// The `round`-th wait of the calling thread (from 1): whether every party came within the
-    /// limit.
+    /// limit, no poster having stopped.
     fn wait(&self, round: u64) -> bool {
         self.arrived.fetch_add(1, Ordering::AcqRel);
         let all = round.saturating_mul(self.parties);
-        spin_until(self.limit, || self.arrived.load(Ordering::Acquire) >= all)
+        let came = spin_until(self.limit, || {
+            self.arrived.load(Ordering::Acquire) >= all || STOPPED.load(Ordering::Acquire)
+        });
+        came && !STOPPED.load(Ordering::Acquire)
     }
 }
 
@@ -159,7 +163,7 @@ fn poster(scheduler: &Scheduler, rank: u32, retake: &Retake, barrier: &SpinBarri
     let mut round = 0;
     let meet = |round: &mut u64| {
         *round += 1;
-        if !barrier.wait(*round) {
+        if !barrier.wait(*round) && !STOPPED.load(Ordering::Acquire) {
             stop_on("a poster did not come to the barrier within the wait limit".to_owned());
         }
     };
@@ -180,13 +184,13 @@ fn poster(scheduler: &Scheduler, rank: u32, retake: &Retake, barrier: &SpinBarri
         .and_then(|p| u64::try_from(p).ok())
         .unwrap_or(u64::MAX);
     let first = TaskPayload([retake.chain.saturating_sub(1), owner, 0, 0]);
-    let foreign_before = place.map_or(0, foreign_at);
-    for _ in 0..retake.lots.all() {
+    for lot in 0..retake.lots.all() {
         if STOPPED.load(Ordering::Acquire) {
             break;
         }
         // Read by poster 0 alone, which alone reads the count after.
         let before = (rank == 0).then(|| counted(places).0);
+        let foreign_before = place.map_or(0, foreign_at);
         if let Some(me) = attached.as_ref().and_then(|a| a.id())
             && !STOPPED.load(Ordering::Acquire)
             && let Err(e) = scheduler.spawn_fixed_to(me, &LINK, first, Band::Frame)
@@ -206,8 +210,11 @@ fn poster(scheduler: &Scheduler, rank: u32, retake: &Retake, barrier: &SpinBarri
         if let Some(before) = before {
             lots.counts.push(counted(places).0.wrapping_sub(before));
         }
+        // The links it ran of another chain in this lot, every poster past the barrier.
+        if retake.lots.keeps(lot) {
+            lots.foreign += place.map_or(0, foreign_at).wrapping_sub(foreign_before);
+        }
     }
-    lots.foreign = place.map_or(0, foreign_at).wrapping_sub(foreign_before);
     drop(attached);
     lots
 }
@@ -284,6 +291,7 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
             "tasks_per_lot": units,
             "links_cut": CUT.load(Ordering::Acquire),
             "foreign_links": threads.iter().map(|t| t.foreign).collect::<Vec<_>>(),
+            "foreign_links_over": "the lots kept, the warm-up left out",
             "levels_of_the_machine": levels,
             "posters_on_one_level": (levels <= 1).then_some(true),
             "posters_level_why": if levels <= 1 {

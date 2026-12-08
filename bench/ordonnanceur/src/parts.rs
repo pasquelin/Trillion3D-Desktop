@@ -461,10 +461,18 @@ pub fn read() -> Result<AllParts, Stop> {
     let grain_rounds = whole_setting(GRAIN_ROUNDS, DEFAULT_GRAIN_ROUNDS, 1)?;
     let steal_paths = paths(STEAL_PATHS, STEAL, setting_text(STEAL_PATHS)?)?;
     let steal_tasks = whole_setting(STEAL_TASKS, DEFAULT_STEAL_TASKS, 1)?;
-    if steal_paths.iter().any(|p| p == BURST_STOLEN) && steal_tasks > MOST_OWN_QUEUE_PLACES {
+    let stolen = part == Part::Steal && steal_paths.iter().any(|p| p == BURST_STOLEN);
+    if stolen && steal_tasks > MOST_OWN_QUEUE_PLACES {
         return Err(Stop::Usage(format!(
             "{STEAL_TASKS} must be at most {MOST_OWN_QUEUE_PLACES} (the own queue of a \
              participant) for {BURST_STOLEN}, not {steal_tasks}"
+        )));
+    }
+    // One worker fills its queue, another at least steals it.
+    if stolen && workers <= 1 {
+        return Err(Stop::Usage(format!(
+            "{BURST_STOLEN} needs two workers at least ({WORKERS} {workers}): one fills its queue, \
+             the others steal it"
         )));
     }
     if steal_tasks.saturating_add(workers) > MOST_SHELF_PLACES {
