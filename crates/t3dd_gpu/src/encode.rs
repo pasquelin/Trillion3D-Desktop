@@ -2426,11 +2426,7 @@ pub(crate) mod tests {
 
     /// Lends `tapes` to `device` for its next image.
     pub(crate) fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
-        let mut lent = device.new_image_tapes();
-        for tape in tapes {
-            assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
-        }
-        assert!(device.lend_image_tapes(lent).is_ok());
+        lend_all(device, tapes.into_iter().map(ImageTape::Recorded).collect());
     }
 
     /// Takes the tapes of the last image back, recorded ones in their order.
