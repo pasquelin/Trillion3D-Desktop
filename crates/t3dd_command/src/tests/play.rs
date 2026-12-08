@@ -529,13 +529,8 @@ impl TimeBase for TestSequence {
         Rate::whole(STEPS_PER_SECOND)
     }
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |index: u64| {
-            RationalTime::new(
-                i64::try_from(index).unwrap_or(i64::MAX),
-                Rate::whole(STEPS_PER_SECOND),
-            )
-        };
-        Some((at(step.0), at(step.0 + 1)))
+        let steps = Rate::whole(STEPS_PER_SECOND);
+        Some(super::step_span(step, steps, steps))
     }
     fn sequence(&self) -> Option<t3dd_base::StableId> {
         Some(self.1)
