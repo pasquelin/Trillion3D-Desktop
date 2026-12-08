@@ -16,10 +16,8 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
-use t3dd_command::test_support::{call_now, listen, local_person as source};
-use t3dd_command::{
-    CallRequest, Envelope, Plan, Registry, SourceId, Status, codes as command_codes,
-};
+use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
+use t3dd_command::{CallRequest, Envelope, Plan, Registry, Status, codes as command_codes};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
@@ -673,7 +671,7 @@ fn throttle_events_follow_the_fact() {
     let (_topics, _sorter) = listen(
         &registry,
         &["task.throttled", "task.unthrottled"],
-        SourceId::live(3),
+        TEST_LISTENER,
     )
     .unwrap_or_else(|error| panic!("{error}"));
     let mut events = ThrottleEvents::new(&registry);
@@ -848,9 +846,8 @@ fn realtime_audio_refusal_is_visible() {
     within(|| {
         let scheduler = start(&test_config(), &one_level(2));
         let registry = registry(Some(&scheduler));
-        let (heard, mut sorter) =
-            listen(&registry, &["task.thread.class_refused"], SourceId::live(9))
-                .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
+        let (heard, mut sorter) = listen(&registry, &["task.thread.class_refused"], TEST_LISTENER)
+            .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
         let topic = heard[0];
         let mut events = TaskEvents::new(&registry, &scheduler);
         let thread = match scheduler.spawn_dedicated(
@@ -959,7 +956,7 @@ fn state_topics_follow_the_scheduler() {
                 "task.graph.installed",
                 "task.system_suspended",
             ],
-            SourceId::live(11),
+            TEST_LISTENER,
         )
         .unwrap_or_else(|error| panic!("the topics of the scheduler heard: {error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);

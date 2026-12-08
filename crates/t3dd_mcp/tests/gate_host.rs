@@ -793,7 +793,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let (heard, mut sorter) = listen(
         &registry,
         &["job.finished", "job.progress"],
-        t3dd_command::SourceId::live(99),
+        t3dd_command::test_support::TEST_LISTENER,
     )?;
     let (finished, progress) = (heard[0], heard[1]);
     let publish = |topic, sorter: &mut t3dd_command::EventSorter| {

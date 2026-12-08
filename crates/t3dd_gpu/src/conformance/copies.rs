@@ -985,11 +985,16 @@ pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOut
     // states of its regions there no longer are those the layer holds. A new ring of the layer
     // brings them together again, so that the cases after this one play on a ring whose regions
     // both see alike; the failure of the switch is the case's (`recorded`). When the layer cannot
-    // take that new ring, the case says so: the cases after it would play on regions apart.
-    if answer == Ok(RegionOutcome::Opened) && !device.renew_upload_buffer() {
-        return Err(CaseFailure::because(
-            "a switch to the ring in use is refused by its name; accepted, it is not undone by a new ring of the layer",
-        ));
+    // take that new ring, the case says so: the cases after it would play on regions apart. The
+    // buffer of the case was made since the first service point: one more first, as before the
+    // first new ring, so that a refusal of the new ring says its own cause.
+    if answer == Ok(RegionOutcome::Opened) {
+        stage.serve_made()?;
+        if !device.renew_upload_buffer() {
+            return Err(CaseFailure::because(
+                "a switch to the ring in use is refused by its name; accepted, it is not undone by a new ring of the layer",
+            ));
+        }
     }
     let (tape, ticket) = recorded?;
     let value = stage.run(QueueRole::Main, &[&tape])?;

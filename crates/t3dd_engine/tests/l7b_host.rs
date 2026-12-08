@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::test_support::{
-    TEST_LISTENER, answer_json, envelope_json, interface_person, listen,
+    Heard, TEST_LISTENER, answer_json, envelope_json, interface_person, listen,
 };
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
@@ -2496,40 +2496,28 @@ fn a_worker_panics(registry: &Registry) -> Result<(), String> {
     })
 }
 
-/// What a test of the stop on a panic listens with: the topic `engine.stopped_on_panic`,
-/// subscribed, and the sorter of the events.
-struct PanicEars {
-    topic: t3dd_command::TopicId,
-    sorter: t3dd_command::EventSorter,
+/// Listens to `engine.stopped_on_panic` on `registry`: a loss of its events fails the test
+/// that reads them (`Heard`), so that no reading passes for one without a stop told.
+fn listening(registry: &Registry) -> Result<Heard, String> {
+    Heard::of(registry, &["engine.stopped_on_panic"])
 }
 
-/// Listens to `engine.stopped_on_panic` on `registry`.
-fn listening(registry: &Registry) -> Result<PanicEars, String> {
-    let (heard, sorter) = listen(registry, &["engine.stopped_on_panic"], TEST_LISTENER)?;
-    Ok(PanicEars {
-        topic: heard[0],
-        sorter,
-    })
-}
-
-/// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far.
+/// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
+/// fails the test.
 fn stops_on_panic(
     registry: &Registry,
-    ears: &mut PanicEars,
+    ears: &mut Heard,
 ) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
-    registry.sort_events(&mut ears.sorter);
-    registry
-        .read_events(&[ears.topic], 0, EVENTS_READ_AT_MOST)
-        .events
-        .iter()
-        .map(|event| event.payload)
+    ears.all(registry, EVENTS_READ_AT_MOST)
+        .into_iter()
+        .map(|(_, words)| words)
         .collect()
 }
 
 /// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
 /// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
 /// most (`Patience`).
-fn a_worker_panic_stops(registry: &Registry, ears: &mut PanicEars) -> Result<(), String> {
+fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
     call_asleep(

@@ -833,8 +833,11 @@ mod tests {
     ) -> Result<(ArchetypeLayout, u64), EcsError> {
         let mut built = None;
         let held = allocation_counter::measure(|| built = Some(build())).bytes_current;
-        let layout = built.ok_or(EcsError::NoSuchRow)??;
-        Ok((layout, u64::try_from(held).unwrap_or(0)))
+        let layout = built.unwrap_or_else(|| panic!("the build runs inside the measure"))?;
+        let held = u64::try_from(held).unwrap_or_else(|_| {
+            panic!("the build took back {held} bytes more than it was given: it made nothing")
+        });
+        Ok((layout, held))
     }
 
     #[test]
@@ -860,6 +863,9 @@ mod tests {
             drop(rows);
             // A group not made yet has its chunks reserved, and its list of them.
             layout.reserve_chunks(2, 12, &made)?;
+            // Room past the length, made sure of rather than left to the growth of a list.
+            layout.entities.reserve(1);
+            layout.slots.reserve(1);
             Ok(layout)
         })?;
         assert!(!layout.spare_lists.is_empty() && !layout.reserved_lists.is_empty());

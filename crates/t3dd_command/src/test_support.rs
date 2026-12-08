@@ -33,8 +33,9 @@ use crate::{
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
 /// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
 /// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
-/// reaches them only after four billion sources (the one test of its last numbers brings a
-/// registry of its own near them, and calls no aid), so a source of an aid is never one the
+/// goes up to `SourceId::ENGINE.number - 1`, so it reaches them, but only after about four
+/// billion sources, which no test takes (the one test of its last numbers brings a registry of
+/// its own near them, and calls no aid): short of that, a source of an aid is not one the
 /// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
 /// its own number.
 const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
@@ -736,7 +737,8 @@ impl Heard {
     }
 
     /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
-    /// heard, and its words. More than `at_most` fails the test, never cut in silence.
+    /// heard, and its words. An event lost (by the queue or the ring) fails the test, and so do
+    /// more than `at_most`: never cut in silence.
     pub fn all(
         &mut self,
         registry: &Registry,
@@ -747,8 +749,8 @@ impl Heard {
     }
 
     /// The events heard since the last reading, in order: the rank of each one's topic among the
-    /// names heard, and its words ([`ranked_events`]). More than `at_most` fails the test, never
-    /// cut in silence.
+    /// names heard, and its words ([`ranked_events`]). An event lost (by the queue or the ring)
+    /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn since(
         &mut self,
         registry: &Registry,
@@ -767,8 +769,16 @@ impl Heard {
         registry.sort_events(&mut self.sorter);
         let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
         if !read.gaps.is_empty() {
-            let lost: Vec<String> = read
-                .gaps
+            // One total per topic, in the order the topics were first met: a loss is told in
+            // more than one gap when both the queue and the ring lost some.
+            let mut totals: Vec<(u16, u64)> = Vec::new();
+            for &(topic, count) in &read.gaps {
+                match totals.iter_mut().find(|(seen, _)| *seen == topic) {
+                    Some((_, total)) => *total = total.saturating_add(count),
+                    None => totals.push((topic, count)),
+                }
+            }
+            let lost: Vec<String> = totals
                 .iter()
                 .map(|&(topic, count)| {
                     let name = registry
@@ -779,7 +789,7 @@ impl Heard {
                 })
                 .collect();
             panic!(
-                "a test lost events it hears: {}; its ring is too small for them",
+                "a test lost events it hears: {}; the queue or the ring is too small for them",
                 lost.join(", ")
             );
         }
@@ -820,7 +830,7 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a test lost events it hears: 136 of job.finished, 1 of job.finished"
+        expected = "a test lost events it hears: 137 of job.finished; the queue or the ring is too small"
     )]
     fn a_ring_that_loses_fails_the_test_that_hears_it() {
         let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
