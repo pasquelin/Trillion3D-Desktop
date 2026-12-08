@@ -16,7 +16,7 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
-| `dev.hardcoded.check` | check that the code of the engine, of the tooling and of the machine side of the benches holds no value of behaviour written as a literal |
+| `dev.hardcoded.check` | check that the code of the engine, of the tooling, of the examples and of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
@@ -112,7 +112,8 @@ format = "t3dd.settings.v1"
 | Setting | What it says | Default | Bounds | Sources |
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","bench/shared/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","examples/*/src","bench/*/src","bench/*/*/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.excluded_paths` | the folders or files `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
@@ -1083,13 +1084,27 @@ cargo xtask call dev.hardcoded.check
 cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"], "allowed_literals": [0, 1, 2]}'
 ```
 
-No value of behaviour is written as a bare number in the code of the engine, of the tooling or
-of the benches: a value is a setting, or a constant with a name and a reason. The check reads
-every file of Rust under the paths of `dev.hardcoded.paths` (by default the code of the crates
-of the engine, of `xtask`, of every program of `tools/` and of the machine side of the benches,
-`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within
-one part of a path). By default it does not read the example of `examples/` nor the sources of
-the benches themselves, under `bench/` but `bench/shared`: give their paths to check them. It
+No value of behaviour is written as a bare number in the code of the engine, of the tooling,
+of the examples or of the benches: a value is a setting, or a constant with a name and a reason.
+The check reads every file of Rust under the paths of `dev.hardcoded.paths` (by default the code
+of the crates of the engine, of `xtask`, of every program of `tools/`, of every example of
+`examples/`, and of every bench of `bench/`, its machine side `bench/shared` and the programs of
+its own folders (`bench/<bench>/<program>/src`) with it, as the table of the settings of the
+tooling says; `*` stands for any text within one part of a path). An example is a model the
+authors of a game copy: it holds rule n°4 as the engine does. So does every bench written from
+2026-11-29: its parameters of experiment are options of its program or declared settings, and it
+has nothing to declare to be read.
+
+The folders and files of `dev.hardcoded.excluded_paths` are left out of every path: by default
+the sixteen preparatory benches present in `bench/` on 2026-11-29 (`bench/prep-*`), whose numbers
+were measured as they are written and stay so, by the decision of the maintainer. Each folder or
+file is named whole, never with `*`; the root of the repository (`.`, `./`) is refused, since it
+would leave everything out and the check would pass reading nothing; and a folder or file of the
+list that no longer exists is refused (status `2`, the path named), so that the list keeps
+nothing dead. The list is closed: a test of the
+tool fails when a folder of it is none of the sixteen, or when a folder of `bench/` that holds
+sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
+preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
 reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
 never more than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
@@ -1111,9 +1126,14 @@ never more than the files; set it to `1` while a bench holds the machine, or giv
 - in a constant whose documentation starts with `Setting default (<key>):` or
   `Setting bound (<key>):`, `<key>` the name of the setting: the default or a bound of a setting
   of a crate the settings registry cannot reach (the foundation under `t3dd_settings`), or of a
-  setting of the build, which the declaration of the setting reads. The check lists these
+  setting of the build, which the declaration of the setting reads; or the default or a bound of
+  an option of a program outside the game, an example or a bench (`Setting default
+  (p0_profilage.frames):`), which no declaration of the registry names. The check lists these
   constants, with their key and their path in their crate (`setting_constants` in the result),
-  for the coverage of the settings to join them to the declarations. A default is `pub`, for the
+  for the coverage of the settings to join them to the declarations; those of the options of the
+  examples and the benches stay unverified by rule, until the tool `t3dd` reads the declarations
+  of the game and leaves them out of the join (the examples and the benches are no modules of
+  the game). A default is `pub`, for the
   declaration in another crate to read it; a bound is `pub` or `pub(crate)`, for a check of its
   crate to read it too (`pub` in a private module is seen in the crate as well). One seen less
   far (no `pub`, `pub(super)`, `pub(in …)`, or a default `pub(crate)`) is refused at its name,
@@ -1668,7 +1688,7 @@ Without an argument, the script runs these steps in this order:
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
-| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
+| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that

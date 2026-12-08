@@ -2,8 +2,9 @@
 //! tooling or of the benches (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
 //!
 //! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
-//! (by default the code of the engine, of the tooling and of the machine side of the benches),
-//! the code of tests left out, and refuses
+//! (by default the code of the engine, of the tooling, of the examples and of the benches), but
+//! the folders of `dev.hardcoded.excluded_paths` (the sixteen preparatory benches), the code of
+//! tests left out, and refuses
 //! every numeric literal in the position of an expression that the rule does not admit
 //! ([`reader`]). Each refusal carries its file, its line, its column, the literal and its
 //! reason, a stable identifier. A file that does not read as Rust fails the check: it is never
@@ -33,6 +34,12 @@ pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
 
 /// What stands for any text within one part of a path of `dev.hardcoded.paths`.
 const WILDCARD: char = '*';
+
+/// The setting of the paths read, as a refusal names it.
+const PATHS_SETTING: &str = "dev.hardcoded.paths";
+
+/// The setting of the folders left out, as a refusal names it.
+const EXCLUDED_SETTING: &str = "dev.hardcoded.excluded_paths";
 
 /// The file of a module whose own modules lie in its folder.
 const MODULE_FILE: &str = "mod.rs";
@@ -70,6 +77,9 @@ pub struct Options {
     /// The paths read, relative to the root of the repository, `*` standing for any text
     /// within one part.
     pub paths: Vec<String>,
+    /// The folders left out of the paths read, relative to the root of the repository, each
+    /// named whole.
+    pub excluded_paths: Vec<String>,
     /// The literals admitted.
     pub allowed_literals: Vec<i64>,
     /// Whether the constants the checks of the sets name are gathered, for the coverage of the
@@ -210,7 +220,7 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
 /// waves along the tree of the modules: a file once the file that declares it is read, so that
 /// a module of tests in a file of its own, and every file below it, is never opened.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
-    let files = listed_files(root, &options.paths)?;
+    let files = listed_files(root, &options.paths, &options.excluded_paths)?;
     // A path given by hand inside a crate: the files that declare its modules, above it, say
     // which of them are tests, as when the whole crate is read.
     let declaring = declaring_files(&files);
@@ -533,16 +543,25 @@ fn read_file(file: &Path, allowed: &[i64], bounds: bool) -> Result<reader::Read>
     crate::math_api::with_rust_file(file, |parsed| reader::read(parsed, allowed, bounds))
 }
 
-/// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once. A
-/// path outside the repository, or one that names no file of Rust, is refused: a misspelt path
-/// never checks nothing in silence.
-pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
+/// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once, those
+/// under a folder of `excluded`, or named by it, left out. A path outside the repository, or one
+/// that names no file of Rust, is refused: a misspelt path never checks nothing in silence. A
+/// folder or file of `excluded` is refused when it holds a `*`, when it is the root itself (`.`,
+/// `./`), which would leave everything out, when it is not inside the repository, and when it
+/// does not exist: the list keeps nothing dead.
+pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Result<Vec<PathBuf>> {
+    let left_out = excluded_folders(root, excluded)?;
     let mut files = Vec::new();
     for pattern in patterns {
-        let parts = pattern_parts(pattern)?;
+        let parts = pattern_parts(pattern, PATHS_SETTING)?;
         let mut found = Vec::new();
+        // A place left out is never walked; a path whose every place is left out still names
+        // something.
+        let mut named_left_out = false;
         for place in matching_places(root, &parts)? {
-            if place.is_dir() {
+            if lies_in(&left_out, &place) {
+                named_left_out = true;
+            } else if place.is_dir() {
                 found.extend(engine_files(&place)?);
             } else if place
                 .extension()
@@ -551,17 +570,53 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
                 found.push(place);
             }
         }
-        if found.is_empty() {
+        if found.is_empty() && !named_left_out {
             return Err(Error::Usage(format!(
-                "`{pattern}` in dev.hardcoded.paths names no file of Rust under the root of the \
+                "`{pattern}` in {PATHS_SETTING} names no file of Rust under the root of the \
                  repository"
             )));
         }
         files.extend(found);
     }
+    // A folder left out below a place read, as `bench/prep-ecs` under a path `bench`.
+    files.retain(|file| !lies_in(&left_out, file));
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// The folders and files of `excluded` under `root`, each checked: named whole, inside the
+/// repository but never its root, present on the disk, never through a link.
+fn excluded_folders(root: &Path, excluded: &[String]) -> Result<HashSet<PathBuf>> {
+    let mut folders = HashSet::new();
+    for folder in excluded {
+        if folder.contains(WILDCARD) {
+            return Err(Error::Usage(format!(
+                "`{folder}` in {EXCLUDED_SETTING} holds `{WILDCARD}`: each folder left out is \
+                 named whole"
+            )));
+        }
+        let parts = pattern_parts(folder, EXCLUDED_SETTING)?;
+        // `.` or `./` would leave the whole repository out, and the check would pass reading
+        // nothing.
+        if parts.is_empty() {
+            return Err(Error::Usage(format!(
+                "`{folder}` in {EXCLUDED_SETTING} names the root of the repository: each folder \
+                 left out lies inside it"
+            )));
+        }
+        let place = matching_places(root, &parts)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                Error::Usage(format!(
+                    "`{folder}` in {EXCLUDED_SETTING} names nothing under the root of the \
+                     repository: take it out of the list"
+                ))
+            })?;
+        folders.insert(place);
+    }
+    Ok(folders)
 }
 
 /// Every file of Rust under `folder`, sorted, the folders of tests, benches, examples and
@@ -577,8 +632,9 @@ fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
     })
 }
 
-/// The parts of the path `pattern`, relative to the root: never absolute, never above it.
-fn pattern_parts(pattern: &str) -> Result<Vec<&str>> {
+/// The parts of the path `pattern` of the setting `setting`, relative to the root: never
+/// absolute, never above it.
+fn pattern_parts<'a>(pattern: &'a str, setting: &str) -> Result<Vec<&'a str>> {
     let path = Path::new(pattern);
     let inside = !pattern.is_empty()
         && path
@@ -586,8 +642,7 @@ fn pattern_parts(pattern: &str) -> Result<Vec<&str>> {
             .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
     if !inside {
         return Err(Error::Usage(format!(
-            "`{pattern}` in dev.hardcoded.paths is not a path inside the repository, relative to \
-             its root"
+            "`{pattern}` in {setting} is not a path inside the repository, relative to its root"
         )));
     }
     Ok(pattern
