@@ -56,6 +56,14 @@ pub fn call_now(
     }
 }
 
+/// The invocation of a call that waits: an answer at once fails the test, with its envelope.
+pub fn queued(ticket: CallTicket) -> crate::InvocationId {
+    match ticket {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => panic!("answered at once: {envelope:?}"),
+    }
+}
+
 /// Fixed (structure): the memory the rules of the settings of the commands of the tests read,
 /// one gibibyte.
 const TEST_MEMORY_BYTES: u64 = 1 << 30;

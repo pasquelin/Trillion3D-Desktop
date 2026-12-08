@@ -53,8 +53,8 @@ use std::time::Instant;
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, JobPoll, Registry, ServiceWaker, Status,
-    command_args, command_result, command_set,
+    CallRequest, CallSource, InvocationId, JobPoll, Registry, ServiceWaker, Status, command_args,
+    command_result, command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TypeRegistry, World};
@@ -289,10 +289,7 @@ impl Outside {
             track,
             ..CallRequest::json(name, args)
         };
-        match self.registry.call(&mut locked(&self.source), request) {
-            CallTicket::Queued(invocation) => invocation,
-            CallTicket::Ready(envelope) => panic!("{name} answered at once: {:?}", envelope.status),
-        }
+        t3dd_command::test_support::queued(self.registry.call(&mut locked(&self.source), request))
     }
 
     /// The last status given back to `invocation`, if any.

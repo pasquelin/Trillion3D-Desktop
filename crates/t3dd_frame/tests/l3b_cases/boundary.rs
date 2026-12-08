@@ -162,10 +162,7 @@ impl Bench {
             at,
             ..CallRequest::json(name, args)
         };
-        match self.registry.call(&mut self.source, request) {
-            CallTicket::Queued(invocation) => invocation,
-            CallTicket::Ready(envelope) => panic!("{name} answered at once: {:?}", envelope.status),
-        }
+        t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
     }
 
     /// The tally of the world of `track`, at home.

@@ -808,13 +808,11 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     let mut source = person();
     for _ in 0..DEPOSITS {
         // Asleep before each deposit, or about to be: the deposit races the sleep.
-        let invocation = match commands.call(
+        // A global read is queued.
+        let invocation = t3dd_command::test_support::queued(commands.call(
             &mut source,
             CallRequest::json("setting.get", r#"{"names":["name.max_bytes"]}"#),
-        ) {
-            CallTicket::Queued(invocation) => invocation,
-            CallTicket::Ready(envelope) => panic!("a global read is queued: {envelope:?}"),
-        };
+        ));
         wait_for("the answer of a deposit that wakes the loop asleep", || {
             let mut found = false;
             while let Some(envelope) = commands.take_outbound() {
